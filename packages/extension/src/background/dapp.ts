@@ -3,6 +3,7 @@
 import { num, typedData as td, type Call, type TypedData } from "starknet";
 import * as store from "./store.js";
 import * as wallet from "./wallet.js";
+import { CallRefusedError, assertDappCallsAllowed } from "./policy.js";
 import type { ApprovalRequest } from "../shared/types.js";
 import { SEPOLIA_CHAIN_ID } from "../shared/types.js";
 
@@ -157,6 +158,12 @@ export async function handleRequest(origin: string, type: string, params: any): 
     case "wallet_addInvokeTransaction": {
       const acc = await requireAccount(origin);
       const calls = parseCalls(params);
+      try {
+        assertDappCallsAllowed(calls, acc.address);
+      } catch (e) {
+        if (e instanceof CallRefusedError) throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, e.message);
+        throw e;
+      }
       const txHash = await askUser<string>({ id: newId(), origin, kind: "invoke", calls: calls as any, accountId: acc.id });
       return { transaction_hash: txHash };
     }

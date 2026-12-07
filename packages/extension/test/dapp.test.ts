@@ -81,6 +81,43 @@ describe("wallet API", () => {
     await expect(dapp.handleRequest("https://a.xyz", "wallet_signTypedData", { nope: 1 })).rejects.toMatchObject({ code: 114 });
   });
 
+  // Threat model E1: a self-call such as rotate_falcon_public_key only needs the current ECDSA key
+  // for its proof, so a quantum attacker could take the account if the user approved it.
+  it.each([
+    ["rotate_falcon_public_key", "0xabc"],
+    ["rotate_ecdsa_public_key", "0xABC"],
+    ["set_verifier_class_hash", "0x0000000000000000000000000000000000000000000000000000000000000abc"],
+    ["upgrade", "0xabc"],
+    ["transfer", "0xabc"],
+  ])("refuses a dapp self-call (%s to %s) before asking the user", async (entry_point, contract_address) => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": true };
+    session.mnemonic = "x";
+    const calls = [{ contract_address: "0x1", entry_point: "approve", calldata: [] }, { contract_address, entry_point, calldata: ["0x1"] }];
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls })).rejects.toMatchObject({ code: 114, message: expect.stringMatching(/call itself/) });
+    expect(created).toHaveLength(0);
+  });
+
+  it("refuses dapp calls to the verifier switch guard", async () => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": true };
+    session.mnemonic = "x";
+    const { GUARD_INSTANCE } = await import("@pq-vault/kit");
+    const calls = [{ contract_address: GUARD_INSTANCE, entry_point: "assert_compatible", calldata: ["0xabc", "0x1"] }];
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls })).rejects.toMatchObject({ code: 114, message: expect.stringMatching(/guard/) });
+    expect(created).toHaveLength(0);
+  });
+
+  it("ordinary calls still reach the user for approval", async () => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": true };
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x1", entry_point: "transfer", calldata: [] }] });
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    dapp.settleApproval(created[0].split("#")[1], false);
+    await expect(p).rejects.toMatchObject({ code: 113 });
+  });
+
   it("invoke opens an approval carrying normalized calls", async () => {
     local.accounts = [HYBRID];
     local.connections = { "https://a.xyz": true };

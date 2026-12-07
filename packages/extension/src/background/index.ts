@@ -2,6 +2,7 @@
 // from content scripts (dapps). Secrets never leave this context.
 import * as wallet from "./wallet.js";
 import * as dapp from "./dapp.js";
+import { assertDappCallsAllowed } from "./policy.js";
 import * as store from "./store.js";
 import { WrongPasswordError } from "./vault.js";
 import type { TypedData } from "starknet";
@@ -61,6 +62,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   approvalQuote: async ({ id }) => {
     const req = dapp.getApproval(id);
     if (!req || req.kind !== "invoke") throw new Error("no such request");
+    // Checked again here, before anything is signed (dapp.ts already refused it at request time).
+    assertDappCallsAllowed(req.calls as any, (await wallet.getAccount(req.accountId)).address);
     return wallet.prepareInvoke(req.accountId, req.calls as any, "hybrid");
   },
   approvalConfirm: async ({ id, prepId }) => {
