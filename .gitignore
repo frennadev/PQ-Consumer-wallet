@@ -9,3 +9,7 @@ e2e/.build/
 e2e/.shots/
 e2e/.results-*.json
 packages/extension/web/.out/
+tools/independent-deriver/.build/
+packages/kit/wasm/.build/
+contracts/target/
+contracts/.snfoundry_cache/

@@ -68,7 +68,7 @@ describe("hybrid signature", () => {
   });
 
   it("Falcon layout matches upstream adapter on the same signature bytes", () => {
-    const raw = kit.signTxHash(0xdeadbeefn, demo.falconSecretKey);
+    const raw = kit.signTxHash(0xdeadbeefn, demo.falconSecretKey, demo.falconPublicKey);
     expect(falcon512.verify(raw, kit.hashToMessage(0xdeadbeefn), demo.falconPublicKey)).toBe(true);
     const a = kit.signatureFelts(raw, demo.falconPublicKey);
     const b = upFalcon.signatureFelts(raw, demo.falconPublicKey);

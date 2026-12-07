@@ -16,5 +16,8 @@
     "@scure/bip39": "1.6.0",
     "@scure/starknet": "1.1.0",
     "starknet": "10.8.0"
+  },
+  "devDependencies": {
+    "fast-check": "4.11.0"
   }
 }

@@ -5,6 +5,7 @@
 //   node e2e/run.mjs setup     create a vault in a fresh profile, print the address to fund
 //   node e2e/run.mjs flow      deploy, gate-3 negative sims, upgrade, verify, send, dapp, rotation
 //   node e2e/run.mjs restore   fresh profile: restore from the words alone, find the account, sign
+//   node e2e/run.mjs rollback  devnet only: return to classical through the UI, then upgrade again
 //   node e2e/run.mjs status    balances and state from chain
 //
 // Env: PQ_RPC (default zan.top public Sepolia), HEADED=1 to watch it.
@@ -244,7 +245,7 @@ async function flow() {
     await unlockIfNeeded(popup);
     await click(popup, "Send");
     await popup.getByLabel("To", { exact: true }).fill(s.address);
-    await popup.getByLabel("Amount", { exact: true }).fill("0.01");
+    await popup.getByLabel(/^Amount/).fill("0.01");
     await click(popup, "Review");
     await popup.getByRole("button", { name: /Sign with ECDSA \+ Falcon/ }).waitFor({ timeout: 120_000 });
     const sendQuote = await popup.locator(".fee strong").textContent();
@@ -358,6 +359,65 @@ async function dappFlow(ctx, s, keys) {
   }
 }
 
+async function rollback() {
+  if (!DEVNET) throw new Error("rollback runs on devnet only: the rollback class is not declared on Sepolia yet");
+  const s = readState();
+  if (!s.keyIndex) throw new Error("run flow first");
+  // Declare the rollback helper on the fork from contracts/ (cd contracts && scarb build).
+  const built = (n) => resolve(ROOT, `contracts/target/dev/pq_vault_contracts_ClassicalRollback.${n}.json`);
+  const contract = JSON.parse(readFileSync(built("contract_class"), "utf8"));
+  const casm = JSON.parse(readFileSync(built("compiled_contract_class"), "utf8"));
+  const { hash } = await import("starknet");
+  check("built rollback class = pinned ROLLBACK_CLASS", BigInt(hash.computeSierraContractClassHash(contract)) === BigInt(kit.ROLLBACK_CLASS));
+  const dk = kit.prepareKeys(kit.deriveAccountKeys(kit.newMnemonic(), 0, "pq"));
+  const daddr = num.toHex(hash.calculateContractAddressFromHash(dk.ecdsaPublicKey, kit.OZ_ACCOUNT_CLASS, [dk.ecdsaPublicKey], 0));
+  await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "devnet_mint", params: { address: daddr, amount: 10 ** 21, unit: "FRI" } }) });
+  const declarer = new Account({ provider, address: daddr, signer: dk.ecdsaPrivateKey, cairoVersion: "1" });
+  await provider.waitForTransaction((await declarer.deployAccount({ classHash: kit.OZ_ACCOUNT_CLASS, constructorCalldata: [dk.ecdsaPublicKey], addressSalt: dk.ecdsaPublicKey, contractAddress: daddr })).transaction_hash);
+  const d = await declarer.declareIfNot({ contract, casm });
+  if (d.transaction_hash) await waitTx(d.transaction_hash, "declare rollback class (devnet)");
+
+  const { ctx, popup } = await launch(resolve(HERE, `.profile${SUFFIX}`));
+  try {
+    await unlockIfNeeded(popup);
+    await popup.getByRole("button", { name: "Settings" }).click();
+    await click(popup, "Remove Falcon from this account");
+    await popup.getByLabel(/no longer be quantum-safe/).check();
+    await popup.locator('input[type="password"]').last().fill(PASSWORD);
+    await click(popup, "Review return to classical");
+    await popup.getByRole("button", { name: "Return to classical now" }).waitFor({ timeout: 120_000 });
+    const eps = await popup.locator("ol.calls li code:first-child").allTextContents();
+    check("review lists upgrade(helper) + finish_rollback", JSON.stringify(eps) === '["upgrade","finish_rollback"]', eps.join(", "));
+    await shot(popup, "09-rollback-review");
+    await click(popup, "Return to classical now");
+    await popup.getByText("is a classical account again", { exact: false }).waitFor({ timeout: 300_000 });
+    await shot(popup, "10-rolled-back");
+
+    const kCur = kit.prepareKeys(kit.deriveAccountKeys(s.words, s.keyIndex, "pq"));
+    check("on chain: OpenZeppelin class, same ECDSA key, Falcon storage cleared", (await kit.verifyRolledBack(provider, s.address, kCur)).length === 0);
+    const acc = (await uiRpc(popup, "state", { balances: true })).accounts[0];
+    check("wallet shows the account as classical", acc.status === "classical" && acc.problems.length === 0, JSON.stringify(acc.problems));
+    const ecdsa = new Account({ provider, address: s.address, signer: kCur.ecdsaPrivateKey, cairoVersion: "1" });
+    check("ECDSA alone signs again (classical)", (await simulateReason(ecdsa, [transferCall(s.address, 1n)])) === null);
+
+    // ... and it can upgrade again through the normal flow.
+    await click(popup, "Back");
+    await popup.reload();
+    await unlockIfNeeded(popup);
+    await click(popup, "Upgrade to hybrid");
+    await popup.getByLabel(/experimental, unaudited/).check({ timeout: 60_000 });
+    await click(popup, "Review upgrade");
+    await click(popup, "Upgrade now", { timeout: 120_000 });
+    await popup.getByText("Upgraded and verified").waitFor({ timeout: 600_000 });
+    const st = await kit.readHybridState(provider, s.address);
+    check("upgraded again: stored keys = words' keys", kit.verifyStoredKeys(st, kCur).length === 0);
+    await shot(popup, "11-upgraded-again");
+  } finally {
+    writeFileSync(resolve(HERE, `.results${SUFFIX}-rollback.json`), JSON.stringify(results, null, 2));
+    await ctx.close();
+  }
+}
+
 async function status() {
   const s = readState();
   if (!s.address) return console.log("no state; run setup");
@@ -399,9 +459,9 @@ async function restore() {
 }
 
 const cmd = process.argv[2];
-const phases = { setup, flow, restore, status };
+const phases = { setup, flow, restore, rollback, status };
 if (!phases[cmd]) {
-  console.log("usage: node e2e/run.mjs setup|flow|restore|status");
+  console.log("usage: node e2e/run.mjs setup|flow|restore|rollback|status");
   process.exit(2);
 }
 try {

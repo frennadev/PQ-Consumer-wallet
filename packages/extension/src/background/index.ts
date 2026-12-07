@@ -11,13 +11,20 @@ const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
 // ---------------------------------------------------------------- lifecycle
 
-// Threat model C3: look for bootstrap-exposed accounts on start and every 30 minutes, so the
-// toolbar badge warns the user even if they never open the popup.
+// Threat model C3: look for bootstrap-exposed accounts on start and every minute (the shortest
+// alarm period Chrome 116+ allows), so the badge and a system notification warn the user even if
+// they never open the popup. One or two RPC reads per account per minute.
 const EMERGENCY_ALARM = "emergency-check";
 const startEmergencyChecks = async () => {
-  await chrome.alarms.create(EMERGENCY_ALARM, { periodInMinutes: 30 });
+  await chrome.alarms.create(EMERGENCY_ALARM, { periodInMinutes: 1 });
   await wallet.checkEmergencies();
 };
+// The worker can restart without onStartup/onInstalled (e.g. after an update): make sure the
+// alarm exists whenever it loads.
+chrome.alarms.get(EMERGENCY_ALARM).then((a) => { if (!a) startEmergencyChecks(); }).catch(() => {});
+chrome.notifications?.onClicked.addListener((id) => {
+  if (id.startsWith("emergency:")) chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") });
+});
 
 chrome.runtime.onStartup.addListener(() => { wallet.lock(); startEmergencyChecks(); });
 chrome.runtime.onInstalled.addListener(() => { startEmergencyChecks(); });
@@ -56,6 +63,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   drop: ({ prepId }) => wallet.dropPrepared(prepId),
   prepareRotation: ({ id }) => wallet.prepareRotation(id),
   runRotation: ({ id, prepId, nextIndex }) => wallet.runRotation(id, prepId, nextIndex),
+  prepareRollback: ({ id, password }) => wallet.prepareRollback(id, password),
+  runRollback: ({ id, prepId }) => wallet.runRollback(id, prepId),
   revealWords: ({ password }) => wallet.revealWords(password),
   setSettings: async ({ settings }) => {
     const s = { ...(await store.getSettings()), ...settings };

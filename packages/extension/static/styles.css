@@ -54,6 +54,7 @@ a { color: var(--accent); }
 .badge.ok { color: var(--ok); }
 .badge.warn { color: var(--warn); }
 .badge.muted { color: var(--muted); }
+.badge.fail { color: var(--bad); }
 
 .btn { appearance: none; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 600; padding: 9px 12px; border-radius: 10px; cursor: pointer; text-align: center; text-decoration: none; min-height: 38px; display: inline-flex; justify-content: center; align-items: center; }
 .btn.ghost { background: transparent; color: var(--accent); }

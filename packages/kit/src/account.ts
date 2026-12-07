@@ -11,7 +11,7 @@
 import { Signer, ec, hash, num, shortString, type Call, type ProviderInterface, type Account } from "starknet";
 import { signatureFelts, signTxHash } from "./falcon.js";
 import type { PreparedKeys } from "./keys.js";
-import { CLASSES, VERIFIERS, GUARD_INSTANCE, isPinnedAccountClass, same } from "./release.js";
+import { CLASSES, VERIFIERS, GUARD_INSTANCE, ROLLBACK_CLASS, ROLLBACK_TARGET_CLASS, isPinnedAccountClass, same } from "./release.js";
 
 export const REGISTER_DOMAIN = "starknet-pq-register-v1";
 export const ROTATE_DOMAIN = "starknet-pq-rotate-v1";
@@ -45,7 +45,7 @@ type SigningPair = Pick<PreparedKeys, "ecdsaPrivateKey" | "falconSecretKey" | "f
 /** [r, s, falcon x60]: STARK-curve ECDSA and Falcon-512 (SHAKE-256) over the same hash. 62 felts. */
 export function hybridSignature(msgHash: string | bigint, keys: SigningPair): string[] {
   const e = ec.starkCurve.sign(hex(msgHash), keys.ecdsaPrivateKey);
-  const falcon = signatureFelts(signTxHash(BigInt(msgHash), keys.falconSecretKey), keys.falconPublicKey);
+  const falcon = signatureFelts(signTxHash(BigInt(msgHash), keys.falconSecretKey, keys.falconPublicKey), keys.falconPublicKey);
   return [hex(e.r), hex(e.s), ...falcon.map(hex)];
 }
 
@@ -349,6 +349,43 @@ export function rescueMigrationCalls(
     throw new Error("these words do not control this account (derived ECDSA key differs from the stored key)");
   }
   return [{ contractAddress: address, entrypoint: "migrate", calldata: migrationArgs(keys, opts.verifierClass) }];
+}
+
+// ---------------------------------------------------------------- return to classical (gate 7)
+
+/**
+ * Return a hybrid account to a plain OpenZeppelin account in ONE hybrid-signed transaction:
+ * [upgrade(ROLLBACK_CLASS), finish_rollback(ROLLBACK_TARGET_CLASS)]. The helper clears the Falcon
+ * key, the ECDSA mirror and the verifier, then installs the OZ class, which keeps the address,
+ * funds and ECDSA key. Only for an account the words control right now (stored keys = `keys`).
+ * Afterwards the account is ECDSA-only: NOT quantum-safe. Check it with `verifyRolledBack`.
+ */
+export function rollbackCalls(address: string, state: HybridState, keys: PreparedKeys): Call[] {
+  if (!isPinnedAccountClass(state.classHash)) throw new Error(`account runs an unpinned class ${state.classHash}`);
+  const problems = verifyStoredKeys(state, keys);
+  if (problems.length) throw new Error(`cannot return to classical: ${problems.join("; ")}`);
+  return [
+    { contractAddress: address, entrypoint: "upgrade", calldata: [hex(ROLLBACK_CLASS)] },
+    { contractAddress: address, entrypoint: "finish_rollback", calldata: [hex(ROLLBACK_TARGET_CLASS)] },
+  ];
+}
+
+const slot = (name: string) => hash.getSelectorFromName(name);
+
+/** After a rollback: the OZ class, the same ECDSA key, and the hybrid storage cleared. */
+export async function verifyRolledBack(provider: ProviderInterface, address: string, keys: PreparedKeys): Promise<string[]> {
+  const problems: string[] = [];
+  const cls = hex(await provider.getClassHashAt(address, "latest"));
+  if (!same(cls, ROLLBACK_TARGET_CLASS)) problems.push(`account runs ${cls}, not the OpenZeppelin class`);
+  const read = async (name: string) => {
+    const r: any = await provider.getStorageAt(address, slot(name), "latest");
+    return BigInt(typeof r === "object" && r !== null ? r.value : r); // RPC 0.10: { value, last_update_block }
+  };
+  if (!same(await read("Account_public_key"), keys.ecdsaPublicKey)) problems.push("ECDSA key changed");
+  if ((await read("falcon_public_key")) !== 0n) problems.push("Falcon key not cleared");
+  if ((await read("ecdsa_public_key")) !== 0n) problems.push("ECDSA mirror not cleared");
+  if ((await read("Migratable_verifier_class_hash")) !== 0n) problems.push("verifier not cleared");
+  return problems;
 }
 
 // ---------------------------------------------------------------- verifier switch (guarded)

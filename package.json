@@ -9,7 +9,10 @@
   "scripts": {
     "test": "npm test -w packages/kit && npm test -w packages/extension",
     "build": "npm run build -w packages/extension",
-    "typecheck": "tsc -p packages/kit && tsc -p packages/extension --noEmit"
+    "typecheck": "tsc -p packages/kit && tsc -p packages/extension --noEmit",
+    "test:contracts": "cd contracts && scarb build && snforge test",
+    "test:independent": "tools/independent-deriver/build.sh && python3 -I tools/independent-deriver/derive.py && node tools/independent-deriver/random-diff.mjs 60",
+    "build:falcon-wasm": "packages/kit/wasm/build.sh"
   },
   "devDependencies": {
     "esbuild": "0.24.0",

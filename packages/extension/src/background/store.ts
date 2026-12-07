@@ -14,6 +14,8 @@ interface LocalShape {
   settings?: Settings;
   connections?: Record<string, true>;
   migration?: MigrationProgress | null;
+  /** Accounts a system notification was already shown for while exposed (threat model C3). */
+  notifiedEmergencies?: string[];
 }
 
 export async function getLocal<K extends keyof LocalShape>(key: K): Promise<LocalShape[K]> {

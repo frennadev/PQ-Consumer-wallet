@@ -7,9 +7,11 @@
 // The signed message is the 32-byte little-endian encoding of the transaction hash, which is
 // exactly what the on-chain SHAKE-256 hash-to-point absorbs after the 40-byte salt.
 //
-// SECURITY: noble's Falcon signing has not been reviewed for side channels (spec section 6).
-// Testnet MVP only; review or replace with a WASM build of PQClean/liboqs before mainnet.
+// Signing uses the PQClean reference compiled to WebAssembly (falcon_ref.ts, threat model K6),
+// and every signature is checked with noble's independent verifier before it is used, so a
+// faulty signature (which can leak key bits) never leaves the wallet.
 import { falcon512 } from "@noble/post-quantum/falcon.js";
+import { falconSign } from "./falcon_ref.js";
 import rootsJson from "./falcon_ntt_roots.json";
 
 export const Q = 12289;
@@ -135,8 +137,12 @@ export function signatureFelts(sig: Uint8Array, pk: Uint8Array): bigint[] {
   return [...pack512(s2modq), leInt(nonce.slice(0, 20)), leInt(nonce.slice(20)), ...pack512(hint)];
 }
 
-export function signTxHash(txHash: bigint, secretKey: Uint8Array): Uint8Array {
-  return falcon512.sign(hashToMessage(txHash), secretKey);
+/** Falcon signature over the transaction hash, verified before it is returned (fault check). */
+export function signTxHash(txHash: bigint, secretKey: Uint8Array, publicKey: Uint8Array): Uint8Array {
+  const msg = hashToMessage(txHash);
+  const sig = falconSign(msg, secretKey);
+  if (!falcon512.verify(sig, msg, publicKey)) throw new Error("Falcon signature failed its own check; nothing was signed");
+  return sig;
 }
 
 export { falcon512 };

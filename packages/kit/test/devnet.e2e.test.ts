@@ -229,3 +229,117 @@ describe.runIf(!!DEVNET)("bootstrap-exposed account: class replaced without migr
     TIMEOUT,
   );
 });
+
+// ----------------------------------------------------------------------------- gate 7 (D10)
+
+describe.runIf(!!DEVNET)("gate 7: return to classical (devnet fork)", () => {
+  // The rollback helper is not on Sepolia yet, so it is declared on the fork from contracts/
+  // (build it first: `cd contracts && scarb build`).
+  const built = (name: string) => new URL(`../../../contracts/target/dev/pq_vault_contracts_ClassicalRollback.${name}.json`, import.meta.url);
+  let declared: Promise<void> | null = null;
+  const declareRollback = () =>
+    (declared ??= (async () => {
+      const { readFileSync } = await import("node:fs");
+      const contract = JSON.parse(readFileSync(built("contract_class"), "utf8"));
+      const casm = JSON.parse(readFileSync(built("compiled_contract_class"), "utf8"));
+      expect(hash.computeSierraContractClassHash(contract)).toBe(num.toHex(kit.ROLLBACK_CLASS)); // pinned = built
+      const { classical } = await deployClassical(WALLETS[0]!, RUN + 499);
+      const d = await classical.declareIfNot({ contract, casm });
+      if (d.transaction_hash) expect(await status(d.transaction_hash)).toBe("SUCCEEDED");
+    })());
+
+  async function hybridAccount(w: WalletCase, index: number) {
+    const acc = await deployClassical(w, index);
+    const calls = kit.migrationCalls(await kit.inspectAccount(provider, acc.address), acc.keys, { verifierClass: kit.VERIFIERS["shake-baseline"] });
+    expect(await status((await acc.classical.execute(calls)).transaction_hash)).toBe("SUCCEEDED");
+    return { ...acc, hybrid: account(acc.address, new kit.HybridSigner(acc.keys)) };
+  }
+
+  it(
+    "one hybrid-signed transaction returns the account to classical, storage cleared; it can migrate again",
+    async () => {
+      await declareRollback();
+      const { address, keys, classical, hybrid } = await hybridAccount(WALLETS[0]!, RUN + 400);
+      const calls = kit.rollbackCalls(address, await kit.readHybridState(provider, address), keys);
+      expect(calls.map((c) => c.entrypoint)).toEqual(["upgrade", "finish_rollback"]);
+      const sent = await kit.simulateThenExecute(hybrid, calls);
+      expect(await status(sent.transaction_hash!)).toBe("SUCCEEDED");
+
+      expect(await kit.verifyRolledBack(provider, address, keys)).toEqual([]);
+      // Classical again: the ECDSA key alone signs; a hybrid signature is not what OZ accepts.
+      expect(await status((await classical.execute([transfer(10n ** 15n)])).transaction_hash)).toBe("SUCCEEDED");
+      await expect(hybrid.execute([transfer(10n ** 15n)], { resourceBounds: await generousBounds() } as any)).rejects.toThrow(/invalid signature|validat/i);
+
+      // Nothing stale: the inspector sees a clean OpenZeppelin account and migration works again.
+      const info = await kit.inspectAccount(provider, address);
+      expect(info.kind).toBe("openzeppelin");
+      expect(info.migratable, info.reason).toBe(true);
+      const again = kit.migrationCalls(info, keys, { verifierClass: kit.VERIFIERS["shake-baseline"] });
+      expect(await status((await classical.execute(again)).transaction_hash)).toBe("SUCCEEDED");
+      expect(kit.verifyStoredKeys(await kit.readHybridState(provider, address), keys)).toEqual([]);
+      expect(await status((await kit.simulateThenExecute(hybrid, [transfer(10n ** 15n)])).transaction_hash!)).toBe("SUCCEEDED");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "an account that started as Argent rolls back to a working OpenZeppelin account that reports SRC6",
+    async () => {
+      await declareRollback();
+      const { address, keys, hybrid } = await hybridAccount(WALLETS[2]!, RUN + 410); // argent-0.4.0
+      const sent = await kit.simulateThenExecute(hybrid, kit.rollbackCalls(address, await kit.readHybridState(provider, address), keys));
+      expect(await status(sent.transaction_hash!)).toBe("SUCCEEDED");
+      expect(await kit.verifyRolledBack(provider, address, keys)).toEqual([]);
+      const src6 = await provider.callContract({ contractAddress: address, entrypoint: "supports_interface", calldata: ["0x2ceccef7f994940b3962a6c67e0ba4fcd37df7d131417c604f91e03caecc1cd"] });
+      expect(BigInt(src6[0]!)).toBe(1n);
+      expect(await status((await account(address, keys.ecdsaPrivateKey).execute([transfer(10n ** 15n)])).transaction_hash)).toBe("SUCCEEDED");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "an ECDSA forger cannot roll a hybrid account back",
+    async () => {
+      await declareRollback();
+      const { address, keys } = await hybridAccount(WALLETS[0]!, RUN + 420);
+      const calls = kit.rollbackCalls(address, await kit.readHybridState(provider, address), keys);
+      const forger = account(address, new EcdsaOnlySigner(keys.ecdsaPrivateKey));
+      await expect(forger.execute(calls, { resourceBounds: await generousBounds() } as any)).rejects.toThrow(/invalid signature|validat/i);
+      expect(kit.isPinnedAccountClass(num.toHex(await provider.getClassHashAt(address)))).toBe(true);
+    },
+    TIMEOUT,
+  );
+
+  // On a real sequencer a library call into an undeclared class fails the whole transaction
+  // (contracts/tests/fuzz.cairo cannot show this: snforge treats it as a test crash).
+  it(
+    "undeclared verifier: switching to it reverts and leaves the account as it was",
+    async () => {
+      const { address, keys, hybrid } = await hybridAccount(WALLETS[0]!, RUN + 430);
+      const random = num.toHex(BigInt(hash.computePoseidonHashOnElements([RUN, 7])) >> 8n);
+      const call: Call = { contractAddress: address, entrypoint: "set_verifier_class_hash", calldata: [random] };
+      const sent = await hybrid.execute([call], { resourceBounds: await generousBounds() } as any);
+      expect(await status(sent.transaction_hash)).toBe("REVERTED");
+      const state = await kit.readHybridState(provider, address);
+      expect(kit.verifyStoredKeys(state, keys)).toEqual([]);
+      expect(kit.verifierId(state.verifierClassHash)).toBe("shake-baseline");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "undeclared verifier: a migration naming it reverts and leaves the account classical",
+    async () => {
+      const { address, keys, classical } = await deployClassical(WALLETS[0]!, RUN + 440);
+      const random = num.toHex(BigInt(hash.computePoseidonHashOnElements([RUN, 8])) >> 8n);
+      const calls: Call[] = [
+        { contractAddress: address, entrypoint: "upgrade", calldata: [kit.CLASSES.HybridMigratableAccount] },
+        { contractAddress: address, entrypoint: "migrate", calldata: kit.migrationArgs(keys, random) },
+      ];
+      const sent = await classical.execute(calls, { resourceBounds: await generousBounds() } as any);
+      expect(await status(sent.transaction_hash)).toBe("REVERTED");
+      expect(num.toHex(await provider.getClassHashAt(address))).toBe(num.toHex(kit.OZ_ACCOUNT_CLASS));
+    },
+    TIMEOUT,
+  );
+});

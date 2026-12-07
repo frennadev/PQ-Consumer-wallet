@@ -8,10 +8,14 @@
 //   "braavos" same computation as "pq". UNCONFIRMED against real Braavos accounts (spec s5).
 // The Falcon key always comes from the BIP39 seed:
 //   HKDF-SHA512(ikm=seed, salt="starknet-pq-backup-v0.1", info="falcon-512/noble/account/{i}", 48)
-//   -> @noble/post-quantum 0.6.1 falcon512.keygen(seed48)
+//   -> Falcon-512 reference keygen with seed48 as its randombytes() input. This is the key noble
+//      0.6.1's falcon512.keygen(seed48) gives; the profile was defined with noble.
+// Computed with the PQClean reference in WebAssembly (falcon_ref.ts, threat model K6). It equals
+// noble's keygen on every published vector and on random seeds (test/vectors.test.ts, test/wasm.test.ts,
+// tools/independent-deriver).
 //
-// FROZEN-PROFILE WARNING (decision D6): the Falcon key is defined by noble 0.6.1's keygen.
-// Do not bump @noble/post-quantum without re-running the derivation vectors in test/.
+// FROZEN-PROFILE WARNING (decision D6): do not change the keygen, the PQClean commit or
+// @noble/post-quantum without re-running the derivation vectors in test/.
 import { mnemonicToSeedSync, validateMnemonic, generateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { HDKey } from "@scure/bip32";
@@ -19,7 +23,7 @@ import { getStarkKey, grindKey } from "@scure/starknet";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha512 } from "@noble/hashes/sha2";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
-import { falcon512 } from "@noble/post-quantum/falcon.js";
+import { falconKeygen } from "./falcon_ref.js";
 import { publicKeyFelts } from "./falcon.js";
 
 export const PROFILE = "starknet-pq-backup-v0.1";
@@ -87,7 +91,8 @@ export function deriveFromSeed(seed: Uint8Array, index = 0, ecdsaProfile: EcdsaP
   const { ecdsaPrivateKey, ecdsaPublicKey } =
     ecdsaProfile === "argentx" ? argentStarkKeyFromSecret(ethereumPrivateKey(seed), index) : starkKeyFromMaster(seed, index);
   const falconSeed = hkdf(sha512, seed, utf8(PROFILE), utf8(`falcon-512/noble/account/${index}`), 48);
-  const { publicKey: falconPublicKey, secretKey: falconSecretKey } = falcon512.keygen(falconSeed);
+  const { publicKey: falconPublicKey, secretKey: falconSecretKey } = falconKeygen(falconSeed);
+  falconSeed.fill(0);
   return { ecdsaPrivateKey, ecdsaPublicKey, falconPublicKey, falconSecretKey };
 }
 

@@ -25,8 +25,14 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
-  // Spec s6: at least two providers with failover. Provider choice is the dev's call.
-  rpcUrls: ["https://api.zan.top/public/starknet-sepolia/rpc/v0_10", "https://starknet-sepolia.drpc.org"],
+  // Spec s6: at least two providers with failover. Three, so the agreement check before signing
+  // (two must answer, all answers must agree) still passes while one is down or rate-limiting.
+  // All three serve RPC 0.10 with CORS (checked Dec 7, 2026). Our own RPC is still recommended.
+  rpcUrls: [
+    "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+    "https://starknet-sepolia.drpc.org",
+    "https://starknet-sepolia-rpc.publicnode.com",
+  ],
 };
 
 export interface Balances {
@@ -39,6 +45,8 @@ export interface AccountView extends StoredAccount {
   problems?: string[];
   /** Set when the account can be taken with an ECDSA signature alone (threat model C3). */
   emergency?: string;
+  /** Set when the account's verifier is on the kit's revoked list (decision D10). */
+  verifierRevoked?: string;
 }
 
 export interface FeeQuote {

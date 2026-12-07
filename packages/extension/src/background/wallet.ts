@@ -1,7 +1,7 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
 import { Account, RpcProvider, hash, num, uint256, type Call, type TypedData } from "starknet";
 import {
-  CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, TOKENS, VERIFIERS, HybridSigner, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
+  CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
   migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
   same, verifyStoredKeys, type AccountInfo, type EcdsaProfile, type PreparedKeys,
 } from "@pq-vault/kit";
@@ -71,21 +71,44 @@ export async function revealWords(password: string) {
 
 // ---------------------------------------------------------------- RPC with failover
 
+/** Transport problems worth another try: rate limits, timeouts, gateway errors. Never contract errors. */
+const TRANSIENT = /fetch|network|timeout|ECONN|50[234]|429|too many requests|too fast|cu limit|rate limit/i;
+export const isTransient = (e: any) => TRANSIENT.test(String(e?.message ?? e));
+/** Pause between retries; tests shorten it. */
+export const retryDelay = { ms: 400 };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** One provider, up to 3 tries on transport problems (0.4 s, then 1.2 s apart). */
+async function retrying<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (attempt >= 2 || !isTransient(e)) throw e;
+      await sleep(retryDelay.ms * 3 ** attempt);
+    }
+  }
+}
+
 let providerIdx = 0;
 async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
   const { rpcUrls } = await store.getSettings();
   let lastErr: unknown;
-  for (let i = 0; i < rpcUrls.length; i++) {
-    const idx = (providerIdx + i) % rpcUrls.length;
-    const p = new RpcProvider({ nodeUrl: rpcUrls[idx] });
-    try {
-      const r = await fn(p);
-      providerIdx = idx;
-      return r;
-    } catch (e: any) {
-      lastErr = e;
-      // Only fail over on transport problems, not on contract/validation errors.
-      if (!/fetch|network|timeout|ECONN|50[234]|429|too fast|cu limit|rate limit/i.test(String(e?.message ?? e))) throw e;
+  // Two passes over the providers: a rate limit often clears within a second.
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass) await sleep(retryDelay.ms * 2);
+    for (let i = 0; i < rpcUrls.length; i++) {
+      const idx = (providerIdx + i) % rpcUrls.length;
+      const p = new RpcProvider({ nodeUrl: rpcUrls[idx] });
+      try {
+        const r = await fn(p);
+        providerIdx = idx;
+        return r;
+      } catch (e: any) {
+        lastErr = e;
+        // Only fail over on transport problems, not on contract/validation errors.
+        if (!isTransient(e)) throw e;
+      }
     }
   }
   throw lastErr;
@@ -251,8 +274,8 @@ async function setEmergencyBadge(on: boolean) {
 }
 
 /**
- * Background check, run on browser start and every 30 minutes (index.ts), locked or not: no keys
- * are needed to see that an account's class was replaced without registered keys.
+ * Background check, run on browser start and every minute (index.ts), locked or not: no keys are
+ * needed to see that an account's class was replaced without registered keys.
  */
 export async function checkEmergencies(): Promise<string[]> {
   const exposed: string[] = [];
@@ -265,12 +288,39 @@ export async function checkEmergencies(): Promise<string[]> {
     if (hit) exposed.push(acc.id);
   }
   await setEmergencyBadge(exposed.length > 0);
+  await notifyEmergencies(exposed);
   return exposed;
+}
+
+/**
+ * A system notification the first time an account is seen exposed, so the user hears about it
+ * even with the popup closed. Once per account while it stays exposed; again if it recovers and
+ * is exposed later.
+ */
+async function notifyEmergencies(exposed: string[]) {
+  const before = (await store.getLocal("notifiedEmergencies")) ?? [];
+  const accounts = await store.getAccounts();
+  for (const id of exposed.filter((x) => !before.includes(x))) {
+    const label = accounts.find((a) => a.id === id)?.label ?? "An account";
+    await chrome.notifications?.create(`emergency:${id}`, {
+      type: "basic",
+      iconUrl: "icons/128.png",
+      title: "PQ Vault: register your keys NOW",
+      message: `${label} was upgraded but its Falcon key is not registered. Until it is, an ECDSA signature alone can take it. Open PQ Vault and press "Register my keys now".`,
+      priority: 2,
+      requireInteraction: true,
+    });
+  }
+  await store.setLocal("notifiedEmergencies", exposed);
 }
 
 export const EXPOSED_WARNING =
   "Emergency: this account's class was upgraded but your Falcon key was never registered. Until it is, " +
   "an ECDSA signature alone can register someone else's keys and take the account. Register your keys now.";
+
+export const VERIFIER_REVOKED_WARNING =
+  "The Falcon verifier this account uses has a known flaw. Your ECDSA signature still protects the account, " +
+  "but the post-quantum protection may not. Switch verifier when a fixed one is released, or return to a classical account.";
 
 // ---------------------------------------------------------------- state for the UI
 
@@ -290,6 +340,8 @@ export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
         const state = await readHybridState(p, acc.address);
         if (isBootstrapExposed(state)) view.emergency = EXPOSED_WARNING;
         if (!isPinnedAccountClass(state.classHash)) view.problems!.push(`account runs an unpinned class ${state.classHash}`);
+        const flaw = revokedVerifier(state.verifierClassHash);
+        if (flaw) view.verifierRevoked = `${VERIFIER_REVOKED_WARNING} ${flaw}`;
         if (await isUnlocked()) view.problems!.push(...verifyStoredKeys(state, await keysFor(acc.profile, acc.keyIndex)));
       } else if (acc.status === "classical") {
         // Threat model C3: the class may have been replaced outside this wallet without `migrate`.
@@ -358,11 +410,16 @@ async function classicalAccount(acc: StoredAccount) {
  */
 async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): Promise<T> {
   const { rpcUrls } = await store.getSettings();
-  const reads = await Promise.allSettled(rpcUrls.map((nodeUrl) => fn(new RpcProvider({ nodeUrl }))));
+  // Each provider gets its own retries on rate limits and timeouts before it counts as down.
+  const reads = await Promise.allSettled(rpcUrls.map((nodeUrl) => retrying(() => fn(new RpcProvider({ nodeUrl })))));
   const ok = reads.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
   if (!ok.length) throw (reads[0] as PromiseRejectedResult).reason;
   if (rpcUrls.length >= 2 && ok.length < 2) {
-    throw new Error(`refusing to sign: could not confirm the ${what} with a second RPC provider; try again in a moment`);
+    const silent = rpcUrls.filter((_, i) => reads[i]!.status === "rejected").map((u) => new URL(u).host);
+    throw new Error(
+      `refusing to sign: could not confirm the ${what} with a second RPC provider (${silent.join(", ")} did not answer). ` +
+        "Try again in a moment, or add your own RPC URL in Settings.",
+    );
   }
   const first = JSON.stringify(ok[0]);
   if (ok.some((x) => JSON.stringify(x) !== first)) throw new Error(`refusing to sign: RPC providers disagree about the ${what}`);
@@ -576,6 +633,36 @@ export async function runRotation(accountId: string, prepId: string, nextIndex: 
   const problems = verifyStoredKeys(state, await keysFor(acc.profile, nextIndex));
   if (problems.length) throw new Error(`rotation landed but keys do not match: ${problems.join("; ")}`);
   await store.updateAccount(accountId, { keyIndex: nextIndex });
+  return txHash;
+}
+
+// ---------------------------------------------------------------- return to classical (gate 7, D10)
+
+/**
+ * One hybrid-signed transaction: [upgrade(rollback helper), finish_rollback(OZ class)]. Afterwards
+ * the account is ECDSA-only (NOT quantum-safe). Needs the password again, like revealing the words:
+ * it removes the protection this wallet exists for.
+ */
+export async function prepareRollback(accountId: string, password: string): Promise<FeeQuote> {
+  await checkPassword(password);
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") throw new Error("only hybrid accounts can return to classical");
+  const declared = await withProvider((p) => p.getClassByHash(ROLLBACK_CLASS)).then(() => true, () => false);
+  if (!declared) throw new Error("Returning to a classical account is not available on this network yet: the rollback class is not declared on Sepolia.");
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const state = await readAgreed("account class and keys", (p) => readHybridState(p, acc.address));
+  return prepareInvoke(accountId, rollbackCalls(acc.address, state, keys), "hybrid");
+}
+
+/** Sends it, then checks the chain: OpenZeppelin class, same ECDSA key, Falcon storage cleared. */
+export async function runRollback(accountId: string, prepId: string) {
+  const acc = await getAccount(accountId);
+  const txHash = await sendPrepared(prepId);
+  await waitTx(txHash);
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const problems = await withProvider((p) => verifyRolledBack(p, acc.address, keys));
+  if (problems.length) throw new Error(`rollback landed but the checks failed: ${problems.join("; ")}`);
+  await store.updateAccount(accountId, { status: "classical", kind: "openzeppelin", verified: false });
   return txHash;
 }
 

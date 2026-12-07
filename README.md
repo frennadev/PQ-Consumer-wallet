@@ -16,6 +16,9 @@ signature. Built from build spec v0.1 (`Quantum-safe vault for Starknet_ build s
 | `upstream/` | Git submodule, fork base (D1): `0xjuno/starknet-pq-account` at `b92ee9c` (MIT). Cairo contracts, verifiers, guard, release manifest, original JS kit. Unmodified. |
 | `packages/kit/` | TypeScript port of the upstream kit (`pq_account_kit.mjs`, `pq_keys.mjs`, `falcon_adapter.mjs`) plus pinned release classes. Browser-safe. |
 | `packages/extension/` | MV3 extension: service worker (vault, signing, wallet API), popup, approval window, content scripts. |
+| `packages/kit/wasm/` | Falcon-512 from the PQClean reference (pinned commit) compiled to WebAssembly; `build.sh` regenerates `kit/src/falcon_wasm.ts`. |
+| `contracts/` | Our Cairo package (Scarb 2.18, snforge 0.59): `ClassicalRollback` (gate 7) and the on-chain fuzz/rollback tests (gate 11) against the pinned upstream classes. |
+| `tools/independent-deriver/` | Second, independent implementation of the key profile (Python + Falcon reference C), gate 6. |
 
 ## Run it
 
@@ -25,6 +28,8 @@ git clone --recurse-submodules https://github.com/frennadev/PQ-Consumer-wallet.g
 npm install
 npm test                 # kit + extension unit tests (offline)
 npm run build            # -> packages/extension/dist
+npm run test:contracts   # Cairo: rollback + fuzz tests (needs scarb 2.18.0 and snforge 0.59.0)
+npm run test:independent # gate 6: Python + Falcon reference C reproduce every vector, plus 60 random
 LIVE=1 npx vitest run --root packages/kit test/sepolia.live.test.ts   # read-only Sepolia checks
 # gates 2 and 3 as real transactions on a local devnet forked from Sepolia (starknet-devnet 0.10.1):
 #   starknet-devnet --seed 0 --port 5050 --fork-network <your Sepolia RPC v0_10 URL>
@@ -56,6 +61,11 @@ node e2e/run.mjs setup     # fresh profile, create vault through the UI, print a
 node e2e/run.mjs flow      # deploy, gate-3 negative sims, upgrade, verify, send, dapp, rotation
 node e2e/run.mjs restore   # new profile: restore from the words alone, find account, sign
 ```
+
+The same flow runs on a devnet fork with `PQ_DEVNET=http://127.0.0.1:5050` in front of each
+command (setup mints test STRK instead of the faucet). On devnet only, `node e2e/run.mjs rollback`
+also returns the account to classical through the UI and upgrades it again (the rollback class is
+not declared on Sepolia yet). `node e2e/emergency.mjs` runs the half-migrated rescue.
 
 Test words are stored in plain text in `e2e/.state.json` (gitignored, testnet only). Screenshots
 go to `e2e/.shots/`. `HEADED=1` shows the browser.
@@ -89,9 +99,21 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
   keys and verifier from every configured RPC provider (two must answer and agree) and refuses if
   they do not match the words; the send is refused if the class changed since the quote.
 - **Half-migrated accounts are an emergency**: an account whose class was replaced but whose keys
-  were never registered can be taken with an ECDSA signature alone. The wallet checks every 30
-  minutes, turns the toolbar badge red, shows an emergency banner, and registers the user's keys
-  with `migrate` alone (`e2e/emergency.mjs` runs this in the real extension against a devnet fork).
+  were never registered can be taken with an ECDSA signature alone. The wallet checks every minute,
+  locked or not, turns the toolbar badge red, shows a system notification once, shows an emergency
+  banner, and registers the user's keys with `migrate` alone (`e2e/emergency.mjs`).
+- **Falcon from the reference implementation**: key generation and signing use PQClean's
+  constant-time Falcon-512 compiled to WebAssembly (`packages/kit/wasm/`), not JavaScript. Keys are
+  byte-identical to the profile's (all vectors, random seeds). Every signature is verified by
+  noble's independent verifier before use, and the module's stack is wiped after each call.
+- **Return to classical (gate 7, D10)**: Settings → *Return to a classical account*. One
+  hybrid-signed transaction `[upgrade(ClassicalRollback), finish_rollback(OZ class)]` clears the
+  Falcon key, ECDSA mirror and verifier, then installs the plain OpenZeppelin class on the same key.
+  Needs the password again. The wallet reads the chain afterwards before calling it classical. A
+  re-upgrade works normally. `REVOKED_VERIFIERS` in `release.ts` flags accounts on a verifier later
+  found flawed and points them here.
+- **RPC**: three default public providers; each read before signing retries rate limits and
+  timeouts, then needs two agreeing providers. Refusals name the provider that did not answer.
 - **Vault in IndexedDB**: the encrypted words live in the extension origin's IndexedDB, which web
   pages and content scripts cannot open (they can read `chrome.storage.local`).
 
@@ -104,12 +126,12 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
 | 3 | Wrong-key / bad-proof migrations revert | **Pass on a Sepolia fork**: a tampered key proof reverts on chain; the account keeps its class and still sends classically (`kit/test/devnet.e2e.test.ts`). |
 | 4 | UI cannot build `upgrade` without `migrate` | **Done** (`kit.test.ts`) |
 | 5 | Restore on a fresh profile from the words alone | Implemented (discover / index scan). Manual run still to do. |
-| 6 | Derivation test vectors, two implementations | **Partly**: vectors published (`kit/test/fixtures/vectors-v0.1.json`, generated from upstream, reproduced by this kit). A second independent implementation is still open. |
-| 7 | Rollback to classical | Not started (M2, D10) |
+| 6 | Derivation test vectors, two implementations | **Pass** (Dec 7, 2026): `tools/independent-deriver` (Python stdlib for BIP39/BIP32/grindKey/STARK key/HKDF, PQClean Falcon-512 reference C for the Falcon key, its own NTT + packing) reproduces all 42 key vectors and verifies all 6 signature vectors, and matches the TypeScript kit on random words, indexes and profiles (`npm run test:independent`). Shared input: only the NTT root table, whose algebra it checks. |
+| 7 | Rollback to classical | **Pass on a devnet fork**: `contracts/src/rollback.cairo` (pinned `ROLLBACK_CLASS`), snforge tests (storage cleared, SRC6 set, self-only, refuses zero class/missing key, unfinished state stays ECDSA-locked, re-migration works where a naive rollback leaves stale keys), kit devnet e2e (OZ and Argent-origin accounts, forger refused), extension UI round trip (`e2e/run.mjs rollback`). **Not yet declared on Sepolia** (needs a funded account); the wallet says so instead of offering it. |
 | 8 | Fees with validation on match the UI | The UI shows the simulated fee with validation on. A tolerance check against receipts is still to do. |
 | 9 | Dapp matrix (3 dapps) | Wallet API implemented and unit-tested. Testing against real dapps is still to do. |
 | 10 | Paymaster | Not started (needs SRC-9, M2) |
-| 11 | Fuzz/negative tests on key/verifier/class paths | Negative unit tests only |
+| 11 | Fuzz/negative tests on key/verifier/class paths | **Pass**: `contracts/tests/fuzz.cairo` (snforge fuzzer against the pinned classes: tampered keys/proofs/signatures, wrong lengths, replayed hashes, ECDSA + random Falcon, bootstrap call filter, rotation, verifier switch, self-only entry points; ~600 runs, all refused with state unchanged; mutation-checked), `kit/test/fuzz.test.ts`, `extension/test/fuzz.test.ts` (fast-check). Undeclared verifier classes: devnet e2e (snforge cannot catch that failure). |
 | 12 | Lock / auto-lock / passkey on real devices | Lock and auto-lock done. Content scripts cannot read the unlocked words (`node e2e/session-isolation.mjs`). Passkey lock not built yet. |
 | 13–14 | Audit, mainnet dry run | Not started |
 
@@ -135,12 +157,17 @@ D4, D7, D8, D10–D14 are open.
 
 ## Known gaps and risks
 
-- Falcon signing is pure-JS noble, not reviewed for side channels (spec s6). Testnet only.
+- Falcon signing now uses PQClean's constant-time reference in WebAssembly. WebAssembly engines
+  do not promise constant-time execution, and no timing measurement has been done; a side-channel
+  review is still part of the audit. Testnet only.
 - Braavos derivation is unconfirmed. Xverse/OKX derivations are assumed to be Argent's.
 - Argent 0.5 and some classes don't expose the owner key, so a wrong mnemonic is only caught when
   the upgrade transaction fails validation (no funds at risk, but a confusing error).
 - The public demo account runs an older, unpinned class (`0x7b6d5e…`), so the extension refuses
   to import it. Use a fresh account.
-- Default RPCs (zan.top, drpc.org) are public and rate-limited. Set your own in Settings.
+- Default RPCs (zan.top, drpc.org, publicnode) are public and rate-limited; retries cover short
+  limits. Set your own in Settings. Existing installs keep their saved RPC list.
+- A compromised browser or computer can read the words while unlocked; no software wallet can
+  prevent that (threat model K4, assumptions).
 - Long operations run in the MV3 service worker. If it is stopped mid-migration, the progress is
   saved and **Finish post-upgrade checks** resumes from the verify step.

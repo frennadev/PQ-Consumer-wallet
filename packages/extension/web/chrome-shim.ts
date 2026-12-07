@@ -67,6 +67,7 @@ const baseTitle = document.title;
       timers.set(name, info.periodInMinutes ? setInterval(() => fireAlarm(name), ms) : setTimeout(() => fireAlarm(name), ms));
     },
     clear: async (name: string) => { clearTimeout(timers.get(name)); clearInterval(timers.get(name)); timers.delete(name); return true; },
+    get: async (name: string) => (timers.has(name) ? { name } : undefined),
     onAlarm: event(alarmListeners),
   },
   // The toolbar badge becomes a tab-title prefix.
@@ -76,6 +77,14 @@ const baseTitle = document.title;
     setTitle: async () => {},
     getBadgeText: async () => (document.title.match(/^\((.*?)\) /)?.[1] ?? ""),
   },
+  // System notifications become browser notifications when the page is allowed to show them.
+  notifications: {
+    create: async (_id: string, o: { title: string; message: string }) => {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification(o.title, { body: o.message });
+    },
+    onClicked: event(),
+  },
+  tabs: { create: async ({ url }: { url: string }) => { window.open(url, "_blank"); } },
   windows: {
     create: async () => { throw new Error("approval windows are not available in the web preview"); },
     remove: async () => {},

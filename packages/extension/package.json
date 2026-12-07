@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@types/chrome": "0.0.287",
-    "fake-indexeddb": "6.2.9"
+    "fake-indexeddb": "6.2.9",
+    "fast-check": "4.11.0"
   }
 }

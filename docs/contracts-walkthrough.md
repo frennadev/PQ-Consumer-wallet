@@ -108,11 +108,24 @@ Multicall: `[account.set_verifier_class_hash(v), guard.assert_compatible(account
 - The candidate runs as trusted code in the account's storage. Only pinned classes may be used
   (`KNOWN_VERIFIERS` in `packages/kit`).
 
-## 7. Rollback to a classical account (gate 7, D10): what the code implies
+## 7. Rollback to a classical account (gate 7, D10)
+
+**Implemented** in `contracts/src/rollback.cairo` (`ClassicalRollback`, pinned as `ROLLBACK_CLASS`):
+one hybrid-signed transaction `[account.upgrade(ClassicalRollback), account.finish_rollback(OZ class)]`.
+`finish_rollback` is self-only, refuses a zero class and an account with no `Account_public_key`,
+pops the Falcon key vector to zero (values and length), zeroes `ecdsa_public_key` and
+`Migratable_verifier_class_hash`, writes `SRC5_supported_interfaces[SRC6] = true` (Argent- and
+Braavos-origin accounts never had it), then replaces the class. If the helper were ever left
+installed without `finish_rollback`, it is an ECDSA account on `Account_public_key` (never open).
+Tests: `contracts/tests/rollback.cairo`, kit devnet e2e (gate 7), `e2e/run.mjs rollback`.
+The problems below are what it solves; the naive path is kept as a test
+(`naive_rollback_leaves_stale_keys`).
+
+Background (why the helper exists):
 
 `upgrade(OZ_ACCOUNT_CLASS)` as a hybrid-signed self-call will replace the class. An OpenZeppelin
 account reads `Account_public_key`, which holds the current ECDSA key, so the address and funds
-stay and the account becomes classical. Open issues to resolve before shipping D10:
+stay and the account becomes classical. Problems with doing only that (all handled by the helper):
 
 1. **Leftover storage.** `ecdsa_public_key`, `falcon_public_key` (len 29) and
    `Migratable_verifier_class_hash` stay set. The OZ class ignores them, but:
@@ -126,8 +139,9 @@ stay and the account becomes classical. Open issues to resolve before shipping D
 3. **Which OZ class** to roll back to, pinned in the manifest, and whether it is still a class
    Ready/Braavos users can use with their original wallet.
 
-Options: a dedicated `RollbackAccount` class (or a `prepare_rollback` entry point) that clears the
-three slots before replacing the class, tested on Sepolia. Decision needed in M2.
+Decided: the dedicated `ClassicalRollback` class above (item 3: the pinned `OZ_ACCOUNT_CLASS`;
+`Account_public_key` is the key the user's original wallet derives). Remaining: declare it on
+Sepolia and mainnet.
 
 ## 8. Things to add (M2) and where
 
@@ -148,5 +162,7 @@ Falcon differential: `bench/pf03`.
 
 Gates 2 and 3 as real transactions per wallet class: `packages/kit/test/devnet.e2e.test.ts`.
 
-Gaps we own: fuzzing of key-changing paths (gate 11), rollback tests (gate 7), and SRC-9 tests.
+Ours: `contracts/` (snforge): rollback tests (gate 7) and fuzz tests of every key-changing path
+(gate 11), signed by the TypeScript kit (`scripts/gen_fixtures.mjs` also checks that the upstream
+classes build to the pinned hashes). Still to do: SRC-9 tests.
 The bootstrap-fallback front-run is now shown on a devnet fork (`kit/test/devnet.e2e.test.ts`): an ECDSA-only `migrate` registers an attacker's keys, and `rescueMigrationCalls` registers the owner's.

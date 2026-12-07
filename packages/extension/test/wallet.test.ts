@@ -13,6 +13,7 @@ const area = (obj: Record<string, any>) => ({
   remove: async (k: string) => { delete obj[k]; },
 });
 const badge = { text: "", title: "" };
+const notes: string[] = [];
 (globalThis as any).chrome = {
   storage: { local: area(local), session: area(session) },
   alarms: { create: async () => {}, clear: async () => {} },
@@ -22,6 +23,7 @@ const badge = { text: "", title: "" };
     setBadgeBackgroundColor: async () => {},
     setTitle: async ({ title }: any) => { badge.title = title; },
   },
+  notifications: { create: async (id: string) => { notes.push(id); } },
 };
 
 // ---- scripted chain
@@ -32,6 +34,10 @@ const chain = {
   kind: "openzeppelin",
   liar: null as string | null, // this RPC URL reports a foreign Falcon key and class
   down: null as string | null, // this RPC URL fails
+  flaky: { url: null as string | null, failures: 0 }, // this RPC URL rate-limits this many times first
+  declared: new Set<string>(), // class hashes getClassByHash finds
+  storage: {} as Record<string, string>, // storage slot -> value, for getStorageAt
+  onExecute: null as null | (() => void), // what the chain looks like after a sent tx lands
 };
 const RPC_A = "https://rpc-a.test";
 const RPC_B = "https://rpc-b.test";
@@ -44,9 +50,16 @@ vi.mock("starknet", async (orig) => {
     async getChainId() { return "0x534e5f5345504f4c4941"; }
     async getClassHashAt() {
       if (this.nodeUrl === chain.down) throw new Error("fetch failed");
+      if (this.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
       return this.nodeUrl === chain.liar ? "0xbad" : chain.classHash;
     }
     async getEstimateTip() { return { recommendedTip: 1_000_000n }; }
+    async getClassByHash(h: string) {
+      if (![...chain.declared].some((d) => BigInt(d) === BigInt(h))) throw new Error("Class hash not found");
+      return { abi: [] };
+    }
+    async getStorageAt(_a: string, key: string) { return { value: chain.storage[BigInt(key).toString()] ?? "0x0", last_update_block: 0 }; }
+    async waitForTransaction() { return { execution_status: "SUCCEEDED" }; }
     async callContract() { return ["0x0", "0x0"]; }
   }
   class Account {
@@ -56,6 +69,7 @@ vi.mock("starknet", async (orig) => {
     }
     async execute(calls: any) {
       chain.executed.push(calls);
+      chain.onExecute?.();
       return { transaction_hash: "0xfeed" };
     }
     async signMessage() { return ["0x1"]; }
@@ -69,6 +83,7 @@ vi.mock("@pq-vault/kit", async (orig) => {
     ...real,
     readHybridState: async (p: any) => {
       if (p.nodeUrl === chain.down) throw new Error("fetch failed");
+      if (p.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
       const s = structuredClone(chain.state);
       if (p.nodeUrl === chain.liar) s.falconFelts = s.falconFelts.map(() => "0x1");
       return s;
@@ -81,6 +96,10 @@ vi.mock("@pq-vault/kit", async (orig) => {
 
 const kit = await import("@pq-vault/kit");
 const wallet = await import("../src/background/wallet.js");
+const store = await import("../src/background/store.js");
+const { encryptVault } = await import("../src/background/vault.js");
+const { hash } = await import("starknet");
+wallet.retryDelay.ms = 1; // keep retries fast in tests
 
 // PUBLIC test words from the published vectors; never fund them.
 const { readFileSync } = await import("node:fs");
@@ -102,6 +121,10 @@ beforeEach(async () => {
   chain.kind = "pq-hybrid";
   chain.state = goodState();
   chain.liar = chain.down = null;
+  chain.flaky = { url: null, failures: 0 };
+  chain.declared = new Set();
+  chain.storage = {};
+  chain.onExecute = null;
   local.accounts = [account()];
   local.settings = { autoLockMinutes: 15, rpcUrls: [RPC_A, RPC_B] };
 });
@@ -217,9 +240,33 @@ describe("RPC providers must agree before signing (threat model E4)", () => {
     await expect(wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical")).rejects.toThrow(/disagree about the account class/);
   });
 
-  it("fails closed when only one of two providers answers", async () => {
+  it("fails closed when only one of two providers answers, and says which one did not", async () => {
     chain.down = RPC_B;
+    await expect(send()).rejects.toThrow(/second RPC provider \(rpc-b\.test did not answer\)/);
+  });
+
+  it("a provider that rate-limits briefly is retried, and signing goes ahead", async () => {
+    chain.flaky = { url: RPC_B, failures: 2 };
+    const q = await send();
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+  });
+
+  it("a provider that keeps rate-limiting counts as down (fails closed)", async () => {
+    chain.flaky = { url: RPC_B, failures: 100 };
     await expect(send()).rejects.toThrow(/second RPC provider/);
+  });
+
+  it("with three providers, one down is fine (two agree)", async () => {
+    local.settings.rpcUrls = [RPC_A, RPC_B, "https://rpc-c.test"];
+    chain.down = RPC_B;
+    const q = await send();
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+  });
+
+  it("contract errors are not retried as if they were network trouble", () => {
+    expect(wallet.isTransient(new Error("Contract error: Account: invalid signature"))).toBe(false);
+    expect(wallet.isTransient(new Error("429 Too Many Requests"))).toBe(true);
+    expect(wallet.isTransient(new Error("fetch failed"))).toBe(true);
   });
 
   it("a single configured provider is enough", async () => {
@@ -243,6 +290,20 @@ describe("emergency badge (threat model C3)", () => {
     expect(badge.text).toBe("");
   });
 
+  it("shows a system notification once per newly exposed account, again if it comes back", async () => {
+    notes.length = 0;
+    local.accounts = [account({ status: "classical" })];
+    chain.state = exposed();
+    await wallet.checkEmergencies();
+    await wallet.checkEmergencies();
+    expect(notes).toEqual(["emergency:a1"]);
+    chain.state = goodState();
+    await wallet.checkEmergencies();
+    chain.state = exposed();
+    await wallet.checkEmergencies();
+    expect(notes).toEqual(["emergency:a1", "emergency:a1"]);
+  });
+
   it("works while locked (no keys needed)", async () => {
     delete session.mnemonic;
     local.accounts = [account({ status: "classical" })];
@@ -256,5 +317,77 @@ describe("emergency badge (threat model C3)", () => {
     badge.text = "";
     await wallet.publicState(true);
     expect(badge.text).toBe("!");
+  });
+});
+
+describe("return to classical (gate 7, D10)", () => {
+  const PW = "correct horse battery";
+  const slot = (n: string) => BigInt(hash.getSelectorFromName(n)).toString();
+  /** The chain after a clean rollback lands: OZ class, same ECDSA key, Falcon storage cleared. */
+  const landsClean = () => {
+    chain.classHash = kit.OZ_ACCOUNT_CLASS;
+    chain.storage[slot("Account_public_key")] = keys.ecdsaPublicKey;
+  };
+
+  beforeEach(async () => {
+    await store.setVault(await encryptVault(PW, { mnemonic: WORDS }, { N: 2 ** 10, r: 8, p: 1 }));
+    chain.declared.add(kit.ROLLBACK_CLASS);
+  });
+
+  it("needs the password again", async () => {
+    await expect(wallet.prepareRollback("a1", "wrong password")).rejects.toThrow(/wrong password/);
+  });
+
+  it("is refused while the rollback class is not declared on the network", async () => {
+    chain.declared.clear();
+    await expect(wallet.prepareRollback("a1", PW)).rejects.toThrow(/not available on this network yet/);
+  });
+
+  it("builds [upgrade(pinned helper), finish_rollback(OZ)] and passes the checks before signing", async () => {
+    const q = await wallet.prepareRollback("a1", PW);
+    expect(q.calls.map((c) => [c.entrypoint, BigInt(c.calldata[0]!)])).toEqual([
+      ["upgrade", BigInt(kit.ROLLBACK_CLASS)],
+      ["finish_rollback", BigInt(kit.OZ_ACCOUNT_CLASS)],
+    ]);
+  });
+
+  it("is refused when the stored keys are not ours", async () => {
+    chain.state.falconFelts[0] = "0x1";
+    await expect(wallet.prepareRollback("a1", PW)).rejects.toThrow(/differs/);
+  });
+
+  it("marks the account classical after the chain shows a clean rollback", async () => {
+    const q = await wallet.prepareRollback("a1", PW);
+    chain.onExecute = landsClean;
+    expect(await wallet.runRollback("a1", q.prepId)).toBe("0xfeed");
+    expect(local.accounts[0]).toMatchObject({ status: "classical", kind: "openzeppelin", verified: false });
+  });
+
+  it("keeps the account hybrid if storage was not cleared", async () => {
+    const q = await wallet.prepareRollback("a1", PW);
+    chain.onExecute = () => { landsClean(); chain.storage[slot("falcon_public_key")] = "0x1d"; };
+    await expect(wallet.runRollback("a1", q.prepId)).rejects.toThrow(/Falcon key not cleared/);
+    expect(local.accounts[0].status).toBe("hybrid");
+  });
+
+  it("keeps the account hybrid if the class is not the OpenZeppelin one", async () => {
+    const q = await wallet.prepareRollback("a1", PW);
+    chain.onExecute = () => { landsClean(); chain.classHash = kit.ROLLBACK_CLASS; };
+    await expect(wallet.runRollback("a1", q.prepId)).rejects.toThrow(/not the OpenZeppelin class/);
+    expect(local.accounts[0].status).toBe("hybrid");
+  });
+});
+
+describe("revoked verifier (decision D10)", () => {
+  it("a hybrid account on a revoked verifier is told so", async () => {
+    const v = chain.state.verifierClassHash;
+    kit.REVOKED_VERIFIERS[v] = "accepts forged signatures (test)";
+    try {
+      const view = await wallet.refreshAccount(local.accounts[0]);
+      expect(view.verifierRevoked).toMatch(/known flaw.*accepts forged signatures \(test\)/);
+    } finally {
+      delete kit.REVOKED_VERIFIERS[v];
+    }
+    expect((await wallet.refreshAccount(local.accounts[0])).verifierRevoked).toBeUndefined();
   });
 });

@@ -1,0 +1,37 @@
+# PQ Vault's own contracts and on-chain tests (gates 7 and 11). Builds on the upstream classes in
+# ../upstream/contracts, which stay unmodified.
+[package]
+name = "pq_vault_contracts"
+version = "0.1.0"
+edition = "2024_07"
+cairo-version = "2.18.0"
+license = "MIT"
+
+[dependencies]
+starknet = "2.18.0"
+pq_hybrid = { path = "../upstream/contracts" }
+
+[dev-dependencies]
+snforge_std = "0.59.0"
+assert_macros = "2.18.0"
+
+[[target.starknet-contract]]
+# Mainnet's audited libfunc list, as upstream: fail on anything else.
+allowed-libfuncs-deny = true
+allowed-libfuncs-list.name = "audited"
+sierra = true
+casm = true
+build-external-contracts = [
+    "pq_hybrid::migratable::HybridMigratableAccount",
+    "pq_hybrid::hybrid::HybridShakeAccount",
+    "pq_hybrid::hybrid::HybridPoseidonAccount",
+]
+
+[scripts]
+test = "snforge test"
+
+[tool.snforge]
+fuzzer_runs = 40
+
+[cairo]
+enable-gas = true

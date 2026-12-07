@@ -168,6 +168,7 @@ function Unlock({ onDone }: { onDone: () => void }) {
 
 function StatusBadge({ a }: { a: AccountView }) {
   if (a.status === "hybrid") return <span class={`badge ${a.verified ? "ok" : "warn"}`}>{a.verified ? "Hybrid · verified" : "Hybrid · checks pending"}</span>;
+  if (a.emergency) return <span class="badge fail">Keys not registered</span>;
   if (a.status === "classical") return <span class="badge warn">Classical · ECDSA only</span>;
   return <span class="badge muted">Not deployed</span>;
 }
@@ -209,6 +210,12 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         <section class="error stack">
           <b>{selected.emergency}</b>
           <Btn kind="danger" onClick={() => go("migrate")}>Register my keys now</Btn>
+        </section>
+      )}
+      {selected?.verifierRevoked && (
+        <section class="warn stack">
+          <b>{selected.verifierRevoked}</b>
+          <Btn kind="ghost" onClick={() => go("settings")}>See options</Btn>
         </section>
       )}
       {selected && (
@@ -346,7 +353,9 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
         <section class="stack">
           <div class="row"><span>Account type</span><b>{info.kind}{info.version ? ` ${info.version}` : ""}</b></div>
           {rescue && <div class="error">{account.emergency} This sends only the key registration (<code>migrate</code>), signed with your ECDSA key.</div>}
-          <p class="small">After the upgrade, every transaction from <code>{shortAddr(account.address)}</code> needs your current ECDSA signature <b>and</b> a Falcon-512 signature from the same words. Address, balances and positions stay where they are.</p>
+          <p class="small">{rescue
+            ? <>Once your keys are registered, every transaction from <code>{shortAddr(account.address)}</code> needs your ECDSA signature <b>and</b> a Falcon-512 signature from the same words, and nobody else can register keys. Address and balances stay where they are.</>
+            : <>After the upgrade, every transaction from <code>{shortAddr(account.address)}</code> needs your current ECDSA signature <b>and</b> a Falcon-512 signature from the same words. Address, balances and positions stay where they are.</>}</p>
           {blocked && <div class="error">This account cannot be upgraded by this wallet: {info.needs.length ? `it needs a ${info.needs.join(", ")}, and the guardian would be removed. Remove the guardian in your current wallet first.` : info.reason}</div>}
           {!blocked && !rescue && info.drops.length > 0 && (
             <div class="warn">
@@ -355,7 +364,7 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
               <label class="check"><input type="checkbox" checked={acceptDrops} onChange={(e) => setAcceptDrops((e.target as HTMLInputElement).checked)} /> I understand they will be removed</label>
             </div>
           )}
-          {!blocked && (
+          {!blocked && !rescue && (
             <div class="muted small">
               Also not available after the upgrade (yet): session keys, paymasters / gasless transactions, and dapps that check a 2-felt signature or allowlist wallet class hashes.
               Gas: a hybrid transfer costs roughly 20× a plain one (cents on Sepolia prices).
@@ -479,10 +488,17 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
   const [rot, setRot] = useState<(FeeQuote & { nextIndex: number }) | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [connections, setConnections] = useState(state.connections);
+  const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
 
   return (
     <main>
       <Header title="Settings" onBack={() => { setWords(null); onBack(); }} />
+      {rolledBack && (
+        <section class="ok-box">
+          <span>{rolledBack.label} is a classical account again (ECDSA only). <a href={EXPLORER_TX + rolledBack.tx} target="_blank" rel="noreferrer">View tx</a></span>
+          <span>You can upgrade it again from the home screen.</span>
+        </section>
+      )}
       <section class="stack">
         <h2>Security</h2>
         <Field label="Auto-lock after (minutes)"><input type="number" min={1} max={240} value={autoLock} onInput={(e) => setAutoLock((e.target as HTMLInputElement).value)} /></Field>
@@ -522,6 +538,10 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
         </section>
       )}
 
+      {selected?.status === "hybrid" && (
+        <ReturnToClassical account={selected} onDone={(tx) => { setRolledBack({ label: selected.label, tx }); onReset(); }} />
+      )}
+
       <section class="stack">
         <h2>Connected sites</h2>
         {connections.length === 0 && <span class="muted small">None</span>}
@@ -540,6 +560,53 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
       </section>
       <Err msg={err} />
     </main>
+  );
+}
+
+/** Gate 7 / decision D10: one hybrid-signed transaction back to a plain OpenZeppelin account. */
+function ReturnToClassical({ account, onDone }: { account: AccountView; onDone: (txHash: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [understand, setUnderstand] = useState(false);
+  const [pw, setPw] = useState("");
+  const [quote, setQuote] = useState<FeeQuote | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <section class="stack">
+      <h2>Return to a classical account</h2>
+      {!open ? (
+        <Btn kind="ghost" onClick={() => setOpen(true)}>Remove Falcon from this account…</Btn>
+      ) : (
+        <>
+          <div class="warn small">
+            <span>Afterwards <b>your ECDSA signature alone</b> controls {account.label}, as before the upgrade: it is <b>not quantum-safe</b>.
+            Same address and funds. Use this to leave, or if a flaw is found in the Falcon verifier and no fixed verifier is available.</span>
+            <span>One transaction, signed with ECDSA + Falcon; if any step fails, nothing changes. You can upgrade again later.</span>
+          </div>
+          <label class="check"><input type="checkbox" checked={understand} onChange={(e) => setUnderstand((e.target as HTMLInputElement).checked)} /> I understand this account will no longer be quantum-safe</label>
+          {!quote && (
+            <>
+              <Field label="Password"><input type="password" value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
+              <Btn kind="ghost" disabled={!understand || !pw} onClick={async () => {
+                try { setErr(null); setQuote(await rpc("prepareRollback", { id: account.id, password: pw })); setPw(""); } catch (e) { setErr(errMsg(e)); }
+              }}>Review return to classical</Btn>
+            </>
+          )}
+          {quote && (
+            <>
+              <CallsList calls={quote.calls} />
+              <FeeBox quote={quote} />
+              <Btn kind="danger" disabled={busy || !understand} onClick={async () => {
+                setBusy(true);
+                try { onDone(await rpc<string>("runRollback", { id: account.id, prepId: quote.prepId })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
+              }}>{busy ? "Returning to classical…" : "Return to classical now"}</Btn>
+              <Btn kind="ghost" onClick={() => { rpc("drop", { prepId: quote.prepId }); setQuote(null); }}>Cancel</Btn>
+            </>
+          )}
+          <Err msg={err} />
+        </>
+      )}
+    </section>
   );
 }
 
