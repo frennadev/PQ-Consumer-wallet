@@ -54,6 +54,24 @@ package and listing: `node scripts/package-extension.mjs`, [`store/listing.md`](
 Large declares are sent gzip-compressed (`deploy-mainnet.mts`): RPC plans that refuse a 4 MB
 body accept the ~0.7 MB compressed one.
 
+## Verify a hybrid account
+
+`scripts/verify-hybrid.mts` checks a vault's claims against the chain. It sends nothing and spends
+nothing: it reads state, calls views and simulates transactions.
+
+```sh
+cd contracts && scarb build && cd ..          # optional: also compare the source build with the pins (Scarb 2.22.0)
+PQ_NETWORK=SN_MAIN RPC_URL=<mainnet RPC> npm run verify:hybrid -- <address>            # anyone
+PQ_NETWORK=SN_MAIN RPC_URL=<mainnet RPC> npm run verify:hybrid -- <address> --words    # owner
+```
+
+Anyone can check: the account runs the pinned class, the classes are declared and match a build of
+this repo, a Falcon-512 key is registered, and forged signatures are rejected. With `--words`
+(read without echo, never sent), the owner also checks that the stored keys come from their words,
+that ECDSA + Falcon is accepted, and that ECDSA alone, Falcon alone, or either key mismatched is
+rejected, as a signature check and as a simulated transaction. Options: `--index N`, `--profile`.
+Not covered: contract bugs outside these cases (that needs an audit), bridges, Ethereum settlement.
+
 ## Run it
 
 ```sh
