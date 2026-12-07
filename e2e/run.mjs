@@ -8,6 +8,9 @@
 //   node e2e/run.mjs status    balances and state from chain
 //
 // Env: PQ_RPC (default zan.top public Sepolia), HEADED=1 to watch it.
+// PQ_DEVNET=http://127.0.0.1:5050 runs the same flow on starknet-devnet forked from Sepolia instead:
+// setup mints test STRK (no faucet), the extension is pointed at the devnet, and state/profiles are
+// kept apart from the Sepolia ones (e2e/.state-devnet.json, e2e/.profile-devnet*).
 import { chromium } from "playwright";
 import * as esbuild from "esbuild";
 import { createServer } from "node:http";
@@ -18,10 +21,12 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 const DIST = resolve(ROOT, "packages/extension/dist");
-const STATE = resolve(HERE, ".state.json");
+const DEVNET = process.env.PQ_DEVNET;
+const SUFFIX = DEVNET ? "-devnet" : "";
+const STATE = resolve(HERE, `.state${SUFFIX}.json`);
 const SHOTS = resolve(HERE, ".shots");
 const PASSWORD = "e2e-test-password-not-secret";
-const RPC = process.env.PQ_RPC || "https://api.zan.top/public/starknet-sepolia/rpc/v0_10";
+const RPC = DEVNET ? `${DEVNET}/rpc` : process.env.PQ_RPC || "https://api.zan.top/public/starknet-sepolia/rpc/v0_10";
 const MIN_STRK = 10n * 10n ** 18n;
 
 // ---------------------------------------------------------------- helpers
@@ -57,6 +62,12 @@ async function launch(profile) {
   const extId = new URL(sw.url()).host;
   const popup = await ctx.newPage();
   await popup.goto(`chrome-extension://${extId}/popup.html`);
+  if (DEVNET) {
+    // The settings screen only accepts https URLs, so write them directly. Two entries so the
+    // provider-agreement check before signing runs (both are the same devnet).
+    await popup.evaluate((rpc) => chrome.storage.local.set({ settings: { autoLockMinutes: 15, rpcUrls: [rpc, rpc] } }), RPC);
+    await popup.reload();
+  }
   popup.on("console", (m) => { if (m.type() === "error") console.log("  [popup error]", m.text()); });
   return { ctx, extId, popup };
 }
@@ -111,9 +122,9 @@ async function simulateReason(account, calls) {
 // ---------------------------------------------------------------- phases
 
 async function setup() {
-  const profile = resolve(HERE, ".profile");
+  const profile = resolve(HERE, `.profile${SUFFIX}`);
   if (existsSync(STATE) && readState().address) {
-    console.log("already set up:", readState().address, "(delete e2e/.state.json and e2e/.profile to start over)");
+    console.log("already set up:", readState().address, `(delete ${STATE} and the matching e2e/.profile* to start over)`);
     return;
   }
   rmSync(profile, { recursive: true, force: true });
@@ -142,6 +153,11 @@ async function setup() {
     check("account address = OZ counterfactual address of the words' key", BigInt(acc.address) === BigInt(expected), acc.address);
     writeState({ words, address: acc.address, created: true });
     await shot(popup, "01-created");
+    if (DEVNET) {
+      await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "devnet_mint", params: { address: acc.address, amount: 20 * 10 ** 18, unit: "FRI" } }) });
+      console.log(`\nminted 20 STRK on devnet to ${acc.address}; next: node e2e/run.mjs flow`);
+      return;
+    }
     console.log(`\nFUND THIS SEPOLIA ADDRESS with at least ${fmt(MIN_STRK)} STRK (20 recommended):\n\n  ${acc.address}\n`);
   } finally {
     await ctx.close();
@@ -154,7 +170,7 @@ async function flow() {
   const bal = await strkBalance(s.address);
   console.log(`balance ${fmt(bal)} STRK at ${s.address}`);
   if (bal < MIN_STRK && !s.deployed) throw new Error(`fund the account first (need ${fmt(MIN_STRK)} STRK)`);
-  const { ctx, popup } = await launch(resolve(HERE, ".profile"));
+  const { ctx, popup } = await launch(resolve(HERE, `.profile${SUFFIX}`));
   try {
     await unlockIfNeeded(popup);
 
@@ -175,7 +191,7 @@ async function flow() {
     if (st0.accounts[0].status === "classical") {
       const info = await kit.inspectAccount(provider, s.address);
       check("inspectAccount: openzeppelin, migratable, key read from chain matches words", info.kind === "openzeppelin" && info.migratable && BigInt(info.currentEcdsaKey) === BigInt(k0.ecdsaPublicKey), info.kind);
-      const classical = new Account({ provider, address: s.address, signer: k0.ecdsaPrivateKey });
+      const classical = new Account({ provider, address: s.address, signer: k0.ecdsaPrivateKey, cairoVersion: "1" });
       const V = kit.VERIFIERS["shake-baseline"];
       const good = kit.migrationCalls(info, k0, { verifierClass: V });
       check("correct migration simulates cleanly", (await simulateReason(classical, good)) === null);
@@ -219,7 +235,7 @@ async function flow() {
     check("account runs the pinned HybridMigratableAccount class", BigInt(state.classHash) === BigInt(kit.CLASSES.HybridMigratableAccount), state.classHash);
     check("stored keys equal keys derived from the words", kit.verifyStoredKeys(state, kCur).length === 0, kit.verifyStoredKeys(state, kCur).join("; "));
     check("UI marks the account Hybrid · verified with no problems", acc.status === "hybrid" && acc.verified && acc.problems.length === 0, JSON.stringify(acc.problems));
-    const ecdsaOnly = new Account({ provider, address: s.address, signer: kCur.ecdsaPrivateKey });
+    const ecdsaOnly = new Account({ provider, address: s.address, signer: kCur.ecdsaPrivateKey, cairoVersion: "1" });
     const rOnly = await simulateReason(ecdsaOnly, [transferCall(s.address, 1n)]);
     check("gate 2: ECDSA-only transfer is rejected", !!rOnly && /invalid signature|validate/i.test(rOnly), rOnly?.slice(-80));
 
@@ -227,8 +243,8 @@ async function flow() {
     await popup.reload();
     await unlockIfNeeded(popup);
     await click(popup, "Send");
-    await popup.getByLabel("To").fill(s.address);
-    await popup.getByLabel("Amount").fill("0.01");
+    await popup.getByLabel("To", { exact: true }).fill(s.address);
+    await popup.getByLabel("Amount", { exact: true }).fill("0.01");
     await click(popup, "Review");
     await popup.getByRole("button", { name: /Sign with ECDSA \+ Falcon/ }).waitFor({ timeout: 120_000 });
     const sendQuote = await popup.locator(".fee strong").textContent();
@@ -260,15 +276,15 @@ async function flow() {
     const kNext = kit.prepareKeys(kit.deriveAccountKeys(s.words, after.keyIndex, "pq"));
     const st2 = await kit.readHybridState(provider, s.address);
     check(`rotation: on-chain keys = words' keys at index ${after.keyIndex}`, after.keyIndex === keyIndex + 1 && kit.verifyStoredKeys(st2, kNext).length === 0);
-    const oldHybrid = new Account({ provider, address: s.address, signer: new kit.HybridSigner(kCur) });
+    const oldHybrid = new Account({ provider, address: s.address, signer: new kit.HybridSigner(kCur), cairoVersion: "1" });
     const rOld = await simulateReason(oldHybrid, [transferCall(s.address, 1n)]);
     check("rotation: the OLD key pair no longer signs", !!rOld, rOld?.slice(-80));
-    const newHybrid = new Account({ provider, address: s.address, signer: new kit.HybridSigner(kNext) });
+    const newHybrid = new Account({ provider, address: s.address, signer: new kit.HybridSigner(kNext), cairoVersion: "1" });
     check("rotation: the NEW key pair signs (simulated)", (await simulateReason(newHybrid, [transferCall(s.address, 1n)])) === null);
     writeState({ keyIndex: after.keyIndex });
     await shot(popup, "07-rotated");
   } finally {
-    writeFileSync(resolve(HERE, ".results-flow.json"), JSON.stringify(results, null, 2));
+    writeFileSync(resolve(HERE, `.results${SUFFIX}-flow.json`), JSON.stringify(results, null, 2));
     await ctx.close();
   }
 }
@@ -354,7 +370,7 @@ async function status() {
 async function restore() {
   const s = readState();
   if (!s.words || !s.keyIndex) throw new Error("run flow first");
-  const profile = resolve(HERE, ".profile-restore");
+  const profile = resolve(HERE, `.profile${SUFFIX}-restore`);
   rmSync(profile, { recursive: true, force: true });
   const { ctx, popup } = await launch(profile);
   try {
@@ -377,7 +393,7 @@ async function restore() {
     await waitTx(tx, "gate 5: restored wallet signs a hybrid transfer");
     await shot(popup, "08-restored");
   } finally {
-    writeFileSync(resolve(HERE, ".results-restore.json"), JSON.stringify(results, null, 2));
+    writeFileSync(resolve(HERE, `.results${SUFFIX}-restore.json`), JSON.stringify(results, null, 2));
     await ctx.close();
   }
 }
