@@ -109,6 +109,13 @@ the keys derived from its published words. A hybrid self-transfer signed by the 
 passes `__validate__` in simulation (~46M L2 gas bound, small verifier). An ECDSA-only signature
 is rejected with `Account: invalid signature`.
 
+## Docs
+
+- [docs/contracts-walkthrough.md](docs/contracts-walkthrough.md): storage layout, validation, every
+  key-changing entry point, the guarded switch, and what rollback (gate 7) needs.
+- [docs/threat-model.md](docs/threat-model.md): assets, attackers, each threat's mitigation and
+  status in this repo.
+
 ## Decisions used (spec suggestions, not approved)
 
 D1 fork and own · D2 always hybrid · D3 OpenZeppelin SHAKE baseline (`shake-baseline`) for new

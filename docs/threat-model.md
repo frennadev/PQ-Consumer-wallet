@@ -1,0 +1,96 @@
+# Threat model v0.1
+
+For: the PQ Vault dev team, auditors, and whoever approves public wording (D13). Status: draft.
+Each threat has a mitigation and where it lives in this repo, or is marked OPEN. "To check" means
+the mitigation may exist but nobody has confirmed it in the code yet.
+
+## 1. What we protect, and what we do not
+
+**In scope:** who can authorize transactions from a user's Starknet account. After migration, a
+transaction needs a STARK-curve ECDSA signature AND a Falcon-512 signature over the same hash.
+
+**Not protected, ever, by this product** (must appear in user-facing claims, D13):
+
+- Bridges, Ethereum L1 settlement, Starknet's own proof system and data availability.
+- Tokens and contracts the funds pass through, and other accounts the user holds.
+- Dapps that check signatures themselves against the ECDSA key only (they would accept an
+  ECDSA-only forgery; see `contracts-walkthrough.md` section 4).
+- Funds in the account before migration completes.
+
+## 2. Assets
+
+| Asset | Where | Worst outcome |
+|-------|-------|---------------|
+| 24 words | Vault (scrypt + AES-GCM) in `chrome.storage.local`; in `chrome.storage.session` while unlocked; user's paper backup | Full, permanent loss of every account |
+| Falcon secret key, ECDSA private key | Derived in service-worker memory while unlocked | Same |
+| Password | Typed by the user; never stored | Unlocks the vault if the disk copy is taken |
+| Pinned class hashes | `packages/kit/src/release.ts` | Wallet installs a hostile verifier or class |
+| Release signing / store publishing keys | Ops | Malicious update to every user |
+
+## 3. Attackers
+
+- **A1 Quantum adversary:** can forge STARK-curve ECDSA for any public key. The reason this product
+  exists.
+- **A2 Malicious dapp / web page:** talks to the injected provider (`window.starknet_pqvault`).
+- **A3 Malware or a person with access to the device**, locked or unlocked.
+- **A4 Hostile or compromised RPC provider.**
+- **A5 Supply chain:** npm dependency, build pipeline, extension store account.
+- **A6 Side-channel observer:** timing or power of Falcon signing.
+- **A7 Ourselves:** a bug in our contracts, kit, or derivation; a broken release.
+
+## 4. Threats and mitigations
+
+### On chain
+
+| # | Threat | Mitigation | Status |
+|---|--------|-----------|--------|
+| C1 | A1 forges ECDSA on a migrated account | Every tx needs Falcon too (D2 = always hybrid) | upstream contracts; devnet e2e shows ECDSA-only rejected for every wallet class |
+| C2 | A1 forges ECDSA on an account **before** migration | None possible; only migrating early helps. Say so to users | product wording |
+| C3 | A1 front-runs the bootstrap fallback (class replaced, keys not registered: ECDSA-only `migrate` accepted) | Kit never builds `upgrade` without registration (gate 4). Account view flags "Falcon key is not registered" | kit done. OPEN: treat it as an emergency (prompt to migrate at once), not just a listed problem |
+| C4 | Migration to keys the owner does not hold | `migrate` requires a hybrid proof by the new keys; reverts otherwise | upstream; gate 3 passes on devnet |
+| C5 | Rotation or verifier switch locks the account | Write-then-verify, reverts on failure; guard for switches | upstream, tested |
+| C6 | Hostile or buggy verifier class installed | Only pinned SHAKE verifiers (`KNOWN_VERIFIERS`, `release.ts`); Poseidon never; D3 baseline default | done |
+| C7 | `upgrade` installs an arbitrary class | Self-only + hybrid signature. Kit builds `upgrade` only to the pinned migratable class; dapps cannot call the account (E1) | done |
+| C8 | Migration drops Argent guardians, Braavos limits, session keys, outside execution | Inspector lists drops; kit refuses without consent; guardians, hardware signers and multisig refused (D9) | done |
+| C9 | Rollback leaves stale keys and verifier in storage | Clear the slots before replacing the class (walkthrough section 7) | OPEN (gate 7, D10) |
+| C10 | Verifier soundness bug | Upstream differential tests vs reference; audit with PQ crypto coverage | audit |
+| C11 | Proofs not bound to account or chain id | Appears harmless (self-only entry points) | auditor to confirm |
+| C12 | Validate gas limit exceeded, account unusable | One Falcon check in validate; measure on current limits | measure |
+| C13 | Falcon scheme change (Round 3 vs FN-DSA) strands keys | Rotation + verifier upgrade path | OPEN: migration plan |
+
+### Keys and the vault
+
+| # | Threat | Mitigation | Status |
+|---|--------|-----------|--------|
+| K1 | Disk copy of the vault (A3, locked) brute-forced | scrypt N=2^16, r=8 (about 64 MiB); password at least 8 characters | done. OPEN: benchmark on low-end hardware; strength meter |
+| K2 | Attacker edits the stored KDF parameters | Changing them changes the derived key, so decryption fails; re-encryption always uses fresh default parameters, never the stored ones | done (by construction) |
+| K3 | Secrets written to disk or logs | Only ciphertext on disk; words in session storage while unlocked | to check: no secrets in logs or crash reports (gate 12) |
+| K4 | Device access while unlocked (A3) | Auto-lock (default 15 min), lock on browser restart, `revealWords` needs the password again | done |
+| K5 | Session storage read by a content script | `chrome.storage.session` default access level (trusted contexts only) | to check: add a test that a content script cannot read it |
+| K6 | Falcon signing leaks the key via timing (A6) | Review noble, or move to a reviewed WASM build, before mainnet | OPEN. Testnet only until then |
+| K7 | Derivation changes and backups stop restoring (A7) | Published vectors (`packages/kit/test/fixtures/vectors-v0.1.json`, 42 key + 6 signature vectors); do not bump `@noble/post-quantum` without re-running them | vectors done; second independent implementation OPEN (gate 6) |
+| K8 | Braavos users' words do not give their key | Derivation unconfirmed against real Braavos wallets | OPEN |
+| K9 | JS strings with secrets stay in memory | Unavoidable for words and password | accepted limit |
+
+### Extension, dapps, network
+
+| # | Threat | Mitigation | Status |
+|---|--------|-----------|--------|
+| E1 | Dapp gets a signature for something the user did not approve (A2), including a self-call that rotates the Falcon key (its proof needs only the current ECDSA key, which A1 can forge) | `policy.ts`: dapps can never call the account itself or the guard, checked at request time and again before the quote. Every other request needs approval in the wallet's own window | done (`dapp.test.ts`) |
+| E2 | Dapp spoofs origin or account | Origin from Chrome's port sender; UI RPC only from extension pages; only the selected hybrid account is exposed | done |
+| E3 | Blind signing of typed data that is really a transaction or permit | Decode SNIP-12, warn on outside-execution and approval types | OPEN (matters once SRC-9 exists) |
+| E4 | RPC lies about class hash, keys, balances or fees (A4) | RPC failover; pinned-class and stored-key checks on refresh and after migration/rotation; fees simulated with validation on | partial. OPEN: re-check class and keys right before signing, not only on refresh |
+| E5 | Malicious extension update (A5) | Separate publishing keys, two-person release, reproducible builds | OPEN |
+| E6 | Compromised npm dependency (A5) | Crypto deps pinned exactly; small dependency set | partial: dev deps use ranges (`playwright ^1.49.1`) |
+| E7 | Remote code in the extension | MV3; CSP `script-src 'self'; object-src 'none'` | done |
+
+## 5. Assumptions
+
+- The browser and OS are not compromised while the wallet is unlocked.
+- Users keep their 24 words offline.
+- Pinned classes match the audited source (`release.ts` is tested against the upstream manifest).
+
+## 6. Review
+
+Revisit at each milestone exit and whenever a contract entry point, the derivation, or the storage
+model changes. Auditors get this file with the audit pack.
