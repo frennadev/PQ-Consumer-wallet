@@ -11,13 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 5173);
-const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>PQ Vault (web preview)</title><link rel="stylesheet" href="styles.css" />
-<style>body.popup{margin:24px auto;box-shadow:0 0 0 1px #d0d7e2,0 8px 30px rgba(15,23,41,.12);border-radius:12px;overflow:hidden}
-.preview-note{font:12px system-ui;color:#8a5a00;background:#fff7e0;text-align:center;padding:6px}</style></head>
-<body class="popup"><div class="preview-note">Dev preview in a web page, not the extension. Sepolia test words only.</div>
-<div id="app"></div><script type="module" src="main.js"></script></body></html>`;
+import { html } from "./page.mjs";
 
 const ctx = await esbuild.context({
   entryPoints: { main: resolve(here, "main.ts") },
