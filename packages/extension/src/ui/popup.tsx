@@ -24,6 +24,18 @@ function App() {
     } catch (e) { setLoadErr(errMsg(e)); }
   };
   useEffect(() => { reload(); }, []);
+  // Keep balances current while the home screen is open (the web preview page stays open for
+  // hours; the extension popup is reopened often): every 15 s while visible, and on return.
+  const onHome = screen.name === "home" && !!state?.unlocked;
+  useEffect(() => {
+    if (!onHome) return;
+    // One call with balances, so the numbers update in place instead of blanking first.
+    const tick = () => { if (document.visibilityState === "visible") rpc<PublicState>("state", { balances: true }).then(setState).catch(() => {}); };
+    const t = setInterval(tick, 15_000);
+    document.addEventListener("visibilitychange", tick);
+    window.addEventListener("focus", tick);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", tick); window.removeEventListener("focus", tick); };
+  }, [onHome]);
 
   if (loadErr) return <main><Err msg={loadErr} /></main>;
   if (!state) return <main class="center"><span class="spinner" /></main>;
