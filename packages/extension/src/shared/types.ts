@@ -58,7 +58,15 @@ export interface AccountView extends StoredAccount {
 export interface FeeQuote {
   /** id of a prepared transaction held by the background until confirmed or dropped */
   prepId: string;
-  overallFee: string; // fri
+  /** Estimated fee: what the network is expected to charge (fri). */
+  overallFee: string;
+  /** Fee limit: the most it may charge, every resource at its bound plus the tip (fri). The STRK
+   * balance must cover this for the network to accept the transaction. */
+  maxFee: string;
+  /** Part of maxFee that is the priority tip (fri). */
+  tipFee: string;
+  /** STRK balance when quoted (fri). */
+  balance: string;
   unit: string;
   calls: { contractAddress: string; entrypoint: string; calldata: string[] }[];
 }

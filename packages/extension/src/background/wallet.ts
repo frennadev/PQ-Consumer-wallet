@@ -142,14 +142,34 @@ const provider = () => withProvider(async (p) => (await p.getChainId(), p));
  */
 const MIN_TIP = 1_000_000n;
 let tipCache: { tip: bigint; at: number } | null = null;
+/** Tests only. */
+export const resetTipCache = () => { tipCache = null; };
+/** Tip ceiling: a tenth of the L2 gas price. A few mainnet transactions pay huge tips, which drag
+ * the recent-block estimate far above the gas price; the max fee (incl. tip) must fit the balance. */
+export const TIP_CAP_DIVISOR = 10n;
 async function tip(): Promise<bigint> {
   if (tipCache && Date.now() - tipCache.at < 60_000) return tipCache.tip;
-  const t = await withProvider((p) => p.getEstimateTip("latest", { maxBlocks: 3, minTxsNecessary: 5 }))
-    .then((e) => BigInt(e.recommendedTip))
-    .catch(() => tipCache?.tip ?? MIN_TIP);
-  tipCache = { tip: t > MIN_TIP ? t : MIN_TIP, at: Date.now() };
-  return tipCache.tip;
+  const [t, l2Price] = await Promise.all([
+    withProvider((p) => p.getEstimateTip("latest", { maxBlocks: 3, minTxsNecessary: 5 }))
+      .then((e) => BigInt(e.recommendedTip))
+      .catch(() => tipCache?.tip ?? MIN_TIP),
+    withProvider((p) => p.getBlockWithTxHashes("latest"))
+      .then((b: any) => BigInt(b.l2_gas_price?.price_in_fri ?? 0))
+      .catch(() => 0n),
+  ]);
+  const cap = l2Price / TIP_CAP_DIVISOR;
+  let chosen = cap > 0n && t > cap ? cap : t;
+  if (chosen < MIN_TIP) chosen = MIN_TIP;
+  tipCache = { tip: chosen, at: Date.now() };
+  return chosen;
 }
+
+/** Most the network may charge: every resource at its bound, plus the tip on each L2 gas unit. */
+export function maxFee(bounds: any, t: bigint): bigint {
+  const b = (r: any) => BigInt(r?.max_amount ?? 0) * BigInt(r?.max_price_per_unit ?? 0);
+  return b(bounds?.l1_gas) + b(bounds?.l2_gas) + b(bounds?.l1_data_gas) + BigInt(bounds?.l2_gas?.max_amount ?? 0) * t;
+}
+const strk = (fri: bigint) => (Number(fri) / 1e18).toFixed(4);
 
 // ---------------------------------------------------------------- setup
 
@@ -487,9 +507,27 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer: "h
   const classHash = await checkBeforeSigning(acc, signer);
   const t = await tip();
   const sim = await simulate(account, calls, t);
+  // The network refuses a transaction whose maximum fee exceeds the STRK balance, even though it
+  // charges far less. Say so in plain words instead of a raw RPC error.
+  const most = maxFee(sim.resourceBounds, t);
+  const have = BigInt(await withProvider((p) => balanceOf(p, TOKENS.STRK.address, acc.address)));
+  if (most > have) {
+    throw new Error(
+      `Not enough STRK for this transaction's fee limit: the network requires a balance of at least ${strk(most)} STRK ` +
+        `(you have ${strk(have)}). It will likely cost about ${strk(BigInt(sim.overall_fee))} STRK. Add STRK and try again.`,
+    );
+  }
   const prepId = newId();
   prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000 });
-  return { prepId, overallFee: sim.overall_fee.toString(), unit: String(sim.unit), calls: toPlainCalls(calls) };
+  return {
+    prepId,
+    overallFee: sim.overall_fee.toString(),
+    maxFee: most.toString(),
+    tipFee: (BigInt(sim.resourceBounds?.l2_gas?.max_amount ?? 0) * t).toString(),
+    balance: have.toString(),
+    unit: String(sim.unit),
+    calls: toPlainCalls(calls),
+  };
 }
 
 export async function sendPrepared(prepId: string) {

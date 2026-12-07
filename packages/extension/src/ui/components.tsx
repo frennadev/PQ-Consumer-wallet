@@ -49,8 +49,11 @@ export function Field(props: { label: string; children: ComponentChildren; hint?
 export function FeeBox({ quote }: { quote: FeeQuote }) {
   return (
     <div class="fee">
-      <div class="row"><span>Max network fee</span><strong>{formatUnits(quote.overallFee)} STRK</strong></div>
-      <div class="muted small">Estimated with the Falcon check included (validation on). Hybrid signature: 62 felts.</div>
+      <div class="row"><span>Estimated fee</span><strong>{formatUnits(quote.overallFee)} STRK</strong></div>
+      <div class="row"><span>Fee limit (most you can be charged)</span><span>{formatUnits(quote.maxFee)} STRK</span></div>
+      <div class="row muted small"><span>of which priority tip, at most</span><span>{formatUnits(quote.tipFee)} STRK</span></div>
+      <div class="row muted small"><span>Your STRK balance</span><span>{formatUnits(quote.balance)} STRK</span></div>
+      <div class="muted small">You pay the actual fee, usually close to the estimate. The network only accepts the transaction if your balance covers the fee limit. Estimated with the Falcon check included; hybrid signature: 62 felts.</div>
     </div>
   );
 }

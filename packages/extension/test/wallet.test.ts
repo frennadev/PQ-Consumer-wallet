@@ -33,6 +33,7 @@ const chain = {
   executed: [] as any[],
   kind: "openzeppelin",
   liar: null as string | null, // this RPC URL reports a foreign Falcon key and class
+  fees: { bounds: {} as any, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null as any },
   down: null as string | null, // this RPC URL fails
   flaky: { url: null as string | null, failures: 0 }, // this RPC URL rate-limits this many times first
   declared: new Set<string>(), // class hashes getClassByHash finds
@@ -53,21 +54,23 @@ vi.mock("starknet", async (orig) => {
       if (this.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
       return this.nodeUrl === chain.liar ? "0xbad" : chain.classHash;
     }
-    async getEstimateTip() { return { recommendedTip: 1_000_000n }; }
+    async getEstimateTip() { return { recommendedTip: chain.fees.tip }; }
+    async getBlockWithTxHashes() { return { l2_gas_price: { price_in_fri: "0x" + chain.fees.l2Price.toString(16) } }; }
     async getClassByHash(h: string) {
       if (![...chain.declared].some((d) => BigInt(d) === BigInt(h))) throw new Error("Class hash not found");
       return { abi: [] };
     }
     async getStorageAt(_a: string, key: string) { return { value: chain.storage[BigInt(key).toString()] ?? "0x0", last_update_block: 0 }; }
     async waitForTransaction() { return { execution_status: "SUCCEEDED" }; }
-    async callContract() { return ["0x0", "0x0"]; }
+    async callContract() { return ["0x" + chain.fees.balance.toString(16), "0x0"]; }
   }
   class Account {
     constructor(public opts: any) {}
     async simulateTransaction() {
-      return { simulated_transactions: [{ transaction_trace: {}, resourceBounds: {}, overall_fee: 1n, unit: "FRI" }] };
+      return { simulated_transactions: [{ transaction_trace: {}, resourceBounds: chain.fees.bounds, overall_fee: 1n, unit: "FRI" }] };
     }
-    async execute(calls: any) {
+    async execute(calls: any, details?: any) {
+      chain.fees.sentDetails = details;
       chain.executed.push(calls);
       chain.onExecute?.();
       return { transaction_hash: "0xfeed" };
@@ -121,6 +124,8 @@ beforeEach(async () => {
   chain.kind = "pq-hybrid";
   chain.state = goodState();
   chain.liar = chain.down = null;
+  chain.fees = { bounds: {}, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null };
+  wallet.resetTipCache();
   chain.flaky = { url: null, failures: 0 };
   chain.declared = new Set();
   chain.storage = {};
@@ -217,6 +222,33 @@ describe("bootstrap-exposed accounts (threat model C3)", () => {
     chain.state = exposed();
     const { account: acc } = await wallet.importAccount("0xdef", "pq");
     expect(acc).toMatchObject({ status: "classical", kind: "pq-hybrid", keyIndex: 0 });
+  });
+});
+
+describe("fees: tip cap and balance check (mainnet upgrade refused for 'Resources bounds exceed balance')", () => {
+  // The real case: tip 50.1e9 per gas, L2 price ~16.8e9, 206M L2 gas, balance 9.96 STRK.
+  const bounds = { l1_gas: { max_amount: "0x0", max_price_per_unit: "0x2c6f0f7e712a" }, l2_gas: { max_amount: "0xc4c52a0", max_price_per_unit: "0x5e1e72b2b" }, l1_data_gas: { max_amount: "0x12f0", max_price_per_unit: "0xcbc2ee7df" } };
+
+  it("caps the tip at a tenth of the L2 gas price", async () => {
+    Object.assign(chain.fees, { bounds, balance: 9_961_593_674_462_715_952n, tip: 50_104_000_321n, l2Price: 16_800_000_000n });
+    const q = await send();
+    expect(BigInt(q.tipFee)).toBe(206_328_480n * 1_680_000_000n); // shown to the user
+    expect(BigInt(q.maxFee)).toBe(wallet.maxFee(bounds, 1_680_000_000n));
+    expect(q.balance).toBe("9961593674462715952");
+    await wallet.sendPrepared(q.prepId);
+    expect(chain.fees.sentDetails.tip).toBe(1_680_000_000n);
+  });
+
+  it("with the cap, that upgrade fits the 9.96 STRK balance", () => {
+    const most = wallet.maxFee(bounds, 1_680_000_000n);
+    expect(most < 9_961_593_674_462_715_952n).toBe(true);
+    expect(wallet.maxFee(bounds, 50_104_000_321n) > 9_961_593_674_462_715_952n).toBe(true); // the old tip did not
+  });
+
+  it("refuses in plain words when the fee limit exceeds the balance, before signing", async () => {
+    Object.assign(chain.fees, { bounds, balance: 10n ** 17n, tip: 1_000_000n, l2Price: 16_800_000_000n });
+    await expect(send()).rejects.toThrow(/Not enough STRK for this transaction's fee limit.*you have 0\.1000/);
+    expect(chain.executed).toHaveLength(0);
   });
 });
 
