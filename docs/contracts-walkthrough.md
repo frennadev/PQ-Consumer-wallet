@@ -54,8 +54,8 @@ vectors (`packages/kit/test/vectors.test.ts`).
   state of an account whose class was replaced without `migrate` in the same transaction. A
   quantum attacker who can forge ECDSA could front-run it and register their own keys
   (`migrate` checks only that the caller holds the keys it registers). **Our kit never produces
-  this state** (gate 4). The extension must treat an account found in it as an emergency: migrate
-  immediately, and tell the user.
+  this state** (gate 4). The extension treats an account found in it as an emergency: it tells the
+  user and registers their keys with `migrate` alone (`kit.rescueMigrationCalls`).
 
 `__validate_declare__`: registered accounts only, hybrid signature. There is **no
 `__validate_deploy__`** on the migratable class: a fresh `HybridMigratableAccount` cannot be
@@ -148,5 +148,5 @@ Falcon differential: `bench/pf03`.
 
 Gates 2 and 3 as real transactions per wallet class: `packages/kit/test/devnet.e2e.test.ts`.
 
-Gaps we own: fuzzing of key-changing paths (gate 11), rollback tests (gate 7), SRC-9 tests,
-an explicit test of the bootstrap-fallback front-run scenario (document the behaviour).
+Gaps we own: fuzzing of key-changing paths (gate 11), rollback tests (gate 7), and SRC-9 tests.
+The bootstrap-fallback front-run is now shown on a devnet fork (`kit/test/devnet.e2e.test.ts`): an ECDSA-only `migrate` registers an attacker's keys, and `rescueMigrationCalls` registers the owner's.

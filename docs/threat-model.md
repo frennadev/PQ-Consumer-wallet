@@ -46,7 +46,7 @@ transaction needs a STARK-curve ECDSA signature AND a Falcon-512 signature over 
 |---|--------|-----------|--------|
 | C1 | A1 forges ECDSA on a migrated account | Every tx needs Falcon too (D2 = always hybrid) | upstream contracts; devnet e2e shows ECDSA-only rejected for every wallet class |
 | C2 | A1 forges ECDSA on an account **before** migration | None possible; only migrating early helps. Say so to users | product wording |
-| C3 | A1 front-runs the bootstrap fallback (class replaced, keys not registered: ECDSA-only `migrate` accepted) | Kit never builds `upgrade` without registration (gate 4). Account view flags "Falcon key is not registered" | kit done. OPEN: treat it as an emergency (prompt to migrate at once), not just a listed problem |
+| C3 | A1 front-runs the bootstrap fallback (class replaced, keys not registered: ECDSA-only `migrate` accepted) | Kit never builds `upgrade` without registration (gate 4). The wallet detects the state on refresh and on import (`isBootstrapExposed`), shows an emergency banner, and registers the owner's keys with `migrate` alone (`rescueMigrationCalls`). Signing anything else is refused in that state | done (`wallet.test.ts`; devnet e2e shows both the takeover and the rescue). Limit: nobody can rescue an account that stores no ECDSA key, and it is only detected while the popup is open |
 | C4 | Migration to keys the owner does not hold | `migrate` requires a hybrid proof by the new keys; reverts otherwise | upstream; gate 3 passes on devnet |
 | C5 | Rotation or verifier switch locks the account | Write-then-verify, reverts on failure; guard for switches | upstream, tested |
 | C6 | Hostile or buggy verifier class installed | Only pinned SHAKE verifiers (`KNOWN_VERIFIERS`, `release.ts`); Poseidon never; D3 baseline default | done |
@@ -64,9 +64,9 @@ transaction needs a STARK-curve ECDSA signature AND a Falcon-512 signature over 
 |---|--------|-----------|--------|
 | K1 | Disk copy of the vault (A3, locked) brute-forced | scrypt N=2^16, r=8 (about 64 MiB); password at least 8 characters | done. OPEN: benchmark on low-end hardware; strength meter |
 | K2 | Attacker edits the stored KDF parameters | Changing them changes the derived key, so decryption fails; re-encryption always uses fresh default parameters, never the stored ones | done (by construction) |
-| K3 | Secrets written to disk or logs | Only ciphertext on disk; words in session storage while unlocked | to check: no secrets in logs or crash reports (gate 12) |
+| K3 | Secrets written to disk or logs | Only ciphertext on disk; words in session storage while unlocked; the extension has no console logging at all | done (`hygiene.test.ts` fails if a `console.` call is added). Crash reports not checked |
 | K4 | Device access while unlocked (A3) | Auto-lock (default 15 min), lock on browser restart, `revealWords` needs the password again | done |
-| K5 | Session storage read by a content script | `chrome.storage.session` default access level (trusted contexts only) | to check: add a test that a content script cannot read it |
+| K5 | Session storage read by a content script | `chrome.storage.session` default access level (trusted contexts only) | done (`e2e/session-isolation.mjs`, real extension in Chromium). OPEN: content scripts CAN read `chrome.storage.local`, which holds the encrypted vault, and Chrome has no access level for it. A renderer exploit on any page could take the ciphertext for offline guessing (K1). Fix: keep the vault in the extension origin's IndexedDB |
 | K6 | Falcon signing leaks the key via timing (A6) | Review noble, or move to a reviewed WASM build, before mainnet | OPEN. Testnet only until then |
 | K7 | Derivation changes and backups stop restoring (A7) | Published vectors (`packages/kit/test/fixtures/vectors-v0.1.json`, 42 key + 6 signature vectors); do not bump `@noble/post-quantum` without re-running them | vectors done; second independent implementation OPEN (gate 6) |
 | K8 | Braavos users' words do not give their key | Derivation unconfirmed against real Braavos wallets | OPEN |
@@ -79,7 +79,7 @@ transaction needs a STARK-curve ECDSA signature AND a Falcon-512 signature over 
 | E1 | Dapp gets a signature for something the user did not approve (A2), including a self-call that rotates the Falcon key (its proof needs only the current ECDSA key, which A1 can forge) | `policy.ts`: dapps can never call the account itself or the guard, checked at request time and again before the quote. Every other request needs approval in the wallet's own window | done (`dapp.test.ts`) |
 | E2 | Dapp spoofs origin or account | Origin from Chrome's port sender; UI RPC only from extension pages; only the selected hybrid account is exposed | done |
 | E3 | Blind signing of typed data that is really a transaction or permit | Decode SNIP-12, warn on outside-execution and approval types | OPEN (matters once SRC-9 exists) |
-| E4 | RPC lies about class hash, keys, balances or fees (A4) | RPC failover; pinned-class and stored-key checks on refresh and after migration/rotation; fees simulated with validation on | partial. OPEN: re-check class and keys right before signing, not only on refresh |
+| E4 | RPC lies about class hash, keys, balances or fees (A4) | RPC failover; fees simulated with validation on. Right before every quote and every signature (`checkBeforeSigning`): pinned class, registered keys equal to the derived keys, pinned verifier; the send is refused if the class changed since the quote | done (`wallet.test.ts`). A single lying RPC can still lie consistently: cross-check two providers (OPEN) |
 | E5 | Malicious extension update (A5) | Separate publishing keys, two-person release, reproducible builds | OPEN |
 | E6 | Compromised npm dependency (A5) | Crypto deps pinned exactly; small dependency set | partial: dev deps use ranges (`playwright ^1.49.1`) |
 | E7 | Remote code in the extension | MV3; CSP `script-src 'self'; object-src 'none'` | done |

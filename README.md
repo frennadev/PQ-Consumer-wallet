@@ -85,6 +85,12 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
   `accountsChanged`. Only hybrid accounts are exposed to sites; origins come from Chrome, not the page.
 - **Pinned classes only**: account and verifier class hashes come from `release/testnet-v1.json`
   (test asserts equality). Accounts on unpinned classes are flagged or refused.
+- **Checked right before signing**: every quote and every signature re-reads the account's class,
+  keys and verifier from chain and refuses if they do not match the words; the send is refused if
+  the class changed since the quote.
+- **Half-migrated accounts are an emergency**: an account whose class was replaced but whose keys
+  were never registered can be taken with an ECDSA signature alone. The wallet shows an emergency
+  banner and registers the user's keys with `migrate` alone.
 
 ## Test gates (spec section 9)
 
@@ -95,13 +101,13 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
 | 3 | Wrong-key / bad-proof migrations revert | **Pass on a Sepolia fork**: a tampered key proof reverts on chain; the account keeps its class and still sends classically (`kit/test/devnet.e2e.test.ts`). |
 | 4 | UI cannot build `upgrade` without `migrate` | **Done** (`kit.test.ts`) |
 | 5 | Restore on a fresh profile from the words alone | Implemented (discover / index scan). Manual run still to do. |
-| 6 | Derivation test vectors, two implementations | **Partly**: TS port = upstream JS for pq/argentx/braavos, indices 0–1; public demo vector reproduced. Publishing vectors is still open (D6). |
+| 6 | Derivation test vectors, two implementations | **Partly**: vectors published (`kit/test/fixtures/vectors-v0.1.json`, generated from upstream, reproduced by this kit). A second independent implementation is still open. |
 | 7 | Rollback to classical | Not started (M2, D10) |
 | 8 | Fees with validation on match the UI | The UI shows the simulated fee with validation on. A tolerance check against receipts is still to do. |
 | 9 | Dapp matrix (3 dapps) | Wallet API implemented and unit-tested. Testing against real dapps is still to do. |
 | 10 | Paymaster | Not started (needs SRC-9, M2) |
 | 11 | Fuzz/negative tests on key/verifier/class paths | Negative unit tests only |
-| 12 | Lock / auto-lock / passkey on real devices | Lock and auto-lock done. Passkey lock not built yet. |
+| 12 | Lock / auto-lock / passkey on real devices | Lock and auto-lock done. Content scripts cannot read the unlocked words (`node e2e/session-isolation.mjs`). Passkey lock not built yet. |
 | 13–14 | Audit, mainnet dry run | Not started |
 
 Live evidence (read-only, `sepolia.live.test.ts`): the public demo account's stored keys equal
