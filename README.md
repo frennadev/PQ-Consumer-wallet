@@ -194,6 +194,8 @@ is rejected with `Account: invalid signature`.
 
 ## Docs
 
+- [docs/project-log.md](docs/project-log.md): everything built, deployed, decided and verified so far,
+  in order, with open items.
 - [docs/contracts-walkthrough.md](docs/contracts-walkthrough.md): storage layout, validation, every
   key-changing entry point, the guarded switch, and what rollback (gate 7) needs.
 - [docs/threat-model.md](docs/threat-model.md): assets, attackers, each threat's mitigation and
