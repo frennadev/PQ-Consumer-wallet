@@ -3,3 +3,8 @@ packages/extension/dist/
 .DS_Store
 .keys/
 *.pdf
+e2e/.profile*/
+e2e/.state.json
+e2e/.build/
+e2e/.shots/
+e2e/.results-*.json

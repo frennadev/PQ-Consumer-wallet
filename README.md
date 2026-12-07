@@ -45,6 +45,18 @@ To migrate an existing Ready/Argent/Braavos/OZ account instead: **I have recover
 that wallet's words → **Add account** with its address and wallet type. The wallet refuses words
 that don't control the account.
 
+## End-to-end test on Sepolia (real extension, driven by Playwright)
+
+```sh
+npm run build
+node e2e/run.mjs setup     # fresh profile, create vault through the UI, print address to fund
+node e2e/run.mjs flow      # deploy, gate-3 negative sims, upgrade, verify, send, dapp, rotation
+node e2e/run.mjs restore   # new profile: restore from the words alone, find account, sign
+```
+
+Test words are stored in plain text in `e2e/.state.json` (gitignored, testnet only). Screenshots
+go to `e2e/.shots/`. `HEADED=1` shows the browser.
+
 ## What is built (M1 scope)
 
 - **Kit port** with exact parity to upstream: same keys for all three derivation profiles, same
@@ -75,7 +87,7 @@ that don't control the account.
 
 | # | Gate | Status |
 | --- | --- | --- |
-| 1 | Reproduce upstream `testnet-v1` from a clean checkout | **Not run**: Scarb 2.18.0 is installed, but running `scarb build` / `scarb cairo-test` on `upstream/` was blocked by this session's permission policy. Run `cd upstream/contracts && scarb build && cd .. && node scripts/release_manifest.mjs --check && node scripts/cairo_tests.mjs contracts` (expects 109 tests). |
+| 1 | Reproduce upstream `testnet-v1` from a clean checkout | **Pass** (Dec 6, 2026): Scarb 2.18.0, Node 24.4.1. `release_manifest.mjs --check` matches every class hash, compiled hash, artifact sha256 and patch hash; `cairo_tests.mjs contracts` gives 109/109 passed (265 s). |
 | 2 | Per-wallet migration on Sepolia | Partly: read-only checks pass against the public demo account. On-chain migrations per wallet class have not been run from the extension yet. |
 | 3 | Wrong-key / bad-proof migrations revert | Unit tests cover the refusals. On-chain checks are still to do. |
 | 4 | UI cannot build `upgrade` without `migrate` | **Done** (`kit.test.ts`) |
