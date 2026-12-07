@@ -26,6 +26,9 @@ npm install
 npm test                 # kit + extension unit tests (offline)
 npm run build            # -> packages/extension/dist
 LIVE=1 npx vitest run --root packages/kit test/sepolia.live.test.ts   # read-only Sepolia checks
+# gates 2 and 3 as real transactions on a local devnet forked from Sepolia (starknet-devnet 0.10.1):
+#   starknet-devnet --seed 0 --port 5050 --fork-network <your Sepolia RPC v0_10 URL>
+PQ_DEVNET=http://127.0.0.1:5050 npx vitest run --root packages/kit test/devnet.e2e.test.ts
 ```
 
 Load in Chrome/Brave/Edge: `chrome://extensions` → Developer mode → **Load unpacked** →
@@ -88,8 +91,8 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
 | # | Gate | Status |
 | --- | --- | --- |
 | 1 | Reproduce upstream `testnet-v1` from a clean checkout | **Pass** (Dec 6, 2026): Scarb 2.18.0, Node 24.4.1. `release_manifest.mjs --check` matches every class hash, compiled hash, artifact sha256 and patch hash; `cairo_tests.mjs contracts` gives 109/109 passed (265 s). |
-| 2 | Per-wallet migration on Sepolia | Partly: read-only checks pass against the public demo account. On-chain migrations per wallet class have not been run from the extension yet. |
-| 3 | Wrong-key / bad-proof migrations revert | Unit tests cover the refusals. On-chain checks are still to do. |
+| 2 | Per-wallet migration on Sepolia | **Pass on a Sepolia fork** (devnet 0.10.1, Dec 7, 2026): OpenZeppelin, Argent 0.3.1/0.4.0/0.5.0, Xverse, OKX and Braavos 1.2.0 deploy, migrate in place with this kit, store the derived keys on the pinned class, send a hybrid transfer and reject ECDSA-only (`kit/test/devnet.e2e.test.ts`). Still to do: the same on Sepolia itself, and from the extension. |
+| 3 | Wrong-key / bad-proof migrations revert | **Pass on a Sepolia fork**: a tampered key proof reverts on chain; the account keeps its class and still sends classically (`kit/test/devnet.e2e.test.ts`). |
 | 4 | UI cannot build `upgrade` without `migrate` | **Done** (`kit.test.ts`) |
 | 5 | Restore on a fresh profile from the words alone | Implemented (discover / index scan). Manual run still to do. |
 | 6 | Derivation test vectors, two implementations | **Partly**: TS port = upstream JS for pq/argentx/braavos, indices 0–1; public demo vector reproduced. Publishing vectors is still open (D6). |
