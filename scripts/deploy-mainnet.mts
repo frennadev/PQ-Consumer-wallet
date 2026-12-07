@@ -10,6 +10,7 @@
 // Declaring gives the declarer no rights over a class; the guard has no storage and no owner.
 import { Account, RpcProvider, hash, num } from "starknet";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { CLASSES, GUARD_INSTANCE, IS_MAINNET, ROLLBACK_CLASS } from "../packages/kit/src/release.ts";
 
 if (!IS_MAINNET) throw new Error("run with PQ_NETWORK=SN_MAIN so the mainnet pins are used");
@@ -28,7 +29,18 @@ const GUARD_SALT = "0x5051205661756c7420677561726420763120"; // "PQ Vault guard 
 const OUT = new URL("../release/mainnet.json", import.meta.url).pathname;
 mkdirSync(new URL("../release/", import.meta.url).pathname, { recursive: true });
 
-const provider = new RpcProvider({ nodeUrl: env.RPC_URL });
+// Requests over 1 MB (multi-megabyte declares) are sent gzip-compressed: plans that refuse a 4 MB
+// body ("Payload Too Large") accept the ~0.7 MB compressed one.
+const gzipFetch: typeof fetch = (url, init) => {
+  const body = init?.body;
+  if (typeof body === "string" && body.length > 1_000_000) {
+    const headers = new Headers(init!.headers);
+    headers.set("content-encoding", "gzip");
+    return fetch(url, { ...init, headers, body: gzipSync(Buffer.from(body)) });
+  }
+  return fetch(url, init);
+};
+const provider = new RpcProvider({ nodeUrl: env.RPC_URL, baseFetch: gzipFetch } as any);
 // Some paid plans refuse multi-megabyte requests ("Payload Too Large"); such declares go through
 // this public node instead (a declare is public anyway; the key never leaves this machine).
 const LARGE_RPC = process.env.PQ_LARGE_RPC ?? "https://api.zan.top/public/starknet-mainnet/rpc/v0_10";

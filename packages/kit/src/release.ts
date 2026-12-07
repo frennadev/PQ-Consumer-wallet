@@ -36,9 +36,8 @@ const SEPOLIA = {
   legacy: ["0x7efafbfbaf02af30bc17d55366392e129fea252d7597650da45a61d0869f75a"],
 };
 
-// Declared on mainnet Dec 7, 2026 (release/mainnet.json has the transactions), EXCEPT
-// HybridShakeVerifierPfSmall: its 4 MB declare was refused by every available RPC. The wallet
-// never selects it (DEFAULT_VERIFIER), and switching to an undeclared class reverts.
+// All declared on mainnet Dec 7, 2026 (release/mainnet.json has the transactions).
+// HybridShakeVerifierPfSmall is declared but not selected (DEFAULT_VERIFIER), pending review.
 const MAINNET = {
   release: "mainnet-v1",
   classes: {

@@ -1,0 +1,42 @@
+# PQ Vault privacy policy
+
+Last updated: December 7, 2026
+
+PQ Vault is a browser extension wallet for Starknet. It has no servers and no accounts with us.
+We (the developers) receive no data from it.
+
+## What stays on your device
+
+- **Your 24 recovery words and the keys derived from them.** They are encrypted with your
+  password (scrypt + AES-GCM) and stored in the extension's own IndexedDB. They are never sent
+  anywhere. While the wallet is unlocked, the decrypted words are held in the extension's
+  session storage, which the browser clears when it closes.
+- **Your settings, account list and the websites you allowed to connect.** Stored in the
+  extension's local storage.
+
+## What leaves your device, and to whom
+
+- **Starknet RPC providers.** To show balances and send transactions the extension sends
+  requests to Starknet RPC providers: by default `api.zan.top` and `starknet-rpc.publicnode.com`,
+  or the providers you set in Settings. These requests contain your account addresses, the
+  transactions you sign and their signatures (all of which are public on Starknet anyway), and
+  your IP address. The providers' own privacy policies apply to them.
+- **Websites you connect.** A website you approve can see your account address and request
+  signatures. Every transaction or message to sign is shown to you in the wallet's own window
+  first, and nothing is signed without your approval.
+- **Links you click.** Links to the Voyager block explorer open in a normal browser tab.
+
+## What we do not do
+
+No analytics, no telemetry, no advertising, no tracking, no crash reports, no sale or transfer
+of data to anyone. The extension does not read the pages you visit; its content script only
+makes the wallet available to websites that ask for a Starknet wallet.
+
+## Notifications
+
+The extension can show a system notification when one of your accounts needs urgent action (an
+upgraded account whose keys are not registered). It is generated locally.
+
+## Contact
+
+Questions: open an issue at https://github.com/frennadev/PQ-Consumer-wallet/issues.

@@ -21,6 +21,10 @@
     "HybridPoseidonAccount": {
       "classHash": "0x3297fd14cdff829c74f581d9ce4d5f578fe273435d26589ef9a1483a7d5baa0",
       "tx": "0x72fdca0c31388d259c38b9f90fc761fae8f9d27b006239d3ae5df8473d963d4"
+    },
+    "HybridShakeVerifierPfSmall": {
+      "classHash": "0x4321d51ad923202d31007b907a1bd39dcba06bb7e0cf090aadb33c1fbdd451b",
+      "tx": "0x2e4544954355c8f8f17309a7864dde4cec697af7c7de3b63a2f37871d3a5fbc"
     }
   },
   "guard": {
@@ -28,5 +32,5 @@
     "salt": "0x5051205661756c7420677561726420763120",
     "tx": "0x195568d735208477cfdf75c176c2fe5d8d7293a39371f3583bbb1024568b517"
   },
-  "updated": "2026-12-07T19:03:17.322Z"
+  "updated": "2026-12-07T19:15:15.418Z"
 }

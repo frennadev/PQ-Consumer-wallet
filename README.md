@@ -22,7 +22,7 @@ signature. Built from build spec v0.1 (`Quantum-safe vault for Starknet_ build s
 
 ## Mainnet (experimental, unaudited)
 
-Declared on Starknet mainnet on Dec 7, 2026 from the Scarb 2.22.0 build (mainnet accepts only
+All six classes declared on Starknet mainnet on Dec 7, 2026 (253 STRK in fees) from the Scarb 2.22.0 build (mainnet accepts only
 Sierra 1.10.0, so the hashes differ from Sepolia's; `release.ts` pins both). Transactions are in
 [`release/mainnet.json`](release/mainnet.json).
 
@@ -33,7 +33,7 @@ Sierra 1.10.0, so the hashes differ from Sepolia's; `release.ts` pins both). Tra
 | HybridPoseidonAccount | `0x3297fd14cdff829c74f581d9ce4d5f578fe273435d26589ef9a1483a7d5baa0` |
 | VerifierSwitchGuard (instance `0x4b7dc4f8…6f81`) | `0x5c9ec30a24e573e08cad04ad71204f8fd638767b8a6c80a3ba085f3bf3c38d5` |
 | ClassicalRollback | `0x5a4139df6b927db5a46cc915525b6e1f6b7e9d757ef91014139409d69257f7a` |
-| HybridShakeVerifierPfSmall | `0x4321d51a…451b`, **not declared** (4 MB request refused by every available RPC) |
+| HybridShakeVerifierPfSmall (optional, not selected) | `0x4321d51ad923202d31007b907a1bd39dcba06bb7e0cf090aadb33c1fbdd451b` |
 
 Before declaring, the same build passed on a devnet fork of mainnet: the contract tests (ours and
 upstream's 109), the kit's devnet suite and the real mainnet extension (setup, flow with dapp,
@@ -48,7 +48,11 @@ PQ_NETWORK=SN_MAIN PQ_DEVNET=http://127.0.0.1:5050 npx tsx scripts/devnet-prepar
 
 The mainnet build checks that every RPC reports SN_MAIN before reading or signing through it,
 and ships two public RPCs (zan, publicnode); add your own in Settings. Still unaudited: use small
-amounts only.
+amounts only. Audit request: [`docs/audit-scope.md`](docs/audit-scope.md). Chrome Web Store
+package and listing: `node scripts/package-extension.mjs`, [`store/listing.md`](store/listing.md).
+
+Large declares are sent gzip-compressed (`deploy-mainnet.mts`): RPC plans that refuse a 4 MB
+body accept the ~0.7 MB compressed one.
 
 ## Run it
 

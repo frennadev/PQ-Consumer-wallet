@@ -1,0 +1,81 @@
+# Chrome Web Store listing (mainnet build)
+
+Package: `node scripts/package-extension.mjs` builds `packages/extension/dist-mainnet` and writes
+`store/out/pq-vault-mainnet-<version>.zip` plus its SHA-256. Images: `node scripts/store-images.mjs`
+writes `store/out/images/` from the e2e screenshots (run the mainnet e2e on a devnet fork first).
+Upload in the Chrome Web Store developer dashboard: https://chrome.google.com/webstore/devconsole
+
+## Store listing tab
+
+**Name** (from the manifest): PQ Vault (experimental)
+
+**Summary** (manifest description, max 132 characters):
+Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 signing. Experimental and unaudited: real funds at risk.
+
+**Category:** Productivity → Tools (there is no finance category for extensions)
+
+**Language:** English
+
+**Description:**
+
+PQ Vault upgrades a Starknet account, at the same address, so that every transaction needs two
+signatures: the usual Starknet ECDSA signature and a Falcon-512 signature. Falcon-512 is a
+post-quantum signature scheme selected by NIST. A future quantum computer that can forge ECDSA
+signatures still cannot move funds from an upgraded account.
+
+What it does:
+- Creates or restores a wallet from 24 recovery words; finds accounts made by Argent, Braavos,
+  OKX, Xverse or OpenZeppelin-style wallets from the same words.
+- Upgrades an account in place to the hybrid class, checks the keys stored on chain against the
+  words, and sends a test transfer before calling it done.
+- Sends tokens and connects to Starknet websites; every request is shown in the wallet's own
+  window for approval.
+- Rotates keys, rescues an account whose upgrade was interrupted, and can return an account to
+  a plain (classical) account.
+- Reads the chain from two RPC providers and refuses to sign if they disagree.
+
+What it does not do: it protects how your account authorizes transactions. It does not change
+bridges, Ethereum settlement, other wallets, or the security of other contracts.
+
+IMPORTANT: experimental and NOT audited. The contracts and the extension have not had an
+independent security audit. Use small amounts only. Hybrid transactions cost more gas than
+ordinary ones. Keep your 24 words offline: anyone with them controls your accounts.
+
+Source code: https://github.com/frennadev/PQ-Consumer-wallet
+
+**Screenshots:** `store/out/images/screenshot-*.png` (1280×800).
+**Small promo tile:** `store/out/images/promo-small.png` (440×280).
+**Icon:** 128×128 is in the package (`icons/128.png`).
+
+## Privacy practices tab
+
+**Single purpose:** A Starknet wallet that upgrades accounts to hybrid ECDSA + Falcon-512
+(post-quantum) signing and signs transactions with them.
+
+**Permission justifications:**
+- `storage`: keeps the encrypted wallet, settings, account list and connected sites on the device.
+- `alarms`: auto-lock timer, and the periodic check for accounts that need urgent action.
+- `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
+- Host permissions (`api.zan.top`, `starknet-rpc.publicnode.com`): the default Starknet RPC providers used to read the chain and send transactions.
+- Content scripts on `https://*/*` and localhost: make the wallet available to Starknet websites
+  (the standard `window.starknet_*` provider). They do not read or change page content; every
+  request goes to the wallet's own approval window.
+
+**Remote code:** No. All code is in the package; the Falcon WebAssembly module is bundled and
+its SHA-256 is pinned in the source.
+
+**Data usage** (check these boxes):
+- Collected: *Website content*: no. *Personally identifiable information*: no.
+  *Authentication information*: the recovery words and password are handled **only locally**
+  (encrypted on the device, never transmitted). Declare "Authentication information" if the
+  form treats locally handled credentials as handled data; it is not transmitted.
+- Certify: not sold to third parties; not used or transferred for purposes unrelated to the
+  single purpose; not used for creditworthiness or lending.
+
+**Privacy policy URL:**
+https://github.com/frennadev/PQ-Consumer-wallet/blob/main/store/privacy-policy.md
+
+## Distribution tab
+
+Visibility: start as **Unlisted** (only people with the link can install) for the capped trial,
+then Public after the audit.
