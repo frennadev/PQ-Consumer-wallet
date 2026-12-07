@@ -5,7 +5,7 @@ import * as store from "./store.js";
 import * as wallet from "./wallet.js";
 import { CallRefusedError, assertDappCallsAllowed } from "./policy.js";
 import type { ApprovalRequest } from "../shared/types.js";
-import { SEPOLIA_CHAIN_ID } from "../shared/types.js";
+import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
 
 // Wallet API error codes (starknet-io/types-js).
 export const ERR = {
@@ -134,9 +134,9 @@ export async function handleRequest(origin: string, type: string, params: any): 
     case "wallet_getPermissions":
       return (await isConnected(origin)) ? ["accounts"] : [];
     case "wallet_requestChainId":
-      return SEPOLIA_CHAIN_ID;
+      return CHAIN_ID;
     case "wallet_switchStarknetChain":
-      if (BigInt(params?.chainId ?? 0) !== BigInt(SEPOLIA_CHAIN_ID)) throw new WalletApiError(ERR.UNLISTED_NETWORK, "this wallet runs on Starknet Sepolia only");
+      if (BigInt(params?.chainId ?? 0) !== BigInt(CHAIN_ID)) throw new WalletApiError(ERR.UNLISTED_NETWORK, `this wallet runs on Starknet ${NETWORK_LABEL} only`);
       return true;
     case "wallet_addStarknetChain":
     case "wallet_watchAsset":

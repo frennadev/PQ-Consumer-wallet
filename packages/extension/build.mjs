@@ -1,18 +1,29 @@
 // Builds the unpacked extension into dist/. `node build.mjs --watch` rebuilds on change.
 import * as esbuild from "esbuild";
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const out = resolve(here, "dist");
+// PQ_NETWORK=SN_MAIN builds the mainnet extension into dist-mainnet/; default is Sepolia in dist/.
+const NETWORK = process.env.PQ_NETWORK || "SN_SEPOLIA";
+if (NETWORK !== "SN_SEPOLIA" && NETWORK !== "SN_MAIN") throw new Error(`unknown PQ_NETWORK ${NETWORK}`);
+const MAINNET = NETWORK === "SN_MAIN";
+const out = resolve(here, MAINNET ? "dist-mainnet" : "dist");
 const watch = process.argv.includes("--watch");
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(resolve(out, "icons"), { recursive: true });
 cpSync(resolve(here, "static"), out, { recursive: true });
 writeIcons();
+if (MAINNET) {
+  const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
+  m.name = "PQ Vault (experimental)";
+  m.description = "Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 signing. Experimental and unaudited: real funds at risk.";
+  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*"];
+  writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
+}
 
 const common = {
   bundle: true,
@@ -25,7 +36,7 @@ const common = {
   sourcemap: watch ? "inline" : false,
   legalComments: "none",
   logLevel: "info",
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: { "process.env.NODE_ENV": '"production"', __PQ_NETWORK__: JSON.stringify(NETWORK) },
 };
 
 const configs = [

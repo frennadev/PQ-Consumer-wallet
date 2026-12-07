@@ -64,7 +64,7 @@ class BraavosDeploySigner extends Signer {
     super(pk);
   }
   protected async signRaw(msgHash: string): Promise<any> {
-    const aux = [this.impl, 0, 0, 0, 0, 0, 0, 0, 0, 0, constants.StarknetChainId.SN_SEPOLIA].map((x) => num.toHex(x));
+    const aux = [this.impl, 0, 0, 0, 0, 0, 0, 0, 0, 0, (kit.IS_MAINNET ? constants.StarknetChainId.SN_MAIN : constants.StarknetChainId.SN_SEPOLIA)].map((x) => num.toHex(x));
     const a = ec.starkCurve.sign(hash.computePoseidonHashOnElements(aux), this.pk as string);
     const t = ec.starkCurve.sign(num.toHex(msgHash), this.pk as string);
     return [num.toHex(t.r), num.toHex(t.s), ...aux, num.toHex(a.r), num.toHex(a.s)];

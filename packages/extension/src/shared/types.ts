@@ -1,4 +1,6 @@
 import type { EcdsaProfile, AccountKind } from "@pq-vault/kit";
+import { IS_MAINNET } from "./network.js";
+export { CHAIN_ID, IS_MAINNET, NETWORK_LABEL, WALLET_NAME } from "./network.js";
 
 export type AccountStatus = "undeployed" | "classical" | "hybrid";
 
@@ -27,12 +29,16 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
   // Spec s6: at least two providers with failover. Three, so the agreement check before signing
   // (two must answer, all answers must agree) still passes while one is down or rate-limiting.
-  // All three serve RPC 0.10 with CORS (checked Dec 7, 2026). Our own RPC is still recommended.
-  rpcUrls: [
-    "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
-    "https://starknet-sepolia.drpc.org",
-    "https://starknet-sepolia-rpc.publicnode.com",
-  ],
+  // All serve RPC 0.10 with CORS (checked Dec 7, 2026). Our own RPC is still recommended.
+  // Mainnet: only two public providers serve every method the wallet uses (drpc's mainnet endpoint
+  // lacks starknet_blockNumber), so both must answer before signing; add your own in Settings.
+  rpcUrls: IS_MAINNET
+    ? ["https://api.zan.top/public/starknet-mainnet/rpc/v0_10", "https://starknet-rpc.publicnode.com"]
+    : [
+        "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+        "https://starknet-sepolia.drpc.org",
+        "https://starknet-sepolia-rpc.publicnode.com",
+      ],
 };
 
 export interface Balances {
@@ -82,7 +88,8 @@ export interface MigrationProgress {
   error?: string;
 }
 
-export const EXPLORER_TX = "https://sepolia.voyager.online/tx/";
-export const EXPLORER_CONTRACT = "https://sepolia.voyager.online/contract/";
-export const SEPOLIA_CHAIN_ID = "0x534e5f5345504f4c4941"; // "SN_SEPOLIA"
-export const FAUCET_URL = "https://starknet-faucet.vercel.app/";
+const VOYAGER = IS_MAINNET ? "https://voyager.online/" : "https://sepolia.voyager.online/";
+export const EXPLORER_TX = VOYAGER + "tx/";
+export const EXPLORER_CONTRACT = VOYAGER + "contract/";
+/** Test-token faucet; none on mainnet. */
+export const FAUCET_URL: string | null = IS_MAINNET ? null : "https://starknet-faucet.vercel.app/";

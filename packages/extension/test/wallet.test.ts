@@ -47,7 +47,7 @@ vi.mock("starknet", async (orig) => {
   class RpcProvider {
     nodeUrl: string;
     constructor(o: any) { this.nodeUrl = o.nodeUrl; }
-    async getChainId() { return "0x534e5f5345504f4c4941"; }
+    async getChainId() { return this.nodeUrl.includes("other-chain") ? "0x534e5f474f45524c49" : (await import("../src/shared/network.js")).CHAIN_ID; }
     async getClassHashAt() {
       if (this.nodeUrl === chain.down) throw new Error("fetch failed");
       if (this.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
@@ -217,6 +217,19 @@ describe("bootstrap-exposed accounts (threat model C3)", () => {
     chain.state = exposed();
     const { account: acc } = await wallet.importAccount("0xdef", "pq");
     expect(acc).toMatchObject({ status: "classical", kind: "pq-hybrid", keyIndex: 0 });
+  });
+});
+
+describe("every RPC provider must be on this build's network", () => {
+  it("refuses to sign, and does not fail over, when a provider reports another chain", async () => {
+    local.settings.rpcUrls = [RPC_A, "https://other-chain.test"];
+    await expect(send()).rejects.toThrow(/is not on Starknet (Sepolia|Mainnet)/);
+    expect(chain.executed).toHaveLength(0);
+  });
+
+  it("the extension's network matches the kit's pins", async () => {
+    const net = await import("../src/shared/network.js");
+    expect(net.IS_MAINNET).toBe(kit.IS_MAINNET);
   });
 });
 

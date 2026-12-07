@@ -8,6 +8,7 @@ import {
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -90,6 +91,25 @@ async function retrying<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A provider on another network: never used, never retried (fails closed). */
+export class WrongNetworkError extends Error {}
+const onOurChain = new Set<string>();
+/**
+ * starknet.js signs for the chain id the node reports, so every provider must be on this build's
+ * network before anything is read or signed through it. The chain id is also pinned on the provider.
+ */
+async function rpcFor(nodeUrl: string): Promise<RpcProvider> {
+  if (!onOurChain.has(nodeUrl)) {
+    // Ask the node itself (a provider with a pinned chain id would just return the pin).
+    const reported = await new RpcProvider({ nodeUrl }).getChainId();
+    if (BigInt(reported) !== BigInt(CHAIN_ID)) {
+      throw new WrongNetworkError(`RPC ${new URL(nodeUrl).host} is not on Starknet ${NETWORK_LABEL}. Fix the RPC URLs in Settings.`);
+    }
+    onOurChain.add(nodeUrl);
+  }
+  return new RpcProvider({ nodeUrl, chainId: CHAIN_ID as any });
+}
+
 let providerIdx = 0;
 async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
   const { rpcUrls } = await store.getSettings();
@@ -99,9 +119,8 @@ async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
     if (pass) await sleep(retryDelay.ms * 2);
     for (let i = 0; i < rpcUrls.length; i++) {
       const idx = (providerIdx + i) % rpcUrls.length;
-      const p = new RpcProvider({ nodeUrl: rpcUrls[idx] });
       try {
-        const r = await fn(p);
+        const r = await fn(await rpcFor(rpcUrls[idx]!));
         providerIdx = idx;
         return r;
       } catch (e: any) {
@@ -357,7 +376,7 @@ export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
       }
     });
   } catch (e: any) {
-    view.problems!.push(`could not reach Sepolia RPC: ${e?.message ?? e}`);
+    view.problems!.push(`could not reach ${NETWORK_LABEL} RPC: ${e?.message ?? e}`);
   }
   return view;
 }
@@ -411,7 +430,9 @@ async function classicalAccount(acc: StoredAccount) {
 async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): Promise<T> {
   const { rpcUrls } = await store.getSettings();
   // Each provider gets its own retries on rate limits and timeouts before it counts as down.
-  const reads = await Promise.allSettled(rpcUrls.map((nodeUrl) => retrying(() => fn(new RpcProvider({ nodeUrl })))));
+  const reads = await Promise.allSettled(rpcUrls.map((nodeUrl) => retrying(async () => fn(await rpcFor(nodeUrl)))));
+  const wrong = reads.find((r) => r.status === "rejected" && r.reason instanceof WrongNetworkError);
+  if (wrong) throw (wrong as PromiseRejectedResult).reason;
   const ok = reads.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
   if (!ok.length) throw (reads[0] as PromiseRejectedResult).reason;
   if (rpcUrls.length >= 2 && ok.length < 2) {
@@ -648,7 +669,7 @@ export async function prepareRollback(accountId: string, password: string): Prom
   const acc = await getAccount(accountId);
   if (acc.status !== "hybrid") throw new Error("only hybrid accounts can return to classical");
   const declared = await withProvider((p) => p.getClassByHash(ROLLBACK_CLASS)).then(() => true, () => false);
-  if (!declared) throw new Error("Returning to a classical account is not available on this network yet: the rollback class is not declared on Sepolia.");
+  if (!declared) throw new Error(`Returning to a classical account is not available on this network yet: the rollback class is not declared on ${NETWORK_LABEL}.`);
   const keys = await keysFor(acc.profile, acc.keyIndex);
   const state = await readAgreed("account class and keys", (p) => readHybridState(p, acc.address));
   return prepareInvoke(accountId, rollbackCalls(acc.address, state, keys), "hybrid");

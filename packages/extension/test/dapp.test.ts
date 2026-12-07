@@ -26,10 +26,12 @@ beforeEach(() => {
 });
 
 describe("wallet API", () => {
-  it("reports Sepolia and refuses other chains", async () => {
-    expect(await dapp.handleRequest("https://a.xyz", "wallet_requestChainId", undefined)).toBe(SEPOLIA);
-    await expect(dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: "0x534e5f4d41494e" })).rejects.toMatchObject({ code: 112 });
-    expect(await dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: SEPOLIA })).toBe(true);
+  it("reports this build's chain and refuses the other one", async () => {
+    const { CHAIN_ID, IS_MAINNET } = await import("../src/shared/network.js");
+    const other = IS_MAINNET ? SEPOLIA : "0x534e5f4d41494e";
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_requestChainId", undefined)).toBe(CHAIN_ID);
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: other })).rejects.toMatchObject({ code: 112 });
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: CHAIN_ID })).toBe(true);
   });
 
   it("silent requestAccounts on an unknown origin returns [] without a popup", async () => {

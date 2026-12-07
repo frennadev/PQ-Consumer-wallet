@@ -1,3 +1,4 @@
+import { IS_MAINNET } from "../shared/network.js";
 import { useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { FeeQuote } from "../shared/types.js";
@@ -7,7 +8,7 @@ import { formatUnits } from "../shared/format.js";
 export function ClaimBanner() {
   return (
     <div class="banner">
-      <strong>Experimental · Sepolia testnet only · not audited.</strong> Protects how your account authorizes transactions
+      <strong>{IS_MAINNET ? "Experimental · Starknet mainnet · not audited · real funds at risk." : "Experimental · Sepolia testnet only · not audited."}</strong> Protects how your account authorizes transactions
       (ECDSA + Falcon-512). Does not cover bridges, Ethereum settlement or other wallets.
     </div>
   );

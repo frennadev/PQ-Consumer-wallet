@@ -1,0 +1,32 @@
+{
+  "network": "SN_MAIN",
+  "deployer": "0x01a82523dfdd991fc4db1f1880eb453e934fa44bd265268e25b77f3fe3c48b83",
+  "classes": {
+    "HybridMigratableAccount": {
+      "classHash": "0x5045c724cbb4f395231cbdfe41bfd5ca2799a97ac5cd8331356613581fb40d8",
+      "tx": "0x363dde229504789074e278275fbac7dc3131d327089eab160fa2f8fa44a68a2"
+    },
+    "HybridShakeAccount": {
+      "classHash": "0x57ee28a53d97b8a6d209cbbce454767546abad45332f32e394028b59c987a4c",
+      "tx": "0x4563978ec6a9fe9f9a15f9fb8f220a323c42140e9001ae1fd9bbb12eb8066f1"
+    },
+    "ClassicalRollback": {
+      "classHash": "0x5a4139df6b927db5a46cc915525b6e1f6b7e9d757ef91014139409d69257f7a",
+      "tx": "0x57824b2b86853af28d856b43381c58551ad2511a4169931b2ea7810869921e8"
+    },
+    "VerifierSwitchGuard": {
+      "classHash": "0x5c9ec30a24e573e08cad04ad71204f8fd638767b8a6c80a3ba085f3bf3c38d5",
+      "tx": "0x747519b54da7a79e67cff2458a28d441cd47ca1045de67a7c3da7f8e3bde9e2"
+    },
+    "HybridPoseidonAccount": {
+      "classHash": "0x3297fd14cdff829c74f581d9ce4d5f578fe273435d26589ef9a1483a7d5baa0",
+      "tx": "0x72fdca0c31388d259c38b9f90fc761fae8f9d27b006239d3ae5df8473d963d4"
+    }
+  },
+  "guard": {
+    "address": "0x4b7dc4f864e1ed4f4d5aff8982e9dc306f501bbdeb9c7dc565ca23539116f81",
+    "salt": "0x5051205661756c7420677561726420763120",
+    "tx": "0x195568d735208477cfdf75c176c2fe5d8d7293a39371f3583bbb1024568b517"
+  },
+  "updated": "2026-12-07T19:03:17.322Z"
+}

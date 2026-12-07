@@ -17,8 +17,38 @@ signature. Built from build spec v0.1 (`Quantum-safe vault for Starknet_ build s
 | `packages/kit/` | TypeScript port of the upstream kit (`pq_account_kit.mjs`, `pq_keys.mjs`, `falcon_adapter.mjs`) plus pinned release classes. Browser-safe. |
 | `packages/extension/` | MV3 extension: service worker (vault, signing, wallet API), popup, approval window, content scripts. |
 | `packages/kit/wasm/` | Falcon-512 from the PQClean reference (pinned commit) compiled to WebAssembly; `build.sh` regenerates `kit/src/falcon_wasm.ts`. |
-| `contracts/` | Our Cairo package (Scarb 2.18, snforge 0.59): `ClassicalRollback` (gate 7) and the on-chain fuzz/rollback tests (gate 11) against the pinned upstream classes. |
+| `contracts/` | Our Cairo package (Scarb 2.22, snforge 0.65): `ClassicalRollback` (gate 7) and the on-chain fuzz/rollback tests (gate 11) against the pinned upstream classes. |
 | `tools/independent-deriver/` | Second, independent implementation of the key profile (Python + Falcon reference C), gate 6. |
+
+## Mainnet (experimental, unaudited)
+
+Declared on Starknet mainnet on Dec 7, 2026 from the Scarb 2.22.0 build (mainnet accepts only
+Sierra 1.10.0, so the hashes differ from Sepolia's; `release.ts` pins both). Transactions are in
+[`release/mainnet.json`](release/mainnet.json).
+
+| Class | Mainnet class hash |
+| --- | --- |
+| HybridMigratableAccount | `0x5045c724cbb4f395231cbdfe41bfd5ca2799a97ac5cd8331356613581fb40d8` |
+| HybridShakeAccount (default verifier) | `0x57ee28a53d97b8a6d209cbbce454767546abad45332f32e394028b59c987a4c` |
+| HybridPoseidonAccount | `0x3297fd14cdff829c74f581d9ce4d5f578fe273435d26589ef9a1483a7d5baa0` |
+| VerifierSwitchGuard (instance `0x4b7dc4f8…6f81`) | `0x5c9ec30a24e573e08cad04ad71204f8fd638767b8a6c80a3ba085f3bf3c38d5` |
+| ClassicalRollback | `0x5a4139df6b927db5a46cc915525b6e1f6b7e9d757ef91014139409d69257f7a` |
+| HybridShakeVerifierPfSmall | `0x4321d51a…451b`, **not declared** (4 MB request refused by every available RPC) |
+
+Before declaring, the same build passed on a devnet fork of mainnet: the contract tests (ours and
+upstream's 109), the kit's devnet suite and the real mainnet extension (setup, flow with dapp,
+restore, rollback, emergency rescue). A hybrid transfer cost 0.14 STRK there.
+
+```sh
+cd contracts && scarb build                          # Scarb 2.22.0
+PQ_NETWORK=SN_MAIN npm run build --workspace packages/extension   # -> packages/extension/dist-mainnet
+PQ_NETWORK=SN_MAIN npx tsx scripts/deploy-mainnet.mts             # dry run; --send declares
+PQ_NETWORK=SN_MAIN PQ_DEVNET=http://127.0.0.1:5050 npx tsx scripts/devnet-prepare.mts  # on a mainnet fork
+```
+
+The mainnet build checks that every RPC reports SN_MAIN before reading or signing through it,
+and ships two public RPCs (zan, publicnode); add your own in Settings. Still unaudited: use small
+amounts only.
 
 ## Run it
 
@@ -28,7 +58,7 @@ git clone --recurse-submodules https://github.com/frennadev/PQ-Consumer-wallet.g
 npm install
 npm test                 # kit + extension unit tests (offline)
 npm run build            # -> packages/extension/dist
-npm run test:contracts   # Cairo: rollback + fuzz tests (needs scarb 2.18.0 and snforge 0.59.0)
+npm run test:contracts   # Cairo: rollback + fuzz tests (needs scarb 2.22.0 and snforge 0.65.0)
 npm run test:independent # gate 6: Python + Falcon reference C reproduce every vector, plus 60 random
 LIVE=1 npx vitest run --root packages/kit test/sepolia.live.test.ts   # read-only Sepolia checks
 # gates 2 and 3 as real transactions on a local devnet forked from Sepolia (starknet-devnet 0.10.1):

@@ -21,9 +21,13 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
-const DIST = resolve(ROOT, "packages/extension/dist");
+// PQ_NETWORK=SN_MAIN (with PQ_DEVNET pointing at a mainnet fork) tests the mainnet build.
+const MAINNET = process.env.PQ_NETWORK === "SN_MAIN";
+if (MAINNET && !process.env.PQ_DEVNET) throw new Error("the mainnet build is tested on a devnet fork only (set PQ_DEVNET)");
+const CHAIN_ID = MAINNET ? "0x534e5f4d41494e" : "0x534e5f5345504f4c4941";
+const DIST = resolve(ROOT, MAINNET ? "packages/extension/dist-mainnet" : "packages/extension/dist");
 const DEVNET = process.env.PQ_DEVNET;
-const SUFFIX = DEVNET ? "-devnet" : "";
+const SUFFIX = DEVNET ? (MAINNET ? "-devnet-mainnet" : "-devnet") : "";
 const STATE = resolve(HERE, `.state${SUFFIX}.json`);
 const SHOTS = resolve(HERE, ".shots");
 const PASSWORD = "e2e-test-password-not-secret";
@@ -303,7 +307,7 @@ async function dappFlow(ctx, s, keys) {
     await page.goto(url);
     const injected = await page.evaluate(() => ({ id: window.starknet_pqvault?.id, name: window.starknet_pqvault?.name, hybrid: window.starknet_pqvault?.isHybridPostQuantum }));
     check("dapp: wallet injected as window.starknet_pqvault", injected.id === "pqvault" && injected.hybrid === true, injected.name);
-    check("dapp: chain id is SN_SEPOLIA", (await page.evaluate(() => run("wallet_requestChainId"))) === "0x534e5f5345504f4c4941");
+    check(`dapp: chain id is ${MAINNET ? "SN_MAIN" : "SN_SEPOLIA"}`, (await page.evaluate(() => run("wallet_requestChainId"))) === CHAIN_ID);
     check("dapp: silent connect before approval returns []", (await page.evaluate(() => run("wallet_requestAccounts", { silent_mode: true }))).length === 0);
 
     const approve = async (button, action, arg) => {
@@ -324,7 +328,7 @@ async function dappFlow(ctx, s, keys) {
     const td = {
       types: { StarknetDomain: [{ name: "name", type: "shortstring" }, { name: "version", type: "shortstring" }, { name: "chainId", type: "shortstring" }, { name: "revision", type: "shortstring" }], Mail: [{ name: "contents", type: "shortstring" }] },
       primaryType: "Mail",
-      domain: { name: "e2e", version: "1", chainId: "SN_SEPOLIA", revision: "1" },
+      domain: { name: "e2e", version: "1", chainId: MAINNET ? "SN_MAIN" : "SN_SEPOLIA", revision: "1" },
       message: { contents: "hello pq" },
     };
     const sig = await approve("Sign", (t) => run("wallet_signTypedData", t), td);

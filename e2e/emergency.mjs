@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
-const DIST = resolve(ROOT, "packages/extension/dist");
+const DIST = resolve(ROOT, process.env.PQ_NETWORK === "SN_MAIN" ? "packages/extension/dist-mainnet" : "packages/extension/dist");
 const SHOTS = resolve(HERE, ".shots");
 const DEVNET = process.env.PQ_DEVNET;
 if (!DEVNET) { console.error("set PQ_DEVNET (see header)"); process.exit(2); }

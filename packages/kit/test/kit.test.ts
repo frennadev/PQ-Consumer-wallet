@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { hash, ec, num } from "starknet";
 import { falcon512 } from "@noble/post-quantum/falcon.js";
@@ -143,7 +143,7 @@ describe("bootstrap-exposed accounts (threat model C3)", () => {
 
   it("detects only a pinned migratable class without registered keys", () => {
     expect(kit.isBootstrapExposed(exposed())).toBe(true);
-    expect(kit.isBootstrapExposed(exposed({ classHash: kit.LEGACY_ACCOUNT_CLASSES[0]! }))).toBe(true);
+    for (const legacy of kit.LEGACY_ACCOUNT_CLASSES) expect(kit.isBootstrapExposed(exposed({ classHash: legacy }))).toBe(true);
     expect(kit.isBootstrapExposed(exposed({ registered: true }))).toBe(false);
     expect(kit.isBootstrapExposed(exposed({ classHash: kit.OZ_ACCOUNT_CLASS }))).toBe(false);
   });
@@ -183,12 +183,23 @@ describe("stored-key verification", () => {
 });
 
 describe("pinned release", () => {
-  it("release.ts equals upstream release/testnet-v1.json", () => {
+  it.skipIf(kit.IS_MAINNET)("release.ts equals upstream release/testnet-v1.json (Sepolia pins)", () => {
     const m = JSON.parse(readFileSync(resolve(UPSTREAM, "release/testnet-v1.json"), "utf8"));
     for (const [name, h] of Object.entries(kit.CLASSES)) expect(BigInt(m.classes[name].class_hash)).toBe(BigInt(h));
     for (const [id, h] of Object.entries(kit.VERIFIERS)) expect(BigInt(m.classes[m.verifiers[id]].class_hash)).toBe(BigInt(h));
     expect(BigInt(m.guard_instance)).toBe(BigInt(kit.GUARD_INSTANCE));
     expect(m.default_verifier).toBe(kit.DEFAULT_VERIFIER);
     for (const h of kit.LEGACY_ACCOUNT_CLASSES) expect(Object.keys(m.legacy_account_classes).map(BigInt)).toContain(BigInt(h));
+  });
+
+  // Mainnet pins are this repo's Scarb 2.22 build (contracts/, `scarb build`); skipped without it.
+  const BUILT = resolve(UPSTREAM, "../contracts/target/dev");
+  it.runIf(kit.IS_MAINNET && existsSync(BUILT))("mainnet pins equal the hashes of the contracts/ build, guard address from its salt", () => {
+    const built = (n: string) => hash.computeContractClassHash(JSON.parse(readFileSync(resolve(BUILT, `pq_vault_contracts_${n}.contract_class.json`), "utf8")));
+    for (const [name, h] of Object.entries(kit.CLASSES)) expect(BigInt(built(name))).toBe(BigInt(h));
+    expect(BigInt(built("ClassicalRollback"))).toBe(BigInt(kit.ROLLBACK_CLASS));
+    const guard = hash.calculateContractAddressFromHash("0x5051205661756c7420677561726420763120", kit.CLASSES.VerifierSwitchGuard, [], 0);
+    expect(BigInt(guard)).toBe(BigInt(kit.GUARD_INSTANCE));
+    expect(kit.LEGACY_ACCOUNT_CLASSES).toEqual([]);
   });
 });

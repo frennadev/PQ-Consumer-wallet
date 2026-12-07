@@ -1,5 +1,6 @@
 node_modules/
 packages/extension/dist/
+packages/extension/dist-mainnet/
 .DS_Store
 .keys/
 *.pdf

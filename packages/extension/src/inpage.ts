@@ -1,6 +1,7 @@
 // MAIN-world provider: a get-starknet compatible StarknetWindowObject at window.starknet_pqvault.
 // Dapps using get-starknet (v4/v5 wallet discovery) or starknet.js WalletAccount see it like any
 // other Starknet wallet; signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
+import { WALLET_NAME } from "./shared/network.js";
 const IN = "pqvault-inpage";
 const OUT = "pqvault-content";
 const ID = "pqvault";
@@ -29,7 +30,7 @@ const ICON =
 
 const wallet = {
   id: ID,
-  name: "PQ Vault (Sepolia, experimental)",
+  name: WALLET_NAME,
   version: "0.1.0",
   icon: ICON,
   /** Non-standard flag so dapps can show that this account signs with ECDSA + Falcon-512. */

@@ -4,15 +4,15 @@
 name = "pq_vault_contracts"
 version = "0.1.0"
 edition = "2024_07"
-cairo-version = "2.18.0"
+cairo-version = "2.22.0"
 license = "MIT"
 
 [dependencies]
-starknet = "2.18.0"
+starknet = "2.22.0"
 pq_hybrid = { path = "../upstream/contracts" }
 
 [dev-dependencies]
-snforge_std = "0.59.0"
+snforge_std = "0.65.0"
 assert_macros = "2.18.0"
 
 [[target.starknet-contract]]
@@ -25,6 +25,8 @@ build-external-contracts = [
     "pq_hybrid::migratable::HybridMigratableAccount",
     "pq_hybrid::hybrid::HybridShakeAccount",
     "pq_hybrid::hybrid::HybridPoseidonAccount",
+    "pq_hybrid::hybrid::HybridShakeVerifierPfSmall",
+    "pq_hybrid::guard::VerifierSwitchGuard",
 ]
 
 [scripts]

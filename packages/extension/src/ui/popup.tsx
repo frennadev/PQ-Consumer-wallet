@@ -4,7 +4,7 @@ import { rpc } from "./rpc.js";
 import { Btn, CallsList, ClaimBanner, Copy, Err, FeeBox, Field, Header } from "./components.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState } from "../shared/types.js";
-import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, MIGRATION_STEPS } from "../shared/types.js";
+import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
 
 type Screen =
   | { name: "home" } | { name: "add" } | { name: "migrate" } | { name: "send" } | { name: "receive" } | { name: "settings" };
@@ -266,8 +266,8 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
   const funded = account.balances && BigInt(account.balances.STRK) > 0n;
   return (
     <div class="stack">
-      <p class="small">This new account exists only as an address until it is deployed. Send it Sepolia STRK for gas (about 5 STRK covers deploy, upgrade and the first transfers), then activate it.</p>
-      <a class="btn ghost" href={FAUCET_URL} target="_blank" rel="noreferrer">Open the Sepolia faucet</a>
+      <p class="small">This new account exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas ({IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}), then activate it.</p>
+      {FAUCET_URL && <a class="btn ghost" href={FAUCET_URL} target="_blank" rel="noreferrer">Open the Sepolia faucet</a>}
       <Btn disabled={!funded} onClick={async () => { try { await rpc("activate", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } }}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
@@ -367,11 +367,11 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
           {!blocked && !rescue && (
             <div class="muted small">
               Also not available after the upgrade (yet): session keys, paymasters / gasless transactions, and dapps that check a 2-felt signature or allowlist wallet class hashes.
-              Gas: a hybrid transfer costs roughly 20× a plain one (cents on Sepolia prices).
+              Gas: a hybrid transfer costs roughly 20× a plain one {IS_MAINNET ? "(paid in real STRK)" : "(cents on Sepolia prices)"}.
             </div>
           )}
           {!blocked && !rescue && (
-            <label class="check"><input type="checkbox" checked={understand} onChange={(e) => setUnderstand((e.target as HTMLInputElement).checked)} /> I understand this is experimental, unaudited software for Sepolia testnet</label>
+            <label class="check"><input type="checkbox" checked={understand} onChange={(e) => setUnderstand((e.target as HTMLInputElement).checked)} /> {IS_MAINNET ? "I understand this is experimental, unaudited software and I can lose the funds in this account" : "I understand this is experimental, unaudited software for Sepolia testnet"}</label>
           )}
           {!blocked && !quote && (
             <Btn disabled={!understand || (!rescue && info.drops.length > 0 && !acceptDrops)} onClick={async () => {
@@ -468,7 +468,7 @@ function Receive({ account, onBack }: { account: AccountView; onBack: () => void
     <main>
       <Header title="Receive" onBack={onBack} />
       <section class="stack">
-        <p class="small">Send only Starknet <b>Sepolia</b> assets to this address.</p>
+        <p class="small">Send only Starknet <b>{NETWORK_LABEL}</b> assets to this address.</p>
         <code class="addr-full">{account.address}</code>
         <Copy text={account.address} label="Copy address" />
       </section>
@@ -502,7 +502,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
       <section class="stack">
         <h2>Security</h2>
         <Field label="Auto-lock after (minutes)"><input type="number" min={1} max={240} value={autoLock} onInput={(e) => setAutoLock((e.target as HTMLInputElement).value)} /></Field>
-        <Field label="Sepolia RPC URLs (one per line, tried in order)"><textarea rows={3} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} /></Field>
+        <Field label={`${NETWORK_LABEL} RPC URLs (one per line, tried in order)`}><textarea rows={3} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} /></Field>
         <Btn onClick={async () => { try { await rpc("setSettings", { settings: { autoLockMinutes: Number(autoLock), rpcUrls: rpcs.split("\n") } }); setMsg("Saved."); setErr(null); } catch (e) { setErr(errMsg(e)); } }}>Save</Btn>
         {msg && <div class="muted small">{msg}</div>}
       </section>
