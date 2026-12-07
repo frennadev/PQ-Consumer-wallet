@@ -1,3 +1,4 @@
+import { friendlyError } from "../shared/errors.js";
 import { IS_MAINNET } from "../shared/network.js";
 import { useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
@@ -15,7 +16,24 @@ export function ClaimBanner() {
 }
 
 export function Err({ msg }: { msg: string | null }) {
-  return msg ? <div class="error" role="alert">{msg}</div> : null;
+  if (!msg) return null;
+  const f = friendlyError(msg);
+  return (
+    <div class="error" role="alert">
+      {f.text}
+      {f.details && <ErrDetails raw={f.details} />}
+    </div>
+  );
+}
+
+/** The raw technical message, collapsed, for support and bug reports. */
+export function ErrDetails({ raw }: { raw: string }) {
+  return (
+    <details class="err-details">
+      <summary>Details</summary>
+      <pre>{raw.length > 4000 ? raw.slice(0, 4000) + "…" : raw}</pre>
+    </details>
+  );
 }
 
 export function Btn(props: { onClick?: () => unknown | Promise<unknown>; children: ComponentChildren; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit" }) {

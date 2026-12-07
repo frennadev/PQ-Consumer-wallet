@@ -1,0 +1,44 @@
+import { describe, it, expect } from "vitest";
+import { friendlyError } from "../src/shared/errors.js";
+
+// Shortened copy of the real mainnet error (the calldata list is thousands of characters).
+const REAL = `RPC: starknet_addInvokeTransaction with params { "invoke_transaction": { "type": "INVOKE", "sender_address": "0x717bb53016d25bd2b449659e0185b5fc3444196758db3ddcaa3cd40f667324d", "calldata": [ "0x2" ], "tip": "0xbaa58e341" } } 55: Account validation failed: "Resources bounds ({ l1_gas: { max_amount: 0, max_price_per_unit: 48855512936746 }, l2_gas: { max_amount: 206328480, max_price_per_unit: 25264859947 }, l1_data_gas: { max_amount: 4848, max_price_per_unit: 54696798175 } }) exceed balance (9961593674462715952).".`;
+
+describe("friendly error messages", () => {
+  it("the real 'exceed balance' error becomes one sentence with the balance, raw kept as details", () => {
+    const f = friendlyError(REAL);
+    expect(f.text).toBe("Not enough STRK to cover this transaction's fee limit (balance 9.9616 STRK). Add STRK and try again. Nothing was sent and no fee was charged.");
+    expect(f.details).toBe(REAL);
+  });
+
+  it("contract reverts show the contract's reason", () => {
+    const f = friendlyError("RPC: starknet_estimateFee ... Execution failed. Failure reason:\n0x4d69... ('Migratable: invalid key proof').");
+    expect(f.text).toBe("The contract refused this transaction: Migratable: invalid key proof. Nothing changed.");
+  });
+
+  it.each([
+    ["RPC: starknet_call 429 Too Many Requests", /busy \(rate limited\)/],
+    ["RPC: starknet_addInvokeTransaction {...} 52: Invalid transaction nonce", /still being processed/],
+    ['RPC: starknet_addInvokeTransaction {...} 55: Account validation failed: "Account: invalid signature"', /rejected this account's signature.*no fee was charged/],
+    ["Transaction TTL, evicted from the mempool, try to increase the tip", /dropped the transaction/],
+    ["RPC: starknet_getNonce fetch failed", /Could not reach the Starknet network/],
+    ["RPC: starknet_whatever {\"x\":1} 99: something odd", /Open Details/],
+  ])("%s", (raw, want) => {
+    const f = friendlyError(raw);
+    expect(f.text).toMatch(want);
+    expect(f.details).toBe(raw);
+  });
+
+  it("the wallet's own messages pass through unchanged", () => {
+    const own = "Not enough STRK for this transaction's fee limit: the network requires a balance of at least 5.5600 STRK (you have 0.1000).";
+    expect(friendlyError(own)).toEqual({ text: own, details: null });
+    expect(friendlyError("Wrong password")).toEqual({ text: "Wrong password", details: null });
+  });
+
+  it("never returns raw JSON or long hex as the sentence", () => {
+    for (const raw of [REAL, "RPC: x {\"a\": \"0x" + "ab".repeat(40) + "\"}"]) {
+      const t = friendlyError(raw).text;
+      expect(t).not.toMatch(/\{|0x[0-9a-f]{20,}|RPC:/i);
+    }
+  });
+});

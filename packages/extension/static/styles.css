@@ -97,3 +97,6 @@ textarea { resize: vertical; font-family: ui-monospace, Menlo, monospace; font-s
 .spinner { width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } }
+.err-details { margin-top: 6px; font-size: 11px; color: var(--muted, #8a94a6); }
+.err-details summary { cursor: pointer; }
+.err-details pre { white-space: pre-wrap; word-break: break-all; max-height: 160px; overflow: auto; margin: 6px 0 0; font-size: 10px; }

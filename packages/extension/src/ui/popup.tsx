@@ -1,7 +1,8 @@
 import { render } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, FeeBox, Field, Header } from "./components.js";
+import { Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header } from "./components.js";
+import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
@@ -250,7 +251,8 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       )}
       {selected && migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length) && (
         <div class="warn small">
-          Last upgrade stopped at “{MIGRATION_STEPS[Math.min(migration.step, MIGRATION_STEPS.length - 1)]}”{migration.error ? `: ${migration.error}` : ""}.
+          Last upgrade stopped at “{MIGRATION_STEPS[Math.min(migration.step, MIGRATION_STEPS.length - 1)]}”{migration.error ? `: ${friendlyError(migration.error).text}` : "."}
+          {migration.error && friendlyError(migration.error).details && <ErrDetails raw={migration.error} />}
           {migration.txHash && <> <a href={EXPLORER_TX + migration.txHash} target="_blank" rel="noreferrer">View tx</a>.</>}
         </div>
       )}
