@@ -67,7 +67,7 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
   Stricter than upstream: no exported way to build `upgrade` without `migrate`; guardian
   co-signature requirements are refused instead of passed through; the derived ECDSA key must
   match the on-chain key where the class exposes it; only SHAKE-256 verifiers are allowed.
-- **Vault**: words encrypted with scrypt (N=2^16, r=8) + AES-256-GCM in `chrome.storage.local`.
+- **Vault**: words encrypted with scrypt (N=2^16, r=8) + AES-256-GCM in the extension origin's IndexedDB.
   While unlocked the words sit in `chrome.storage.session` (memory only, trusted contexts only) and
   derived keys in service-worker memory. Auto-lock timer (default 15 min) and lock on browser restart.
 - **Migration** (spec s5 flow): inspect → plain-words list of dropped protections with explicit
@@ -86,11 +86,14 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
 - **Pinned classes only**: account and verifier class hashes come from `release/testnet-v1.json`
   (test asserts equality). Accounts on unpinned classes are flagged or refused.
 - **Checked right before signing**: every quote and every signature re-reads the account's class,
-  keys and verifier from chain and refuses if they do not match the words; the send is refused if
-  the class changed since the quote.
+  keys and verifier from every configured RPC provider (two must answer and agree) and refuses if
+  they do not match the words; the send is refused if the class changed since the quote.
 - **Half-migrated accounts are an emergency**: an account whose class was replaced but whose keys
-  were never registered can be taken with an ECDSA signature alone. The wallet shows an emergency
-  banner and registers the user's keys with `migrate` alone.
+  were never registered can be taken with an ECDSA signature alone. The wallet checks every 30
+  minutes, turns the toolbar badge red, shows an emergency banner, and registers the user's keys
+  with `migrate` alone (`e2e/emergency.mjs` runs this in the real extension against a devnet fork).
+- **Vault in IndexedDB**: the encrypted words live in the extension origin's IndexedDB, which web
+  pages and content scripts cannot open (they can read `chrome.storage.local`).
 
 ## Test gates (spec section 9)
 

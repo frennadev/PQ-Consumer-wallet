@@ -2,8 +2,8 @@
 // Threat model K5: while unlocked, the words sit in chrome.storage.session. Checks in the REAL
 // built extension that a page's content script cannot read that area while the extension's own
 // pages can. No network, no wallet setup: a canary value is written from an extension page.
-// Note: content scripts CAN read chrome.storage.local (the encrypted vault); Chrome offers no
-// access level for that area. See threat model K5.
+// Content scripts CAN read chrome.storage.local, and Chrome offers no access level for it, which
+// is why the encrypted vault lives in IndexedDB (threat model K5).
 //
 //   npm run build && node e2e/session-isolation.mjs
 import { chromium } from "playwright";
@@ -59,7 +59,7 @@ try {
     if (out.value === CANARY) fail("content script READ the session words");
     else pass(`content script cannot read session storage (${out.error ?? `got ${JSON.stringify(out.value)}`})`);
     const local = await cdp.send("Runtime.evaluate", { contextId: isolated.id, returnByValue: true, expression: `typeof chrome.storage?.local` });
-    console.log(`info  content script can reach chrome.storage.local: ${local.result.value === "object"} (encrypted vault; threat model K5)`);
+    console.log(`info  content script can reach chrome.storage.local: ${local.result.value === "object"} (public data only; the vault is in IndexedDB)`);
   }
 } finally {
   await ctx.close();
