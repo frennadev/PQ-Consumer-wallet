@@ -1,10 +1,13 @@
-// chrome.storage wrappers. local = persistent (encrypted vault + public account data);
-// session = memory only, cleared on browser restart, trusted contexts only (the unlocked words).
+// Storage. The encrypted vault lives in the extension origin's IndexedDB: content scripts run in
+// the page's origin and cannot open it, whereas they CAN read chrome.storage.local (threat model
+// K5). chrome.storage.local = public account data and settings; chrome.storage.session = memory
+// only, cleared on browser restart, trusted contexts only (the unlocked words).
 import type { StoredAccount, Settings, MigrationProgress } from "../shared/types.js";
 import { DEFAULT_SETTINGS } from "../shared/types.js";
 import type { VaultBlob } from "./vault.js";
 
 interface LocalShape {
+  /** Legacy location of the vault, moved to IndexedDB on first read (see getVault). */
   vault?: VaultBlob;
   accounts?: StoredAccount[];
   selectedId?: string | null;
@@ -39,3 +42,53 @@ export async function getSessionMnemonic(): Promise<string | null> {
 }
 export const setSessionMnemonic = (m: string) => chrome.storage.session.set({ mnemonic: m });
 export const clearSession = () => chrome.storage.session.clear();
+
+// ---------------------------------------------------------------- vault (IndexedDB)
+
+const DB = "pq-vault";
+const STORE = "kv";
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idb<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  const db = await openDb();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(STORE, mode);
+      const req = fn(tx.objectStore(STORE));
+      tx.oncomplete = () => resolve(req.result as T);
+      tx.onerror = tx.onabort = () => reject(tx.error ?? req.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * The encrypted vault. A vault from an older version still sits in chrome.storage.local: it is
+ * copied to IndexedDB, read back and compared, and only then removed from chrome.storage.local.
+ */
+export async function getVault(): Promise<VaultBlob | undefined> {
+  const v = await idb<VaultBlob | undefined>("readonly", (s) => s.get("vault"));
+  if (v) {
+    if (await getLocal("vault")) await chrome.storage.local.remove("vault"); // interrupted move
+    return v;
+  }
+  const legacy = await getLocal("vault");
+  if (!legacy) return undefined;
+  await setVault(legacy);
+  const back = await idb<VaultBlob | undefined>("readonly", (s) => s.get("vault"));
+  if (JSON.stringify(back) !== JSON.stringify(legacy)) throw new Error("could not move the vault to IndexedDB");
+  await chrome.storage.local.remove("vault");
+  return back;
+}
+
+export const setVault = (v: VaultBlob) => idb<void>("readwrite", (s) => s.put(v, "vault"));
+export const clearVault = () => idb<void>("readwrite", (s) => s.clear());

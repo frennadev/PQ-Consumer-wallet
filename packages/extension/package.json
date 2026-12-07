@@ -10,13 +10,14 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@pq-vault/kit": "0.1.0",
-    "preact": "10.25.1",
-    "starknet": "10.8.0",
     "@noble/hashes": "1.6.1",
-    "@scure/bip39": "1.6.0"
+    "@pq-vault/kit": "0.1.0",
+    "@scure/bip39": "1.6.0",
+    "preact": "10.25.1",
+    "starknet": "10.8.0"
   },
   "devDependencies": {
-    "@types/chrome": "0.0.287"
+    "@types/chrome": "0.0.287",
+    "fake-indexeddb": "6.2.9"
   }
 }
