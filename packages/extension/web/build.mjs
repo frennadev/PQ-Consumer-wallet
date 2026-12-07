@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 // Static build of the web preview, for hosting (render.yaml): web/dist/{index.html,main.js,styles.css}.
-// Sepolia only: in a web page the words, keys and UI share one origin, which is not the
-// extension's security model, so a mainnet build of the preview is refused.
+// In a web page the words, keys and UI share one origin, which is not the extension's security
+// model: the mainnet preview carries a real-funds warning and is meant for small amounts.
 //
-//   npm run build:web -w packages/extension
+//   npm run build:web -w packages/extension                     -> web/dist (Sepolia)
+//   PQ_NETWORK=SN_MAIN npm run build:web -w packages/extension  -> web/dist-mainnet
 import * as esbuild from "esbuild";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { html } from "./page.mjs";
+import { page } from "./page.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const out = resolve(here, "dist");
 const network = process.env.PQ_NETWORK || "SN_SEPOLIA";
-if (network !== "SN_SEPOLIA") throw new Error(`the hosted web preview is Sepolia only (PQ_NETWORK=${network} refused)`);
+if (network !== "SN_SEPOLIA" && network !== "SN_MAIN") throw new Error(`unknown PQ_NETWORK ${network}`);
+const out = resolve(here, network === "SN_MAIN" ? "dist-mainnet" : "dist");
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -30,6 +31,6 @@ await esbuild.build({
   logLevel: "info",
   define: { "process.env.NODE_ENV": '"production"', __PQ_NETWORK__: JSON.stringify(network) },
 });
-writeFileSync(resolve(out, "index.html"), html);
+writeFileSync(resolve(out, "index.html"), page(network));
 copyFileSync(resolve(here, "../static/styles.css"), resolve(out, "styles.css"));
 console.log(`web preview (${network}) built in ${out}`);

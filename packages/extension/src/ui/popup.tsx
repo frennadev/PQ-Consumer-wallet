@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, CallsList, ClaimBanner, Copy, Err, FeeBox, Field, Header } from "./components.js";
+import { Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, FeeBox, Field, Header } from "./components.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
@@ -95,6 +95,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
         <section class="stack">
           <p>These 24 words restore <b>both</b> keys. Write them down on paper. Anyone with them controls the account.</p>
           <ol class="words">{words.split(" ").map((w, i) => <li key={i}><span>{i + 1}</span>{w}</li>)}</ol>
+          <CopySecret text={words} />
           <label class="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved((e.target as HTMLInputElement).checked)} /> I wrote these words down</label>
           <Btn disabled={!saved} onClick={startQuiz}>Continue</Btn>
         </section>

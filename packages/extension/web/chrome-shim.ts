@@ -23,7 +23,9 @@ function area(backing: { get(): Record<string, unknown>; set(v: Record<string, u
   };
 }
 
-const LOCAL_KEY = "pqvault-preview-local";
+// Separate storage per network, so a mainnet and a Sepolia preview never share data.
+declare const __PQ_NETWORK__: string | undefined;
+const LOCAL_KEY = typeof __PQ_NETWORK__ !== "undefined" && __PQ_NETWORK__ === "SN_MAIN" ? "pqvault-preview-local-mainnet" : "pqvault-preview-local";
 const local = area({
   get: () => JSON.parse(localStorage.getItem(LOCAL_KEY) ?? "{}"),
   set: (v) => localStorage.setItem(LOCAL_KEY, JSON.stringify(v)),

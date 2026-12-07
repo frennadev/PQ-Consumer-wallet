@@ -68,6 +68,22 @@ export function CallsList({ calls }: { calls: FeeQuote["calls"] }) {
   );
 }
 
+/** Copies a secret (recovery words) and clears the clipboard again after 60 seconds. */
+export function CopySecret({ text, label = "Copy words" }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  const copy = async () => {
+    await navigator.clipboard.writeText(text);
+    setDone(true);
+    setTimeout(() => { navigator.clipboard.writeText("").catch(() => {}); setDone(false); }, 60_000);
+  };
+  return (
+    <div class="stack">
+      <button class="btn ghost small" type="button" onClick={copy}>{done ? "Copied" : label}</button>
+      {done && <p class="small">Paste them somewhere safe now. The clipboard is cleared in 60 seconds.</p>}
+    </div>
+  );
+}
+
 export function Copy({ text, label = "Copy" }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
   return (

@@ -1,9 +1,10 @@
-# Render Blueprint: the PQ Vault web preview (Sepolia only) as a static site, for the team to
-# look at and test the wallet UI without installing the extension.
+# Render Blueprint: the PQ Vault web preview as two static sites (Sepolia and mainnet), for the
+# team to look at and test the wallet without installing the extension.
 # Deploy: Render dashboard -> New -> Blueprint -> pick this repository. Redeploys on push to main.
 #
 # The preview runs the real popup and background in one page (packages/extension/web). It is NOT
-# the extension's security model: use Sepolia test words only, never mainnet words.
+# the extension's security model. Sepolia site: test words only. Mainnet site: real funds,
+# small amounts only, never the words of a main wallet.
 services:
   - type: web
     runtime: static
@@ -24,6 +25,49 @@ services:
         value: "24"
       - key: PQ_NETWORK
         value: SN_SEPOLIA
+      - key: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
+        value: "1"
+    headers:
+      - path: /*
+        name: Content-Security-Policy
+        # wasm-unsafe-eval: the Falcon signer is WebAssembly. connect-src https: the RPC URLs are
+        # user-configurable in Settings.
+        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: no-referrer
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Permissions-Policy
+        value: "camera=(), microphone=(), geolocation=(), payment=()"
+      - path: /*
+        name: X-Robots-Tag
+        value: noindex, nofollow
+
+  - type: web
+    runtime: static
+    name: pq-vault-preview-mainnet
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci && PQ_NETWORK=SN_MAIN npm run build:web -w packages/extension
+    staticPublishPath: packages/extension/web/dist-mainnet
+    # Only rebuild when the wallet code changes.
+    buildFilter:
+      paths:
+        - packages/**
+        - package.json
+        - package-lock.json
+        - render.yaml
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: PQ_NETWORK
+        value: SN_MAIN
       - key: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
         value: "1"
     headers:

@@ -11,6 +11,7 @@ e2e/.shots/
 e2e/.results-*.json
 packages/extension/web/.out/
 packages/extension/web/dist/
+packages/extension/web/dist-mainnet/
 tools/independent-deriver/.build/
 packages/kit/wasm/.build/
 contracts/target/
