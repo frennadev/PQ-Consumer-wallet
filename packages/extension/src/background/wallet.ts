@@ -1,0 +1,462 @@
+// Wallet operations. Signing happens only here, in the extension's own context (spec s5).
+import { Account, RpcProvider, hash, num, uint256, type Call, type TypedData } from "starknet";
+import {
+  CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, TOKENS, VERIFIERS, HybridSigner, deriveFromSeed, inspectAccount, isPinnedAccountClass,
+  migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rotationCalls,
+  verifyStoredKeys, type AccountInfo, type EcdsaProfile, type PreparedKeys,
+} from "@pq-vault/kit";
+import { decryptVault, encryptVault } from "./vault.js";
+import * as store from "./store.js";
+import type { AccountView, FeeQuote, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+
+// ---------------------------------------------------------------- lock state and keys
+
+const keyCache = new Map<string, PreparedKeys>();
+let seedCache: Uint8Array | null = null;
+
+export async function isUnlocked() {
+  return (await store.getSessionMnemonic()) !== null;
+}
+
+async function seed(): Promise<Uint8Array> {
+  if (seedCache) return seedCache;
+  const m = await store.getSessionMnemonic();
+  if (!m) throw new Error("locked");
+  seedCache = mnemonicToSeed(m);
+  return seedCache;
+}
+
+/** Both keys for (profile, index). Falcon keygen takes ~1 s, so results are cached while unlocked. */
+export async function keysFor(profile: EcdsaProfile, index: number): Promise<PreparedKeys> {
+  const k = `${profile}:${index}`;
+  let keys = keyCache.get(k);
+  if (!keys) {
+    keys = prepareKeys(deriveFromSeed(await seed(), index, profile));
+    keyCache.set(k, keys);
+  }
+  return keys;
+}
+
+export async function lock() {
+  keyCache.clear();
+  seedCache?.fill(0);
+  seedCache = null;
+  await store.clearSession();
+  await chrome.alarms.clear("autolock");
+}
+
+export async function touchAutoLock() {
+  if (!(await isUnlocked())) return;
+  const { autoLockMinutes } = await store.getSettings();
+  await chrome.alarms.create("autolock", { delayInMinutes: Math.max(1, autoLockMinutes) });
+}
+
+export async function unlock(password: string) {
+  const blob = await store.getLocal("vault");
+  if (!blob) throw new Error("no vault");
+  const { mnemonic } = await decryptVault(password, blob);
+  await store.setSessionMnemonic(mnemonic);
+  await touchAutoLock();
+}
+
+async function checkPassword(password: string) {
+  const blob = await store.getLocal("vault");
+  if (!blob) throw new Error("no vault");
+  return decryptVault(password, blob);
+}
+
+export async function revealWords(password: string) {
+  return (await checkPassword(password)).mnemonic;
+}
+
+// ---------------------------------------------------------------- RPC with failover
+
+let providerIdx = 0;
+async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
+  const { rpcUrls } = await store.getSettings();
+  let lastErr: unknown;
+  for (let i = 0; i < rpcUrls.length; i++) {
+    const idx = (providerIdx + i) % rpcUrls.length;
+    const p = new RpcProvider({ nodeUrl: rpcUrls[idx] });
+    try {
+      const r = await fn(p);
+      providerIdx = idx;
+      return r;
+    } catch (e: any) {
+      lastErr = e;
+      // Only fail over on transport problems, not on contract/validation errors.
+      if (!/fetch|network|timeout|ECONN|50[234]|429|too fast|cu limit|rate limit/i.test(String(e?.message ?? e))) throw e;
+    }
+  }
+  throw lastErr;
+}
+
+const provider = () => withProvider(async (p) => (await p.getChainId(), p));
+
+/**
+ * Tip per L2 gas unit. starknet.js otherwise analyses recent blocks on EVERY simulate/execute,
+ * which trips public RPC rate limits. One estimate per minute, never zero (Sepolia evicts
+ * zero-tip transactions).
+ */
+const MIN_TIP = 1_000_000n;
+let tipCache: { tip: bigint; at: number } | null = null;
+async function tip(): Promise<bigint> {
+  if (tipCache && Date.now() - tipCache.at < 60_000) return tipCache.tip;
+  const t = await withProvider((p) => p.getEstimateTip("latest", { maxBlocks: 3, minTxsNecessary: 5 }))
+    .then((e) => BigInt(e.recommendedTip))
+    .catch(() => tipCache?.tip ?? MIN_TIP);
+  tipCache = { tip: t > MIN_TIP ? t : MIN_TIP, at: Date.now() };
+  return tipCache.tip;
+}
+
+// ---------------------------------------------------------------- setup
+
+const newId = () => crypto.randomUUID();
+
+export function generateWords() {
+  return newMnemonic();
+}
+
+/** First run: store the encrypted words. `createAccount` adds a fresh account for new words. */
+export async function initVault(words: string, password: string, createAccount: boolean) {
+  if (await store.getLocal("vault")) throw new Error("vault already exists");
+  const mnemonic = normalizeMnemonic(words);
+  if (!isValidMnemonic(mnemonic)) throw new Error("invalid recovery words");
+  await store.setLocal("vault", await encryptVault(password, { mnemonic }));
+  await store.setSessionMnemonic(mnemonic);
+  await store.setAccounts([]);
+  await touchAutoLock();
+  if (createAccount) await createNewAccount();
+}
+
+export async function resetWallet() {
+  await lock();
+  await chrome.storage.local.clear();
+}
+
+/**
+ * A brand-new account: plain OpenZeppelin account address for the "pq" ECDSA key (counterfactual,
+ * salt = public key), deployed and migrated in place by `activate` once it holds STRK for gas.
+ * This reuses the upstream-tested path instead of deploying a hybrid class directly.
+ */
+export async function createNewAccount() {
+  const accounts = await store.getAccounts();
+  const used = new Set(accounts.filter((a) => a.profile === "pq").map((a) => a.keyIndex));
+  let index = 0;
+  while (used.has(index)) index++;
+  const keys = await keysFor("pq", index);
+  const address = num.toHex(hash.calculateContractAddressFromHash(keys.ecdsaPublicKey, OZ_ACCOUNT_CLASS, [keys.ecdsaPublicKey], 0));
+  const acc: StoredAccount = { id: newId(), label: `Vault ${accounts.length + 1}`, address, profile: "pq", keyIndex: index, status: "undeployed", verified: false, createdHere: true };
+  await store.setAccounts([...accounts, acc]);
+  await store.setLocal("selectedId", acc.id);
+  return acc;
+}
+
+/**
+ * Adds an existing account (Ready/Argent, Braavos, Xverse, OKX, OpenZeppelin, or one already
+ * migrated). Refuses unless the words control it: for a classical account the derived ECDSA key
+ * must equal the on-chain key when the class exposes it; for a hybrid account we scan key indices
+ * 0..9 for the pair the account stores.
+ */
+export async function importAccount(address: string, profile: EcdsaProfile, label?: string) {
+  const addr = num.toHex(address);
+  const accounts = await store.getAccounts();
+  if (accounts.some((a) => BigInt(a.address) === BigInt(addr))) throw new Error("account already added");
+  const info = await withProvider((p) => inspectAccount(p, addr));
+  let keyIndex = 0;
+  let status: StoredAccount["status"] = "classical";
+  if (info.kind === "pq-hybrid") {
+    status = "hybrid";
+    if (!isPinnedAccountClass(info.classHash)) throw new Error(`account class ${info.classHash} is not a pinned hybrid class`);
+    const state = await withProvider((p) => readHybridState(p, addr));
+    const found = await findKeyIndex(profile, state);
+    if (found < 0) throw new Error("these words do not match the keys stored on this hybrid account (checked indices 0 to 9)");
+    keyIndex = found;
+  } else if (info.kind === "not-deployed") {
+    throw new Error(info.reason);
+  } else {
+    const keys = await keysFor(profile, 0);
+    if (info.currentEcdsaKey && BigInt(info.currentEcdsaKey) !== BigInt(keys.ecdsaPublicKey)) {
+      throw new Error("these words (with this wallet type) do not control this account: the derived key differs from the on-chain key");
+    }
+  }
+  const acc: StoredAccount = { id: newId(), label: label || `Account ${accounts.length + 1}`, address: addr, profile, keyIndex, status, kind: info.kind, verified: false };
+  await store.setAccounts([...accounts, acc]);
+  await store.setLocal("selectedId", acc.id);
+  return { account: acc, info };
+}
+
+/**
+ * Restore helper (test gate 5): finds accounts this wallet created from the words alone. For
+ * "pq" index i the original address is the OZ counterfactual address of key i; it stays the same
+ * after migration and rotation. Checks indices 0..9 and adds every deployed one not yet listed.
+ */
+export async function discoverCreatedAccounts() {
+  const accounts = await store.getAccounts();
+  const added: StoredAccount[] = [];
+  for (let i = 0; i < 10; i++) {
+    const keys = await keysFor("pq", i);
+    const address = num.toHex(hash.calculateContractAddressFromHash(keys.ecdsaPublicKey, OZ_ACCOUNT_CLASS, [keys.ecdsaPublicKey], 0));
+    if (accounts.some((a) => BigInt(a.address) === BigInt(address))) continue;
+    const info = await withProvider((p) => inspectAccount(p, address));
+    if (info.kind === "not-deployed") continue;
+    let keyIndex = i;
+    let status: StoredAccount["status"] = "classical";
+    if (info.kind === "pq-hybrid") {
+      status = "hybrid";
+      keyIndex = await findKeyIndex("pq", await withProvider((p) => readHybridState(p, address)));
+      if (keyIndex < 0) continue;
+    }
+    added.push({ id: newId(), label: `Vault ${accounts.length + added.length + 1}`, address, profile: "pq", keyIndex, status, kind: info.kind, verified: false, createdHere: true });
+  }
+  if (added.length) await store.setAccounts([...accounts, ...added]);
+  return added;
+}
+
+async function findKeyIndex(profile: EcdsaProfile, state: Awaited<ReturnType<typeof readHybridState>>) {
+  for (let i = 0; i < 10; i++) {
+    if (verifyStoredKeys(state, await keysFor(profile, i)).length === 0) return i;
+  }
+  return -1;
+}
+
+// ---------------------------------------------------------------- state for the UI
+
+async function balanceOf(p: RpcProvider, token: string, owner: string) {
+  const r = await p.callContract({ contractAddress: token, entrypoint: "balance_of", calldata: [owner] }, "latest");
+  return uint256.uint256ToBN({ low: r[0], high: r[1] }).toString();
+}
+
+export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
+  const view: AccountView = { ...acc, problems: [] };
+  try {
+    await withProvider(async (p) => {
+      const [strk, eth] = await Promise.all([balanceOf(p, TOKENS.STRK.address, acc.address), balanceOf(p, TOKENS.ETH.address, acc.address)]);
+      view.balances = { STRK: strk, ETH: eth };
+      if (acc.status === "hybrid") {
+        // Spec s6: read account class and keys from chain on every start.
+        const state = await readHybridState(p, acc.address);
+        if (!isPinnedAccountClass(state.classHash)) view.problems!.push(`account runs an unpinned class ${state.classHash}`);
+        if (await isUnlocked()) view.problems!.push(...verifyStoredKeys(state, await keysFor(acc.profile, acc.keyIndex)));
+      } else if (acc.status === "undeployed") {
+        const cls = await p.getClassHashAt(acc.address, "latest").catch(() => null);
+        if (cls) view.problems!.push("account is deployed but not migrated: run Activate again");
+      }
+    });
+  } catch (e: any) {
+    view.problems!.push(`could not reach Sepolia RPC: ${e?.message ?? e}`);
+  }
+  return view;
+}
+
+export async function publicState(withBalances: boolean): Promise<PublicState> {
+  const accounts = await store.getAccounts();
+  return {
+    initialized: !!(await store.getLocal("vault")),
+    unlocked: await isUnlocked(),
+    accounts: withBalances ? await Promise.all(accounts.map(refreshAccount)) : accounts,
+    selectedId: (await store.getLocal("selectedId")) ?? accounts[0]?.id ?? null,
+    settings: await store.getSettings(),
+    connections: Object.keys(await store.getConnections()),
+  };
+}
+
+export async function getAccount(id: string) {
+  const a = (await store.getAccounts()).find((x) => x.id === id);
+  if (!a) throw new Error("unknown account");
+  return a;
+}
+
+// ---------------------------------------------------------------- transactions
+
+async function hybridAccount(acc: StoredAccount) {
+  if (acc.status !== "hybrid") throw new Error("this account is not hybrid yet: upgrade it first");
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const p = await provider();
+  return new Account({ provider: p, address: acc.address, signer: new HybridSigner(keys) });
+}
+
+async function classicalAccount(acc: StoredAccount) {
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const p = await provider();
+  return new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey });
+}
+
+interface Prepared { accountId: string; calls: Call[]; resourceBounds: any; tip: bigint; signer: "hybrid" | "classical"; expires: number }
+const prepared = new Map<string, Prepared>();
+
+/**
+ * Simulates WITH signature validation (spec s5: starknet.js skips it by default, which under-counts
+ * the Falcon check) and keeps the resource bounds for the confirmed send.
+ */
+async function simulate(account: Account, calls: Call[], t: bigint) {
+  const { simulated_transactions: [sim] } = await account.simulateTransaction([{ type: "INVOKE", payload: calls } as any], { skipValidate: false, tip: t } as any);
+  const trace: any = sim.transaction_trace;
+  const reason = trace.execute_invocation?.revert_reason ?? trace.validate_invocation?.revert_reason;
+  if (reason) throw new Error(`transaction would fail: ${String(reason).slice(0, 400)}`);
+  return sim;
+}
+
+const toPlainCalls = (calls: Call[]): FeeQuote["calls"] =>
+  calls.map((c) => ({ contractAddress: num.toHex(c.contractAddress), entrypoint: c.entrypoint, calldata: ((c.calldata as string[]) ?? []).map((x) => num.toHex(x)) }));
+
+export async function prepareInvoke(accountId: string, calls: Call[], signer: "hybrid" | "classical" = "hybrid"): Promise<FeeQuote> {
+  const acc = await getAccount(accountId);
+  const account = signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
+  const t = await tip();
+  const sim = await simulate(account, calls, t);
+  const prepId = newId();
+  prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, expires: Date.now() + 5 * 60_000 });
+  return { prepId, overallFee: sim.overall_fee.toString(), unit: String(sim.unit), calls: toPlainCalls(calls) };
+}
+
+export async function sendPrepared(prepId: string) {
+  const p = prepared.get(prepId);
+  prepared.delete(prepId);
+  if (!p || p.expires < Date.now()) throw new Error("this quote expired: review the transaction again");
+  const acc = await getAccount(p.accountId);
+  const account = p.signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
+  const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip } as any);
+  return transaction_hash;
+}
+
+export function dropPrepared(prepId: string) {
+  prepared.delete(prepId);
+}
+
+export function transferCall(token: "STRK" | "ETH", to: string, amountWei: bigint): Call {
+  if (amountWei <= 0n) throw new Error("amount must be positive");
+  const u = uint256.bnToUint256(amountWei);
+  return { contractAddress: TOKENS[token].address, entrypoint: "transfer", calldata: [num.toHex(to), num.toHex(u.low), num.toHex(u.high)] };
+}
+
+export async function waitTx(txHash: string) {
+  const p = await provider();
+  const r: any = await p.waitForTransaction(txHash, { retryInterval: 3000 });
+  const status = r.execution_status ?? r.value?.execution_status;
+  if (status && status !== "SUCCEEDED") throw new Error(`transaction ${txHash} ${status}: ${r.revert_reason ?? ""}`);
+  return r;
+}
+
+export async function signTypedData(accountId: string, typedData: TypedData) {
+  const account = await hybridAccount(await getAccount(accountId));
+  return (await account.signMessage(typedData)) as unknown as string[];
+}
+
+// ---------------------------------------------------------------- migration (spec s5 flow)
+
+export async function inspect(accountId: string): Promise<AccountInfo> {
+  const acc = await getAccount(accountId);
+  return withProvider((p) => inspectAccount(p, acc.address));
+}
+
+/** Steps 1-3: inspect, build [upgrade, migrate] (never upgrade alone), simulate with validation. */
+export async function prepareMigration(accountId: string, acceptDroppedProtections: boolean): Promise<FeeQuote & { info: AccountInfo }> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "classical") throw new Error("only classical accounts can be upgraded");
+  const info = await inspect(accountId);
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], acceptDroppedProtections });
+  const quote = await prepareInvoke(accountId, calls, "classical");
+  return { ...quote, info };
+}
+
+async function setProgress(p: MigrationProgress | null) {
+  await store.setLocal("migration", p);
+}
+
+/** Sends the prepared migration, then verifies (spec s5 step 5) before marking the account hybrid. */
+export async function runMigration(accountId: string, prepId: string) {
+  const progress: MigrationProgress = { accountId, step: 1 };
+  await setProgress(progress);
+  try {
+    progress.txHash = await sendPrepared(prepId);
+    await setProgress(progress);
+    await waitTx(progress.txHash);
+    await finishMigration(accountId, progress);
+  } catch (e: any) {
+    progress.error = e?.message ?? String(e);
+    await setProgress(progress);
+    throw e;
+  }
+  return progress;
+}
+
+async function finishMigration(accountId: string, progress: MigrationProgress) {
+  const acc = await getAccount(accountId);
+  progress.step = 2;
+  await setProgress(progress);
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const state = await withProvider((p) => readHybridState(p, acc.address));
+  const problems = verifyStoredKeys(state, keys);
+  if (!isPinnedAccountClass(state.classHash)) problems.push(`class ${state.classHash} is not pinned`);
+  if (problems.length) throw new Error(`migration landed but verification failed: ${problems.join("; ")}`);
+  await store.updateAccount(accountId, { status: "hybrid", kind: "pq-hybrid", verified: false });
+
+  progress.step = 3;
+  await setProgress(progress);
+  // Tiny hybrid-signed self-transfer: proves both keys sign for the account on chain.
+  const quote = await prepareInvoke(accountId, [transferCall("STRK", acc.address, 1n)], "hybrid");
+  progress.testTxHash = await sendPrepared(quote.prepId);
+  await setProgress(progress);
+  await waitTx(progress.testTxHash);
+  await store.updateAccount(accountId, { verified: true });
+  progress.step = 4;
+  await setProgress(progress);
+}
+
+/** Retry steps 3-4 for an account whose migration landed but the post-checks did not finish. */
+export async function resumeVerification(accountId: string) {
+  const progress: MigrationProgress = { accountId, step: 2 };
+  try {
+    await finishMigration(accountId, progress);
+  } catch (e: any) {
+    progress.error = e?.message ?? String(e);
+    await setProgress(progress);
+    throw e;
+  }
+  return progress;
+}
+
+/** New accounts: deploy the plain OZ account with the ECDSA key, then the account is classical. */
+export async function activateNewAccount(accountId: string) {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "undeployed") throw new Error("account is already deployed");
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const p = await provider();
+  const deployed = await p.getClassHashAt(acc.address, "latest").catch(() => null);
+  if (!deployed) {
+    const account = new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey });
+    const { transaction_hash } = await account.deployAccount(
+      { classHash: OZ_ACCOUNT_CLASS, constructorCalldata: [keys.ecdsaPublicKey], addressSalt: keys.ecdsaPublicKey, contractAddress: acc.address },
+      { tip: await tip() } as any,
+    );
+    await waitTx(transaction_hash);
+  }
+  await store.updateAccount(accountId, { status: "classical", kind: "openzeppelin" });
+}
+
+// ---------------------------------------------------------------- key rotation
+
+/** Rotates both keys to the next derivation index (same words). Checked on chain by proofs. */
+export async function prepareRotation(accountId: string) {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") throw new Error("only hybrid accounts can rotate keys");
+  const current = await keysFor(acc.profile, acc.keyIndex);
+  const next = await keysFor(acc.profile, acc.keyIndex + 1);
+  const quote = await prepareInvoke(accountId, rotationCalls(acc.address, current, next), "hybrid");
+  return { ...quote, nextIndex: acc.keyIndex + 1 };
+}
+
+export async function runRotation(accountId: string, prepId: string, nextIndex: number) {
+  const acc = await getAccount(accountId);
+  const txHash = await sendPrepared(prepId);
+  await waitTx(txHash);
+  const state = await withProvider((p) => readHybridState(p, acc.address));
+  const problems = verifyStoredKeys(state, await keysFor(acc.profile, nextIndex));
+  if (problems.length) throw new Error(`rotation landed but keys do not match: ${problems.join("; ")}`);
+  await store.updateAccount(accountId, { keyIndex: nextIndex });
+  return txHash;
+}
+
+export { CLASSES };

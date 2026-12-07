@@ -1,0 +1,78 @@
+import type { EcdsaProfile, AccountKind } from "@pq-vault/kit";
+
+export type AccountStatus = "undeployed" | "classical" | "hybrid";
+
+export interface StoredAccount {
+  id: string;
+  label: string;
+  address: string;
+  /** How the ECDSA key is derived from the words (wallet the account came from). */
+  profile: EcdsaProfile;
+  /** Derivation index of the keys the account currently holds (changes on rotation). */
+  keyIndex: number;
+  status: AccountStatus;
+  kind?: AccountKind;
+  /** True once stored keys were read back and matched, and a hybrid test transfer succeeded. */
+  verified: boolean;
+  /** Created by this wallet (plain OZ account, deployed then migrated). */
+  createdHere?: boolean;
+}
+
+export interface Settings {
+  autoLockMinutes: number;
+  rpcUrls: string[];
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  autoLockMinutes: 15,
+  // Spec s6: at least two providers with failover. Provider choice is the dev's call.
+  rpcUrls: ["https://api.zan.top/public/starknet-sepolia/rpc/v0_10", "https://starknet-sepolia.drpc.org"],
+};
+
+export interface Balances {
+  STRK: string;
+  ETH: string;
+}
+
+export interface AccountView extends StoredAccount {
+  balances?: Balances;
+  problems?: string[];
+}
+
+export interface FeeQuote {
+  /** id of a prepared transaction held by the background until confirmed or dropped */
+  prepId: string;
+  overallFee: string; // fri
+  unit: string;
+  calls: { contractAddress: string; entrypoint: string; calldata: string[] }[];
+}
+
+export interface PublicState {
+  initialized: boolean;
+  unlocked: boolean;
+  accounts: AccountView[];
+  selectedId: string | null;
+  settings: Settings;
+  connections: string[];
+}
+
+/** Pending dapp request shown in the approval window. */
+export type ApprovalRequest =
+  | { id: string; origin: string; kind: "connect" }
+  | { id: string; origin: string; kind: "invoke"; calls: FeeQuote["calls"]; accountId: string }
+  | { id: string; origin: string; kind: "signTypedData"; typedData: unknown; accountId: string };
+
+export const MIGRATION_STEPS = ["Check the account", "Send upgrade + migrate", "Read keys back from chain", "Hybrid test transfer"] as const;
+
+export interface MigrationProgress {
+  accountId: string;
+  step: number; // index into MIGRATION_STEPS; == length when done
+  txHash?: string;
+  testTxHash?: string;
+  error?: string;
+}
+
+export const EXPLORER_TX = "https://sepolia.voyager.online/tx/";
+export const EXPLORER_CONTRACT = "https://sepolia.voyager.online/contract/";
+export const SEPOLIA_CHAIN_ID = "0x534e5f5345504f4c4941"; // "SN_SEPOLIA"
+export const FAUCET_URL = "https://starknet-faucet.vercel.app/";

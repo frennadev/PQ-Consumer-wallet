@@ -1,0 +1,103 @@
+// Approval window for dapp requests: connect, invoke, sign typed data.
+import { render } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import { rpc } from "./rpc.js";
+import { Btn, CallsList, ClaimBanner, Err, FeeBox, Field, Header } from "./components.js";
+import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
+import { shortAddr } from "../shared/format.js";
+
+const id = location.hash.slice(1);
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function App() {
+  const [req, setReq] = useState<ApprovalRequest | null | undefined>(undefined);
+  const [state, setState] = useState<PublicState | null>(null);
+  const [quote, setQuote] = useState<FeeQuote | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [pw, setPw] = useState("");
+
+  const load = async () => {
+    const s = await rpc<PublicState>("state", { balances: false });
+    setState(s);
+    const r = await rpc<ApprovalRequest | null>("getApproval", { id });
+    setReq(r);
+    if (s.unlocked && r?.kind === "invoke") {
+      try { setQuote(await rpc<FeeQuote>("approvalQuote", { id })); } catch (e) { setErr(errMsg(e)); }
+    }
+  };
+  useEffect(() => { load().catch((e) => setErr(errMsg(e))); }, []);
+
+  if (req === undefined || !state) return <main class="center"><span class="spinner" /></main>;
+  if (req === null) return <main><Header title="Request" /><p>This request is no longer pending.</p></main>;
+
+  const reject = () => rpc("approvalReject", { id, prepId: quote?.prepId }).finally(() => window.close());
+  const approve = async () => {
+    try { await rpc("approvalConfirm", { id, prepId: quote?.prepId }); window.close(); } catch (e) { setErr(errMsg(e)); }
+  };
+
+  if (!state.unlocked) {
+    return (
+      <main>
+        <Header title="Unlock to continue" />
+        <p class="small"><b>{req.origin}</b> is asking the wallet for something.</p>
+        <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
+          <Field label="Password"><input type="password" autoFocus value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
+          <Err msg={err} />
+          <Btn type="submit" onClick={async () => { try { await rpc("unlock", { password: pw }); setErr(null); await load(); } catch (e) { setErr(errMsg(e)); } }}>Unlock</Btn>
+          <Btn kind="ghost" onClick={reject}>Reject</Btn>
+        </form>
+      </main>
+    );
+  }
+
+  const selected = state.accounts.find((a) => a.id === state.selectedId);
+  const hybrid = selected?.status === "hybrid";
+
+  return (
+    <main>
+      <Header title={req.kind === "connect" ? "Connect" : req.kind === "invoke" ? "Approve transaction" : "Sign message"} />
+      <ClaimBanner />
+      <div class="origin"><span class="muted small">Requested by</span><b>{req.origin}</b></div>
+      {req.kind === "connect" && (
+        <section class="stack">
+          {hybrid ? (
+            <>
+              <p>Share <b>{selected!.label}</b> (<code>{shortAddr(selected!.address)}</code>) with this site?</p>
+              <div class="muted small">This is a <b>hybrid account</b>: its signatures are 62 felts (ECDSA + Falcon-512). Sites that expect a 2-felt signature or check the ECDSA key themselves may not work.</div>
+            </>
+          ) : (
+            <div class="error">Select a hybrid account in the wallet first. Only upgraded accounts connect to sites.</div>
+          )}
+          <div class="grid2">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn disabled={!hybrid} onClick={approve}>Connect</Btn>
+          </div>
+        </section>
+      )}
+      {req.kind === "invoke" && (
+        <section class="stack">
+          <CallsList calls={req.calls} />
+          {quote ? <FeeBox quote={quote} /> : !err && <div class="center"><span class="spinner" /></div>}
+          <Err msg={err} />
+          <div class="grid2">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn disabled={!quote} onClick={approve}>Sign and send</Btn>
+          </div>
+        </section>
+      )}
+      {req.kind === "signTypedData" && (
+        <section class="stack">
+          <pre class="typed">{JSON.stringify((req.typedData as any)?.message ?? req.typedData, null, 2)}</pre>
+          <div class="muted small">Domain: {JSON.stringify((req.typedData as any)?.domain ?? {})}</div>
+          <Err msg={err} />
+          <div class="grid2">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn onClick={approve}>Sign</Btn>
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}
+
+render(<App />, document.getElementById("app")!);

@@ -1,0 +1,99 @@
+// Wallet API handler with an in-memory chrome mock (no network).
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+const local: Record<string, any> = {};
+const session: Record<string, any> = {};
+const created: string[] = [];
+const area = (obj: Record<string, any>) => ({
+  get: async (k: string) => (k in obj ? { [k]: obj[k] } : {}),
+  set: async (o: Record<string, any>) => { Object.assign(obj, o); },
+  clear: async () => { for (const k of Object.keys(obj)) delete obj[k]; },
+});
+(globalThis as any).chrome = {
+  storage: { local: area(local), session: area(session) },
+  alarms: { create: async () => {}, clear: async () => {} },
+  runtime: { getURL: (p: string) => `chrome-extension://x/${p}`, id: "x" },
+  windows: { create: vi.fn(async ({ url }: any) => { created.push(url); return { id: 1 }; }), remove: async () => {}, onRemoved: { addListener: () => {} } },
+};
+
+const dapp = await import("../src/background/dapp.js");
+const SEPOLIA = "0x534e5f5345504f4c4941";
+const HYBRID = { id: "a1", label: "A", address: "0xabc", profile: "pq", keyIndex: 0, status: "hybrid", verified: true };
+
+beforeEach(() => {
+  for (const o of [local, session]) for (const k of Object.keys(o)) delete o[k];
+  created.length = 0;
+});
+
+describe("wallet API", () => {
+  it("reports Sepolia and refuses other chains", async () => {
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_requestChainId", undefined)).toBe(SEPOLIA);
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: "0x534e5f4d41494e" })).rejects.toMatchObject({ code: 112 });
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: SEPOLIA })).toBe(true);
+  });
+
+  it("silent requestAccounts on an unknown origin returns [] without a popup", async () => {
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", { silent_mode: true })).toEqual([]);
+    expect(created).toHaveLength(0);
+  });
+
+  it("connect needs approval; refusal gives USER_REFUSED_OP", async () => {
+    local.accounts = [HYBRID];
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    const id = created[0].split("#")[1];
+    expect(dapp.getApproval(id)).toMatchObject({ kind: "connect", origin: "https://a.xyz" });
+    dapp.settleApproval(id, false);
+    await expect(p).rejects.toMatchObject({ code: 113 });
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_getPermissions", undefined)).toEqual([]);
+  });
+
+  it("approved connect exposes only the selected hybrid account, only while unlocked", async () => {
+    local.accounts = [HYBRID];
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    dapp.settleApproval(created[0].split("#")[1], true);
+    expect(await p).toEqual(["0xabc"]);
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_getPermissions", undefined)).toEqual(["accounts"]);
+    // another origin is not connected
+    expect(await dapp.handleRequest("https://b.xyz", "wallet_requestAccounts", { silent_mode: true })).toEqual([]);
+    delete session.mnemonic; // locked
+    expect(await dapp.connectedAccounts("https://a.xyz")).toEqual([]);
+  });
+
+  it("classical accounts are never exposed to dapps", async () => {
+    local.accounts = [{ ...HYBRID, status: "classical" }];
+    local.connections = { "https://a.xyz": true };
+    session.mnemonic = "x";
+    expect(await dapp.connectedAccounts("https://a.xyz")).toEqual([]);
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x1", entry_point: "x", calldata: [] }] }))
+      .rejects.toThrow(/no hybrid account/);
+  });
+
+  it("invoke and sign require a connection and validate payloads", async () => {
+    local.accounts = [HYBRID];
+    session.mnemonic = "x";
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [] })).rejects.toMatchObject({ code: 113 });
+    local.connections = { "https://a.xyz": true };
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [] })).rejects.toMatchObject({ code: 114 });
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_signTypedData", { nope: 1 })).rejects.toMatchObject({ code: 114 });
+  });
+
+  it("invoke opens an approval carrying normalized calls", async () => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": true };
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x01", entry_point: "transfer", calldata: ["1", "0x2"] }] });
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    const id = created[0].split("#")[1];
+    expect(dapp.getApproval(id)).toMatchObject({ kind: "invoke", calls: [{ contractAddress: "0x1", entrypoint: "transfer", calldata: ["0x1", "0x2"] }] });
+    dapp.settleApproval(id, true, "0xhash");
+    expect(await p).toEqual({ transaction_hash: "0xhash" });
+  });
+
+  it("unknown methods fail with UNKNOWN_ERROR", async () => {
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_nope", {})).rejects.toMatchObject({ code: 163 });
+  });
+});

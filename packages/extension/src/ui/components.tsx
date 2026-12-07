@@ -1,0 +1,87 @@
+import { useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import type { FeeQuote } from "../shared/types.js";
+import { formatUnits } from "../shared/format.js";
+
+/** Spec D13 wording: authorization only. Shown on every screen. */
+export function ClaimBanner() {
+  return (
+    <div class="banner">
+      <strong>Experimental · Sepolia testnet only · not audited.</strong> Protects how your account authorizes transactions
+      (ECDSA + Falcon-512). Does not cover bridges, Ethereum settlement or other wallets.
+    </div>
+  );
+}
+
+export function Err({ msg }: { msg: string | null }) {
+  return msg ? <div class="error" role="alert">{msg}</div> : null;
+}
+
+export function Btn(props: { onClick?: () => unknown | Promise<unknown>; children: ComponentChildren; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit" }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type={props.type ?? "button"}
+      class={`btn ${props.kind ?? "primary"}`}
+      disabled={props.disabled || busy}
+      onClick={async () => {
+        if (!props.onClick) return;
+        setBusy(true);
+        try { await props.onClick(); } finally { setBusy(false); }
+      }}
+    >
+      {busy ? <span class="spinner" aria-label="working" /> : props.children}
+    </button>
+  );
+}
+
+export function Field(props: { label: string; children: ComponentChildren; hint?: string }) {
+  return (
+    <label class="field">
+      <span class="label">{props.label}</span>
+      {props.children}
+      {props.hint && <span class="hint">{props.hint}</span>}
+    </label>
+  );
+}
+
+export function FeeBox({ quote }: { quote: FeeQuote }) {
+  return (
+    <div class="fee">
+      <div class="row"><span>Max network fee</span><strong>{formatUnits(quote.overallFee)} STRK</strong></div>
+      <div class="muted small">Estimated with the Falcon check included (validation on). Hybrid signature: 62 felts.</div>
+    </div>
+  );
+}
+
+export function CallsList({ calls }: { calls: FeeQuote["calls"] }) {
+  return (
+    <ol class="calls">
+      {calls.map((c, i) => (
+        <li key={i}>
+          <code>{c.entrypoint}</code> on <code title={c.contractAddress}>{c.contractAddress.slice(0, 10)}…{c.contractAddress.slice(-6)}</code>
+          <span class="muted small"> · {c.calldata.length} args</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function Copy({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button class="btn ghost small" type="button" onClick={async () => { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200); }}>
+      {done ? "Copied" : label}
+    </button>
+  );
+}
+
+export function Header({ title, onBack, right }: { title: string; onBack?: () => void; right?: ComponentChildren }) {
+  return (
+    <header class="hdr">
+      {onBack ? <button class="icon" onClick={onBack} aria-label="Back">←</button> : <span class="logo" aria-hidden>◈</span>}
+      <h1>{title}</h1>
+      <div class="hdr-right">{right}</div>
+    </header>
+  );
+}

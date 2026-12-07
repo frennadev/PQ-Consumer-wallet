@@ -1,0 +1,123 @@
+// MV3 service worker: routes messages from the extension's own pages (popup, approval window) and
+// from content scripts (dapps). Secrets never leave this context.
+import * as wallet from "./wallet.js";
+import * as dapp from "./dapp.js";
+import * as store from "./store.js";
+import { WrongPasswordError } from "./vault.js";
+import type { TypedData } from "starknet";
+
+const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
+
+// ---------------------------------------------------------------- lifecycle
+
+chrome.runtime.onStartup.addListener(() => { wallet.lock(); });
+chrome.alarms.onAlarm.addListener(async (a) => {
+  if (a.name === "autolock") {
+    await wallet.lock();
+    await dapp.broadcastAccounts();
+  }
+});
+
+// ---------------------------------------------------------------- UI RPC (extension pages only)
+
+const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
+  state: ({ balances }) => wallet.publicState(!!balances),
+  generateWords: () => wallet.generateWords(),
+  initVault: ({ words, password, createAccount }) => wallet.initVault(words, password, createAccount),
+  unlock: async ({ password }) => { await wallet.unlock(password); await dapp.broadcastAccounts(); },
+  lock: async () => { await wallet.lock(); await dapp.broadcastAccounts(); },
+  reset: () => wallet.resetWallet(),
+  createAccount: () => wallet.createNewAccount(),
+  importAccount: ({ address, profile, label }) => wallet.importAccount(address, profile, label),
+  discover: () => wallet.discoverCreatedAccounts(),
+  select: async ({ id }) => { await store.setLocal("selectedId", id); await dapp.broadcastAccounts(); },
+  rename: ({ id, label }) => store.updateAccount(id, { label: String(label).slice(0, 40) }),
+  removeAccount: async ({ id }) => store.setAccounts((await store.getAccounts()).filter((a) => a.id !== id)),
+  inspect: ({ id }) => wallet.inspect(id),
+  prepareMigration: ({ id, acceptDroppedProtections }) => wallet.prepareMigration(id, !!acceptDroppedProtections),
+  runMigration: ({ id, prepId }) => wallet.runMigration(id, prepId),
+  resumeVerification: ({ id }) => wallet.resumeVerification(id),
+  migrationProgress: () => store.getLocal("migration"),
+  clearMigrationProgress: () => store.setLocal("migration", null),
+  activate: ({ id }) => wallet.activateNewAccount(id),
+  prepareSend: ({ id, token, to, amountWei }) => wallet.prepareInvoke(id, [wallet.transferCall(token, to, BigInt(amountWei))], "hybrid"),
+  send: ({ prepId }) => wallet.sendPrepared(prepId),
+  drop: ({ prepId }) => wallet.dropPrepared(prepId),
+  prepareRotation: ({ id }) => wallet.prepareRotation(id),
+  runRotation: ({ id, prepId, nextIndex }) => wallet.runRotation(id, prepId, nextIndex),
+  revealWords: ({ password }) => wallet.revealWords(password),
+  setSettings: async ({ settings }) => {
+    const s = { ...(await store.getSettings()), ...settings };
+    s.autoLockMinutes = Math.min(240, Math.max(1, Number(s.autoLockMinutes) || 15));
+    s.rpcUrls = (s.rpcUrls as string[]).map((u) => u.trim()).filter((u) => /^https:\/\//.test(u));
+    if (!s.rpcUrls.length) throw new Error("at least one https RPC URL is required");
+    await store.setLocal("settings", s);
+    await wallet.touchAutoLock();
+  },
+  disconnect: ({ origin }) => dapp.disconnect(origin),
+
+  // approval window
+  getApproval: ({ id }) => dapp.getApproval(id),
+  approvalQuote: async ({ id }) => {
+    const req = dapp.getApproval(id);
+    if (!req || req.kind !== "invoke") throw new Error("no such request");
+    return wallet.prepareInvoke(req.accountId, req.calls as any, "hybrid");
+  },
+  approvalConfirm: async ({ id, prepId }) => {
+    const req = dapp.getApproval(id);
+    if (!req) throw new Error("no such request");
+    if (req.kind === "connect") dapp.settleApproval(id, true);
+    else if (req.kind === "invoke") dapp.settleApproval(id, true, await wallet.sendPrepared(prepId));
+    else dapp.settleApproval(id, true, await wallet.signTypedData(req.accountId, req.typedData as TypedData));
+  },
+  approvalReject: ({ id, prepId }) => { if (prepId) wallet.dropPrepared(prepId); dapp.settleApproval(id, false); },
+};
+
+const LOCKED_OK = new Set(["state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress"]);
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Only our own pages may call the UI RPC. Content scripts use the "dapp" port below.
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(EXT_ORIGIN) || msg?.kind !== "ui") return false;
+  const fn = ui[msg.method];
+  (async () => {
+    if (!fn) throw new Error(`unknown method ${msg.method}`);
+    if (!LOCKED_OK.has(msg.method)) {
+      if (!(await wallet.isUnlocked())) throw new Error("locked");
+      await wallet.touchAutoLock();
+    }
+    return fn(msg.params ?? {});
+  })()
+    .then((result) => sendResponse({ ok: true, result: jsonSafe(result) }))
+    .catch((e) => sendResponse({ ok: false, error: e instanceof WrongPasswordError ? "wrong password" : (e?.message ?? String(e)) }));
+  return true;
+});
+
+const jsonSafe = (v: unknown) => JSON.parse(JSON.stringify(v ?? null, (_, x) => (typeof x === "bigint" ? x.toString() : x instanceof Uint8Array ? undefined : x)));
+
+// ---------------------------------------------------------------- dapp ports (content scripts)
+
+const ports = new Map<chrome.runtime.Port, string>();
+
+dapp.setEmitter((origin, event, data) => {
+  for (const [port, o] of ports) if (o === origin) port.postMessage({ event, data });
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "dapp" || port.sender?.id !== chrome.runtime.id || !port.sender.origin) return port.disconnect();
+  const origin = port.sender.origin;
+  // Only http(s) pages; https required except for localhost development.
+  const u = new URL(origin);
+  if (!(u.protocol === "https:" || (u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname)))) return port.disconnect();
+  ports.set(port, origin);
+  port.onDisconnect.addListener(() => ports.delete(port));
+  port.onMessage.addListener(async (msg) => {
+    const { id, type, params } = msg ?? {};
+    try {
+      const result = await dapp.handleRequest(origin, String(type), params);
+      port.postMessage({ id, result: jsonSafe(result) });
+    } catch (e: any) {
+      const code = e instanceof dapp.WalletApiError ? e.code : dapp.ERR.UNKNOWN_ERROR;
+      port.postMessage({ id, error: { code, message: e?.message ?? String(e) } });
+    }
+  });
+});
