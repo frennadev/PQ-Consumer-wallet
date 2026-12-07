@@ -7,7 +7,7 @@ const REAL = `RPC: starknet_addInvokeTransaction with params { "invoke_transacti
 describe("friendly error messages", () => {
   it("the real 'exceed balance' error becomes one sentence with the balance, raw kept as details", () => {
     const f = friendlyError(REAL);
-    expect(f.text).toBe("Not enough STRK to cover this transaction's fee limit (balance 9.9616 STRK). Add STRK and try again. Nothing was sent and no fee was charged.");
+    expect(f.text).toBe("Not enough STRK to cover this transaction's fee limit (your balance was 9.9616 STRK at the time). Add STRK and try again. Nothing was sent and no fee was charged.");
     expect(f.details).toBe(REAL);
   });
 

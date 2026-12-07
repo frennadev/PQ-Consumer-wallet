@@ -15,7 +15,7 @@ const NOT_SENT = "Nothing was sent and no fee was charged.";
 
 const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
   [/exceed balance \((\d+)\)/i, (m) =>
-    `Not enough STRK to cover this transaction's fee limit (balance ${fmtStrk(m[1]!)} STRK). Add STRK and try again. ${NOT_SENT}`],
+    `Not enough STRK to cover this transaction's fee limit (your balance was ${fmtStrk(m[1]!)} STRK at the time). Add STRK and try again. ${NOT_SENT}`],
   [/Resources bounds.*exceed balance|exceed(s)? (the )?balance|insufficient (account )?balance|Insufficient max fee/i, () =>
     `Not enough STRK to cover this transaction's fee. Add STRK and try again. ${NOT_SENT}`],
   [/invalid transaction nonce|nonce.*(too (low|high)|invalid)|InvalidTransactionNonce/i, () =>
