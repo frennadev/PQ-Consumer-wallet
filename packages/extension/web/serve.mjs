@@ -32,15 +32,26 @@ const ctx = await esbuild.context({
   define: { "process.env.NODE_ENV": '"development"' },
 });
 await ctx.watch();
-const { port: esPort } = await ctx.serve({ servedir: resolve(here, ".out"), host: "127.0.0.1", port: port + 1 });
+// esbuild picks its own free port; only the front server's port is fixed.
+const { port: esPort } = await ctx.serve({ servedir: resolve(here, ".out"), host: "127.0.0.1" });
 
 // Small front server: index.html and styles.css from here, the bundle from esbuild.
 const { createServer } = await import("node:http");
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   const path = (req.url ?? "/").split("?")[0];
   if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html" }); return res.end(html); }
   if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css" }); return res.end(readFileSync(resolve(here, "../static/styles.css"))); }
   const r = await fetch(`http://127.0.0.1:${esPort}${path}`);
   res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/octet-stream" });
   res.end(Buffer.from(await r.arrayBuffer()));
-}).listen(port, "127.0.0.1", () => console.log(`\nPQ Vault web preview: http://127.0.0.1:${port}\n`));
+});
+server.on("error", async (e) => {
+  await ctx.dispose();
+  if (e.code === "EADDRINUSE") {
+    console.error(`\nPort ${port} is already in use: the preview is probably already running at http://127.0.0.1:${port}`);
+    console.error(`Stop it first, or use another port: PORT=5180 npm run web -w packages/extension\n`);
+  } else console.error(e);
+  process.exit(1);
+});
+server.listen(port, "127.0.0.1", () => console.log(`\nPQ Vault web preview: http://127.0.0.1:${port}  (Ctrl+C to stop)\n`));
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, async () => { await ctx.dispose(); process.exit(0); });
