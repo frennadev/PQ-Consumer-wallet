@@ -1,6 +1,7 @@
 // Signing guards in wallet.ts (threat model E4, C3) with a scripted chain: no network.
 // `starknet`'s Account/RpcProvider and the kit's chain readers are replaced; key derivation,
 // verifyStoredKeys and the call builders are the real ones.
+import "fake-indexeddb/auto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const local: Record<string, any> = {};
@@ -9,11 +10,18 @@ const area = (obj: Record<string, any>) => ({
   get: async (k: string) => (k in obj ? { [k]: obj[k] } : {}),
   set: async (o: Record<string, any>) => { Object.assign(obj, o); },
   clear: async () => { for (const k of Object.keys(obj)) delete obj[k]; },
+  remove: async (k: string) => { delete obj[k]; },
 });
+const badge = { text: "", title: "" };
 (globalThis as any).chrome = {
   storage: { local: area(local), session: area(session) },
   alarms: { create: async () => {}, clear: async () => {} },
   runtime: { id: "x" },
+  action: {
+    setBadgeText: async ({ text }: any) => { badge.text = text; },
+    setBadgeBackgroundColor: async () => {},
+    setTitle: async ({ title }: any) => { badge.title = title; },
+  },
 };
 
 // ---- scripted chain
@@ -22,13 +30,22 @@ const chain = {
   state: null as any, // what readHybridState returns
   executed: [] as any[],
   kind: "openzeppelin",
+  liar: null as string | null, // this RPC URL reports a foreign Falcon key and class
+  down: null as string | null, // this RPC URL fails
 };
+const RPC_A = "https://rpc-a.test";
+const RPC_B = "https://rpc-b.test";
 
 vi.mock("starknet", async (orig) => {
   const real: any = await orig();
   class RpcProvider {
+    nodeUrl: string;
+    constructor(o: any) { this.nodeUrl = o.nodeUrl; }
     async getChainId() { return "0x534e5f5345504f4c4941"; }
-    async getClassHashAt() { return chain.classHash; }
+    async getClassHashAt() {
+      if (this.nodeUrl === chain.down) throw new Error("fetch failed");
+      return this.nodeUrl === chain.liar ? "0xbad" : chain.classHash;
+    }
     async getEstimateTip() { return { recommendedTip: 1_000_000n }; }
     async callContract() { return ["0x0", "0x0"]; }
   }
@@ -50,7 +67,12 @@ vi.mock("@pq-vault/kit", async (orig) => {
   const real: any = await orig();
   return {
     ...real,
-    readHybridState: async () => structuredClone(chain.state),
+    readHybridState: async (p: any) => {
+      if (p.nodeUrl === chain.down) throw new Error("fetch failed");
+      const s = structuredClone(chain.state);
+      if (p.nodeUrl === chain.liar) s.falconFelts = s.falconFelts.map(() => "0x1");
+      return s;
+    },
     inspectAccount: async (_p: unknown, address: string) => ({
       address, classHash: chain.classHash, kind: chain.kind, migratable: chain.kind !== "pq-hybrid", needs: [], drops: [], reason: "", currentEcdsaKey: null,
     }),
@@ -79,7 +101,9 @@ beforeEach(async () => {
   chain.classHash = pinned;
   chain.kind = "pq-hybrid";
   chain.state = goodState();
+  chain.liar = chain.down = null;
   local.accounts = [account()];
+  local.settings = { autoLockMinutes: 15, rpcUrls: [RPC_A, RPC_B] };
 });
 
 describe("checks right before signing (threat model E4)", () => {
@@ -170,5 +194,67 @@ describe("bootstrap-exposed accounts (threat model C3)", () => {
     chain.state = exposed();
     const { account: acc } = await wallet.importAccount("0xdef", "pq");
     expect(acc).toMatchObject({ status: "classical", kind: "pq-hybrid", keyIndex: 0 });
+  });
+});
+
+describe("RPC providers must agree before signing (threat model E4)", () => {
+  it("refuses when one provider reports different keys", async () => {
+    chain.liar = RPC_B;
+    await expect(send()).rejects.toThrow(/providers disagree/);
+  });
+
+  it("refuses when a provider turns liar between quote and send", async () => {
+    const q = await send();
+    chain.liar = RPC_A;
+    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/providers disagree/);
+    expect(chain.executed).toHaveLength(0);
+  });
+
+  it("classical signing: disagreement about the class is refused", async () => {
+    local.accounts = [account({ status: "classical" })];
+    chain.classHash = kit.OZ_ACCOUNT_CLASS;
+    chain.liar = RPC_B;
+    await expect(wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical")).rejects.toThrow(/disagree about the account class/);
+  });
+
+  it("fails closed when only one of two providers answers", async () => {
+    chain.down = RPC_B;
+    await expect(send()).rejects.toThrow(/second RPC provider/);
+  });
+
+  it("a single configured provider is enough", async () => {
+    local.settings.rpcUrls = [RPC_A];
+    const q = await send();
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+  });
+});
+
+describe("emergency badge (threat model C3)", () => {
+  const exposed = () => ({ ...goodState(), registered: false, falconFelts: [], verifierClassHash: "0x0" });
+
+  it("background check sets the badge for an exposed account and clears it after", async () => {
+    local.accounts = [account({ status: "classical" })];
+    chain.state = exposed();
+    expect(await wallet.checkEmergencies()).toEqual(["a1"]);
+    expect(badge.text).toBe("!");
+    expect(badge.title).toMatch(/NOW/);
+    chain.state = goodState();
+    expect(await wallet.checkEmergencies()).toEqual([]);
+    expect(badge.text).toBe("");
+  });
+
+  it("works while locked (no keys needed)", async () => {
+    delete session.mnemonic;
+    local.accounts = [account({ status: "classical" })];
+    chain.state = exposed();
+    expect(await wallet.checkEmergencies()).toEqual(["a1"]);
+  });
+
+  it("refreshing the popup state sets it too", async () => {
+    local.accounts = [account({ status: "classical" })];
+    chain.state = exposed();
+    badge.text = "";
+    await wallet.publicState(true);
+    expect(badge.text).toBe("!");
   });
 });

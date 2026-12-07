@@ -382,7 +382,7 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
                 try { setProgress(await rpc("runMigration", { id: account.id, prepId: quote.prepId })); }
                 catch (e) { setErr(errMsg(e)); setProgress(await rpc("migrationProgress")); }
                 finally { setRunning(false); }
-              }}>Upgrade now</Btn>
+              }}>{rescue ? "Register keys now" : "Upgrade now"}</Btn>
             </>
           )}
           {progress && (
@@ -395,7 +395,7 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
               })}
             </ol>
           )}
-          {done && <div class="ok-box">Upgraded and verified. ECDSA-only signatures are now rejected for this account.<Btn onClick={onBack}>Done</Btn></div>}
+          {done && <div class="ok-box">{rescue ? "Keys registered and verified." : "Upgraded and verified."} ECDSA-only signatures are now rejected for this account.<Btn onClick={onBack}>Done</Btn></div>}
         </section>
       )}
       <Err msg={err} />

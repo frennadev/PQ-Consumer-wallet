@@ -52,7 +52,7 @@ export async function touchAutoLock() {
 }
 
 export async function unlock(password: string) {
-  const blob = await store.getLocal("vault");
+  const blob = await store.getVault();
   if (!blob) throw new Error("no vault");
   const { mnemonic } = await decryptVault(password, blob);
   await store.setSessionMnemonic(mnemonic);
@@ -60,7 +60,7 @@ export async function unlock(password: string) {
 }
 
 async function checkPassword(password: string) {
-  const blob = await store.getLocal("vault");
+  const blob = await store.getVault();
   if (!blob) throw new Error("no vault");
   return decryptVault(password, blob);
 }
@@ -119,10 +119,10 @@ export function generateWords() {
 
 /** First run: store the encrypted words. `createAccount` adds a fresh account for new words. */
 export async function initVault(words: string, password: string, createAccount: boolean) {
-  if (await store.getLocal("vault")) throw new Error("vault already exists");
+  if (await store.getVault()) throw new Error("vault already exists");
   const mnemonic = normalizeMnemonic(words);
   if (!isValidMnemonic(mnemonic)) throw new Error("invalid recovery words");
-  await store.setLocal("vault", await encryptVault(password, { mnemonic }));
+  await store.setVault(await encryptVault(password, { mnemonic }));
   await store.setSessionMnemonic(mnemonic);
   await store.setAccounts([]);
   await touchAutoLock();
@@ -131,6 +131,7 @@ export async function initVault(words: string, password: string, createAccount: 
 
 export async function resetWallet() {
   await lock();
+  await store.clearVault();
   await chrome.storage.local.clear();
 }
 
@@ -241,6 +242,32 @@ async function findEcdsaIndex(profile: EcdsaProfile, ecdsaPublicKey: string) {
   return -1;
 }
 
+/** Red "!" on the toolbar icon while any account is bootstrap-exposed (threat model C3). */
+async function setEmergencyBadge(on: boolean) {
+  if (!chrome.action) return;
+  await chrome.action.setBadgeBackgroundColor({ color: "#c62828" });
+  await chrome.action.setBadgeText({ text: on ? "!" : "" });
+  await chrome.action.setTitle({ title: on ? "PQ Vault: an account needs your keys registered NOW" : "PQ Vault" });
+}
+
+/**
+ * Background check, run on browser start and every 30 minutes (index.ts), locked or not: no keys
+ * are needed to see that an account's class was replaced without registered keys.
+ */
+export async function checkEmergencies(): Promise<string[]> {
+  const exposed: string[] = [];
+  for (const acc of await store.getAccounts()) {
+    if (acc.status === "undeployed") continue;
+    const hit = await withProvider(async (p) => {
+      const cls = num.toHex(await p.getClassHashAt(acc.address, "latest"));
+      return isPinnedAccountClass(cls) && isBootstrapExposed(await readHybridState(p, acc.address));
+    }).catch(() => false);
+    if (hit) exposed.push(acc.id);
+  }
+  await setEmergencyBadge(exposed.length > 0);
+  return exposed;
+}
+
 export const EXPOSED_WARNING =
   "Emergency: this account's class was upgraded but your Falcon key was never registered. Until it is, " +
   "an ECDSA signature alone can register someone else's keys and take the account. Register your keys now.";
@@ -283,12 +310,18 @@ export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
   return view;
 }
 
+async function refreshAll(accounts: StoredAccount[]) {
+  const views = await Promise.all(accounts.map(refreshAccount));
+  await setEmergencyBadge(views.some((v) => v.emergency));
+  return views;
+}
+
 export async function publicState(withBalances: boolean): Promise<PublicState> {
   const accounts = await store.getAccounts();
   return {
-    initialized: !!(await store.getLocal("vault")),
+    initialized: !!(await store.getVault()),
     unlocked: await isUnlocked(),
-    accounts: withBalances ? await Promise.all(accounts.map(refreshAccount)) : accounts,
+    accounts: withBalances ? await refreshAll(accounts) : accounts,
     selectedId: (await store.getLocal("selectedId")) ?? accounts[0]?.id ?? null,
     settings: await store.getSettings(),
     connections: Object.keys(await store.getConnections()),
@@ -303,34 +336,53 @@ export async function getAccount(id: string) {
 
 // ---------------------------------------------------------------- transactions
 
+// cairoVersion "1": every account this wallet signs for is Cairo 1 (Cairo 0 cannot migrate), and
+// without it starknet.js fetches the whole class on every signature to find out.
 async function hybridAccount(acc: StoredAccount) {
   if (acc.status !== "hybrid") throw new Error("this account is not hybrid yet: upgrade it first");
   const keys = await keysFor(acc.profile, acc.keyIndex);
   const p = await provider();
-  return new Account({ provider: p, address: acc.address, signer: new HybridSigner(keys) });
+  return new Account({ provider: p, address: acc.address, signer: new HybridSigner(keys), cairoVersion: "1" });
 }
 
 async function classicalAccount(acc: StoredAccount) {
   const keys = await keysFor(acc.profile, acc.keyIndex);
   const p = await provider();
-  return new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey });
+  return new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey, cairoVersion: "1" });
+}
+
+/**
+ * Asks EVERY configured RPC provider. With two or more configured, at least two must answer and
+ * every answer must agree, so one lying or compromised provider cannot pass the checks below
+ * (threat model E4). Fails closed: if only one provider answers, nothing is signed.
+ */
+async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): Promise<T> {
+  const { rpcUrls } = await store.getSettings();
+  const reads = await Promise.allSettled(rpcUrls.map((nodeUrl) => fn(new RpcProvider({ nodeUrl }))));
+  const ok = reads.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  if (!ok.length) throw (reads[0] as PromiseRejectedResult).reason;
+  if (rpcUrls.length >= 2 && ok.length < 2) {
+    throw new Error(`refusing to sign: could not confirm the ${what} with a second RPC provider; try again in a moment`);
+  }
+  const first = JSON.stringify(ok[0]);
+  if (ok.some((x) => JSON.stringify(x) !== first)) throw new Error(`refusing to sign: RPC providers disagree about the ${what}`);
+  return ok[0]!;
 }
 
 /**
  * Threat model E4: reads the account from chain right before every signature, not only when the
- * account view refreshes. A hybrid signature needs a pinned class, registered keys equal to the
- * keys derived from the words, and a pinned verifier. Returns the class hash; the send refuses if
- * it changed since the quote. Classical signatures (migration only) get the class check.
+ * account view refreshes, from every configured provider (readAgreed). A hybrid signature needs a
+ * pinned class, registered keys equal to the keys derived from the words, and a pinned verifier.
+ * Returns the class hash; the send refuses if it changed since the quote. Classical signatures
+ * (migration only) get the class check.
  */
 async function checkBeforeSigning(acc: StoredAccount, signer: "hybrid" | "classical"): Promise<string> {
-  return withProvider(async (p) => {
-    if (signer === "classical") return num.toHex(await p.getClassHashAt(acc.address, "latest"));
-    const state = await readHybridState(p, acc.address);
-    const problems = verifyStoredKeys(state, await keysFor(acc.profile, acc.keyIndex));
-    if (!isPinnedAccountClass(state.classHash)) problems.unshift(`account runs an unpinned class ${state.classHash}`);
-    if (problems.length) throw new Error(`refusing to sign: ${problems.join("; ")}`);
-    return state.classHash;
-  });
+  if (signer === "classical") return readAgreed("account class", async (p) => num.toHex(await p.getClassHashAt(acc.address, "latest")));
+  const state = await readAgreed("account class and keys", (p) => readHybridState(p, acc.address));
+  const problems = verifyStoredKeys(state, await keysFor(acc.profile, acc.keyIndex));
+  if (!isPinnedAccountClass(state.classHash)) problems.unshift(`account runs an unpinned class ${state.classHash}`);
+  if (problems.length) throw new Error(`refusing to sign: ${problems.join("; ")}`);
+  return state.classHash;
 }
 
 interface Prepared { accountId: string; calls: Call[]; resourceBounds: any; tip: bigint; signer: "hybrid" | "classical"; classHash: string; expires: number }
@@ -494,7 +546,7 @@ export async function activateNewAccount(accountId: string) {
   const p = await provider();
   const deployed = await p.getClassHashAt(acc.address, "latest").catch(() => null);
   if (!deployed) {
-    const account = new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey });
+    const account = new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey, cairoVersion: "1" });
     const { transaction_hash } = await account.deployAccount(
       { classHash: OZ_ACCOUNT_CLASS, constructorCalldata: [keys.ecdsaPublicKey], addressSalt: keys.ecdsaPublicKey, contractAddress: acc.address },
       { tip: await tip() } as any,

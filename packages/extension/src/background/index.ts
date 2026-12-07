@@ -11,12 +11,22 @@ const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
 // ---------------------------------------------------------------- lifecycle
 
-chrome.runtime.onStartup.addListener(() => { wallet.lock(); });
+// Threat model C3: look for bootstrap-exposed accounts on start and every 30 minutes, so the
+// toolbar badge warns the user even if they never open the popup.
+const EMERGENCY_ALARM = "emergency-check";
+const startEmergencyChecks = async () => {
+  await chrome.alarms.create(EMERGENCY_ALARM, { periodInMinutes: 30 });
+  await wallet.checkEmergencies();
+};
+
+chrome.runtime.onStartup.addListener(() => { wallet.lock(); startEmergencyChecks(); });
+chrome.runtime.onInstalled.addListener(() => { startEmergencyChecks(); });
 chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name === "autolock") {
     await wallet.lock();
     await dapp.broadcastAccounts();
   }
+  if (a.name === EMERGENCY_ALARM) await wallet.checkEmergencies();
 });
 
 // ---------------------------------------------------------------- UI RPC (extension pages only)
