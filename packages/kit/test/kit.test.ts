@@ -135,6 +135,34 @@ describe("migration calls (safety rules)", () => {
   });
 });
 
+describe("bootstrap-exposed accounts (threat model C3)", () => {
+  const verifierClass = kit.VERIFIERS["shake-baseline"];
+  const exposed = (over: Partial<kit.HybridState> = {}): kit.HybridState => ({
+    classHash: kit.CLASSES.HybridMigratableAccount, registered: false, ecdsaPublicKey: demo.ecdsaPublicKey, falconFelts: [], verifierClassHash: "0x0", ...over,
+  });
+
+  it("detects only a pinned migratable class without registered keys", () => {
+    expect(kit.isBootstrapExposed(exposed())).toBe(true);
+    expect(kit.isBootstrapExposed(exposed({ classHash: kit.LEGACY_ACCOUNT_CLASSES[0]! }))).toBe(true);
+    expect(kit.isBootstrapExposed(exposed({ registered: true }))).toBe(false);
+    expect(kit.isBootstrapExposed(exposed({ classHash: kit.OZ_ACCOUNT_CLASS }))).toBe(false);
+  });
+
+  it("rescue is migrate alone with the registration proof, never upgrade", () => {
+    const calls = kit.rescueMigrationCalls("0x123", exposed(), demo, { verifierClass });
+    expect(calls.map((c) => c.entrypoint)).toEqual(["migrate"]);
+    const args = calls[0]!.calldata as string[];
+    expect(args.slice(0, 31).map(BigInt)).toEqual(kit.migrationArgs(demo, verifierClass).slice(0, 31).map(BigInt));
+  });
+
+  it("rescue refuses: not exposed, foreign key, no stored key, unpinned verifier", () => {
+    expect(() => kit.rescueMigrationCalls("0x123", exposed({ registered: true }), demo, { verifierClass })).toThrow(/not waiting/);
+    expect(() => kit.rescueMigrationCalls("0x123", exposed({ ecdsaPublicKey: "0x999" }), demo, { verifierClass })).toThrow(/do not control/);
+    expect(() => kit.rescueMigrationCalls("0x123", exposed({ ecdsaPublicKey: "0x0" }), demo, { verifierClass })).toThrow(/no ECDSA key/);
+    expect(() => kit.rescueMigrationCalls("0x123", exposed(), demo, { verifierClass: kit.CLASSES.HybridPoseidonAccount })).toThrow(/allowedVerifiers/);
+  });
+});
+
 describe("rotation", () => {
   it("builds falcon and ecdsa rotations, matching upstream structure", () => {
     const next = kit.prepareKeys(kit.deriveAccountKeys(DEMO_WORDS, 1, "pq"));

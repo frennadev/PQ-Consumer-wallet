@@ -37,6 +37,8 @@ export interface Balances {
 export interface AccountView extends StoredAccount {
   balances?: Balances;
   problems?: string[];
+  /** Set when the account can be taken with an ECDSA signature alone (threat model C3). */
+  emergency?: string;
 }
 
 export interface FeeQuote {

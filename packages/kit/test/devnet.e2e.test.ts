@@ -181,3 +181,51 @@ describe.runIf(!!DEVNET)("gate 3: tampered key proof (devnet fork)", () => {
     TIMEOUT,
   );
 });
+
+// ----------------------------------------------------------------------------- threat model C3
+
+describe.runIf(!!DEVNET)("bootstrap-exposed account: class replaced without migrate (devnet fork)", () => {
+  // Our kit cannot build this state (gate 4); other tooling can. Built here by hand.
+  async function exposedAccount(index: number) {
+    const acc = await deployClassical(WALLETS[0]!, index); // OZ
+    const upgradeAlone: Call = { contractAddress: acc.address, entrypoint: "upgrade", calldata: [kit.CLASSES.HybridMigratableAccount] };
+    expect(await status((await acc.classical.execute([upgradeAlone])).transaction_hash)).toBe("SUCCEEDED");
+    const state = await kit.readHybridState(provider, acc.address);
+    expect(kit.isBootstrapExposed(state)).toBe(true);
+    return { ...acc, state };
+  }
+
+  it(
+    "an ECDSA forger registers their own keys and takes the account (why it is an emergency)",
+    async () => {
+      const { address, keys } = await exposedAccount(RUN + 200);
+      const attacker = kit.prepareKeys(kit.deriveAccountKeys(WORDS, RUN + 201, "pq"));
+      const steal: Call = { contractAddress: address, entrypoint: "migrate", calldata: kit.migrationArgs(attacker, kit.VERIFIERS["shake-baseline"]) };
+      // Signed with the owner's ECDSA key only: what a quantum attacker can forge.
+      const forger = account(address, new EcdsaOnlySigner(keys.ecdsaPrivateKey));
+      expect(await status((await forger.execute([steal])).transaction_hash)).toBe("SUCCEEDED");
+      const after = await kit.readHybridState(provider, address);
+      expect(kit.verifyStoredKeys(after, attacker)).toEqual([]);
+      expect(kit.verifyStoredKeys(after, keys)).not.toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "rescueMigrationCalls registers the owner's keys; afterwards ECDSA-only is rejected",
+    async () => {
+      const { address, keys, classical, state } = await exposedAccount(RUN + 300);
+      const calls = kit.rescueMigrationCalls(address, state, keys, { verifierClass: kit.VERIFIERS["shake-baseline"] });
+      expect(await status((await classical.execute(calls)).transaction_hash)).toBe("SUCCEEDED");
+      const after = await kit.readHybridState(provider, address);
+      expect(kit.isBootstrapExposed(after)).toBe(false);
+      expect(kit.verifyStoredKeys(after, keys)).toEqual([]);
+
+      const sent = await kit.simulateThenExecute(account(address, new kit.HybridSigner(keys)), [transfer(10n ** 15n)]);
+      expect(await status(sent.transaction_hash!)).toBe("SUCCEEDED");
+      const forger = account(address, new EcdsaOnlySigner(keys.ecdsaPrivateKey));
+      await expect(forger.execute([transfer(10n ** 15n)], { resourceBounds: (sent.simulation as any).resourceBounds } as any)).rejects.toThrow(/invalid signature|validat/i);
+    },
+    TIMEOUT,
+  );
+});

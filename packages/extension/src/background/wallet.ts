@@ -1,9 +1,9 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
 import { Account, RpcProvider, hash, num, uint256, type Call, type TypedData } from "starknet";
 import {
-  CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, TOKENS, VERIFIERS, HybridSigner, deriveFromSeed, inspectAccount, isPinnedAccountClass,
-  migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rotationCalls,
-  verifyStoredKeys, type AccountInfo, type EcdsaProfile, type PreparedKeys,
+  CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, TOKENS, VERIFIERS, HybridSigner, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
+  migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
+  same, verifyStoredKeys, type AccountInfo, type EcdsaProfile, type PreparedKeys,
 } from "@pq-vault/kit";
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
@@ -169,9 +169,17 @@ export async function importAccount(address: string, profile: EcdsaProfile, labe
     status = "hybrid";
     if (!isPinnedAccountClass(info.classHash)) throw new Error(`account class ${info.classHash} is not a pinned hybrid class`);
     const state = await withProvider((p) => readHybridState(p, addr));
-    const found = await findKeyIndex(profile, state);
-    if (found < 0) throw new Error("these words do not match the keys stored on this hybrid account (checked indices 0 to 9)");
-    keyIndex = found;
+    if (isBootstrapExposed(state)) {
+      // Class replaced, keys never registered (threat model C3). Accept it as classical so the
+      // user can register their keys at once; the words must control the stored ECDSA key.
+      keyIndex = await findEcdsaIndex(profile, state.ecdsaPublicKey);
+      if (keyIndex < 0) throw new Error("these words do not control the ECDSA key stored on this account (checked indices 0 to 9)");
+      status = "classical";
+    } else {
+      const found = await findKeyIndex(profile, state);
+      if (found < 0) throw new Error("these words do not match the keys stored on this hybrid account (checked indices 0 to 9)");
+      keyIndex = found;
+    }
   } else if (info.kind === "not-deployed") {
     throw new Error(info.reason);
   } else {
@@ -203,9 +211,15 @@ export async function discoverCreatedAccounts() {
     let keyIndex = i;
     let status: StoredAccount["status"] = "classical";
     if (info.kind === "pq-hybrid") {
-      status = "hybrid";
-      keyIndex = await findKeyIndex("pq", await withProvider((p) => readHybridState(p, address)));
-      if (keyIndex < 0) continue;
+      const state = await withProvider((p) => readHybridState(p, address));
+      if (isBootstrapExposed(state)) {
+        if (!same(state.ecdsaPublicKey, keys.ecdsaPublicKey)) continue;
+        // keyIndex = i, status classical: the account view raises the emergency.
+      } else {
+        status = "hybrid";
+        keyIndex = await findKeyIndex("pq", state);
+        if (keyIndex < 0) continue;
+      }
     }
     added.push({ id: newId(), label: `Vault ${accounts.length + added.length + 1}`, address, profile: "pq", keyIndex, status, kind: info.kind, verified: false, createdHere: true });
   }
@@ -219,6 +233,17 @@ async function findKeyIndex(profile: EcdsaProfile, state: Awaited<ReturnType<typ
   }
   return -1;
 }
+
+async function findEcdsaIndex(profile: EcdsaProfile, ecdsaPublicKey: string) {
+  for (let i = 0; i < 10; i++) {
+    if (same((await keysFor(profile, i)).ecdsaPublicKey, ecdsaPublicKey)) return i;
+  }
+  return -1;
+}
+
+export const EXPOSED_WARNING =
+  "Emergency: this account's class was upgraded but your Falcon key was never registered. Until it is, " +
+  "an ECDSA signature alone can register someone else's keys and take the account. Register your keys now.";
 
 // ---------------------------------------------------------------- state for the UI
 
@@ -236,8 +261,17 @@ export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
       if (acc.status === "hybrid") {
         // Spec s6: read account class and keys from chain on every start.
         const state = await readHybridState(p, acc.address);
+        if (isBootstrapExposed(state)) view.emergency = EXPOSED_WARNING;
         if (!isPinnedAccountClass(state.classHash)) view.problems!.push(`account runs an unpinned class ${state.classHash}`);
         if (await isUnlocked()) view.problems!.push(...verifyStoredKeys(state, await keysFor(acc.profile, acc.keyIndex)));
+      } else if (acc.status === "classical") {
+        // Threat model C3: the class may have been replaced outside this wallet without `migrate`.
+        const cls = num.toHex(await p.getClassHashAt(acc.address, "latest"));
+        if (isPinnedAccountClass(cls)) {
+          const state = await readHybridState(p, acc.address);
+          if (isBootstrapExposed(state)) view.emergency = EXPOSED_WARNING;
+          else view.problems!.push("account was upgraded outside this wallet: remove it and add it again");
+        }
       } else if (acc.status === "undeployed") {
         const cls = await p.getClassHashAt(acc.address, "latest").catch(() => null);
         if (cls) view.problems!.push("account is deployed but not migrated: run Activate again");
@@ -282,7 +316,24 @@ async function classicalAccount(acc: StoredAccount) {
   return new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey });
 }
 
-interface Prepared { accountId: string; calls: Call[]; resourceBounds: any; tip: bigint; signer: "hybrid" | "classical"; expires: number }
+/**
+ * Threat model E4: reads the account from chain right before every signature, not only when the
+ * account view refreshes. A hybrid signature needs a pinned class, registered keys equal to the
+ * keys derived from the words, and a pinned verifier. Returns the class hash; the send refuses if
+ * it changed since the quote. Classical signatures (migration only) get the class check.
+ */
+async function checkBeforeSigning(acc: StoredAccount, signer: "hybrid" | "classical"): Promise<string> {
+  return withProvider(async (p) => {
+    if (signer === "classical") return num.toHex(await p.getClassHashAt(acc.address, "latest"));
+    const state = await readHybridState(p, acc.address);
+    const problems = verifyStoredKeys(state, await keysFor(acc.profile, acc.keyIndex));
+    if (!isPinnedAccountClass(state.classHash)) problems.unshift(`account runs an unpinned class ${state.classHash}`);
+    if (problems.length) throw new Error(`refusing to sign: ${problems.join("; ")}`);
+    return state.classHash;
+  });
+}
+
+interface Prepared { accountId: string; calls: Call[]; resourceBounds: any; tip: bigint; signer: "hybrid" | "classical"; classHash: string; expires: number }
 const prepared = new Map<string, Prepared>();
 
 /**
@@ -303,10 +354,11 @@ const toPlainCalls = (calls: Call[]): FeeQuote["calls"] =>
 export async function prepareInvoke(accountId: string, calls: Call[], signer: "hybrid" | "classical" = "hybrid"): Promise<FeeQuote> {
   const acc = await getAccount(accountId);
   const account = signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
+  const classHash = await checkBeforeSigning(acc, signer);
   const t = await tip();
   const sim = await simulate(account, calls, t);
   const prepId = newId();
-  prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, expires: Date.now() + 5 * 60_000 });
+  prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000 });
   return { prepId, overallFee: sim.overall_fee.toString(), unit: String(sim.unit), calls: toPlainCalls(calls) };
 }
 
@@ -316,6 +368,8 @@ export async function sendPrepared(prepId: string) {
   if (!p || p.expires < Date.now()) throw new Error("this quote expired: review the transaction again");
   const acc = await getAccount(p.accountId);
   const account = p.signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
+  const classHash = await checkBeforeSigning(acc, p.signer);
+  if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
   const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip } as any);
   return transaction_hash;
 }
@@ -339,7 +393,9 @@ export async function waitTx(txHash: string) {
 }
 
 export async function signTypedData(accountId: string, typedData: TypedData) {
-  const account = await hybridAccount(await getAccount(accountId));
+  const acc = await getAccount(accountId);
+  const account = await hybridAccount(acc);
+  await checkBeforeSigning(acc, "hybrid");
   return (await account.signMessage(typedData)) as unknown as string[];
 }
 
@@ -350,13 +406,25 @@ export async function inspect(accountId: string): Promise<AccountInfo> {
   return withProvider((p) => inspectAccount(p, acc.address));
 }
 
-/** Steps 1-3: inspect, build [upgrade, migrate] (never upgrade alone), simulate with validation. */
+/**
+ * Steps 1-3: inspect, build [upgrade, migrate] (never upgrade alone), simulate with validation.
+ * A bootstrap-exposed account (class already replaced, keys not registered) gets `migrate` alone,
+ * signed with its ECDSA key, to register the owner's keys before anyone else can.
+ */
 export async function prepareMigration(accountId: string, acceptDroppedProtections: boolean): Promise<FeeQuote & { info: AccountInfo }> {
   const acc = await getAccount(accountId);
-  if (acc.status !== "classical") throw new Error("only classical accounts can be upgraded");
+  if (acc.status === "undeployed") throw new Error("activate the account first");
   const info = await inspect(accountId);
   const keys = await keysFor(acc.profile, acc.keyIndex);
-  const calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], acceptDroppedProtections });
+  let calls: Call[];
+  if (info.kind === "pq-hybrid") {
+    const state = await withProvider((p) => readHybridState(p, acc.address));
+    if (!isBootstrapExposed(state)) throw new Error("this account is already hybrid");
+    calls = rescueMigrationCalls(acc.address, state, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER] });
+  } else {
+    if (acc.status !== "classical") throw new Error("only classical accounts can be upgraded");
+    calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], acceptDroppedProtections });
+  }
   const quote = await prepareInvoke(accountId, calls, "classical");
   return { ...quote, info };
 }

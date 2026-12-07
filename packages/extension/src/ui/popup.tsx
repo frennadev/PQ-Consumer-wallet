@@ -205,6 +205,12 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
           <Err msg={err} />
         </section>
       )}
+      {selected?.emergency && (
+        <section class="error stack">
+          <b>{selected.emergency}</b>
+          <Btn kind="danger" onClick={() => go("migrate")}>Register my keys now</Btn>
+        </section>
+      )}
       {selected && (
         <section class="card">
           <div class="row">
@@ -231,7 +237,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && (
         <section class="actions">
           {selected.status === "undeployed" && <Activate account={selected} onDone={() => reload()} />}
-          {selected.status === "classical" && <Btn onClick={() => go("migrate")}>Upgrade to hybrid (ECDSA + Falcon-512)</Btn>}
+          {selected.status === "classical" && !selected.emergency && <Btn onClick={() => go("migrate")}>Upgrade to hybrid (ECDSA + Falcon-512)</Btn>}
           {selected.status === "hybrid" && !selected.verified && (
             <Btn kind="ghost" onClick={async () => { try { await rpc("resumeVerification", { id: selected.id }); setErr(null); reload(); } catch (e) { setErr(errMsg(e)); } }}>Finish post-upgrade checks</Btn>
           )}
@@ -325,20 +331,24 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
     return () => clearInterval(t);
   }, [running]);
 
-  const blocked = info && (!info.migratable || info.needs.length > 0);
+  // Bootstrap-exposed account: the class is already replaced, only `migrate` is sent (threat model C3).
+  const rescue = !!account.emergency;
+  const blocked = info && !rescue && (!info.migratable || info.needs.length > 0);
+  useEffect(() => { if (rescue) setUnderstand(true); }, [rescue]);
   const done = progress && progress.step >= MIGRATION_STEPS.length && !progress.error;
 
   return (
     <main>
-      <Header title="Upgrade to hybrid" onBack={running ? undefined : () => { if (quote) rpc("drop", { prepId: quote.prepId }); onBack(); }} />
+      <Header title={rescue ? "Register your keys" : "Upgrade to hybrid"} onBack={running ? undefined : () => { if (quote) rpc("drop", { prepId: quote.prepId }); onBack(); }} />
       <ClaimBanner />
       {!info && !err && <div class="center"><span class="spinner" /></div>}
       {info && (
         <section class="stack">
           <div class="row"><span>Account type</span><b>{info.kind}{info.version ? ` ${info.version}` : ""}</b></div>
+          {rescue && <div class="error">{account.emergency} This sends only the key registration (<code>migrate</code>), signed with your ECDSA key.</div>}
           <p class="small">After the upgrade, every transaction from <code>{shortAddr(account.address)}</code> needs your current ECDSA signature <b>and</b> a Falcon-512 signature from the same words. Address, balances and positions stay where they are.</p>
           {blocked && <div class="error">This account cannot be upgraded by this wallet: {info.needs.length ? `it needs a ${info.needs.join(", ")}, and the guardian would be removed. Remove the guardian in your current wallet first.` : info.reason}</div>}
-          {!blocked && info.drops.length > 0 && (
+          {!blocked && !rescue && info.drops.length > 0 && (
             <div class="warn">
               <b>You will lose these protections:</b>
               <ul>{info.drops.map((d: string) => <li key={d}>{d}</li>)}</ul>
@@ -351,19 +361,21 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
               Gas: a hybrid transfer costs roughly 20× a plain one (cents on Sepolia prices).
             </div>
           )}
-          {!blocked && (
+          {!blocked && !rescue && (
             <label class="check"><input type="checkbox" checked={understand} onChange={(e) => setUnderstand((e.target as HTMLInputElement).checked)} /> I understand this is experimental, unaudited software for Sepolia testnet</label>
           )}
           {!blocked && !quote && (
-            <Btn disabled={!understand || (info.drops.length > 0 && !acceptDrops)} onClick={async () => {
+            <Btn disabled={!understand || (!rescue && info.drops.length > 0 && !acceptDrops)} onClick={async () => {
               try { setErr(null); setQuote(await rpc("prepareMigration", { id: account.id, acceptDroppedProtections: acceptDrops })); } catch (e) { setErr(errMsg(e)); }
-            }}>Review upgrade</Btn>
+            }}>{rescue ? "Review key registration" : "Review upgrade"}</Btn>
           )}
           {quote && !progress && (
             <>
               <CallsList calls={quote.calls} />
               <FeeBox quote={quote} />
-              <span class="muted small">Upgrade and key registration go in one transaction. If the Falcon key proof fails, everything reverts and your account stays as it is.</span>
+              <span class="muted small">{rescue
+                ? "Registers your ECDSA and Falcon keys on the already-upgraded account. If the key proof fails, it reverts."
+                : "Upgrade and key registration go in one transaction. If the Falcon key proof fails, everything reverts and your account stays as it is."}</span>
               <Btn onClick={async () => {
                 setRunning(true);
                 setProgress({ accountId: account.id, step: 1 });

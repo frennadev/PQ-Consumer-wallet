@@ -11,7 +11,7 @@
 import { Signer, ec, hash, num, shortString, type Call, type ProviderInterface, type Account } from "starknet";
 import { signatureFelts, signTxHash } from "./falcon.js";
 import type { PreparedKeys } from "./keys.js";
-import { CLASSES, VERIFIERS, GUARD_INSTANCE, same } from "./release.js";
+import { CLASSES, VERIFIERS, GUARD_INSTANCE, isPinnedAccountClass, same } from "./release.js";
 
 export const REGISTER_DOMAIN = "starknet-pq-register-v1";
 export const ROTATE_DOMAIN = "starknet-pq-rotate-v1";
@@ -314,6 +314,41 @@ export function verifyStoredKeys(state: HybridState, keys: PreparedKeys): string
   }
   if (!Object.keys(KNOWN_VERIFIERS).some((h) => same(h, state.verifierClassHash))) problems.push(`verifier ${state.verifierClassHash} is not a pinned class`);
   return problems;
+}
+
+// ---------------------------------------------------------------- bootstrap-exposed accounts
+
+/**
+ * True when the account runs a pinned migratable class but no Falcon key is registered: its class
+ * was replaced without `migrate` in the same transaction (never by this kit, see gate 4). Until
+ * keys are registered, the bootstrap fallback accepts an ECDSA-only `migrate`, so anyone who can
+ * forge the ECDSA key (a quantum attacker) can register their own keys and take the account.
+ * Treat it as an emergency: register the owner's keys at once with `rescueMigrationCalls`.
+ */
+export function isBootstrapExposed(state: Pick<HybridState, "classHash" | "registered">): boolean {
+  return isPinnedAccountClass(state.classHash) && !state.registered;
+}
+
+/**
+ * The fix for a bootstrap-exposed account: `migrate` ALONE (the class is already replaced),
+ * registering the owner's keys. Sign it with the account's stored ECDSA key only (the bootstrap
+ * fallback accepts exactly this one self-call). Never contains `upgrade`.
+ */
+export function rescueMigrationCalls(
+  address: string,
+  state: HybridState,
+  keys: PreparedKeys,
+  opts: { verifierClass: string; allowedVerifiers?: Record<string, string> },
+): Call[] {
+  if (!isBootstrapExposed(state)) throw new Error("account is not waiting for key registration");
+  assertAllowedVerifier(opts.verifierClass, opts.allowedVerifiers ?? KNOWN_VERIFIERS);
+  if (BigInt(state.ecdsaPublicKey) === 0n) {
+    throw new Error("the account stores no ECDSA key, so nobody can sign its registration; this wallet cannot rescue it");
+  }
+  if (!same(state.ecdsaPublicKey, keys.ecdsaPublicKey)) {
+    throw new Error("these words do not control this account (derived ECDSA key differs from the stored key)");
+  }
+  return [{ contractAddress: address, entrypoint: "migrate", calldata: migrationArgs(keys, opts.verifierClass) }];
 }
 
 // ---------------------------------------------------------------- verifier switch (guarded)
