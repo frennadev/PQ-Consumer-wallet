@@ -84,7 +84,9 @@ async function status(txHash: string): Promise<string> {
     /* reverted transactions throw; the receipt says which */
   }
   const r: any = await provider.getTransactionReceipt(txHash);
-  return r.execution_status ?? r.value?.execution_status ?? "UNKNOWN";
+  const st = r.execution_status ?? r.value?.execution_status ?? "UNKNOWN";
+  if (st === "REVERTED") console.log("revert:", txHash, String(r.revert_reason ?? r.value?.revert_reason).slice(0, 1500));
+  return st;
 }
 
 async function generousBounds(): Promise<any> {
