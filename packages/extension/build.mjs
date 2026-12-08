@@ -20,7 +20,7 @@ cpSync(resolve(here, "static"), out, { recursive: true });
 if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";
-  m.description = "Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 (post-quantum) signing. Same address, same funds.";
+  m.description = "The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.";
   m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*"];
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
 }

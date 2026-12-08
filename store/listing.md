@@ -11,7 +11,7 @@ Upload in the Chrome Web Store developer dashboard: https://chrome.google.com/we
 **Name** (from the manifest): AetherBase
 
 **Summary** (manifest description, max 132 characters):
-Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 (post-quantum) signing. Same address, same funds.
+The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.
 
 **Category:** Productivity → Tools (there is no finance category for extensions)
 
@@ -19,7 +19,9 @@ Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 (post-quantum) 
 
 **Description:**
 
-AetherBase upgrades your Starknet account, at the same address, so that every transaction needs two signatures: the usual Starknet ECDSA signature and a Falcon-512 signature. Falcon-512 is a post-quantum signature scheme selected by NIST. A future quantum computer that can forge ECDSA signatures still cannot move funds from an upgraded account.
+The post-quantum wallet for Starknet. Your account, upgraded.
+
+Protect your crypto against tomorrow's quantum computers. AetherBase upgrades the Starknet account you already have: same address, same funds, nothing to move. After the upgrade, every transaction needs two signatures: your usual Starknet ECDSA signature and a Falcon-512 signature, a post-quantum scheme selected by NIST. Even a quantum computer that can forge ECDSA cannot move your funds.
 
 What it does:
 - Creates or restores a wallet from 24 recovery words and finds the accounts it created. Accounts made by Ready (Argent), Braavos, OKX, Xverse or OpenZeppelin-style wallets from the same words can be added by their address (the wallet checks the words control them).
