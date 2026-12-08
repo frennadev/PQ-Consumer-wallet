@@ -7,6 +7,8 @@ import { DEFAULT_SETTINGS } from "../shared/types.js";
 import type { VaultBlob } from "./vault.js";
 
 interface LocalShape {
+  /** Symbol and decimals of tokens seen in transactions (token address -> info). */
+  tokenMeta?: Record<string, { symbol: string; decimals: number }>;
   /** Legacy location of the vault, moved to IndexedDB on first read (see getVault). */
   vault?: VaultBlob;
   accounts?: StoredAccount[];

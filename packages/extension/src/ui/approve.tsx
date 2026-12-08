@@ -2,7 +2,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, CallsList, Err, FeeBox, Field, Header, LightBars, SiteIcon, Skeleton, SkyDot, lightsOf, statusText } from "./components.js";
+import { Btn, CallsList, Err, FeeBox, Field, Header, LightBars, SiteIcon, Skeleton, SkyDot, TokenEffects, lightsOf, statusText } from "./components.js";
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
 import { shortAddr } from "../shared/format.js";
@@ -84,6 +84,7 @@ function App() {
       )}
       {req.kind === "invoke" && (
         <section class="stack">
+          {quote && <TokenEffects quote={quote} />}
           <CallsList calls={req.calls} />
           {quote ? <FeeBox quote={quote} /> : !err && <div class="fee fee--loading"><span class="muted small">Estimating the fee…</span><Skeleton w="40%" /></div>}
           <Err msg={err} />

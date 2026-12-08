@@ -71,7 +71,15 @@ export interface FeeQuote {
   balance: string;
   unit: string;
   calls: { contractAddress: string; entrypoint: string; calldata: string[] }[];
+  /** Token balance changes for the account, from the simulation (base units, signed; fee not included). */
+  changes?: TokenChange[];
+  /** ERC-20 allowances the calls grant. */
+  allowances?: TokenAllowance[];
 }
+
+export interface TokenInfo { token: string; symbol: string; decimals: number }
+export interface TokenChange extends TokenInfo { amount: string }
+export interface TokenAllowance extends TokenInfo { spender: string; amount: string; unlimited: boolean }
 
 export interface PublicState {
   initialized: boolean;

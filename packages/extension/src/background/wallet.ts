@@ -1,5 +1,6 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
-import { Account, RpcProvider, hash, num, uint256, type Call, type TypedData } from "starknet";
+import { Account, RpcProvider, byteArray, hash, num, shortString, uint256, type Call, type TypedData } from "starknet";
+import { allowancesInCalls, netChanges, transfersInTrace } from "./changes.js";
 import {
   CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
   migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
@@ -7,7 +8,7 @@ import {
 } from "@pq-vault/kit";
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
-import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+import type { AccountView, FeeQuote, TokenAllowance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
 import { TRANSFER_KEY, labelFromTx, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, NETWORK_LABEL } from "../shared/types.js";
 
@@ -643,7 +644,10 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer: "h
   }
   const prepId = newId();
   prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000 });
+  const { changes, allowances } = await tokenEffects(acc.address, calls, sim).catch(() => ({ changes: undefined, allowances: undefined }));
   return {
+    changes,
+    allowances,
     prepId,
     overallFee: sim.overall_fee.toString(),
     maxFee: most.toString(),
@@ -652,6 +656,39 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer: "h
     unit: String(sim.unit),
     calls: toPlainCalls(calls),
   };
+}
+
+/** Symbol and decimals of a token: known ones, then the cache, then the token contract itself. */
+async function tokenInfo(token: string): Promise<TokenInfo> {
+  const key = num.toHex(token);
+  for (const [symbol, t] of Object.entries(TOKENS)) if (same(t.address, key)) return { token: key, symbol, decimals: t.decimals };
+  const cache = (await store.getLocal("tokenMeta")) ?? {};
+  if (cache[key]) return { token: key, ...cache[key] };
+  const short = `${key.slice(0, 6)}…${key.slice(-4)}`;
+  try {
+    const [sym, dec] = await timed(withProvider((p) => Promise.all([
+      p.callContract({ contractAddress: key, entrypoint: "symbol", calldata: [] }, "latest"),
+      p.callContract({ contractAddress: key, entrypoint: "decimals", calldata: [] }, "latest"),
+    ])), 6_000);
+    // felt short string, or a ByteArray (data_len, ...data, pending_word, pending_len).
+    const symbol = sym.length === 1
+      ? shortString.decodeShortString(sym[0])
+      : byteArray.stringFromByteArray({ data: sym.slice(1, 1 + Number(sym[0])), pending_word: sym[1 + Number(sym[0])], pending_word_len: Number(sym[2 + Number(sym[0])]) });
+    const info = { symbol: symbol.replace(/[^\x20-\x7e]/g, "").slice(0, 12) || short, decimals: Math.min(36, Number(dec[0])) };
+    await store.setLocal("tokenMeta", { ...cache, [key]: info });
+    return { token: key, ...info };
+  } catch {
+    return { token: key, symbol: short, decimals: 18 };
+  }
+}
+
+/** What the transaction does to this account's tokens (from its simulation) and which allowances it grants. */
+async function tokenEffects(address: string, calls: Call[], sim: any): Promise<{ changes: TokenChange[]; allowances: TokenAllowance[] }> {
+  const net = netChanges(transfersInTrace(sim.transaction_trace?.execute_invocation), address);
+  const changes = await Promise.all([...net].map(async ([token, amount]) => ({ ...(await tokenInfo(token)), amount: amount.toString() })));
+  changes.sort((a, b) => (BigInt(a.amount) < 0n ? -1 : 1) - (BigInt(b.amount) < 0n ? -1 : 1)); // out first, then in
+  const allowances = await Promise.all(allowancesInCalls(toPlainCalls(calls)).map(async (a) => ({ ...(await tokenInfo(a.token)), spender: a.spender, amount: a.amount.toString(), unlimited: a.unlimited })));
+  return { changes, allowances };
 }
 
 export async function sendPrepared(prepId: string) {

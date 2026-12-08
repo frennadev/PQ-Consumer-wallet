@@ -4,6 +4,7 @@ import type { ComponentChildren } from "preact";
 import type { AccountView, FeeQuote } from "../shared/types.js";
 import { formatUnits } from "../shared/format.js";
 import { Icon, type IconName } from "./icons.js";
+import { rpc } from "./rpc.js";
 
 /** Product mark and two-tone wordmark (AetherBase). */
 export function Brand({ word = true, size = 24 }: { word?: boolean; size?: number }) {
@@ -306,5 +307,45 @@ export function SiteIcon({ origin, class: cls = "origin__glyph", size = 24 }: { 
     <span class={cls} aria-hidden="true">
       {src && !failed ? <img src={src} width={size} height={size} alt="" onError={() => setFailed(true)} /> : letter}
     </span>
+  );
+}
+
+/** "You send / You receive / Allows": the token effects of a transaction, from its simulation. */
+export function TokenEffects({ quote }: { quote: FeeQuote }) {
+  const [usd, setUsd] = useState<Record<string, { price: string; decimals: number }> | null>(null);
+  useEffect(() => { rpc<Record<string, { price: string; decimals: number }> | null>("usdPrices").then(setUsd).catch(() => {}); }, []);
+  const changes = quote.changes ?? [];
+  const allowances = quote.allowances ?? [];
+  if (!changes.length && !allowances.length) return null;
+  const dollars = (symbol: string, amount: bigint, decimals: number) => {
+    const p = usd?.[symbol];
+    if (!p) return null;
+    const cents = (amount * BigInt(p.price) * 100n) / 10n ** BigInt(decimals + p.decimals);
+    return `≈ $${formatUnits(cents, 2, 2)}`;
+  };
+  const known = (s: string): s is "STRK" | "ETH" => s === "STRK" || s === "ETH";
+  return (
+    <section class="effects" aria-label="Token changes">
+      {changes.map((c) => {
+        const v = BigInt(c.amount);
+        const abs = v < 0n ? -v : v;
+        const d = dollars(c.symbol, abs, c.decimals);
+        return (
+          <div class={`effect ${v < 0n ? "effect--out" : "effect--in"}`} key={c.token}>
+            {known(c.symbol) ? <TokenIcon sym={c.symbol} size={28} /> : <span class="effect__glyph" aria-hidden="true">{c.symbol.charAt(0)}</span>}
+            <span class="effect__label">{v < 0n ? "You send" : "You receive"}</span>
+            <span class="effect__amount"><b class="num">{v < 0n ? "−" : "+"}{formatUnits(abs, c.decimals, 6)} {c.symbol}</b>{d && <small>{d}</small>}</span>
+          </div>
+        );
+      })}
+      {allowances.map((a) => (
+        <div class="effect effect--allow" key={a.token + a.spender}>
+          <span class="effect__glyph" aria-hidden="true">✓</span>
+          <span class="effect__label">Allows <code title={a.spender}>{a.spender.slice(0, 8)}…{a.spender.slice(-4)}</code> to spend</span>
+          <span class="effect__amount"><b class="num">{a.unlimited ? "Unlimited" : formatUnits(a.amount, a.decimals, 6)} {a.symbol}</b></span>
+        </div>
+      ))}
+      <p class="effects__note">Estimated from a simulation. Final amounts can differ if prices move.</p>
+    </section>
   );
 }
