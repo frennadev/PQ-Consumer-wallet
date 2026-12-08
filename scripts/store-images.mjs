@@ -1,43 +1,53 @@
-// Composes Chrome Web Store images from the e2e screenshots (e2e/.shots, 400x760 popup captures).
-//   node scripts/store-images.mjs   ->  store/out/images/screenshot-1..5.png (1280x800), promo-small.png (440x280)
+// Composes Chrome Web Store images (1280x800 screenshots, 440x280 promo tile) from popup screenshots.
+//   node scripts/store-images.mjs [dir]   ->  store/out/images/screenshot-N.png, promo-small.png
+// dir (default store/shots) holds popup screenshots taken from the real mainnet extension, named:
+//   home.png       home screen with balances (USD total, tokens)
+//   approve.png    a dapp transaction approval (You send / You receive, fee)
+//   connect.png    a dapp connect approval
+//   upgrade.png    the "Upgrade to hybrid" review
+//   settings.png   settings (rotate keys, connected sites)
+// Any subset works; each present file becomes one slide, in this order.
 import { chromium } from "playwright";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SHOTS = join(ROOT, "e2e/.shots");
+const SHOTS = resolve(process.argv[2] ?? join(ROOT, "store/shots"));
 const OUT = join(ROOT, "store/out/images");
 mkdirSync(OUT, { recursive: true });
-
-const img = (f) => {
-  const p = join(SHOTS, f);
-  if (!existsSync(p)) throw new Error(`missing ${p}: run the e2e first`);
-  return `data:image/png;base64,${readFileSync(p).toString("base64")}`;
-};
+for (const f of readdirSync(OUT)) if (/^screenshot-\d+\.png$/.test(f)) rmSync(join(OUT, f));
 
 const SLIDES = [
-  { title: "Same address. Two signatures.", text: "Upgrade a Starknet account in place: every transaction then needs ECDSA and Falcon-512.", shots: ["01-created.png", "02-upgrade-review.png"] },
-  { title: "Checked before it counts", text: "After the upgrade the wallet reads the keys back from chain and sends a test transfer.", shots: ["03-upgraded.png", "04-send-review.png"] },
-  { title: "Every request in the wallet's own window", text: "Websites connect and ask; you approve each signature in AetherBase.", shots: ["05-approve-connect.png", "05-approve-sign-and-send.png"] },
-  { title: "Rotate keys. Restore from 24 words.", text: "New keys from the same words; a fresh install finds your accounts from the words alone.", shots: ["07-rotated.png", "08-restored.png"] },
-  { title: "Always a way back", text: "Rescue an interrupted upgrade, or return an account to a classical one.", shots: ["emergency-banner.png", "09-rollback-review.png"] },
+  { file: "home.png", title: "Post-quantum security for your Starknet account", text: "Same address, same funds. Every transaction is signed with ECDSA and Falcon-512." },
+  { file: "approve.png", title: "See what you send and receive", text: "Every site request opens in the wallet's own window, with token changes, allowances and the fee." },
+  { file: "connect.png", title: "Works with Starknet apps", text: "Connect to dapps that use get-starknet or starknet.js. You choose which account a site sees." },
+  { file: "upgrade.png", title: "Upgrade in place", text: "Keep your address and balances. The wallet adds a Falcon-512 key next to ECDSA and checks it on chain." },
+  { file: "settings.png", title: "Rotate keys. Restore from 24 words.", text: "New keys from the same recovery words. Your keys never leave your device." },
 ];
 
-const page = await (await chromium.launch()).newPage();
-const css = `body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0b0b12;color:#e2e8f0}
-.s{width:1280px;height:800px;display:flex;align-items:center;gap:48px;padding:0 64px;box-sizing:border-box}
-.t{flex:1}.t h1{font-size:46px;line-height:1.1;margin:0 0 20px;color:#f8fafc}.t p{font-size:24px;line-height:1.4;color:#94a3b8;margin:0}
-.t small{display:block;margin-top:28px;font-size:16px;color:#fbbf24}
-.i{display:flex;gap:24px}.i img{height:690px;border-radius:14px;box-shadow:0 10px 40px #0008}`;
-for (const [n, s] of SLIDES.entries()) {
+const present = SLIDES.filter((s) => existsSync(join(SHOTS, s.file)));
+if (!present.length) {
+  console.error(`no screenshots found in ${SHOTS} (expected any of: ${SLIDES.map((s) => s.file).join(", ")})`);
+  process.exit(1);
+}
+const img = (f) => `data:image/png;base64,${readFileSync(join(SHOTS, f)).toString("base64")}`;
+
+const browser = await chromium.launch();
+const page = await browser.newPage();
+const css = `body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(1200px 700px at 80% 20%,#2a1f4d 0%,#0b0b12 60%);color:#e2e8f0}
+.s{width:1280px;height:800px;display:flex;align-items:center;gap:64px;padding:0 80px;box-sizing:border-box}
+.t{flex:1}.t h1{font-size:48px;line-height:1.1;margin:0 0 22px;color:#f8fafc}.t p{font-size:24px;line-height:1.45;color:#a5b4c8;margin:0}
+.t b{display:inline-block;margin-bottom:26px;font-size:18px;letter-spacing:.04em;color:#7ee0b5}
+.i img{max-height:700px;max-width:480px;border-radius:16px;box-shadow:0 20px 60px #000a}`;
+for (const [n, s] of present.entries()) {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.setContent(`<style>${css}</style><div class="s"><div class="t"><h1>${s.title}</h1><p>${s.text}</p></div><div class="i">${s.shots.map((f) => `<img src="${img(f)}">`).join("")}</div></div>`);
+  await page.setContent(`<style>${css}</style><div class="s"><div class="t"><b>AETHERBASE</b><h1>${s.title}</h1><p>${s.text}</p></div><div class="i"><img src="${img(s.file)}"></div></div>`);
   await page.screenshot({ path: join(OUT, `screenshot-${n + 1}.png`) });
 }
 await page.setViewportSize({ width: 440, height: 280 });
-await page.setContent(`<style>body{margin:0;width:440px;height:280px;background:#0b0b12;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;justify-content:center;padding:0 36px;box-sizing:border-box}
-h1{font-size:40px;margin:0 0 10px}p{font-size:19px;color:#7dd3fc;margin:0}</style><h1>AetherBase</h1><p>Post-quantum signing for your Starknet account: ECDSA + Falcon-512.</p>`);
+await page.setContent(`<style>body{margin:0;width:440px;height:280px;background:radial-gradient(500px 300px at 85% 10%,#2a1f4d 0%,#0b0b12 65%);color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;justify-content:center;padding:0 36px;box-sizing:border-box}
+h1{font-size:40px;margin:0 0 10px}p{font-size:19px;line-height:1.35;color:#7ee0b5;margin:0}</style><h1>AetherBase</h1><p>Post-quantum signing for your Starknet account: ECDSA + Falcon-512.</p>`);
 await page.screenshot({ path: join(OUT, "promo-small.png") });
-await page.context().browser().close();
-console.log(`wrote ${SLIDES.length} screenshots and promo-small.png to ${OUT}`);
+await browser.close();
+console.log(`wrote ${present.length} screenshots and promo-small.png to ${OUT}`);

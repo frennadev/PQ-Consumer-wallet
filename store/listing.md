@@ -1,8 +1,9 @@
 # Chrome Web Store listing (mainnet build)
 
 Package: `node scripts/package-extension.mjs` builds `packages/extension/dist-mainnet` and writes
-`store/out/aetherbase-<version>.zip` plus its SHA-256. Images: `node scripts/store-images.mjs`
-writes `store/out/images/` from the e2e screenshots (run the mainnet e2e on a devnet fork first).
+`store/out/aetherbase-<version>.zip` plus its SHA-256. Images: save popup screenshots from
+the real mainnet extension in `store/shots/` (home.png, approve.png, connect.png, upgrade.png,
+settings.png; any subset), then `node scripts/store-images.mjs` writes `store/out/images/`.
 Upload in the Chrome Web Store developer dashboard: https://chrome.google.com/webstore/devconsole
 
 ## Store listing tab

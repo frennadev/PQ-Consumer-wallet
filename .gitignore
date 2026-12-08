@@ -17,3 +17,4 @@ packages/kit/wasm/.build/
 contracts/target/
 contracts/.snfoundry_cache/
 store/out/
+store/shots/
