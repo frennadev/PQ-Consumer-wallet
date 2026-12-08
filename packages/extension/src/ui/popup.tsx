@@ -109,16 +109,17 @@ function Onboarding({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <main class={mode === "welcome" ? "welcome" : undefined}>
+    <main class={mode === "welcome" ? "night" : undefined}>
       {mode === "welcome" ? (
-        <section class="welcome__hero">
-          <Sky seed="aetherbase" lights="two">
-            <Brand word={false} size={40} />
-            <h1 class="welcome__title">Aether<span>Base</span></h1>
-            <p class="welcome__tag">Your account, upgraded.</p>
-          </Sky>
-          <p class="welcome__lede">Keep your Starknet account and add a second light to it: every transaction then needs <b>both</b> its ECDSA signature and a Falcon-512 signature. Same address, same funds.</p>
-        </section>
+        <>
+          <div class="night__sky" aria-hidden="true"><Sky seed="aetherbase" lights="two" /></div>
+          <header class="night__head">
+            <Brand word={false} size={56} />
+            <h1 class="night__title">Aether<span>Base</span></h1>
+            <p class="night__tag">Your account, upgraded.</p>
+          </header>
+          <p class="night__lede">Keep your Starknet account and add a second light to it: every transaction then needs <b>both</b> its ECDSA signature and a Falcon-512 signature. Same address, same funds.</p>
+        </>
       ) : (
         <Header title={mode === "create" ? "Your recovery words" : mode === "quiz" ? "Confirm your words" : mode === "restore" ? "Restore with words" : "Set a password"} onBack={() => { setErr(null); setMode(mode === "quiz" ? "create" : mode === "password" ? (create ? "quiz" : "restore") : "welcome"); }} />
       )}
@@ -183,12 +184,12 @@ function Unlock({ onDone }: { onDone: () => void }) {
     try { await rpc("unlock", { password: pw }); onDone(); } catch (e) { setErr(errMsg(e)); }
   };
   return (
-    <main class="lock">
-      <div class="lock__sky" aria-hidden="true"><Sky seed="aetherbase" lights="two" /></div>
-      <header class="lock__head">
+    <main class="night">
+      <div class="night__sky" aria-hidden="true"><Sky seed="aetherbase" lights="two" /></div>
+      <header class="night__head">
         <Brand word={false} size={56} />
-        <h1 class="lock__title">Welcome back</h1>
-        <p class="lock__tag">Enter your password to unlock AetherBase.</p>
+        <h1 class="night__title">Welcome back</h1>
+        <p class="night__tag">Enter your password to unlock AetherBase.</p>
       </header>
       <form class="lock__form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <label class="lock__pw">

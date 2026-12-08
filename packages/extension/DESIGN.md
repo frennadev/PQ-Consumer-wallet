@@ -378,7 +378,9 @@ A 212px (home) or 156px-minimum (short) plate, 24px radius, filled with the acco
 - **Theme:** the plate sets its own dark colour scheme and stays night in the light theme.
 
 ### Footnote
-The experimental claim sits at the bottom as a one-line disclosure: a 6px amber dot, 12px subtle text, a chevron that rotates when open. On mainnet builds it becomes a rose-tinted danger box with bold text that wraps.
+There is no standing experimental/unaudited footer (removed at the owner's request). The risk is stated once, where it matters: the "I understand" checkbox before an upgrade.
+
+Welcome and unlock are night screens: the sky fills the window edge to edge and fades into the ground, the mark, title and line sit centred on it, and the actions sit on the ground below. They stay dark in the light theme. Home keeps the sky as a card, because there it is the account itself.
 
 ### Iconography and imagery
 Icons are Lucide shapes (ISC licence) inlined in `src/ui/icons.tsx`: 24px viewBox, 2px round stroke in `currentColor`, rendered at 13 to 20px (18px default), always decorative alongside visible text or an aria-label. The approval window shows the requesting site's first letter on a raised 40px tile instead of its favicon, because site icons are untrusted. The only raster files are the AetherBase brand assets, copied byte-for-byte from the vault repo (`startnet/vault`): `static/brand/mark.png` from `vault/public/brand/mark.png`, and `static/icons/{16,32,48,128}.png` from `vault/extension/icons/icon-{16,32,48,128}.png`. In light mode the mark is inverted with a CSS filter. The sky, ribbons, stars, avatars and QR code are drawn in code. Token logos are the only other rasters: `static/tokens/strk.png` and `static/tokens/eth.png`, the 250px CoinGecko token images (coin-images.coingecko.com, coins 26433 and 279), bundled so the popup never fetches them. STRK fills its 36px disc; the transparent ETH diamond sits at 70% on a light `#eceef2` disc so it reads on both themes.
