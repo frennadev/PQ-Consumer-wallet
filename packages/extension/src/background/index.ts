@@ -52,6 +52,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   rename: ({ id, label }) => store.updateAccount(id, { label: String(label).slice(0, 40) }),
   removeAccount: async ({ id }) => store.setAccounts((await store.getAccounts()).filter((a) => a.id !== id)),
   inspect: ({ id }) => wallet.inspect(id),
+  balancesOf: ({ address }) => wallet.balancesOf(String(address)),
   prepareMigration: ({ id, acceptDroppedProtections }) => wallet.prepareMigration(id, !!acceptDroppedProtections),
   runMigration: ({ id, prepId }) => wallet.runMigration(id, prepId),
   prepareHandover: ({ address }) => wallet.prepareHandover(address),

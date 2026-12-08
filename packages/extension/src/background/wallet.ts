@@ -441,6 +441,15 @@ async function balanceOf(p: RpcProvider, token: string, owner: string) {
   return uint256.uint256ToBN({ low: r[0], high: r[1] }).toString();
 }
 
+/** STRK and ETH balances of any address (read-only; e.g. an account another wallet controls). */
+export async function balancesOf(address: string): Promise<{ STRK: string; ETH: string }> {
+  const owner = num.toHex(address);
+  return withProvider(async (p) => {
+    const [strk, eth] = await Promise.all([balanceOf(p, TOKENS.STRK.address, owner), balanceOf(p, TOKENS.ETH.address, owner)]);
+    return { STRK: strk, ETH: eth };
+  });
+}
+
 export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
   const view: AccountView = { ...acc, problems: [] };
   try {
