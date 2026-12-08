@@ -101,3 +101,44 @@ export const EXPLORER_TX = VOYAGER + "tx/";
 export const EXPLORER_CONTRACT = VOYAGER + "contract/";
 /** Test-token faucet; none on mainnet. */
 export const FAUCET_URL: string | null = IS_MAINNET ? null : "https://starknet-faucet.vercel.app/";
+
+// ---------------------------------------------------------------- transaction history
+
+/** One transaction that touched the account, newest first in a history list. */
+export interface HistoryItem {
+  hash: string;
+  block: number;
+  /** Unix seconds; missing while the block time is not known yet. */
+  time?: number;
+  /** send / receive = a token moved; call = the account paid a fee for something else (deploy, upgrade, a dapp call). */
+  kind: "send" | "receive" | "call";
+  token?: "STRK" | "ETH";
+  /** Amount in wei, as a decimal string. */
+  amount?: string;
+  counterparty?: string;
+  /** Fee this account paid, in STRK wei. */
+  fee?: string;
+  /** What the wallet itself did, when it sent it ("Upgraded to hybrid", "Approved on app.ekubo.org"). */
+  label?: string;
+  /** Sent from this wallet but not on chain yet. */
+  pending?: boolean;
+}
+
+export interface HistoryPage {
+  items: HistoryItem[];
+  /** False once the scan reached the start of the chain. */
+  more: boolean;
+  /** From what this wallet remembered, without asking the chain (shown first, then refreshed). */
+  cached?: boolean;
+}
+
+/** What the wallet remembers about a transaction it sent itself. */
+export interface TxNote {
+  hash: string;
+  accountId: string;
+  label: string;
+  at: number;
+  token?: "STRK" | "ETH";
+  amount?: string;
+  to?: string;
+}

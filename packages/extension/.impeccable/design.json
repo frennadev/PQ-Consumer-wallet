@@ -1,0 +1,1127 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-08T06:40:24+00:00",
+  "title": "Design System: AetherBase Wallet",
+  "extensions": {
+    "colorMeta": {
+      "aurora-green": {
+        "role": "primary",
+        "displayName": "Aurora Green",
+        "canonical": "#5cf2b0",
+        "tonalRamp": [
+          "oklch(15% 0.159 161.0)",
+          "oklch(26% 0.159 161.0)",
+          "oklch(38% 0.159 161.0)",
+          "oklch(50% 0.159 161.0)",
+          "oklch(62% 0.159 161.0)",
+          "oklch(74% 0.159 161.0)",
+          "oklch(85% 0.159 161.0)",
+          "oklch(95% 0.159 161.0)"
+        ],
+        "oklch": "oklch(86.4% 0.159 161.0)"
+      },
+      "aurora-violet": {
+        "role": "secondary",
+        "displayName": "Aurora Violet",
+        "canonical": "#9b7bff",
+        "tonalRamp": [
+          "oklch(15% 0.188 291.7)",
+          "oklch(26% 0.188 291.7)",
+          "oklch(38% 0.188 291.7)",
+          "oklch(50% 0.188 291.7)",
+          "oklch(62% 0.188 291.7)",
+          "oklch(74% 0.188 291.7)",
+          "oklch(85% 0.188 291.7)",
+          "oklch(95% 0.188 291.7)"
+        ],
+        "oklch": "oklch(67.4% 0.188 291.7)"
+      },
+      "aurora-rose": {
+        "role": "tertiary",
+        "displayName": "Aurora Rose",
+        "canonical": "#ff6fb5",
+        "tonalRamp": [
+          "oklch(15% 0.189 352.4)",
+          "oklch(26% 0.189 352.4)",
+          "oklch(38% 0.189 352.4)",
+          "oklch(50% 0.189 352.4)",
+          "oklch(62% 0.189 352.4)",
+          "oklch(74% 0.189 352.4)",
+          "oklch(85% 0.189 352.4)",
+          "oklch(95% 0.189 352.4)"
+        ],
+        "oklch": "oklch(73.6% 0.189 352.4)"
+      },
+      "ember-amber": {
+        "role": "tertiary",
+        "displayName": "Ember Amber",
+        "canonical": "#ffb86b",
+        "tonalRamp": [
+          "oklch(15% 0.125 66.9)",
+          "oklch(26% 0.125 66.9)",
+          "oklch(38% 0.125 66.9)",
+          "oklch(50% 0.125 66.9)",
+          "oklch(62% 0.125 66.9)",
+          "oklch(74% 0.125 66.9)",
+          "oklch(85% 0.125 66.9)",
+          "oklch(95% 0.125 66.9)"
+        ],
+        "oklch": "oklch(83.4% 0.125 66.9)"
+      },
+      "night-a": {
+        "role": "sky",
+        "displayName": "Night Top",
+        "canonical": "#0e1738",
+        "tonalRamp": [
+          "oklch(15% 0.065 269.0)",
+          "oklch(26% 0.065 269.0)",
+          "oklch(38% 0.065 269.0)",
+          "oklch(50% 0.065 269.0)",
+          "oklch(62% 0.065 269.0)",
+          "oklch(74% 0.065 269.0)",
+          "oklch(85% 0.065 269.0)",
+          "oklch(95% 0.065 269.0)"
+        ],
+        "oklch": "oklch(21.8% 0.065 269.0)"
+      },
+      "night-b": {
+        "role": "sky",
+        "displayName": "Night Bottom",
+        "canonical": "#17224d",
+        "tonalRamp": [
+          "oklch(15% 0.081 269.5)",
+          "oklch(26% 0.081 269.5)",
+          "oklch(38% 0.081 269.5)",
+          "oklch(50% 0.081 269.5)",
+          "oklch(62% 0.081 269.5)",
+          "oklch(74% 0.081 269.5)",
+          "oklch(85% 0.081 269.5)",
+          "oklch(95% 0.081 269.5)"
+        ],
+        "oklch": "oklch(26.9% 0.081 269.5)"
+      },
+      "star-frost": {
+        "role": "sky",
+        "displayName": "Star Frost",
+        "canonical": "#eaf0ff",
+        "tonalRamp": [
+          "oklch(15% 0.021 268.4)",
+          "oklch(26% 0.021 268.4)",
+          "oklch(38% 0.021 268.4)",
+          "oklch(50% 0.021 268.4)",
+          "oklch(62% 0.021 268.4)",
+          "oklch(74% 0.021 268.4)",
+          "oklch(85% 0.021 268.4)",
+          "oklch(95% 0.021 268.4)"
+        ],
+        "oklch": "oklch(95.5% 0.021 268.4)"
+      },
+      "sky-text": {
+        "role": "sky",
+        "displayName": "Sky Text",
+        "canonical": "#c9d3f5",
+        "tonalRamp": [
+          "oklch(15% 0.048 272.4)",
+          "oklch(26% 0.048 272.4)",
+          "oklch(38% 0.048 272.4)",
+          "oklch(50% 0.048 272.4)",
+          "oklch(62% 0.048 272.4)",
+          "oklch(74% 0.048 272.4)",
+          "oklch(85% 0.048 272.4)",
+          "oklch(95% 0.048 272.4)"
+        ],
+        "oklch": "oklch(87.0% 0.048 272.4)"
+      },
+      "sky-address": {
+        "role": "sky",
+        "displayName": "Sky Address",
+        "canonical": "#a9b5e0",
+        "tonalRamp": [
+          "oklch(15% 0.063 272.7)",
+          "oklch(26% 0.063 272.7)",
+          "oklch(38% 0.063 272.7)",
+          "oklch(50% 0.063 272.7)",
+          "oklch(62% 0.063 272.7)",
+          "oklch(74% 0.063 272.7)",
+          "oklch(85% 0.063 272.7)",
+          "oklch(95% 0.063 272.7)"
+        ],
+        "oklch": "oklch(77.9% 0.063 272.7)"
+      },
+      "chip-glass": {
+        "role": "sky",
+        "displayName": "Chip Glass",
+        "canonical": "rgb(8 12 32 / 0.62)",
+        "tonalRamp": [
+          "oklch(15% 0.042 272.2)",
+          "oklch(26% 0.042 272.2)",
+          "oklch(38% 0.042 272.2)",
+          "oklch(50% 0.042 272.2)",
+          "oklch(62% 0.042 272.2)",
+          "oklch(74% 0.042 272.2)",
+          "oklch(85% 0.042 272.2)",
+          "oklch(95% 0.042 272.2)"
+        ]
+      },
+      "chip-frost": {
+        "role": "sky",
+        "displayName": "Chip Frost",
+        "canonical": "#dbe3ff",
+        "tonalRamp": [
+          "oklch(15% 0.039 273.0)",
+          "oklch(26% 0.039 273.0)",
+          "oklch(38% 0.039 273.0)",
+          "oklch(50% 0.039 273.0)",
+          "oklch(62% 0.039 273.0)",
+          "oklch(74% 0.039 273.0)",
+          "oklch(85% 0.039 273.0)",
+          "oklch(95% 0.039 273.0)"
+        ],
+        "oklch": "oklch(91.8% 0.039 273.0)"
+      },
+      "chip-mint": {
+        "role": "sky",
+        "displayName": "Chip Mint",
+        "canonical": "#bff8e0",
+        "tonalRamp": [
+          "oklch(15% 0.066 167.2)",
+          "oklch(26% 0.066 167.2)",
+          "oklch(38% 0.066 167.2)",
+          "oklch(50% 0.066 167.2)",
+          "oklch(62% 0.066 167.2)",
+          "oklch(74% 0.066 167.2)",
+          "oklch(85% 0.066 167.2)",
+          "oklch(95% 0.066 167.2)"
+        ],
+        "oklch": "oklch(93.4% 0.066 167.2)"
+      },
+      "chip-blush": {
+        "role": "sky",
+        "displayName": "Chip Blush",
+        "canonical": "#ffc2de",
+        "tonalRamp": [
+          "oklch(15% 0.078 349.6)",
+          "oklch(26% 0.078 349.6)",
+          "oklch(38% 0.078 349.6)",
+          "oklch(50% 0.078 349.6)",
+          "oklch(62% 0.078 349.6)",
+          "oklch(74% 0.078 349.6)",
+          "oklch(85% 0.078 349.6)",
+          "oklch(95% 0.078 349.6)"
+        ],
+        "oklch": "oklch(87.7% 0.078 349.6)"
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Vault Black",
+        "canonical": "#0b0c0e",
+        "tonalRamp": [
+          "oklch(15% 0.005 264.4)",
+          "oklch(26% 0.005 264.4)",
+          "oklch(38% 0.005 264.4)",
+          "oklch(50% 0.005 264.4)",
+          "oklch(62% 0.005 264.4)",
+          "oklch(74% 0.005 264.4)",
+          "oklch(85% 0.005 264.4)",
+          "oklch(95% 0.005 264.4)"
+        ],
+        "oklch": "oklch(15.4% 0.005 264.4)"
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Graphite",
+        "canonical": "#141518",
+        "tonalRamp": [
+          "oklch(15% 0.006 271.1)",
+          "oklch(26% 0.006 271.1)",
+          "oklch(38% 0.006 271.1)",
+          "oklch(50% 0.006 271.1)",
+          "oklch(62% 0.006 271.1)",
+          "oklch(74% 0.006 271.1)",
+          "oklch(85% 0.006 271.1)",
+          "oklch(95% 0.006 271.1)"
+        ],
+        "oklch": "oklch(19.6% 0.006 271.1)"
+      },
+      "raised": {
+        "role": "neutral",
+        "displayName": "Raised Graphite",
+        "canonical": "#1c1e22",
+        "tonalRamp": [
+          "oklch(15% 0.008 264.4)",
+          "oklch(26% 0.008 264.4)",
+          "oklch(38% 0.008 264.4)",
+          "oklch(50% 0.008 264.4)",
+          "oklch(62% 0.008 264.4)",
+          "oklch(74% 0.008 264.4)",
+          "oklch(85% 0.008 264.4)",
+          "oklch(95% 0.008 264.4)"
+        ],
+        "oklch": "oklch(23.5% 0.008 264.4)"
+      },
+      "raised-hover": {
+        "role": "neutral",
+        "displayName": "Raised Graphite Hover",
+        "canonical": "#24262b",
+        "tonalRamp": [
+          "oklch(15% 0.010 268.3)",
+          "oklch(26% 0.010 268.3)",
+          "oklch(38% 0.010 268.3)",
+          "oklch(50% 0.010 268.3)",
+          "oklch(62% 0.010 268.3)",
+          "oklch(74% 0.010 268.3)",
+          "oklch(85% 0.010 268.3)",
+          "oklch(95% 0.010 268.3)"
+        ],
+        "oklch": "oklch(26.9% 0.010 268.3)"
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#22242a",
+        "tonalRamp": [
+          "oklch(15% 0.012 270.9)",
+          "oklch(26% 0.012 270.9)",
+          "oklch(38% 0.012 270.9)",
+          "oklch(50% 0.012 270.9)",
+          "oklch(62% 0.012 270.9)",
+          "oklch(74% 0.012 270.9)",
+          "oklch(85% 0.012 270.9)",
+          "oklch(95% 0.012 270.9)"
+        ],
+        "oklch": "oklch(26.1% 0.012 270.9)"
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Strong Line",
+        "canonical": "#3a3d45",
+        "tonalRamp": [
+          "oklch(15% 0.014 269.3)",
+          "oklch(26% 0.014 269.3)",
+          "oklch(38% 0.014 269.3)",
+          "oklch(50% 0.014 269.3)",
+          "oklch(62% 0.014 269.3)",
+          "oklch(74% 0.014 269.3)",
+          "oklch(85% 0.014 269.3)",
+          "oklch(95% 0.014 269.3)"
+        ],
+        "oklch": "oklch(36.0% 0.014 269.3)"
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Frost",
+        "canonical": "#f2f3f5",
+        "tonalRamp": [
+          "oklch(15% 0.003 264.5)",
+          "oklch(26% 0.003 264.5)",
+          "oklch(38% 0.003 264.5)",
+          "oklch(50% 0.003 264.5)",
+          "oklch(62% 0.003 264.5)",
+          "oklch(74% 0.003 264.5)",
+          "oklch(85% 0.003 264.5)",
+          "oklch(95% 0.003 264.5)"
+        ],
+        "oklch": "oklch(96.4% 0.003 264.5)"
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Ash",
+        "canonical": "#9ea3aa",
+        "tonalRamp": [
+          "oklch(15% 0.012 256.7)",
+          "oklch(26% 0.012 256.7)",
+          "oklch(38% 0.012 256.7)",
+          "oklch(50% 0.012 256.7)",
+          "oklch(62% 0.012 256.7)",
+          "oklch(74% 0.012 256.7)",
+          "oklch(85% 0.012 256.7)",
+          "oklch(95% 0.012 256.7)"
+        ],
+        "oklch": "oklch(71.4% 0.012 256.7)"
+      },
+      "subtle": {
+        "role": "neutral",
+        "displayName": "Smoke",
+        "canonical": "#8a8f97",
+        "tonalRamp": [
+          "oklch(15% 0.013 259.8)",
+          "oklch(26% 0.013 259.8)",
+          "oklch(38% 0.013 259.8)",
+          "oklch(50% 0.013 259.8)",
+          "oklch(62% 0.013 259.8)",
+          "oklch(74% 0.013 259.8)",
+          "oklch(85% 0.013 259.8)",
+          "oklch(95% 0.013 259.8)"
+        ],
+        "oklch": "oklch(64.8% 0.013 259.8)"
+      },
+      "primary-bg": {
+        "role": "neutral",
+        "displayName": "Frost Primary",
+        "canonical": "#f2f3f5",
+        "tonalRamp": [
+          "oklch(15% 0.003 264.5)",
+          "oklch(26% 0.003 264.5)",
+          "oklch(38% 0.003 264.5)",
+          "oklch(50% 0.003 264.5)",
+          "oklch(62% 0.003 264.5)",
+          "oklch(74% 0.003 264.5)",
+          "oklch(85% 0.003 264.5)",
+          "oklch(95% 0.003 264.5)"
+        ],
+        "oklch": "oklch(96.4% 0.003 264.5)"
+      },
+      "primary-text": {
+        "role": "neutral",
+        "displayName": "Primary Ink",
+        "canonical": "#0b0c0e",
+        "tonalRamp": [
+          "oklch(15% 0.005 264.4)",
+          "oklch(26% 0.005 264.4)",
+          "oklch(38% 0.005 264.4)",
+          "oklch(50% 0.005 264.4)",
+          "oklch(62% 0.005 264.4)",
+          "oklch(74% 0.005 264.4)",
+          "oklch(85% 0.005 264.4)",
+          "oklch(95% 0.005 264.4)"
+        ],
+        "oklch": "oklch(15.4% 0.005 264.4)"
+      },
+      "primary-hover": {
+        "role": "neutral",
+        "displayName": "Primary Hover",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.000 89.9)",
+          "oklch(26% 0.000 89.9)",
+          "oklch(38% 0.000 89.9)",
+          "oklch(50% 0.000 89.9)",
+          "oklch(62% 0.000 89.9)",
+          "oklch(74% 0.000 89.9)",
+          "oklch(85% 0.000 89.9)",
+          "oklch(95% 0.000 89.9)"
+        ],
+        "oklch": "oklch(100.0% 0.000 89.9)"
+      },
+      "success": {
+        "role": "status",
+        "displayName": "Success Mint",
+        "canonical": "#7cf5c1",
+        "tonalRamp": [
+          "oklch(15% 0.133 163.5)",
+          "oklch(26% 0.133 163.5)",
+          "oklch(38% 0.133 163.5)",
+          "oklch(50% 0.133 163.5)",
+          "oklch(62% 0.133 163.5)",
+          "oklch(74% 0.133 163.5)",
+          "oklch(85% 0.133 163.5)",
+          "oklch(95% 0.133 163.5)"
+        ],
+        "oklch": "oklch(88.6% 0.133 163.5)"
+      },
+      "success-soft": {
+        "role": "status",
+        "displayName": "Success Tint",
+        "canonical": "rgb(92 242 176 / 0.1)",
+        "tonalRamp": [
+          "oklch(15% 0.159 161.0)",
+          "oklch(26% 0.159 161.0)",
+          "oklch(38% 0.159 161.0)",
+          "oklch(50% 0.159 161.0)",
+          "oklch(62% 0.159 161.0)",
+          "oklch(74% 0.159 161.0)",
+          "oklch(85% 0.159 161.0)",
+          "oklch(95% 0.159 161.0)"
+        ]
+      },
+      "warning": {
+        "role": "status",
+        "displayName": "Warning Apricot",
+        "canonical": "#ffc98a",
+        "tonalRamp": [
+          "oklch(15% 0.101 70.2)",
+          "oklch(26% 0.101 70.2)",
+          "oklch(38% 0.101 70.2)",
+          "oklch(50% 0.101 70.2)",
+          "oklch(62% 0.101 70.2)",
+          "oklch(74% 0.101 70.2)",
+          "oklch(85% 0.101 70.2)",
+          "oklch(95% 0.101 70.2)"
+        ],
+        "oklch": "oklch(87.0% 0.101 70.2)"
+      },
+      "warning-soft": {
+        "role": "status",
+        "displayName": "Warning Tint",
+        "canonical": "rgb(255 184 107 / 0.1)",
+        "tonalRamp": [
+          "oklch(15% 0.125 66.9)",
+          "oklch(26% 0.125 66.9)",
+          "oklch(38% 0.125 66.9)",
+          "oklch(50% 0.125 66.9)",
+          "oklch(62% 0.125 66.9)",
+          "oklch(74% 0.125 66.9)",
+          "oklch(85% 0.125 66.9)",
+          "oklch(95% 0.125 66.9)"
+        ]
+      },
+      "danger": {
+        "role": "status",
+        "displayName": "Danger Blush",
+        "canonical": "#ff98b8",
+        "tonalRamp": [
+          "oklch(15% 0.128 0.4)",
+          "oklch(26% 0.128 0.4)",
+          "oklch(38% 0.128 0.4)",
+          "oklch(50% 0.128 0.4)",
+          "oklch(62% 0.128 0.4)",
+          "oklch(74% 0.128 0.4)",
+          "oklch(85% 0.128 0.4)",
+          "oklch(95% 0.128 0.4)"
+        ],
+        "oklch": "oklch(79.5% 0.128 0.4)"
+      },
+      "danger-soft": {
+        "role": "status",
+        "displayName": "Danger Tint",
+        "canonical": "rgb(255 111 181 / 0.1)",
+        "tonalRamp": [
+          "oklch(15% 0.189 352.4)",
+          "oklch(26% 0.189 352.4)",
+          "oklch(38% 0.189 352.4)",
+          "oklch(50% 0.189 352.4)",
+          "oklch(62% 0.189 352.4)",
+          "oklch(74% 0.189 352.4)",
+          "oklch(85% 0.189 352.4)",
+          "oklch(95% 0.189 352.4)"
+        ]
+      },
+      "focus": {
+        "role": "status",
+        "displayName": "Focus Lavender",
+        "canonical": "#c4b3ff",
+        "tonalRamp": [
+          "oklch(15% 0.107 294.1)",
+          "oklch(26% 0.107 294.1)",
+          "oklch(38% 0.107 294.1)",
+          "oklch(50% 0.107 294.1)",
+          "oklch(62% 0.107 294.1)",
+          "oklch(74% 0.107 294.1)",
+          "oklch(85% 0.107 294.1)",
+          "oklch(95% 0.107 294.1)"
+        ],
+        "oklch": "oklch(80.8% 0.107 294.1)"
+      },
+      "ground-light": {
+        "role": "neutral",
+        "displayName": "Vault Black (light theme)",
+        "canonical": "#f2f3f5",
+        "tonalRamp": [
+          "oklch(15% 0.003 264.5)",
+          "oklch(26% 0.003 264.5)",
+          "oklch(38% 0.003 264.5)",
+          "oklch(50% 0.003 264.5)",
+          "oklch(62% 0.003 264.5)",
+          "oklch(74% 0.003 264.5)",
+          "oklch(85% 0.003 264.5)",
+          "oklch(95% 0.003 264.5)"
+        ],
+        "oklch": "oklch(96.4% 0.003 264.5)"
+      },
+      "surface-light": {
+        "role": "neutral",
+        "displayName": "Graphite (light theme)",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.000 89.9)",
+          "oklch(26% 0.000 89.9)",
+          "oklch(38% 0.000 89.9)",
+          "oklch(50% 0.000 89.9)",
+          "oklch(62% 0.000 89.9)",
+          "oklch(74% 0.000 89.9)",
+          "oklch(85% 0.000 89.9)",
+          "oklch(95% 0.000 89.9)"
+        ],
+        "oklch": "oklch(100.0% 0.000 89.9)"
+      },
+      "raised-light": {
+        "role": "neutral",
+        "displayName": "Raised Graphite (light theme)",
+        "canonical": "#e7e8eb",
+        "tonalRamp": [
+          "oklch(15% 0.004 271.4)",
+          "oklch(26% 0.004 271.4)",
+          "oklch(38% 0.004 271.4)",
+          "oklch(50% 0.004 271.4)",
+          "oklch(62% 0.004 271.4)",
+          "oklch(74% 0.004 271.4)",
+          "oklch(85% 0.004 271.4)",
+          "oklch(95% 0.004 271.4)"
+        ],
+        "oklch": "oklch(93.1% 0.004 271.4)"
+      },
+      "raised-hover-light": {
+        "role": "neutral",
+        "displayName": "Raised Graphite Hover (light theme)",
+        "canonical": "#dcdee2",
+        "tonalRamp": [
+          "oklch(15% 0.006 264.5)",
+          "oklch(26% 0.006 264.5)",
+          "oklch(38% 0.006 264.5)",
+          "oklch(50% 0.006 264.5)",
+          "oklch(62% 0.006 264.5)",
+          "oklch(74% 0.006 264.5)",
+          "oklch(85% 0.006 264.5)",
+          "oklch(95% 0.006 264.5)"
+        ],
+        "oklch": "oklch(90.0% 0.006 264.5)"
+      },
+      "line-light": {
+        "role": "neutral",
+        "displayName": "Hairline (light theme)",
+        "canonical": "#dcdee2",
+        "tonalRamp": [
+          "oklch(15% 0.006 264.5)",
+          "oklch(26% 0.006 264.5)",
+          "oklch(38% 0.006 264.5)",
+          "oklch(50% 0.006 264.5)",
+          "oklch(62% 0.006 264.5)",
+          "oklch(74% 0.006 264.5)",
+          "oklch(85% 0.006 264.5)",
+          "oklch(95% 0.006 264.5)"
+        ],
+        "oklch": "oklch(90.0% 0.006 264.5)"
+      },
+      "line-strong-light": {
+        "role": "neutral",
+        "displayName": "Strong Line (light theme)",
+        "canonical": "#c8cbd0",
+        "tonalRamp": [
+          "oklch(15% 0.008 260.7)",
+          "oklch(26% 0.008 260.7)",
+          "oklch(38% 0.008 260.7)",
+          "oklch(50% 0.008 260.7)",
+          "oklch(62% 0.008 260.7)",
+          "oklch(74% 0.008 260.7)",
+          "oklch(85% 0.008 260.7)",
+          "oklch(95% 0.008 260.7)"
+        ],
+        "oklch": "oklch(84.1% 0.008 260.7)"
+      },
+      "text-light": {
+        "role": "neutral",
+        "displayName": "Frost (light theme)",
+        "canonical": "#0b0c0e",
+        "tonalRamp": [
+          "oklch(15% 0.005 264.4)",
+          "oklch(26% 0.005 264.4)",
+          "oklch(38% 0.005 264.4)",
+          "oklch(50% 0.005 264.4)",
+          "oklch(62% 0.005 264.4)",
+          "oklch(74% 0.005 264.4)",
+          "oklch(85% 0.005 264.4)",
+          "oklch(95% 0.005 264.4)"
+        ],
+        "oklch": "oklch(15.4% 0.005 264.4)"
+      },
+      "muted-light": {
+        "role": "neutral",
+        "displayName": "Ash (light theme)",
+        "canonical": "#5e636a",
+        "tonalRamp": [
+          "oklch(15% 0.013 256.7)",
+          "oklch(26% 0.013 256.7)",
+          "oklch(38% 0.013 256.7)",
+          "oklch(50% 0.013 256.7)",
+          "oklch(62% 0.013 256.7)",
+          "oklch(74% 0.013 256.7)",
+          "oklch(85% 0.013 256.7)",
+          "oklch(95% 0.013 256.7)"
+        ],
+        "oklch": "oklch(49.8% 0.013 256.7)"
+      },
+      "subtle-light": {
+        "role": "neutral",
+        "displayName": "Smoke (light theme)",
+        "canonical": "#63686f",
+        "tonalRamp": [
+          "oklch(15% 0.014 259.8)",
+          "oklch(26% 0.014 259.8)",
+          "oklch(38% 0.014 259.8)",
+          "oklch(50% 0.014 259.8)",
+          "oklch(62% 0.014 259.8)",
+          "oklch(74% 0.014 259.8)",
+          "oklch(85% 0.014 259.8)",
+          "oklch(95% 0.014 259.8)"
+        ],
+        "oklch": "oklch(54.4% 0.014 259.8)"
+      },
+      "primary-bg-light": {
+        "role": "neutral",
+        "displayName": "Frost Primary (light theme)",
+        "canonical": "#141518",
+        "tonalRamp": [
+          "oklch(15% 0.006 271.1)",
+          "oklch(26% 0.006 271.1)",
+          "oklch(38% 0.006 271.1)",
+          "oklch(50% 0.006 271.1)",
+          "oklch(62% 0.006 271.1)",
+          "oklch(74% 0.006 271.1)",
+          "oklch(85% 0.006 271.1)",
+          "oklch(95% 0.006 271.1)"
+        ],
+        "oklch": "oklch(19.6% 0.006 271.1)"
+      },
+      "primary-text-light": {
+        "role": "neutral",
+        "displayName": "Primary Ink (light theme)",
+        "canonical": "#f2f3f5",
+        "tonalRamp": [
+          "oklch(15% 0.003 264.5)",
+          "oklch(26% 0.003 264.5)",
+          "oklch(38% 0.003 264.5)",
+          "oklch(50% 0.003 264.5)",
+          "oklch(62% 0.003 264.5)",
+          "oklch(74% 0.003 264.5)",
+          "oklch(85% 0.003 264.5)",
+          "oklch(95% 0.003 264.5)"
+        ],
+        "oklch": "oklch(96.4% 0.003 264.5)"
+      },
+      "primary-hover-light": {
+        "role": "neutral",
+        "displayName": "Primary Hover (light theme)",
+        "canonical": "#000000",
+        "tonalRamp": [
+          "oklch(15% 0.000 0.0)",
+          "oklch(26% 0.000 0.0)",
+          "oklch(38% 0.000 0.0)",
+          "oklch(50% 0.000 0.0)",
+          "oklch(62% 0.000 0.0)",
+          "oklch(74% 0.000 0.0)",
+          "oklch(85% 0.000 0.0)",
+          "oklch(95% 0.000 0.0)"
+        ],
+        "oklch": "oklch(0.0% 0.000 0.0)"
+      },
+      "success-light": {
+        "role": "status",
+        "displayName": "Success Mint (light theme)",
+        "canonical": "#0b6e49",
+        "tonalRamp": [
+          "oklch(15% 0.103 160.8)",
+          "oklch(26% 0.103 160.8)",
+          "oklch(38% 0.103 160.8)",
+          "oklch(50% 0.103 160.8)",
+          "oklch(62% 0.103 160.8)",
+          "oklch(74% 0.103 160.8)",
+          "oklch(85% 0.103 160.8)",
+          "oklch(95% 0.103 160.8)"
+        ],
+        "oklch": "oklch(47.7% 0.103 160.8)"
+      },
+      "warning-light": {
+        "role": "status",
+        "displayName": "Warning Apricot (light theme)",
+        "canonical": "#8a4f00",
+        "tonalRamp": [
+          "oklch(15% 0.111 63.4)",
+          "oklch(26% 0.111 63.4)",
+          "oklch(38% 0.111 63.4)",
+          "oklch(50% 0.111 63.4)",
+          "oklch(62% 0.111 63.4)",
+          "oklch(74% 0.111 63.4)",
+          "oklch(85% 0.111 63.4)",
+          "oklch(95% 0.111 63.4)"
+        ],
+        "oklch": "oklch(48.6% 0.111 63.4)"
+      },
+      "danger-light": {
+        "role": "status",
+        "displayName": "Danger Blush (light theme)",
+        "canonical": "#b0204f",
+        "tonalRamp": [
+          "oklch(15% 0.179 8.2)",
+          "oklch(26% 0.179 8.2)",
+          "oklch(38% 0.179 8.2)",
+          "oklch(50% 0.179 8.2)",
+          "oklch(62% 0.179 8.2)",
+          "oklch(74% 0.179 8.2)",
+          "oklch(85% 0.179 8.2)",
+          "oklch(95% 0.179 8.2)"
+        ],
+        "oklch": "oklch(50.0% 0.179 8.2)"
+      },
+      "focus-light": {
+        "role": "status",
+        "displayName": "Focus Lavender (light theme)",
+        "canonical": "#5b3fd6",
+        "tonalRamp": [
+          "oklch(15% 0.200 283.6)",
+          "oklch(26% 0.200 283.6)",
+          "oklch(38% 0.200 283.6)",
+          "oklch(50% 0.200 283.6)",
+          "oklch(62% 0.200 283.6)",
+          "oklch(74% 0.200 283.6)",
+          "oklch(85% 0.200 283.6)",
+          "oklch(95% 0.200 283.6)"
+        ],
+        "oklch": "oklch(49.6% 0.217 283.6)"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Balance on the home sky plate."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Welcome title on the sky."
+      },
+      "amount": {
+        "displayName": "Amount",
+        "purpose": "Send amount input and review summary amount."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Titles on the short sky plate."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Screen titles in the header (h1)."
+      },
+      "subheading": {
+        "displayName": "Subheading",
+        "purpose": "Card, group and next-step names (h2)."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Running text and ledes."
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "Full-size button labels."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Tile labels and disclosure summaries."
+      },
+      "chip": {
+        "displayName": "Chip",
+        "purpose": "Status chip text on the sky."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Addresses, recovery words, call entrypoints, raw data."
+      }
+    },
+    "shadows": [
+      {
+        "name": "tray-lift",
+        "value": "0 -16px 40px rgb(0 0 0 / 0.35)",
+        "purpose": "Account tray bottom sheet only."
+      },
+      {
+        "name": "sky-dot-rim",
+        "value": "inset 0 0 0 1px rgb(234 240 255 / 0.12)",
+        "purpose": "Rim on account sky-dot avatars."
+      },
+      {
+        "name": "selected-ring",
+        "value": "inset 0 0 0 1.5px #9b7bff",
+        "purpose": "Selected account row in the tray."
+      },
+      {
+        "name": "danger-ring",
+        "value": "inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent)",
+        "purpose": "Danger settings group; the alert card uses 40% rose."
+      }
+    ],
+    "motion": [
+      {
+        "name": "duration-press",
+        "value": "120ms",
+        "purpose": "Press scale on buttons, tiles, pills."
+      },
+      {
+        "name": "duration-fast",
+        "value": "160ms",
+        "purpose": "Hover colour changes, chevron rotation."
+      },
+      {
+        "name": "duration-ui",
+        "value": "260ms",
+        "purpose": "Screen entry, scrim fade, step-bar fill."
+      },
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "All responsive motion."
+      },
+      {
+        "name": "ease-drift",
+        "value": "cubic-bezier(0.45, 0, 0.55, 1)",
+        "purpose": "Ribbon drift."
+      },
+      {
+        "name": "step-shift",
+        "value": "10px",
+        "purpose": "Entry offset; 0 under reduced motion; horizontal screens use 1.6x."
+      },
+      {
+        "name": "stagger",
+        "value": "25ms",
+        "purpose": "Delay between main children on entry, capped at 100ms."
+      },
+      {
+        "name": "ribbon-in",
+        "value": "700ms",
+        "purpose": "Ribbon fade-in; second ribbon delayed 120ms."
+      },
+      {
+        "name": "ribbon-drift",
+        "value": "14s / 17s alternate infinite",
+        "purpose": "Ambient drift of first and second ribbon."
+      },
+      {
+        "name": "second-light-draw",
+        "value": "1600ms ease-out, 200ms delay",
+        "purpose": "Second ribbon draws in once when an upgrade verifies (sky--fresh)."
+      },
+      {
+        "name": "dash-flow",
+        "value": "6s linear infinite",
+        "purpose": "Pending second ribbon's dashes flow."
+      },
+      {
+        "name": "sheet-up",
+        "value": "320ms ease-out",
+        "purpose": "Account tray rises."
+      },
+      {
+        "name": "pop",
+        "value": "420ms ease-out",
+        "purpose": "Success medallion appears."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "popup",
+        "value": "380px fixed width, min-height 580px"
+      },
+      {
+        "name": "theme",
+        "value": "prefers-color-scheme: light"
+      },
+      {
+        "name": "motion",
+        "value": "prefers-reduced-motion: reduce"
+      }
+    ],
+    "nights": [
+      [
+        "#0E1738",
+        "#17224D"
+      ],
+      [
+        "#0A1C31",
+        "#103452"
+      ],
+      [
+        "#160F34",
+        "#26194E"
+      ],
+      [
+        "#0F1530",
+        "#1E2547"
+      ],
+      [
+        "#0B1A2B",
+        "#15304A"
+      ]
+    ],
+    "ribbonStates": {
+      "none": "not deployed",
+      "one": "classical (ECDSA only)",
+      "two": "hybrid and verified (ECDSA + Falcon-512)",
+      "pending": "hybrid, checks pending: second ribbon dashed, faint, flowing",
+      "broken": "keys not registered: second ribbon rose and torn",
+      "fresh": "second ribbon draws in once on verification"
+    },
+    "rasterProvenance": [
+      {
+        "file": "static/brand/mark.png",
+        "source": "startnet/vault/public/brand/mark.png",
+        "match": "byte-identical (sha1)"
+      },
+      {
+        "file": "static/icons/16.png",
+        "source": "startnet/vault/extension/icons/icon-16.png",
+        "match": "byte-identical (sha1)"
+      },
+      {
+        "file": "static/icons/32.png",
+        "source": "startnet/vault/extension/icons/icon-32.png",
+        "match": "byte-identical (sha1)"
+      },
+      {
+        "file": "static/icons/48.png",
+        "source": "startnet/vault/extension/icons/icon-48.png",
+        "match": "byte-identical (sha1)"
+      },
+      {
+        "file": "static/icons/128.png",
+        "source": "startnet/vault/extension/icons/icon-128.png",
+        "match": "byte-identical (sha1)"
+      }
+    ],
+    "constraints": [
+      "test/ui-contract.test.ts guards visible button and label text and the class hooks words, field, label, fee, calls, error used by the e2e suites in e2e/run.mjs and e2e/emergency.mjs."
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one main action per screen: frost on vault black (graphite on light).",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Upgrade to hybrid</button>",
+      "css": ".ds-btn { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 18px; border-radius: 14px; font-weight: 700; font-size: 14.5px; line-height: 1.2; cursor: pointer; transition: transform 120ms cubic-bezier(0.23,1,0.32,1), background-color 160ms cubic-bezier(0.23,1,0.32,1); } .ds-btn:active { transform: scale(0.98); } .ds-btn:focus-visible { outline: 2px solid var(--focus, #c4b3ff); outline-offset: 2px; } .ds-btn-primary { border: 1px solid transparent; background: var(--primary-bg, #f2f3f5); color: var(--primary-text, #0b0c0e); } .ds-btn-primary:hover { background: var(--primary-hover, #ffffff); } .ds-btn-primary:disabled { background: var(--raised, #1c1e22); color: var(--muted, #9ea3aa); cursor: not-allowed; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Secondary and reject actions; transparent with a strong-line border.",
+      "html": "<button class=\"ds-btn ds-btn-ghost\">Reject</button>",
+      "css": ".ds-btn { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 18px; border-radius: 14px; font-weight: 700; font-size: 14.5px; line-height: 1.2; cursor: pointer; transition: transform 120ms cubic-bezier(0.23,1,0.32,1), background-color 160ms cubic-bezier(0.23,1,0.32,1); } .ds-btn:active { transform: scale(0.98); } .ds-btn:focus-visible { outline: 2px solid var(--focus, #c4b3ff); outline-offset: 2px; } .ds-btn-ghost { border: 1px solid var(--line-strong, #3a3d45); background: transparent; color: var(--text, #f2f3f5); } .ds-btn-ghost:hover { background: var(--raised, #1c1e22); }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Destructive actions such as returning to classical or removing the wallet.",
+      "html": "<button class=\"ds-btn ds-btn-danger\">Remove Falcon from this account</button>",
+      "css": ".ds-btn { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 18px; border-radius: 14px; font-weight: 700; font-size: 14.5px; line-height: 1.2; cursor: pointer; transition: transform 120ms cubic-bezier(0.23,1,0.32,1), background-color 160ms cubic-bezier(0.23,1,0.32,1); } .ds-btn:active { transform: scale(0.98); } .ds-btn:focus-visible { outline: 2px solid var(--focus, #c4b3ff); outline-offset: 2px; } .ds-btn-danger { border: 1px solid color-mix(in srgb, var(--danger, #ff98b8) 55%, transparent); background: transparent; color: var(--danger, #ff98b8); } .ds-btn-danger:hover { background: var(--danger-soft, rgb(255 111 181 / 0.1)); }"
+    },
+    {
+      "name": "Sky Plate",
+      "kind": "custom",
+      "refersTo": "sky-plate",
+      "description": "Signature: the account's night with one ribbon per signature, status chip, balance and address.",
+      "html": "<div class=\"ds-sky\"><svg class=\"ds-sky__art\" viewBox=\"0 0 356 212\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><defs><linearGradient id=\"dsa\" x1=\"0\" x2=\"1\"><stop offset=\"0\" stop-color=\"#5CF2B0\" stop-opacity=\"0\"/><stop offset=\".35\" stop-color=\"#5CF2B0\" stop-opacity=\".9\"/><stop offset=\"1\" stop-color=\"#5CF2B0\" stop-opacity=\".1\"/></linearGradient><linearGradient id=\"dsb\" x1=\"0\" x2=\"1\"><stop offset=\"0\" stop-color=\"#9B7BFF\" stop-opacity=\".1\"/><stop offset=\".6\" stop-color=\"#9B7BFF\" stop-opacity=\".95\"/><stop offset=\"1\" stop-color=\"#FF6FB5\" stop-opacity=\".2\"/></linearGradient><filter id=\"dsf\" x=\"-20%\" y=\"-60%\" width=\"140%\" height=\"220%\"><feGaussianBlur stdDeviation=\"6\"/></filter></defs><g opacity=\".5\"><circle cx=\"30\" cy=\"22\" r=\".9\" fill=\"#EAF0FF\"/><circle cx=\"168\" cy=\"18\" r=\".9\" fill=\"#EAF0FF\"/><circle cx=\"318\" cy=\"14\" r=\".9\" fill=\"#EAF0FF\"/><circle cx=\"244\" cy=\"36\" r=\".9\" fill=\"#EAF0FF\"/></g><g class=\"ds-ribbon\"><path d=\"M-20 120 C 60 40, 140 150, 220 70 S 340 60, 380 20\" stroke=\"url(#dsa)\" stroke-width=\"34\" fill=\"none\" filter=\"url(#dsf)\"/><path d=\"M-20 120 C 60 40, 140 150, 220 70 S 340 60, 380 20\" stroke=\"#BFF8E0\" stroke-opacity=\".55\" stroke-width=\"1.2\" fill=\"none\"/></g><g class=\"ds-ribbon ds-ribbon--b\"><path d=\"M-20 150 C 80 90, 150 170, 240 110 S 330 80, 380 70\" stroke=\"url(#dsb)\" stroke-width=\"26\" fill=\"none\" filter=\"url(#dsf)\"/><path d=\"M-20 150 C 80 90, 150 170, 240 110 S 330 80, 380 70\" stroke=\"#D9CCFF\" stroke-opacity=\".6\" stroke-width=\"1.2\" fill=\"none\"/></g></svg><div class=\"ds-sky__body\"><span class=\"ds-chip\"><span class=\"ds-bars ds-bars--two\"><i></i><i></i></span>Hybrid · ECDSA + Falcon</span><div class=\"ds-sky__bal\"><b>24.5183</b><span>STRK</span></div><code class=\"ds-sky__addr\">0xada7e8…8255d8</code></div></div>",
+      "css": ".ds-sky { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); position: relative; isolation: isolate; overflow: hidden; width: 356px; height: 212px; border-radius: 24px; background: linear-gradient(180deg, #0e1738 0%, #17224d 100%); color: #eaf0ff; } .ds-sky__art { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; } .ds-ribbon { animation: ds-drift 14s cubic-bezier(0.45,0,0.55,1) infinite alternate; } .ds-ribbon--b { animation-duration: 17s; } @keyframes ds-drift { to { transform: translateX(-10px) scaleY(1.06); } } @media (prefers-reduced-motion: reduce) { .ds-ribbon { animation: none; } } .ds-sky__body { height: 100%; box-sizing: border-box; padding: 18px 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; } .ds-sky__bal { margin-top: auto; display: flex; align-items: baseline; gap: 8px; line-height: 1.05; } .ds-sky__bal b { font-size: 44px; font-weight: 800; letter-spacing: -0.035em; } .ds-sky__bal span { font-size: 18px; font-weight: 700; color: #c9d3f5; } .ds-sky__addr { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: #a9b5e0; } .ds-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px 5px 9px; border-radius: 999px; background: rgb(8 12 32 / 0.62); font-size: 12px; font-weight: 700; color: #bff8e0; white-space: nowrap; } .ds-bars { display: inline-flex; gap: 3px; } .ds-bars i { width: 14px; height: 3px; border-radius: 2px; background: rgb(234 240 255 / 0.22); } .ds-bars i:first-child { background: #5cf2b0; } .ds-bars--two i + i { background: #9b7bff; } .ds-bars--pending i + i { background: repeating-linear-gradient(90deg, #9b7bff 0 3px, transparent 3px 5px); } .ds-bars--broken i + i { background: repeating-linear-gradient(90deg, #ff6fb5 0 4px, transparent 4px 6px); }"
+    },
+    {
+      "name": "Status Chip and Light Bars",
+      "kind": "chip",
+      "refersTo": "status-chip",
+      "description": "The ribbon count as two small bars plus a plain status line; one, two, pending and broken shown.",
+      "html": "<div class=\"ds-chips\"><span class=\"ds-chip\"><span class=\"ds-bars\"><i></i><i></i></span>Classical · ECDSA only</span><span class=\"ds-chip ds-chip--two\"><span class=\"ds-bars ds-bars--two\"><i></i><i></i></span>Hybrid · ECDSA + Falcon</span><span class=\"ds-chip\"><span class=\"ds-bars ds-bars--pending\"><i></i><i></i></span>Hybrid · checks pending</span><span class=\"ds-chip ds-chip--broken\"><span class=\"ds-bars ds-bars--broken\"><i></i><i></i></span>Keys not registered</span></div>",
+      "css": ".ds-chips { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px; border-radius: 20px; background: linear-gradient(180deg, #160f34, #26194e); } .ds-chip { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px 5px 9px; border-radius: 999px; background: rgb(8 12 32 / 0.62); font-size: 12px; font-weight: 700; color: #dbe3ff; white-space: nowrap; } .ds-chip--two { color: #bff8e0; } .ds-chip--broken { color: #ffc2de; } .ds-bars { display: inline-flex; gap: 3px; } .ds-bars i { width: 14px; height: 3px; border-radius: 2px; background: rgb(234 240 255 / 0.22); } .ds-bars i:first-child { background: #5cf2b0; } .ds-bars--two i + i { background: #9b7bff; } .ds-bars--pending i + i { background: repeating-linear-gradient(90deg, #9b7bff 0 3px, transparent 3px 5px); } .ds-bars--broken i + i { background: repeating-linear-gradient(90deg, #ff6fb5 0 4px, transparent 4px 6px); }"
+    },
+    {
+      "name": "Action Tiles",
+      "kind": "button",
+      "refersTo": "action-tile",
+      "description": "Home's row of 52px icon squares; the primary action inverts.",
+      "html": "<div class=\"ds-tiles\"><button class=\"ds-tile ds-tile--primary\"><span class=\"ds-tile__icon\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M7 7h10v10\"/><path d=\"M7 17 17 7\"/></svg></span>Send</button><button class=\"ds-tile\"><span class=\"ds-tile__icon\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M17 7 7 17\"/><path d=\"M17 17H7V7\"/></svg></span>Receive</button></div>",
+      "css": ".ds-tiles { display: flex; gap: 8px; } .ds-tile { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: flex; flex-direction: column; align-items: center; gap: 6px; width: 104px; padding: 0; border: 0; background: none; color: var(--text, #f2f3f5); font-size: 12.5px; font-weight: 700; cursor: pointer; } .ds-tile__icon { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 18px; background: var(--surface, #141518); transition: transform 120ms cubic-bezier(0.23,1,0.32,1), background-color 160ms cubic-bezier(0.23,1,0.32,1); } .ds-tile--primary .ds-tile__icon { background: var(--primary-bg, #f2f3f5); color: var(--primary-text, #0b0c0e); } .ds-tile:hover .ds-tile__icon { background: var(--raised, #1c1e22); } .ds-tile--primary:hover .ds-tile__icon { background: var(--primary-hover, #ffffff); } .ds-tile:active .ds-tile__icon { transform: scale(0.92); } .ds-tile:focus-visible { outline: none; } .ds-tile:focus-visible .ds-tile__icon { outline: 2px solid var(--focus, #c4b3ff); outline-offset: 2px; }"
+    },
+    {
+      "name": "Top Bar",
+      "kind": "nav",
+      "refersTo": "account-pill",
+      "description": "Account pill with the account's sky dot, and round settings and lock buttons.",
+      "html": "<div class=\"ds-topbar\"><button class=\"ds-pill\"><span class=\"ds-dot\"></span>Vault 1<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"/></svg></button><div class=\"ds-right\"><button class=\"ds-icon-btn\" aria-label=\"Settings\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></svg></button><button class=\"ds-icon-btn\" aria-label=\"Lock\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect width=\"18\" height=\"11\" x=\"3\" y=\"11\" rx=\"2\" ry=\"2\"/><path d=\"M7 11V7a5 5 0 0 1 10 0v4\"/></svg></button></div></div>",
+      "css": ".ds-topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 356px; min-height: 40px; } .ds-right { display: flex; gap: 6px; } .ds-pill { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px 0 7px; border: 0; border-radius: 999px; background: var(--surface, #141518); color: var(--text, #f2f3f5); font-weight: 700; font-size: 14px; cursor: pointer; transition: background-color 160ms cubic-bezier(0.23,1,0.32,1), transform 120ms cubic-bezier(0.23,1,0.32,1); } .ds-pill:hover { background: var(--raised, #1c1e22); } .ds-pill:active { transform: scale(0.97); } .ds-pill svg { color: var(--muted, #9ea3aa); } .ds-dot { width: 24px; height: 24px; border-radius: 50%; background: radial-gradient(circle at 30% 35%, rgb(92 242 176 / 0.85), transparent 46%), radial-gradient(circle at 70% 70%, rgb(155 123 255 / 0.9), transparent 50%), linear-gradient(160deg, #160f34, #26194e); box-shadow: inset 0 0 0 1px rgb(234 240 255 / 0.12); } .ds-icon-btn { display: inline-grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 999px; background: var(--surface, #141518); color: var(--muted, #9ea3aa); cursor: pointer; transition: background-color 160ms cubic-bezier(0.23,1,0.32,1), color 160ms cubic-bezier(0.23,1,0.32,1), transform 120ms cubic-bezier(0.23,1,0.32,1); } .ds-icon-btn:hover { background: var(--raised, #1c1e22); color: var(--text, #f2f3f5); } .ds-icon-btn:active { transform: scale(0.92); } .ds-pill:focus-visible, .ds-icon-btn:focus-visible { outline: 2px solid var(--focus, #c4b3ff); outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Labelled field: 13px muted label, 48px surface input, hairline stroke, focus ring replaces stroke.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-label\">To</span><input class=\"ds-input\" placeholder=\"0x…\"><span class=\"ds-hint\">A Starknet address.</span></label>",
+      "css": ".ds-field { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: flex; flex-direction: column; gap: 6px; width: 320px; } .ds-label { font-size: 13px; font-weight: 600; color: var(--muted, #9ea3aa); } .ds-hint { font-size: 12px; color: var(--subtle, #8a8f97); } .ds-input { font: inherit; font-size: 14px; color: var(--text, #f2f3f5); background: var(--surface, #141518); border: 1px solid var(--line, #22242a); border-radius: 14px; padding: 11px 14px; min-height: 48px; transition: border-color 160ms cubic-bezier(0.23,1,0.32,1); } .ds-input::placeholder { color: var(--subtle, #8a8f97); } .ds-input:hover { border-color: var(--line-strong, #3a3d45); } .ds-input:focus-visible { outline: 2px solid var(--focus, #c4b3ff); outline-offset: 1px; border-color: transparent; }"
+    },
+    {
+      "name": "Asset Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Surface card with hairline-divided rows; amounts in Manrope with tabular numerals.",
+      "html": "<ul class=\"ds-card\"><li class=\"ds-asset\"><span class=\"ds-token ds-token--strk\">STRK</span><span class=\"ds-asset__name\">Starknet Token<small>Pays network fees</small></span><b>24.5183</b></li><li class=\"ds-asset\"><span class=\"ds-token ds-token--eth\">ETH</span><span class=\"ds-asset__name\">Ether<small>Ether on Starknet</small></span><b>0.00312</b></li></ul>",
+      "css": ".ds-card { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); list-style: none; margin: 0; padding: 2px 14px; width: 328px; border-radius: 20px; background: var(--surface, #141518); color: var(--text, #f2f3f5); } .ds-card > li + li { border-top: 1px solid var(--line, #22242a); } .ds-asset { display: flex; align-items: center; gap: 12px; min-height: 56px; } .ds-asset__name { flex: 1; display: flex; flex-direction: column; font-weight: 700; line-height: 1.3; } .ds-asset__name small { font-weight: 500; font-size: 12px; color: var(--subtle, #8a8f97); } .ds-asset b { font-size: 15px; font-variant-numeric: tabular-nums; } .ds-token { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; font-size: 10.5px; font-weight: 800; } .ds-token--strk { background: #2a2470; color: #d4c7ff; } .ds-token--eth { background: #173452; color: #b4e0ff; }"
+    },
+    {
+      "name": "Error Notice",
+      "kind": "card",
+      "refersTo": "notice-error",
+      "description": "Status notices share radius and padding; each uses its status colour on its soft tint.",
+      "html": "<div class=\"ds-error\" role=\"alert\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg><div>Not enough STRK to cover the fee limit.</div></div>",
+      "css": ".ds-error { font-family: var(--font-sans, 'Manrope Variable', Manrope, system-ui, sans-serif); display: flex; gap: 10px; width: 320px; border-radius: 14px; padding: 11px 13px; font-size: 13px; line-height: 1.45; color: var(--danger, #ff98b8); background: var(--danger-soft, rgb(255 111 181 / 0.1)); } .ds-error svg { flex: none; margin-top: 1px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Polar Night Aurora",
+    "overview": "Each account is a patch of polar night sky, and its protection is the light in it: one aurora ribbon for the ECDSA signature, a second for Falcon-512. A holder reads their security by counting ribbons, not by reading cryptography. The sky plate is the only place the world turns on colour; everything around it is the calm, greyscale chrome of the AetherBase vault, so the aurora reads as a signal and not as decoration.\n\nThe direction contract specified an ink-blue night ground (#0B1026) with stepped night surfaces and a \"polar dawn\" light theme. At the user's request the build replaced that: the ground, surfaces, lines and text are the AetherBase vault greys (sampled from the vault's own `tokens.css` and logo), and light mode uses the vault's light greys. The night survives only inside the sky plate and the account sky dots. The build is the authority; this file records the build.\n\nThe popup is dense and single-column (380px wide), quiet at rest and tactile under the finger: heavy Manrope numerals, soft concentric radii, tonal surfaces with no borders on cards, and short press-scale feedback. Motion is slow where it is atmosphere (ribbons drift over 14 to 17 seconds) and quick where it is response (120 to 260ms).",
+    "keyCharacteristics": [
+      "One colour zone: the night-sky plate with green, violet and rose aurora; vault greys everywhere else.",
+      "Ribbons are the status signal: none, one, two, dashed, broken rose.",
+      "Each account owns its night hue, picked from its address and stable across sessions.",
+      "Frost-white primary actions on dark, graphite on light; never an aurora fill.",
+      "Flat tonal layering (ground, surface, raised); a single shadow on the account tray.",
+      "Manrope everywhere people read; IBM Plex Mono only for machine strings.",
+      "Dark by default; light follows `prefers-color-scheme`; the sky stays night in both."
+    ],
+    "rules": [
+      {
+        "name": "The Aurora Stays in the Sky Rule",
+        "body": "Aurora green, violet and rose appear only in the sky plate, the sky-dot avatars, the light bars, success moments (the result medallion, completed steps, copied ticks), and as small state markers (selected account, active step, focus tint). Never as a button fill, surface, card tint or body-text colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The Vault Greys Rule",
+        "body": "Every neutral is a vault grey. No tinted neutrals, no blue-black grounds outside the sky.",
+        "section": "colors"
+      },
+      {
+        "name": "The Frost Primary Rule",
+        "body": "The primary action is the text colour inverted: frost on vault black in dark mode, graphite with frost text in light mode.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Family Rule",
+        "body": "Manrope sets everything a person reads, including amounts, which use tabular numerals rather than mono. Plex Mono is reserved for machine strings (addresses, recovery words, entrypoints, raw data). The direction contract put amounts in mono; the build did not, and the build is the rule.",
+        "section": "typography"
+      },
+      {
+        "name": "The Heavy Money Rule",
+        "body": "Any amount at 24px or above is weight 800 with negative tracking between -0.02em and -0.035em.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tonal Steps Rule",
+        "body": "Raise a surface by moving it one grey step lighter (dark) or to white (light), never by adding a drop shadow. The tray is the single exception.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** signal account protection with the ribbon count and the matching light bars; every account surface that states protection uses the same five states.",
+      "**Do** pick an account's night with `nightOf(address)` wherever the account is pictured, so the same account always has the same sky.",
+      "**Do** keep primary actions frost-on-black (dark) and graphite-on-light (light), 48px tall, rounded.md.",
+      "**Do** set amounts in Manrope 800 with tabular numerals, and addresses, recovery words and entrypoints in IBM Plex Mono.",
+      "**Do** keep technical detail (call lists, fee limit, tip, felt counts) behind a \"Details\" disclosure.",
+      "**Do** respect reduced motion: no drift, no dash flow, instant draw-in, no entry shift.",
+      "**Do** keep the visible button and label text and the class hooks guarded by `test/ui-contract.test.ts` (for example \"Upgrade to hybrid\", \"Sign and send\", \"Reject\", `class=\"field\"`, `class=\"label\"`, `class=\"fee\"`, `<ol class=\"words\"`, `<ol class=\"calls\"`, `class=\"error`). The browser e2e suites drive the UI through them; change the test and the e2e suites together, or not at all."
+    ],
+    "donts": [
+      "**Don't** use aurora green, violet or rose as a button fill, card tint, surface or body-text colour.",
+      "**Don't** let the sky plate turn light in the light theme.",
+      "**Don't** draw the second ribbon in except at the moment an upgrade or key registration verifies.",
+      "**Don't** let the wallet go monochrome: the user rejected the earlier black-and-white look, and the sky plate is the colour.",
+      "**Don't** add drop shadows to cards or controls; the tray sheet is the only lifted surface.",
+      "**Don't** add raster imagery or remote fonts; brand rasters come from the vault repo, and everything else is drawn in code.",
+      "**Don't** show balances, prices, histories or claims the backend does not provide."
+    ]
+  }
+}

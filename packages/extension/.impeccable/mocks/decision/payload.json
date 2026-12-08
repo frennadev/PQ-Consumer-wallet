@@ -1,0 +1,118 @@
+{
+  "title": "Choose AetherBase's visual world",
+  "question": "The roll assigned Polar Night Aurora. Keep it, take an alternate, or re-roll.",
+  "options": [
+    {
+      "id": "assigned",
+      "kind": "assigned",
+      "label": "Polar Night Aurora",
+      "kicker": "THE ROLL",
+      "lineage": "auroral sky over a polar night (the 'Aether' in the name, and the wave mark)",
+      "thesis": "Each account is a patch of night sky, and its protection is the light in it: one ribbon for ECDSA, a second for Falcon.",
+      "palette": ["#0B1026", "#141B3A", "#5CF2B0", "#9B7BFF", "#FF6FB5", "#EAF0FF"],
+      "materials": ["shaped aurora ribbons", "ink-blue night ground", "frost-white type"],
+      "viewport": "Account switcher on top; a sky plate with the balance large and the signature ribbons moving behind it; three round actions; asset rows below, all on one screen.",
+      "risk": "Slides into the crypto default (black ground, neon glow) if the ribbons turn into edge glows; the ground must stay ink-blue and the light must stay shaped.",
+      "raised": [
+        {"from": "challenger-lexicon", "raise": "Colour lives inside one plate, the account's sky; the rest of the screen stays calm night-blue."},
+        {"from": "challenger-console", "raise": "Destructive actions stand alone behind empty space, never next to an everyday button."},
+        {"from": "challenger-character", "raise": "Every account owns its own sky hue, so you know which account you are in at a glance."},
+        {"from": "challenger-emission", "raise": "Status is carried by the ribbon's form as well as its colour: solid verified, dashed pending, single classical."},
+        {"from": "challenger-jcard", "raise": "Home fits one popup screen: balance, actions and assets with no scrolling."}
+      ],
+      "html": ".impeccable/mocks/decision/assigned.html",
+      "htmlFrame": "380x600"
+    },
+    {
+      "id": "model-pick",
+      "kind": "pick",
+      "label": "Crystal Lattice",
+      "kicker": "IMPECCABLE’S PICK",
+      "lineage": "mineral specimens; Falcon-512 is lattice cryptography",
+      "thesis": "The account is a mineral specimen: half-formed while it signs with one key, a full lattice crystal once Falcon locks in.",
+      "palette": ["#14161D", "#1F2330", "#8E5CF7", "#3CCFCF", "#F6C350", "#F4F1FF"],
+      "materials": ["faceted planes", "slate specimen ground", "mineral colour"],
+      "viewport": "The same shell; the account plate carries a faceted crystal that grows from half to whole as the account upgrades.",
+      "risk": "Crystal imagery is a familiar crypto trope and can read as NFT or jewellery kitsch.",
+      "html": ".impeccable/mocks/decision/model-pick.html",
+      "htmlFrame": "380x600"
+    },
+    {
+      "id": "challenger-airport",
+      "kind": "challenger",
+      "catalogId": "wayfinding-cartography-signage-terminal-yellow-wayfinding",
+      "label": "Terminal Wayfinding",
+      "verdict": "competitive",
+      "lineage": "airport overhead signage",
+      "thesis": "The wallet signs your next step like a terminal sign: one yellow band, one decision, a big number.",
+      "palette": ["#FFD200", "#111111", "#FFFFFF", "#2B2B2B"],
+      "materials": ["sign panels", "humanist sans", "edge-locked arrows"],
+      "viewport": "A yellow band carries the single next step (Upgrade, Deploy, Send); balance set at gate-number scale below.",
+      "case": "Holds on clarity (one next step at a time suits a simpler wallet) but loses on identity: it reads as travel, not money or security.",
+      "risk": "Saturated yellow tires the eye in a wallet opened many times a day.",
+      "html": ".impeccable/mocks/decision/challenger-airport.html",
+      "htmlFrame": "380x600",
+      "hero": "https://impeccable.style/worlds/cards/wayfinding-cartography-signage-terminal-yellow-wayfinding-hero.webp"
+    },
+    {
+      "id": "challenger-lexicon", "kind": "challenger", "catalogId": "rw-lexicon-shoulder-and-plate",
+      "label": "Lexicon Plate", "verdict": "declined", "lineage": "19th-century lexicon spreads",
+      "thesis": "Black text on cream, colour only inside bordered plates.",
+      "palette": ["#F3EAD8", "#1B1B1B", "#C8381E", "#2B5FB3"], "materials": ["uncoated cream stock", "chromolithograph plates"],
+      "viewport": "A typeset column with guide words; the balance in a coloured plate.",
+      "case": "Loses both axes: cream and serif fight the dark default and read as a book, not a wallet.",
+      "risk": "Reads as a reference book.", "kept": "Colour quarantined inside one plate."
+    },
+    {
+      "id": "challenger-console", "kind": "challenger", "catalogId": "digital-design-canon-dark-first-developer-console",
+      "label": "Developer Console", "verdict": "declined", "lineage": "dark IDE panels",
+      "thesis": "Graphite panels split by hairlines, accents for state only.",
+      "palette": ["#16181C", "#22252B", "#7AA2F7", "#9ECE6A"], "materials": ["hairline seams", "graphite"],
+      "viewport": "Tiled panels; balance, actions and assets as persistent panes.",
+      "case": "Loses both axes: it is the graphite look you just rejected, and it reads as a tool for developers.",
+      "risk": "Monochrome and cold.", "kept": "Destructive actions isolated by empty space."
+    },
+    {
+      "id": "challenger-jcard", "kind": "challenger", "catalogId": "vernacular-ephemera-cassette-j-card",
+      "label": "Mixtape J-card", "verdict": "declined", "lineage": "hand-lettered cassette inlays",
+      "thesis": "Side A and side B, ruled in ballpoint.",
+      "palette": ["#FFFFFF", "#1F3FA6", "#9A9A9A", "#D2232A"], "materials": ["lined inlay stock", "ballpoint"],
+      "viewport": "A folded card with the account on the spine.",
+      "case": "Loses both axes: handwritten nostalgia undercuts trust in real funds.",
+      "risk": "Whimsy where money needs calm.", "kept": "Everything fits its length: home fits one screen."
+    },
+    {
+      "id": "challenger-character", "kind": "challenger", "catalogId": "pop-culture-shelf-character-goods-catalog",
+      "label": "Character Catalog", "verdict": "declined", "lineage": "character goods catalogs",
+      "thesis": "Rounded mascots, each with its own ribbon colour.",
+      "palette": ["#FCE4EC", "#E3F2FD", "#FFF8E1", "#FF6F91"], "materials": ["pastel fills", "white keylines"],
+      "viewport": "Accounts as mascot cells in a grid.",
+      "case": "Loses both axes: playful pastels misread the stakes of a security upgrade.",
+      "risk": "Toy-like.", "kept": "Each account owns a personal colour."
+    },
+    {
+      "id": "challenger-emission", "kind": "challenger", "catalogId": "operate-c-emission-line-rail",
+      "label": "Emission-Line Rail", "verdict": "declined", "lineage": "glass spectrograms",
+      "thesis": "Charcoal continuum crossed by hairline spectral lines; state as line form.",
+      "palette": ["#2A2B2E", "#E8E2D6", "#F2C230", "#4FA3FF"], "materials": ["charcoal continuum", "1px emission lines"],
+      "viewport": "Every destination is a tick on one off-centre rail.",
+      "case": "Loses both axes: elegant but abstract; holders would not find Send on a rail.",
+      "risk": "Too abstract to operate.", "kept": "Status carried by form (solid, dashed, doubled) as well as colour."
+    }
+  ],
+  "reroll": { "registers": ["safer", "bolder"] },
+  "buildPath": { "value": "code" },
+  "canon": true,
+  "canonCard": {
+    "kind": "canon",
+    "label": "The category standard",
+    "thesis": "A Phantom/Rainbow-style wallet: violet brand accent, big balance, four round actions, token list, executed cleanly.",
+    "palette": ["#1C1C1E", "#2C2D30", "#AB9FF2", "#FFFFFF"],
+    "materials": ["rounded cards", "brand violet"],
+    "viewport": "Balance at the top, Send / Receive / Upgrade / More as round buttons, token list, tab bar.",
+    "risk": "Indistinguishable from every other wallet by design.",
+    "html": ".impeccable/mocks/decision/canon.html",
+    "htmlFrame": "380x600"
+  },
+  "steer": true
+}

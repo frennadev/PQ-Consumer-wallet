@@ -1,27 +1,144 @@
 import { friendlyError } from "../shared/errors.js";
-import { IS_MAINNET } from "../shared/network.js";
-import { useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import type { FeeQuote } from "../shared/types.js";
+import type { AccountView, FeeQuote } from "../shared/types.js";
 import { formatUnits } from "../shared/format.js";
+import { Icon, type IconName } from "./icons.js";
 
-/** Spec D13 wording: authorization only. Shown on every screen. */
-export function ClaimBanner() {
+/** Product mark and two-tone wordmark (AetherBase). */
+export function Brand({ word = true, size = 24 }: { word?: boolean; size?: number }) {
   return (
-    <div class="banner">
-      <strong>{IS_MAINNET ? "Experimental · Starknet mainnet · not audited · real funds at risk." : "Experimental · Sepolia testnet only · not audited."}</strong> Protects how your account authorizes transactions
-      (ECDSA + Falcon-512). Does not cover bridges, Ethereum settlement or other wallets.
+    <span class="brand">
+      <img class="mark-glyph" src="brand/mark.png" width={size} height={size} alt="" aria-hidden="true" />
+      {word && <span class="brand__word">Aether<span>Base</span></span>}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- the sky (signature move)
+
+/**
+ * How many lights an account's sky shows. One ribbon per signature the account requires:
+ * none = not deployed, one = ECDSA only, two = ECDSA + Falcon verified,
+ * pending = Falcon registered but checks still running, broken = keys not registered (emergency).
+ */
+export type Lights = "none" | "one" | "two" | "pending" | "broken";
+
+export function lightsOf(a: AccountView): Lights {
+  if (a.emergency) return "broken";
+  if (a.status === "hybrid") return a.verified ? "two" : "pending";
+  if (a.status === "classical") return "one";
+  return "none";
+}
+
+/** Each account owns its own night: a hue pair picked from its address, stable across sessions. */
+const NIGHTS: [string, string][] = [
+  ["#0E1738", "#17224D"],
+  ["#0A1C31", "#103452"],
+  ["#160F34", "#26194E"],
+  ["#0F1530", "#1E2547"],
+  ["#0B1A2B", "#15304A"],
+];
+export function nightOf(seed: string): [string, string] {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  return NIGHTS[h % NIGHTS.length];
+}
+
+const RIBBON_A = "M-20 120 C 60 40, 140 150, 220 70 S 340 60, 380 20";
+const RIBBON_B = "M-20 150 C 80 90, 150 170, 240 110 S 330 80, 380 70";
+const STARS: [number, number, number][] = [[30, 22, 0.9], [92, 48, 0.6], [168, 18, 0.8], [244, 36, 0.5], [318, 14, 0.9], [286, 64, 0.6], [56, 84, 0.5], [206, 52, 0.7]];
+
+let skyUid = 0;
+
+/** A patch of polar night sky. Its ribbons say how the account signs; children sit on top. */
+export function Sky({ seed, lights, fresh, size = "full", children }: { seed: string; lights: Lights; fresh?: boolean; size?: "full" | "short"; children?: ComponentChildren }) {
+  const id = useMemo(() => `sky${++skyUid}`, []);
+  const [a, b] = nightOf(seed);
+  const second = lights === "two" || lights === "pending" || lights === "broken";
+  return (
+    <div class={`sky sky--${lights} sky--${size}${fresh ? " sky--fresh" : ""}`} style={{ "--night-a": a, "--night-b": b }}>
+      <svg class="sky__art" viewBox="0 0 356 212" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id={`${id}a`} x1="0" x2="1">
+            <stop offset="0" stop-color="#5CF2B0" stop-opacity="0" />
+            <stop offset=".35" stop-color="#5CF2B0" stop-opacity=".55" />
+            <stop offset="1" stop-color="#5CF2B0" stop-opacity=".06" />
+          </linearGradient>
+          <linearGradient id={`${id}b`} x1="0" x2="1">
+            <stop offset="0" stop-color={lights === "broken" ? "#FF6FB5" : "#9B7BFF"} stop-opacity=".1" />
+            <stop offset=".6" stop-color={lights === "broken" ? "#FF6FB5" : "#9B7BFF"} stop-opacity=".58" />
+            <stop offset="1" stop-color="#FF6FB5" stop-opacity=".1" />
+          </linearGradient>
+          <filter id={`${id}f`} x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="6" /></filter>
+        </defs>
+        <g class="sky__stars">{STARS.map(([x, y, o], i) => <circle key={i} cx={x} cy={y} r="0.9" fill="#EAF0FF" opacity={o * 0.55} />)}</g>
+        {lights !== "none" && (
+          <g class="ribbon ribbon--a">
+            <path class="ribbon__glow" d={RIBBON_A} stroke={`url(#${id}a)`} stroke-width="34" fill="none" filter={`url(#${id}f)`} />
+            <path class="ribbon__line" d={RIBBON_A} pathLength={1} stroke="#BFF8E0" stroke-opacity=".3" stroke-width="1.2" fill="none" />
+          </g>
+        )}
+        {second && (
+          <g class="ribbon ribbon--b">
+            <path class="ribbon__glow" d={RIBBON_B} stroke={`url(#${id}b)`} stroke-width="26" fill="none" filter={`url(#${id}f)`} />
+            <path class="ribbon__line" d={RIBBON_B} pathLength={1} stroke={lights === "broken" ? "#FFC2DE" : "#D9CCFF"} stroke-opacity=".32" stroke-width="1.2" fill="none" />
+          </g>
+        )}
+      </svg>
+      <div class="sky__body">{children}</div>
     </div>
   );
 }
+
+/** The same status as two tiny bars, for chips and account lists. */
+export function LightBars({ lights }: { lights: Lights }) {
+  return (
+    <span class={`bars bars--${lights}`} aria-hidden="true"><i /><i /></span>
+  );
+}
+
+/** Plain-language status line for an account; the only place these words appear on home. */
+export function statusText(a: AccountView): string {
+  if (a.status === "hybrid") return a.verified ? "Hybrid · ECDSA + Falcon" : "Hybrid · checks pending";
+  if (a.emergency) return "Keys not registered";
+  if (a.status === "classical") return "Classical · ECDSA only";
+  return "Not deployed";
+}
+
+export function StatusChip({ a }: { a: AccountView }) {
+  const l = lightsOf(a);
+  return <span class={`chip chip--${l}`}><LightBars lights={l} />{statusText(a)}</span>;
+}
+
+/** A round swatch of an account's night, used as its avatar. */
+export function SkyDot({ seed, size = 24 }: { seed: string; size?: number }) {
+  const [a, b] = nightOf(seed);
+  return <span class="sky-dot" style={{ "--night-a": a, "--night-b": b, width: `${size}px`, height: `${size}px` }} aria-hidden="true" />;
+}
+
+/** A token's own logo (bundled locally; see DESIGN.md for where the images come from). */
+export function TokenIcon({ sym, size = 36 }: { sym: "STRK" | "ETH"; size?: number }) {
+  const s = sym.toLowerCase();
+  return (
+    <span class={`token token--${s}`} style={{ width: `${size}px`, height: `${size}px` }} aria-hidden="true">
+      <img src={`tokens/${s}.png`} alt="" width={size} height={size} />
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- notices
 
 export function Err({ msg }: { msg: string | null }) {
   if (!msg) return null;
   const f = friendlyError(msg);
   return (
     <div class="error" role="alert">
-      {f.text}
-      {f.details && <ErrDetails raw={f.details} />}
+      <Icon name="alert" size={16} />
+      <div class="error__body">
+        {f.text}
+        {f.details && <ErrDetails raw={f.details} />}
+      </div>
     </div>
   );
 }
@@ -36,20 +153,33 @@ export function ErrDetails({ raw }: { raw: string }) {
   );
 }
 
-export function Btn(props: { onClick?: () => unknown | Promise<unknown>; children: ComponentChildren; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit" }) {
+/** Technical detail kept one tap away. */
+export function More({ summary = "Details", children }: { summary?: string; children: ComponentChildren }) {
+  return (
+    <details class="more">
+      <summary><span>{summary}</span><Icon name="chevron" size={14} /></summary>
+      <div class="more__body">{children}</div>
+    </details>
+  );
+}
+
+// ---------------------------------------------------------------- controls
+
+export function Btn(props: { onClick?: () => unknown | Promise<unknown>; children: ComponentChildren; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; icon?: IconName }) {
   const [busy, setBusy] = useState(false);
   return (
     <button
       type={props.type ?? "button"}
       class={`btn ${props.kind ?? "primary"}`}
       disabled={props.disabled || busy}
+      aria-busy={busy || undefined}
       onClick={async () => {
         if (!props.onClick) return;
         setBusy(true);
         try { await props.onClick(); } finally { setBusy(false); }
       }}
     >
-      {busy ? <span class="spinner" aria-label="working" /> : props.children}
+      {busy ? <span class="spinner" aria-label="working" /> : <>{props.icon && <Icon name={props.icon} />}{props.children}</>}
     </button>
   );
 }
@@ -67,11 +197,15 @@ export function Field(props: { label: string; children: ComponentChildren; hint?
 export function FeeBox({ quote }: { quote: FeeQuote }) {
   return (
     <div class="fee">
-      <div class="row"><span>Estimated fee</span><strong>{formatUnits(quote.overallFee)} STRK</strong></div>
-      <div class="row"><span>Fee limit (most you can be charged)</span><span>{formatUnits(quote.maxFee)} STRK</span></div>
-      <div class="row muted small"><span>of which priority tip, at most</span><span>{formatUnits(quote.tipFee)} STRK</span></div>
-      <div class="row muted small"><span>Your STRK balance</span><span>{formatUnits(quote.balance)} STRK</span></div>
-      <div class="muted small">You pay the actual fee, usually close to the estimate. The network only accepts the transaction if your balance covers the fee limit. Estimated with the Falcon check included; hybrid signature: 62 felts.</div>
+      <div class="fee__head"><span>Network fee</span><strong class="num">{formatUnits(quote.overallFee)} STRK</strong></div>
+      <More>
+        <dl class="fee__rows">
+          <dt>Fee limit (most you can be charged)</dt><dd class="num">{formatUnits(quote.maxFee)} STRK</dd>
+          <dt>of which priority tip, at most</dt><dd class="num">{formatUnits(quote.tipFee)} STRK</dd>
+          <dt>Your STRK balance</dt><dd class="num">{formatUnits(quote.balance)} STRK</dd>
+        </dl>
+        <p class="fee__note">You pay the actual fee, usually close to the estimate. The network only accepts the transaction if your balance covers the fee limit. Estimated with the Falcon check included; hybrid signature: 62 felts.</p>
+      </More>
     </div>
   );
 }
@@ -81,8 +215,8 @@ export function CallsList({ calls }: { calls: FeeQuote["calls"] }) {
     <ol class="calls">
       {calls.map((c, i) => (
         <li key={i}>
-          <code>{c.entrypoint}</code> on <code title={c.contractAddress}>{c.contractAddress.slice(0, 10)}…{c.contractAddress.slice(-6)}</code>
-          <span class="muted small"> · {c.calldata.length} args</span>
+          <code>{c.entrypoint}</code>
+          <span class="calls__meta">on <code title={c.contractAddress}>{c.contractAddress.slice(0, 10)}…{c.contractAddress.slice(-6)}</code> · {c.calldata.length} args</span>
         </li>
       ))}
     </ol>
@@ -98,17 +232,27 @@ export function CopySecret({ text, label = "Copy words" }: { text: string; label
     setTimeout(() => { navigator.clipboard.writeText("").catch(() => {}); setDone(false); }, 60_000);
   };
   return (
-    <div class="stack">
-      <button class="btn ghost small" type="button" onClick={copy}>{done ? "Copied" : label}</button>
-      {done && <p class="small">Paste them somewhere safe now. The clipboard is cleared in 60 seconds.</p>}
+    <div class="stack tight">
+      <button class="btn ghost small" type="button" onClick={copy}><Icon name={done ? "check" : "copy"} size={14} />{done ? "Copied" : label}</button>
+      {done && <p class="hint">Paste them somewhere safe now. The clipboard is cleared in 60 seconds.</p>}
     </div>
   );
 }
 
-export function Copy({ text, label = "Copy" }: { text: string; label?: string }) {
+/** Copy button; `bare` renders the round icon-only version used on the sky. */
+export function Copy({ text, label = "Copy", bare }: { text: string; label?: string; bare?: boolean }) {
   const [done, setDone] = useState(false);
+  const copy = async () => { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200); };
+  if (bare) {
+    return (
+      <button class={`copy-bare${done ? " is-done" : ""}`} type="button" aria-label={done ? "Copied" : "Copy address"} title="Copy address" onClick={copy}>
+        <Icon name={done ? "check" : "copy"} size={13} />
+      </button>
+    );
+  }
   return (
-    <button class="btn ghost small" type="button" onClick={async () => { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200); }}>
+    <button class={`btn ghost small${done ? " is-done" : ""}`} type="button" onClick={copy}>
+      <Icon name={done ? "check" : "copy"} size={14} />
       {done ? "Copied" : label}
     </button>
   );
@@ -117,9 +261,32 @@ export function Copy({ text, label = "Copy" }: { text: string; label?: string })
 export function Header({ title, onBack, right }: { title: string; onBack?: () => void; right?: ComponentChildren }) {
   return (
     <header class="hdr">
-      {onBack ? <button class="icon" onClick={onBack} aria-label="Back">←</button> : <span class="logo" aria-hidden>◈</span>}
+      {onBack ? <button class="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button> : <Brand word={false} />}
       <h1>{title}</h1>
       <div class="hdr-right">{right}</div>
     </header>
   );
+}
+
+/** Loading placeholder for a value that is on its way (balances, quotes). */
+export function Skeleton({ w = "6ch" }: { w?: string }) {
+  return <span class="skeleton" style={{ width: w }} aria-label="Loading" />;
+}
+
+/** QR code of a Starknet address, drawn locally as SVG. */
+export function AddressQr({ value }: { value: string }) {
+  const [svg, setSvg] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    import("qrcode").then((q) => q.toString(value, { type: "svg", margin: 0, errorCorrectionLevel: "M", color: { dark: "#0b0c0e", light: "#00000000" } })).then((s) => { if (live) setSvg(s); }).catch(() => {});
+    return () => { live = false; };
+  }, [value]);
+  return <div class="qr" role="img" aria-label="QR code of this address">{svg ? <div class="qr__code" dangerouslySetInnerHTML={{ __html: svg }} /> : <Skeleton w="100%" />}</div>;
+}
+
+/** Address split into groups of four for reading aloud and comparing. */
+export function AddressGroups({ address }: { address: string }) {
+  const hex = address.replace(/^0x/, "");
+  const groups = hex.match(/.{1,4}/g) ?? [];
+  return <code class="addr-full" aria-label={address}><span class="addr-full__pre">0x</span>{groups.map((g, i) => <span key={i}>{g}</span>)}</code>;
 }

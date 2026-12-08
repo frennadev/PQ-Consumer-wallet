@@ -6,10 +6,11 @@
 //   npm run build:web -w packages/extension                     -> web/dist (Sepolia)
 //   PQ_NETWORK=SN_MAIN npm run build:web -w packages/extension  -> web/dist-mainnet
 import * as esbuild from "esbuild";
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { page } from "./page.mjs";
+import { fontOptions, fontsEntry } from "../fonts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const network = process.env.PQ_NETWORK || "SN_SEPOLIA";
@@ -19,7 +20,8 @@ const out = resolve(here, network === "SN_MAIN" ? "dist-mainnet" : "dist");
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 await esbuild.build({
-  entryPoints: { main: resolve(here, "main.ts") },
+  entryPoints: { main: resolve(here, "main.ts"), ...fontsEntry },
+  ...fontOptions,
   bundle: true,
   format: "esm",
   target: "chrome116",
@@ -33,4 +35,6 @@ await esbuild.build({
 });
 writeFileSync(resolve(out, "index.html"), page(network));
 copyFileSync(resolve(here, "../static/styles.css"), resolve(out, "styles.css"));
+cpSync(resolve(here, "../static/brand"), resolve(out, "brand"), { recursive: true });
+cpSync(resolve(here, "../static/tokens"), resolve(out, "tokens"), { recursive: true });
 console.log(`web preview (${network}) built in ${out}`);

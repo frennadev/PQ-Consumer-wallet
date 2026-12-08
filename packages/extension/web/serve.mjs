@@ -12,9 +12,11 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 5173);
 import { html } from "./page.mjs";
+import { fontOptions, fontsEntry } from "../fonts.mjs";
 
 const ctx = await esbuild.context({
-  entryPoints: { main: resolve(here, "main.ts") },
+  entryPoints: { main: resolve(here, "main.ts"), ...fontsEntry },
+  ...fontOptions,
   bundle: true,
   format: "esm",
   target: "chrome116",
@@ -35,6 +37,7 @@ const server = createServer(async (req, res) => {
   const path = (req.url ?? "/").split("?")[0];
   if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html" }); return res.end(html); }
   if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css" }); return res.end(readFileSync(resolve(here, "../static/styles.css"))); }
+  if (/^\/(brand|tokens)\/[\w.-]+\.png$/.test(path)) { res.writeHead(200, { "content-type": "image/png" }); return res.end(readFileSync(resolve(here, "../static" + path))); }
   const r = await fetch(`http://127.0.0.1:${esPort}${path}`);
   res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/octet-stream" });
   res.end(Buffer.from(await r.arrayBuffer()));
@@ -47,5 +50,5 @@ server.on("error", async (e) => {
   } else console.error(e);
   process.exit(1);
 });
-server.listen(port, "127.0.0.1", () => console.log(`\nPQ Vault web preview: http://127.0.0.1:${port}  (Ctrl+C to stop)\n`));
+server.listen(port, "127.0.0.1", () => console.log(`\nAetherBase web preview: http://127.0.0.1:${port}  (Ctrl+C to stop)\n`));
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, async () => { await ctx.dispose(); process.exit(0); });

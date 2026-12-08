@@ -248,8 +248,10 @@ async function flow() {
     await popup.reload();
     await unlockIfNeeded(popup);
     await click(popup, "Send");
-    await popup.getByLabel("To", { exact: true }).fill(s.address);
+    // Send is three steps: amount, recipient, review.
     await popup.getByLabel(/^Amount/).fill("0.01");
+    await click(popup, "Next");
+    await popup.getByLabel("To", { exact: true }).fill(s.address);
     await click(popup, "Review");
     await popup.getByRole("button", { name: /Sign with ECDSA \+ Falcon/ }).waitFor({ timeout: 120_000 });
     const sendQuote = await popup.locator(".fee strong").textContent();
@@ -445,7 +447,7 @@ async function restore() {
     await pws.nth(0).fill(PASSWORD);
     await pws.nth(1).fill(PASSWORD);
     await click(popup, "Create wallet");
-    await click(popup, "Find accounts created by this wallet", { timeout: 60_000 });
+    // No button: the empty home screen scans for accounts these words created on its own.
     await popup.getByText(/Hybrid/).first().waitFor({ timeout: 180_000 });
     const st = await uiRpc(popup, "state", { balances: true });
     const acc = st.accounts.find((a) => BigInt(a.address) === BigInt(s.address));
