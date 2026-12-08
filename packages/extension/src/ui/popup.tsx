@@ -388,13 +388,19 @@ function TokenLogo({ t }: { t: TokenBalance }) {
 
 /** Tokens besides STRK and ETH (found on chain, cached by the background); refreshed with the balances. */
 function OtherTokens({ account }: { account: AccountView }) {
-  const [rows, setRows] = useState<TokenBalance[]>([]);
-  const fresh = account.balances && !account.balancesCachedAt ? account.balances.STRK + account.balances.ETH : "";
+  const [shown, setShown] = useState<{ id: string; at: number; rows: TokenBalance[] } | null>(null);
+  // Read again on every fresh balance refresh of the home screen (every 15 s, and on focus).
+  const tick = account.balancesCachedAt ? null : account;
   useEffect(() => {
     let live = true;
-    rpc<TokenBalance[]>("otherTokens", { id: account.id }).then((r) => { if (live) setRows(r); }).catch(() => {});
+    rpc<TokenBalance[]>("otherTokens", { id: account.id })
+      .then((rows) => { if (live) setShown({ id: account.id, at: Date.now(), rows }); })
+      // A failed read keeps the last rows only while they are recent.
+      .catch(() => { if (live) setShown((s) => (s && Date.now() - s.at < 45_000 ? s : null)); });
     return () => { live = false; };
-  }, [account.id, fresh]);
+  }, [account.id, tick]);
+  // Never another account's tokens.
+  const rows = shown && shown.id === account.id ? shown.rows : [];
   return (
     <>
       {rows.map((t) => {

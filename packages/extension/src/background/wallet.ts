@@ -731,14 +731,14 @@ const TOKEN_API = "https://starknet.impulse.avnu.fi/v1/tokens/";
 const marketCache = new Map<string, { at: number; logo?: string; usd?: number }>();
 
 /**
- * Logo and USD price of a token from AVNU's public token API (mainnet only, cached 5 minutes).
+ * Logo and USD price of a token from AVNU's public token API (mainnet only, cached 1 minute).
  * Only the token's contract address is sent: never the account address or anything about the user.
  */
 async function tokenMarket(token: string): Promise<{ logo?: string; usd?: number }> {
   if (!IS_MAINNET) return {};
   const k = num.toHex(token);
   const c = marketCache.get(k);
-  if (c && Date.now() - c.at < 5 * 60_000) return c;
+  if (c && Date.now() - c.at < 60_000) return c;
   try {
     const r = await timed(fetch(TOKEN_API + k, { credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" }), 6_000);
     if (!r.ok) throw new Error(String(r.status));
@@ -749,7 +749,7 @@ async function tokenMarket(token: string): Promise<{ logo?: string; usd?: number
     marketCache.set(k, v);
     return v;
   } catch {
-    return c ?? {};
+    return c ? { logo: c.logo } : {}; // never show an old price as current
   }
 }
 
@@ -795,7 +795,18 @@ async function tokensFromOwnTxs(who: string, from: number, to: number): Promise<
  * and ones found by searching the chain for transfers to it (only new blocks after the first look).
  * Only non-zero balances are returned.
  */
-export async function otherTokens(accountId: string): Promise<TokenBalance[]> {
+export function otherTokens(accountId: string): Promise<TokenBalance[]> {
+  // One run per account at a time: overlapping popup ticks share it (and never race on the saved list).
+  let run = tokenRuns.get(accountId);
+  if (!run) {
+    run = readOtherTokens(accountId).finally(() => tokenRuns.delete(accountId));
+    tokenRuns.set(accountId, run);
+  }
+  return run;
+}
+const tokenRuns = new Map<string, Promise<TokenBalance[]>>();
+
+async function readOtherTokens(accountId: string): Promise<TokenBalance[]> {
   const acc = await getAccount(accountId);
   if (acc.status === "undeployed") return [];
   const who = num.toHex(acc.address);
