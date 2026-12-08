@@ -265,6 +265,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
           onAdd={() => { setTray(false); go("add"); }}
         />
       )}
+      {selected && <SiteBar connections={state.connections} />}
       {!selected && (
         <section class="stack">
           {scan === "running" ? (
@@ -356,6 +357,33 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
 }
 
 /** One action card. Cards share the row equally, whatever their number. */
+/** Whether the site in the current tab is connected to this wallet, with a quick way out. */
+function SiteBar({ connections }: { connections: string[] }) {
+  const [origin, setOrigin] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    // activeTab: opening the popup lets it read the current tab's address (nothing else).
+    if (!chrome.tabs?.query) return;
+    chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+      try {
+        const u = new URL(tab?.url ?? "");
+        if (u.protocol === "https:" || u.protocol === "http:") { setOrigin(u.origin); setConnected(connections.includes(u.origin)); }
+      } catch { /* not a web page */ }
+    }).catch(() => {});
+  }, [connections]);
+  if (!origin) return null;
+  const host = origin.replace(/^https?:\/\//, "");
+  return (
+    <div class={`site-bar${connected ? " site-bar--on" : ""}`} role="status">
+      <span class="site-bar__dot" aria-hidden="true" />
+      <span class="site-bar__text">{connected ? <>Connected to <strong>{host}</strong></> : <>Not connected to <strong>{host}</strong></>}</span>
+      {connected && (
+        <button type="button" class="set-pill" onClick={async () => { await rpc("disconnect", { origin }); setConnected(false); }}>Disconnect</button>
+      )}
+    </div>
+  );
+}
+
 function Tile(props: { icon: IconName; label: string; hint?: string; primary?: boolean; disabled?: boolean; onClick?: () => unknown | Promise<unknown>; href?: string }) {
   const [busy, setBusy] = useState(false);
   const body = (

@@ -10,5 +10,5 @@ const requested =
 export const IS_MAINNET = requested === "SN_MAIN";
 export const NETWORK_LABEL = IS_MAINNET ? "Mainnet" : "Sepolia";
 /** Wallet name shown to dapps and in the browser. */
-export const WALLET_NAME = IS_MAINNET ? "AetherBase (experimental)" : "AetherBase (Sepolia, experimental)";
+export const WALLET_NAME = IS_MAINNET ? "AetherBase" : "AetherBase (Sepolia)";
 export const CHAIN_ID = IS_MAINNET ? "0x534e5f4d41494e" : "0x534e5f5345504f4c4941"; // "SN_MAIN" / "SN_SEPOLIA"

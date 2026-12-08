@@ -41,7 +41,7 @@ async function askUser<T>(req: ApprovalRequest): Promise<T> {
     const entry: Pending = { req, resolve: resolve as any, reject };
     pending.set(req.id, entry);
     try {
-      const w = await chrome.windows.create({ url: chrome.runtime.getURL(`approve.html#${req.id}`), type: "popup", width: 400, height: 660, focused: true });
+      const w = await chrome.windows.create({ url: chrome.runtime.getURL(`approve.html#${req.id}`), type: "popup", ...(await approvalBounds()), focused: true });
       entry.windowId = w.id;
     } catch (e) {
       pending.delete(req.id);
@@ -180,5 +180,24 @@ export async function handleRequest(origin: string, type: string, params: any): 
 
     default:
       throw new WalletApiError(ERR.UNKNOWN_ERROR, `method ${type} is not supported`);
+  }
+}
+
+const APPROVAL_W = 400;
+const APPROVAL_H = 660;
+/** Where the approval window opens: the top-right of the browser window the request came from,
+ *  just under its toolbar, like the toolbar popup (Chrome otherwise picks the screen's top-left). */
+async function approvalBounds(): Promise<chrome.windows.CreateData> {
+  const size = { width: APPROVAL_W, height: APPROVAL_H };
+  try {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    if (win.left === undefined || win.top === undefined || !win.width || !win.height) return size;
+    return {
+      ...size,
+      left: Math.max(win.left, win.left + win.width - APPROVAL_W - 16),
+      top: win.top + Math.min(80, Math.max(0, win.height - APPROVAL_H)),
+    };
+  } catch {
+    return size;
   }
 }

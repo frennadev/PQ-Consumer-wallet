@@ -19,7 +19,7 @@ mkdirSync(out, { recursive: true });
 cpSync(resolve(here, "static"), out, { recursive: true });
 if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
-  m.name = "AetherBase (experimental)";
+  m.name = "AetherBase";
   m.description = "Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 signing. Experimental and unaudited: real funds at risk.";
   m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*"];
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
@@ -35,6 +35,8 @@ const common = {
   minify: !watch,
   sourcemap: watch ? "inline" : false,
   legalComments: "none",
+  // The in-page script hands dapps our logo as a data URL.
+  loader: { ".png": "dataurl" },
   logLevel: "info",
   define: { "process.env.NODE_ENV": '"production"', __PQ_NETWORK__: JSON.stringify(NETWORK) },
 };

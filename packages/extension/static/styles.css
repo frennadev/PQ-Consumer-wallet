@@ -669,3 +669,10 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
   .sky--fresh .ribbon--b .ribbon__line, .sky--fresh .ribbon--b .ribbon__glow { animation-duration: 1ms !important; animation-delay: 0ms !important; }
   .spinner, .steps li.active::before { animation-duration: 2s; }
 }
+
+/* Current tab's connection status (home). */
+.site-bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-lg); background: var(--surface); font-size: 13px; color: var(--muted, #9aa3b2); }
+.site-bar strong { color: var(--text); font-weight: 600; }
+.site-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-bar__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
+.site-bar--on .site-bar__dot { background: #5ee6a8; box-shadow: 0 0 0 3px rgba(94, 230, 168, 0.18); }
