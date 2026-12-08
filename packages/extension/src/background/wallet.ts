@@ -7,7 +7,8 @@ import {
 } from "@pq-vault/kit";
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
-import type { AccountView, FeeQuote, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+import { TRANSFER_KEY, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
 import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
 
 // ---------------------------------------------------------------- lock state and keys
@@ -668,8 +669,11 @@ export async function activateNewAccount(accountId: string) {
       { tip: await tip() } as any,
     );
     await waitTx(transaction_hash);
+    await store.updateAccount(accountId, { status: "classical", kind: "openzeppelin" });
+    return transaction_hash as string;
   }
   await store.updateAccount(accountId, { status: "classical", kind: "openzeppelin" });
+  return null;
 }
 
 // ---------------------------------------------------------------- key rotation
@@ -726,3 +730,109 @@ export async function runRollback(accountId: string, prepId: string) {
 }
 
 export { CLASSES };
+
+// ---------------------------------------------------------------- transaction history
+
+const HISTORY_PAGE = 25; // lines per page
+const HISTORY_MIN_WINDOW = 2_000; // blocks; first backward step
+const HISTORY_MAX_WINDOW = 2_000_000;
+const HISTORY_STEPS = 10; // most backward steps per request
+const HISTORY_KEEP = 600; // most transactions remembered per account
+const HISTORY_BUDGET_MS = 7_000; // stop scanning further back after this; the next request continues
+const HISTORY_PAGES = 10; // pages of 100 per filter before a window counts as too big
+
+/** Every Transfer of STRK and ETH from and to the address in [from, to]. One provider per scan, so continuation tokens stay valid. */
+async function scanTransfers(address: string, from: number, to: number): Promise<{ events: RawEvent[]; complete: boolean }> {
+  const out: RawEvent[] = [];
+  let complete = true;
+  const who = num.toHex(address);
+  const filters: { token: "STRK" | "ETH"; keys: string[][] }[] = [];
+  for (const token of ["STRK", "ETH"] as const) {
+    filters.push({ token, keys: [[TRANSFER_KEY], [who]] });
+    filters.push({ token, keys: [[TRANSFER_KEY], [], [who]] });
+  }
+  await Promise.all(filters.map((f) => withProvider(async (p) => {
+    const found: RawEvent[] = [];
+    let continuation_token: string | undefined;
+    for (let page = 0; ; page++) {
+      if (page === HISTORY_PAGES) { complete = false; break; } // too many for one window: the caller retries it smaller
+      const r: any = await p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, address: TOKENS[f.token].address, keys: f.keys, chunk_size: 100, continuation_token } as any);
+      for (const e of r.events ?? []) { const t = parseTransfer(f.token, e); if (t) found.push(t); }
+      continuation_token = r.continuation_token;
+      if (!continuation_token) break;
+    }
+    out.push(...found);
+  })));
+  return { events: out, complete };
+}
+
+/** Block time, asking each provider in turn (one returned no timestamp for a fresh block). */
+async function blockTime(block: number): Promise<number | undefined> {
+  const { rpcUrls } = await store.getSettings();
+  for (const nodeUrl of rpcUrls) {
+    try {
+      const b: any = await (await rpcFor(nodeUrl)).getBlockWithTxHashes(block);
+      if (typeof b?.timestamp === "number") return b.timestamp;
+    } catch { /* next provider */ }
+  }
+  return undefined;
+}
+
+const txCount = (events: { hash: string }[]) => new Set(events.map((e) => e.hash)).size;
+
+/**
+ * History of an account, newest first, `count` lines. Remembers what it already scanned, so
+ * reopening only reads new blocks; `older` asks it to reach further back (also when the cache already
+ * has `count` lines, it then just returns them). Scans backwards in windows that grow fourfold while sparse and halve
+ * when crowded, so a quiet account and a busy one both answer in a few requests. Only STRK and
+ * ETH movements and the account's own transactions show up (other tokens are not tracked).
+ */
+export async function accountHistory(accountId: string, count = HISTORY_PAGE, older = false): Promise<HistoryPage> {
+  const acc = await getAccount(accountId);
+  const notes = ((await store.getLocal("txNotes")) ?? []).filter((n) => n.accountId === accountId);
+  if (acc.status === "undeployed") return { items: pendingFromNotes(notes, [], Date.now()), more: false };
+  const all = (await store.getLocal("history")) ?? {};
+  let c: store.HistoryCache | undefined = all[accountId];
+  if (c && (!same(c.address, acc.address) || !c.window)) c = undefined;
+  const head = await withProvider((p) => p.getBlockNumber());
+  const toRaw = (e: RawEvent) => ({ ...e, value: e.value.toString() });
+  if (c && head > c.head) {
+    // New blocks since the last look. If that gap is too big to read in one go, start over from the top.
+    const fresh = head - c.head <= HISTORY_MAX_WINDOW ? await scanTransfers(acc.address, c.head + 1, head) : null;
+    if (fresh?.complete) { c.events.push(...fresh.events.map(toRaw)); c.head = head; }
+    else c = undefined;
+  }
+  const first = !c;
+  if (!c) c = { address: acc.address, head, oldest: head + 1, window: HISTORY_MIN_WINDOW, events: [], times: {} };
+  // Reach further back only on the first look or when asked; reopening just reads the new blocks.
+  const deadline = Date.now() + HISTORY_BUDGET_MS;
+  for (let step = 0; (first || older) && step < HISTORY_STEPS && c.oldest > 0 && txCount(c.events) < count && Date.now() < deadline; step++) {
+    const from = Math.max(0, c.oldest - c.window);
+    const found = await scanTransfers(acc.address, from, c.oldest - 1);
+    if (!found.complete) { c.window = Math.max(100, Math.floor(c.window / 4)); continue; } // nothing kept: retry this range smaller
+    c.events.push(...found.events.map(toRaw));
+    c.oldest = from;
+    const n = txCount(found.events);
+    c.window = n < 5 ? Math.min(HISTORY_MAX_WINDOW, c.window * 4) : n > HISTORY_PAGE * 2 ? Math.max(1_000, Math.floor(c.window / 2)) : c.window;
+  }
+  let items = summarize(c.events.map((e) => ({ ...e, value: BigInt(e.value) })), acc.address, notes);
+  // Forget the oldest beyond the cap; the scan can reach them again ("more").
+  if (items.length > HISTORY_KEEP) {
+    const keepFrom = items[HISTORY_KEEP - 1].block;
+    c.events = c.events.filter((e) => e.block >= keepFrom);
+    c.oldest = keepFrom;
+    items = items.filter((i) => i.block >= keepFrom);
+  }
+  const shown = items.slice(0, count);
+  const missing = [...new Set(shown.map((i) => i.block).filter((b) => c!.times[b] == null))];
+  for (let i = 0; i < missing.length; i += 5) {
+    const times = await Promise.all(missing.slice(i, i + 5).map(blockTime));
+    times.forEach((t, k) => { if (t != null) c!.times[missing[i + k]] = t; });
+  }
+  for (const it of shown) it.time = c.times[it.block];
+  const keepBlocks = new Set(c.events.map((e) => e.block));
+  for (const b of Object.keys(c.times)) if (!keepBlocks.has(Number(b))) delete c.times[Number(b)];
+  all[accountId] = c;
+  await store.setLocal("history", all);
+  return { items: [...pendingFromNotes(notes, items, Date.now()), ...shown], more: c.oldest > 0 || items.length > count };
+}

@@ -2,7 +2,7 @@
 // the page's origin and cannot open it, whereas they CAN read chrome.storage.local (threat model
 // K5). chrome.storage.local = public account data and settings; chrome.storage.session = memory
 // only, cleared on browser restart, trusted contexts only (the unlocked words).
-import type { StoredAccount, Settings, MigrationProgress } from "../shared/types.js";
+import type { StoredAccount, Settings, MigrationProgress, TxNote } from "../shared/types.js";
 import { DEFAULT_SETTINGS } from "../shared/types.js";
 import type { VaultBlob } from "./vault.js";
 
@@ -16,6 +16,21 @@ interface LocalShape {
   migration?: MigrationProgress | null;
   /** Accounts a system notification was already shown for while exposed (threat model C3). */
   notifiedEmergencies?: string[];
+  /** Per-account transaction history scan: raw transfers seen and the block range covered. */
+  history?: Record<string, HistoryCache>;
+  /** Transactions this wallet sent, with what it did (labels the history). Newest last, capped. */
+  txNotes?: TxNote[];
+}
+
+export interface HistoryCache {
+  address: string;
+  /** Newest and oldest block scanned so far (inclusive). */
+  head: number;
+  oldest: number;
+  /** Size of the next backward step, in blocks (grows while empty, shrinks when crowded). */
+  window: number;
+  events: { token: "STRK" | "ETH"; from: string; to: string; value: string; hash: string; block: number }[];
+  times: Record<number, number>;
 }
 
 export async function getLocal<K extends keyof LocalShape>(key: K): Promise<LocalShape[K]> {
@@ -28,6 +43,12 @@ export async function setLocal<K extends keyof LocalShape>(key: K, value: LocalS
 export const getAccounts = async () => (await getLocal("accounts")) ?? [];
 export const setAccounts = (a: StoredAccount[]) => setLocal("accounts", a);
 export const getSettings = async () => ({ ...DEFAULT_SETTINGS, ...((await getLocal("settings")) ?? {}) });
+export async function addTxNote(n: TxNote) {
+  const notes = (await getLocal("txNotes")) ?? [];
+  notes.push(n);
+  await setLocal("txNotes", notes.slice(-300));
+}
+
 export const getConnections = async () => (await getLocal("connections")) ?? {};
 
 export async function updateAccount(id: string, patch: Partial<StoredAccount>) {

@@ -38,6 +38,14 @@ chrome.alarms.onAlarm.addListener(async (a) => {
 
 // ---------------------------------------------------------------- UI RPC (extension pages only)
 
+/** Remembers what a transaction this wallet sent was for, to label it in the history. Never fails the call. */
+const note = (accountId: string, hash: string | null | undefined, label: string, extra: { token?: "STRK" | "ETH"; amount?: string; to?: string } = {}) => {
+  if (hash) store.addTxNote({ hash, accountId, label, at: Date.now(), ...extra }).catch(() => {});
+};
+/** What each prepared send moves, kept until it is signed or dropped. */
+const pendingSends = new Map<string, { accountId: string; token: "STRK" | "ETH"; amount: string; to: string }>();
+const hostOf = (origin: string) => { try { return new URL(origin).host; } catch { return origin; } };
+
 const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   state: ({ balances }) => wallet.publicState(!!balances),
   generateWords: () => wallet.generateWords(),
@@ -53,18 +61,34 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   removeAccount: async ({ id }) => store.setAccounts((await store.getAccounts()).filter((a) => a.id !== id)),
   inspect: ({ id }) => wallet.inspect(id),
   prepareMigration: ({ id, acceptDroppedProtections }) => wallet.prepareMigration(id, !!acceptDroppedProtections),
-  runMigration: ({ id, prepId }) => wallet.runMigration(id, prepId),
+  runMigration: async ({ id, prepId }) => {
+    const r = await wallet.runMigration(id, prepId);
+    note(id, r?.txHash, "Hybrid upgrade");
+    note(id, r?.testTxHash, "Hybrid test transfer");
+    return r;
+  },
   resumeVerification: ({ id }) => wallet.resumeVerification(id),
   migrationProgress: () => store.getLocal("migration"),
   clearMigrationProgress: () => store.setLocal("migration", null),
-  activate: ({ id }) => wallet.activateNewAccount(id),
-  prepareSend: ({ id, token, to, amountWei }) => wallet.prepareInvoke(id, [wallet.transferCall(token, to, BigInt(amountWei))], "hybrid"),
-  send: ({ prepId }) => wallet.sendPrepared(prepId),
-  drop: ({ prepId }) => wallet.dropPrepared(prepId),
+  activate: async ({ id }) => { note(id, await wallet.activateNewAccount(id), "Deployed account"); },
+  prepareSend: async ({ id, token, to, amountWei }) => {
+    const q = await wallet.prepareInvoke(id, [wallet.transferCall(token, to, BigInt(amountWei))], "hybrid");
+    pendingSends.set(q.prepId, { accountId: id, token, amount: String(amountWei), to });
+    return q;
+  },
+  send: async ({ prepId }) => {
+    const meta = pendingSends.get(prepId);
+    pendingSends.delete(prepId);
+    const hash = await wallet.sendPrepared(prepId);
+    if (meta) note(meta.accountId, hash, "Sent", { token: meta.token, amount: meta.amount, to: meta.to });
+    return hash;
+  },
+  drop: ({ prepId }) => { pendingSends.delete(prepId); return wallet.dropPrepared(prepId); },
+  history: ({ id, count, older }) => wallet.accountHistory(id, Math.min(600, Math.max(1, Number(count) || 25)), !!older),
   prepareRotation: ({ id }) => wallet.prepareRotation(id),
-  runRotation: ({ id, prepId, nextIndex }) => wallet.runRotation(id, prepId, nextIndex),
+  runRotation: async ({ id, prepId, nextIndex }) => { const h = await wallet.runRotation(id, prepId, nextIndex); note(id, h, "Rotated keys"); return h; },
   prepareRollback: ({ id, password }) => wallet.prepareRollback(id, password),
-  runRollback: ({ id, prepId }) => wallet.runRollback(id, prepId),
+  runRollback: async ({ id, prepId }) => { const h = await wallet.runRollback(id, prepId); note(id, h, "Returned to classical"); return h; },
   revealWords: ({ password }) => wallet.revealWords(password),
   setSettings: async ({ settings }) => {
     const s = { ...(await store.getSettings()), ...settings };
@@ -89,7 +113,11 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     const req = dapp.getApproval(id);
     if (!req) throw new Error("no such request");
     if (req.kind === "connect") dapp.settleApproval(id, true);
-    else if (req.kind === "invoke") dapp.settleApproval(id, true, await wallet.sendPrepared(prepId));
+    else if (req.kind === "invoke") {
+      const hash = await wallet.sendPrepared(prepId);
+      note(req.accountId, hash, `Approved on ${hostOf(req.origin)}`);
+      dapp.settleApproval(id, true, hash);
+    }
     else dapp.settleApproval(id, true, await wallet.signTypedData(req.accountId, req.typedData as TypedData));
   },
   approvalReject: ({ id, prepId }) => { if (prepId) wallet.dropPrepared(prepId); dapp.settleApproval(id, false); },

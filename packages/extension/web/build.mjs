@@ -36,4 +36,5 @@ await esbuild.build({
 writeFileSync(resolve(out, "index.html"), page(network));
 copyFileSync(resolve(here, "../static/styles.css"), resolve(out, "styles.css"));
 cpSync(resolve(here, "../static/brand"), resolve(out, "brand"), { recursive: true });
+cpSync(resolve(here, "../static/tokens"), resolve(out, "tokens"), { recursive: true });
 console.log(`web preview (${network}) built in ${out}`);

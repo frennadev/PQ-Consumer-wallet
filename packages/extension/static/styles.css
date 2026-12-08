@@ -285,44 +285,44 @@ main > *:nth-child(n + 5) { animation-delay: 100ms; }
 .acct-pill__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-pill > .ico { color: var(--muted); }
 
-/* ---------- Action tiles ---------- */
-.tiles { display: flex; justify-content: center; gap: 8px; padding: 2px 0; }
+/* ---------- Action cards ---------- */
+/* Cards share the row equally, whatever their number: three stand as icon-over-label,
+   one or two lie flat with a hint, so a short row never looks sparse. */
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.tiles--2 { grid-template-columns: 1fr 1fr; }
+.tiles--1 { grid-template-columns: 1fr; }
 .tile {
-  flex: 0 1 calc((100% - 16px) / 3);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 0;
+  justify-content: center;
+  gap: 7px;
+  min-height: 84px;
+  padding: 12px 8px 10px;
   border: 0;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 700;
-  text-decoration: none;
-  cursor: pointer;
-}
-.tile__ext { display: inline-flex; align-items: center; gap: 3px; }
-.tile__ext .ico { color: var(--muted); }
-.tile__icon {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  border-radius: 18px;
+  border-radius: var(--r-lg);
   background: var(--surface);
   color: var(--text);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
   transition: transform var(--duration-press) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
 }
-.tile--primary .tile__icon { background: var(--primary-bg); color: var(--primary-text); }
-.tile:active .tile__icon { transform: scale(0.92); }
-@media (hover: hover) {
-  .tile:hover .tile__icon { background: var(--raised); }
-  .tile--primary:hover .tile__icon { background: var(--primary-hover); }
-}
-.tile:focus-visible { outline: none; }
-.tile:focus-visible .tile__icon { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tile:active:not(:disabled) { transform: scale(0.97); }
+@media (hover: hover) { .tile:hover:not(:disabled) { background: var(--raised); } }
+.tile__icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 14px; background: var(--raised); color: var(--text); }
+.tile__text { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.tile__label { font-size: 13px; font-weight: 700; line-height: 1.2; }
+.tile__hint { font-size: 11.5px; font-weight: 500; color: var(--muted); line-height: 1.3; }
+.tile--primary { background: var(--primary-bg); color: var(--primary-text); }
+.tile--primary .tile__icon { background: color-mix(in srgb, var(--primary-text) 10%, transparent); color: var(--primary-text); }
+.tile--primary .tile__hint { color: color-mix(in srgb, var(--primary-text) 70%, transparent); }
+@media (hover: hover) { .tile--primary:hover:not(:disabled) { background: var(--primary-hover); } }
+.tile:disabled { cursor: not-allowed; }
+.tile:disabled .tile__label, .tile:disabled .tile__icon { opacity: 0.55; }
+.tiles--1 .tile, .tiles--2 .tile { flex-direction: row; justify-content: flex-start; min-height: 64px; padding: 12px 14px; gap: 12px; }
+.tiles--1 .tile__text, .tiles--2 .tile__text { align-items: flex-start; text-align: left; }
+.tile .spinner { width: 18px; height: 18px; }
 
 /* ---------- Assets ---------- */
 .assets { list-style: none; margin: 0; padding: 2px 14px; background: var(--surface); border-radius: var(--r-lg); }
@@ -331,9 +331,39 @@ main > *:nth-child(n + 5) { animation-delay: 100ms; }
 .asset__name { flex: 1; display: flex; flex-direction: column; font-weight: 700; line-height: 1.3; }
 .asset__name small { font-weight: 500; font-size: 12px; color: var(--subtle); }
 .asset b { font-size: 15px; }
-.token { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; font-size: 10.5px; font-weight: 800; letter-spacing: 0.01em; }
-.token--strk { background: #2a2470; color: #d4c7ff; }
-.token--eth { background: #173452; color: #b4e0ff; }
+.token { display: inline-grid; place-items: center; flex: none; border-radius: 50%; overflow: hidden; }
+.token img { width: 100%; height: 100%; object-fit: contain; }
+/* The ETH mark is a transparent diamond: seat it on a light disc so it reads on any ground. */
+.token--eth { background: #eceef2; }
+.token--eth img { width: 70%; height: 70%; }
+
+/* ---------- History ---------- */
+.recent { display: flex; flex-direction: column; gap: 6px; }
+.recent__head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px; }
+.link-btn { padding: 4px 2px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.link-btn:hover { color: var(--text); }
+.txs { list-style: none; margin: 0; padding: 2px 6px; background: var(--surface); border-radius: var(--r-lg); }
+.txs > li + li { border-top: 1px solid var(--line); }
+.txs__empty { padding: 14px 8px; font-size: 13px; color: var(--muted); }
+.tx { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 6px 8px; color: var(--text); text-decoration: none; border-radius: var(--r-md); }
+a.tx:hover { background: var(--raised); }
+.tx--ghost .tx__main { gap: 6px; }
+.tx__icon { position: relative; display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--raised); color: var(--muted); }
+.tx__icon--receive { color: var(--success); background: var(--success-soft); }
+.tx__icon .token { position: absolute; right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--surface); }
+.tx__main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.tx__title { display: flex; align-items: center; gap: 6px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx__main small { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx__amount { font-size: 14px; white-space: nowrap; }
+.tx__amount span { font-size: 12px; color: var(--muted); font-weight: 600; }
+.tx__amount--receive { color: var(--success); }
+.txs-day { display: flex; flex-direction: column; gap: 6px; }
+.txs-day h2 { padding: 0 4px; font-size: 13px; color: var(--muted); }
+.empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 36px 16px; text-align: center; }
+.empty p { font-size: 13px; color: var(--muted); max-width: 30ch; }
+.empty__icon { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 18px; background: var(--surface); color: var(--muted); }
+.history__all { display: inline-flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px; font-weight: 700; color: var(--muted); text-decoration: none; }
+.history__all:hover { color: var(--text); }
 
 /* ---------- Next step ---------- */
 .next { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: var(--r-lg); background: var(--surface); }
@@ -445,7 +475,7 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12.5px; l
 .check input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .segmented { display: grid; grid-template-columns: 1fr 1fr; padding: 4px; gap: 4px; border-radius: var(--r-pill); background: var(--surface); }
-.segmented label { display: grid; place-items: center; min-height: 36px; border-radius: var(--r-pill); font-weight: 700; font-size: 13px; color: var(--muted); cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
+.segmented label { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; border-radius: var(--r-pill); font-weight: 700; font-size: 13px; color: var(--muted); cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
 .segmented input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
 .segmented label:has(input:checked) { background: var(--primary-bg); color: var(--primary-text); }
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }

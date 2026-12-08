@@ -118,6 +118,16 @@ export function SkyDot({ seed, size = 24 }: { seed: string; size?: number }) {
   return <span class="sky-dot" style={{ "--night-a": a, "--night-b": b, width: `${size}px`, height: `${size}px` }} aria-hidden="true" />;
 }
 
+/** A token's own logo (bundled locally; see DESIGN.md for where the images come from). */
+export function TokenIcon({ sym, size = 36 }: { sym: "STRK" | "ETH"; size?: number }) {
+  const s = sym.toLowerCase();
+  return (
+    <span class={`token token--${s}`} style={{ width: `${size}px`, height: `${size}px` }} aria-hidden="true">
+      <img src={`tokens/${s}.png`} alt="" width={size} height={size} />
+    </span>
+  );
+}
+
 // ---------------------------------------------------------------- notices
 
 /** Spec D13 wording: authorization only. One quiet line; the full scope opens below it. */

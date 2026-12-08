@@ -1,15 +1,15 @@
 import { render } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { AddressGroups, AddressQr, Brand, Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, lightsOf, statusText } from "./components.js";
-import { Icon } from "./icons.js";
+import { AddressGroups, AddressQr, Brand, Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, lightsOf, statusText } from "./components.js";
+import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
-import type { AccountView, FeeQuote, MigrationProgress, PublicState } from "../shared/types.js";
+import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "migrate" } | { name: "send" } | { name: "receive" } | { name: "settings" };
+  | { name: "home" } | { name: "add" } | { name: "migrate" } | { name: "send" } | { name: "receive" } | { name: "settings" } | { name: "history" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -66,6 +66,7 @@ function App() {
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
     case "send": return selected ? <Send account={selected} onBack={back} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
+    case "history": return selected ? <History account={selected} onBack={back} /> : null;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;
     default: return <Home state={state} selected={selected} go={go} reload={reload} />;
   }
@@ -290,11 +291,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </Sky>
       )}
       {selected && (
-        <nav class="tiles" aria-label="Actions">
-          {hybrid && <button class="tile tile--primary" onClick={() => go("send")}><span class="tile__icon"><Icon name="send" size={20} /></span>Send</button>}
-          <button class="tile" onClick={() => go("receive")}><span class="tile__icon"><Icon name="receive" size={20} /></span>Receive</button>
-          {selected.status !== "undeployed" && <a class="tile" href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer"><span class="tile__icon"><Icon name="activity" size={20} /></span><span class="tile__ext">Activity<Icon name="external" size={11} /></span></a>}
-        </nav>
+        <Tiles account={selected} go={go} onErr={setErr} reload={reload} />
       )}
       {selected?.problems?.map((p, i) => <div key={i} class="warn small">{p}</div>)}
       {selected && migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length) && (
@@ -325,11 +322,169 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && <Err msg={err} />}
       {selected && selected.status !== "undeployed" && (
         <ul class="assets" aria-label="Assets">
-          <li class="asset"><span class="token token--strk" aria-hidden="true">STRK</span><span class="asset__name">Starknet Token<small>Pays network fees</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b></li>
-          <li class="asset"><span class="token token--eth" aria-hidden="true">ETH</span><span class="asset__name">Ether<small>Ether on Starknet</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b></li>
+          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b></li>
+          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b></li>
         </ul>
       )}
+      {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
       <ClaimBanner />
+    </main>
+  );
+}
+
+/** One action card. Cards share the row equally, whatever their number. */
+function Tile(props: { icon: IconName; label: string; hint?: string; primary?: boolean; disabled?: boolean; onClick?: () => unknown | Promise<unknown>; href?: string }) {
+  const [busy, setBusy] = useState(false);
+  const body = (
+    <>
+      <span class="tile__icon">{busy ? <span class="spinner" aria-label="working" /> : <Icon name={props.icon} size={20} />}</span>
+      <span class="tile__text"><span class="tile__label">{props.label}</span>{props.hint && <span class="tile__hint">{props.hint}</span>}</span>
+    </>
+  );
+  const cls = `tile${props.primary ? " tile--primary" : ""}`;
+  if (props.href) return <a class={cls} href={props.href} target="_blank" rel="noreferrer">{body}</a>;
+  return (
+    <button class={cls} disabled={props.disabled || busy} aria-busy={busy || undefined} onClick={async () => {
+      if (!props.onClick) return;
+      setBusy(true);
+      try { await props.onClick(); } finally { setBusy(false); }
+    }}>{body}</button>
+  );
+}
+
+/** The actions for this account, its next step first: deploy, upgrade or register keys, then the everyday ones. */
+function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n: Screen["name"]) => void; onErr: (e: string | null) => void; reload: (b?: boolean) => Promise<void> }) {
+  const tiles: preact.JSX.Element[] = [];
+  if (a.status === "undeployed") {
+    const funded = !!a.balances && BigInt(a.balances.STRK) > 0n;
+    tiles.push(<Tile key="deploy" icon="key" label="Deploy" hint={funded ? "Activate it now" : "Add STRK first"} primary={funded} disabled={!funded}
+      onClick={async () => { try { onErr(null); await rpc("activate", { id: a.id }); await reload(); } catch (e) { onErr(errMsg(e)); } }} />);
+    tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Fund this address"} primary={!funded} onClick={() => go("receive")} />);
+    if (FAUCET_URL && !funded) tiles.push(<Tile key="faucet" icon="external" label="Faucet" hint="Free test STRK" href={FAUCET_URL} />);
+  } else {
+    if (a.emergency) tiles.push(<Tile key="register" icon="shield" label="Register keys" primary onClick={() => go("migrate")} />);
+    else if (a.status === "classical") tiles.push(<Tile key="upgrade" icon="shield" label="Upgrade" primary onClick={() => go("migrate")} />);
+    else tiles.push(<Tile key="send" icon="send" label="Send" primary onClick={() => go("send")} />);
+    tiles.push(<Tile key="receive" icon="receive" label="Receive" onClick={() => go("receive")} />);
+    tiles.push(<Tile key="history" icon="history" label="History" onClick={() => go("history")} />);
+  }
+  return <nav class={`tiles tiles--${tiles.length}`} aria-label="Actions">{tiles}</nav>;
+}
+
+// ---------------------------------------------------------------- history
+
+const DAY = 86_400;
+function dayLabel(t: number) {
+  const d = new Date(t * 1000);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const start = today.getTime() / 1000;
+  if (t >= start) return "Today";
+  if (t >= start - DAY) return "Yesterday";
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+}
+const clock = (t: number) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+function itemTitle(i: HistoryItem) {
+  if (i.kind === "send") return "Sent";
+  if (i.kind === "receive") return "Received";
+  return i.label ?? "Contract call";
+}
+function itemIcon(i: HistoryItem): IconName {
+  if (i.kind === "send") return "send";
+  if (i.kind === "receive") return "receive";
+  const l = i.label ?? "";
+  if (l.startsWith("Approved")) return "plug";
+  if (/upgrade|classical|Registered/i.test(l)) return "shield";
+  if (/Rotated|Deployed/.test(l)) return "key";
+  return "activity";
+}
+
+/** One history line; opens the transaction on Voyager. */
+function HistoryRow({ i }: { i: HistoryItem }) {
+  const sign = i.kind === "send" ? "−" : i.kind === "receive" ? "+" : "";
+  const who = i.counterparty ? `${i.kind === "send" ? "To" : "From"} ${shortAddr(i.counterparty)}` : i.fee ? `Fee ${formatUnits(i.fee, 18, 4)} STRK` : "";
+  return (
+    <li>
+      <a class="tx" href={EXPLORER_TX + i.hash} target="_blank" rel="noreferrer" title="Open in Voyager">
+        <span class={`tx__icon tx__icon--${i.kind}`}><Icon name={itemIcon(i)} size={18} />{i.token && <TokenIcon sym={i.token} size={16} />}</span>
+        <span class="tx__main">
+          <span class="tx__title">{itemTitle(i)}{i.pending && <span class="badge">Pending</span>}</span>
+          <small>{[who, i.time ? clock(i.time) : null].filter(Boolean).join(" · ")}</small>
+        </span>
+        {i.amount && i.token && <b class={`num tx__amount tx__amount--${i.kind}`}>{sign}{formatUnits(i.amount, 18, 4)} <span>{i.token}</span></b>}
+      </a>
+    </li>
+  );
+}
+
+function RowsSkeleton({ n }: { n: number }) {
+  return <>{Array.from({ length: n }, (_, k) => <li key={k} class="tx tx--ghost"><span class="tx__icon" /><span class="tx__main"><Skeleton w="40%" /><Skeleton w="60%" /></span></li>)}</>;
+}
+
+/** The last few lines on the home screen. */
+function RecentActivity({ account, onAll }: { account: AccountView; onAll: () => void }) {
+  const [page, setPage] = useState<HistoryPage | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setPage(null); setFailed(false);
+    rpc<HistoryPage>("history", { id: account.id, count: 3 }).then((p) => { if (live) setPage(p); }).catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [account.id]);
+  if (failed) return null;
+  return (
+    <section class="recent" aria-label="Recent activity">
+      <div class="recent__head"><h2>Recent activity</h2><button class="link-btn" onClick={onAll}>See all</button></div>
+      <ul class="txs">
+        {!page ? <RowsSkeleton n={2} /> : page.items.length ? page.items.slice(0, 3).map((i) => <HistoryRow key={i.hash} i={i} />) : <li class="txs__empty">No transactions yet.</li>}
+      </ul>
+    </section>
+  );
+}
+
+function History({ account, onBack }: { account: AccountView; onBack: () => void }) {
+  const [page, setPage] = useState<HistoryPage | null>(null);
+  const [count, setCount] = useState(25);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const load = async (n: number, older: boolean) => {
+    setLoading(true); setErr(null);
+    try { setPage(await rpc<HistoryPage>("history", { id: account.id, count: n, older })); setCount(n); }
+    catch (e) { setErr(errMsg(e)); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { load(25, true); }, [account.id]);
+  const groups: { day: string; items: HistoryItem[] }[] = [];
+  for (const i of page?.items ?? []) {
+    const day = i.pending ? "Pending" : i.time ? dayLabel(i.time) : "Earlier";
+    const g = groups[groups.length - 1];
+    if (g && g.day === day) g.items.push(i); else groups.push({ day, items: [i] });
+  }
+  return (
+    <main>
+      <Header title="History" onBack={onBack} />
+      {!page && !err && <ul class="txs"><RowsSkeleton n={5} /></ul>}
+      {page && !page.items.length && !loading && (
+        <div class="empty">
+          <span class="empty__icon"><Icon name="history" size={22} /></span>
+          <strong>No transactions found yet</strong>
+          <p>STRK and ETH you send or receive, and everything this account signs, shows up here.</p>
+        </div>
+      )}
+      {groups.map((g) => (
+        <section key={g.day} class="txs-day" aria-label={g.day}>
+          <h2>{g.day}</h2>
+          <ul class="txs">{g.items.map((i) => <HistoryRow key={i.hash} i={i} />)}</ul>
+        </section>
+      ))}
+      <Err msg={err} />
+      {page?.more && (
+        <button class="btn ghost" disabled={loading} onClick={() => load(count + 25, true)}>
+          {loading ? <><span class="spinner" aria-label="working" />Looking further back…</> : "Load older"}
+        </button>
+      )}
+      {page && <a class="history__all" href={EXPLORER_CONTRACT + account.address} target="_blank" rel="noreferrer">Full history on Voyager<Icon name="external" size={12} /></a>}
+      <p class="hint center-text">Shows STRK and ETH, and every transaction this account sent. Other tokens are on Voyager.</p>
     </main>
   );
 }
@@ -372,7 +527,6 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
   return (
     <div class="stack tight">
       <p class="small muted">It exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}.</p>
-      {FAUCET_URL && <a class="btn ghost" href={FAUCET_URL} target="_blank" rel="noreferrer">Open the Sepolia faucet<Icon name="external" size={14} /></a>}
       <Btn disabled={!funded} onClick={async () => { try { await rpc("activate", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } }}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
@@ -588,7 +742,7 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
         <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
           <div class="segmented" role="radiogroup" aria-label="Token">
             {(["STRK", "ETH"] as const).map((t) => (
-              <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => setToken(t)} />{t}</label>
+              <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => setToken(t)} /><TokenIcon sym={t} size={20} />{t}</label>
             ))}
           </div>
           <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal)} ${token}` : undefined}>
