@@ -178,33 +178,36 @@ function Unlock({ onDone }: { onDone: () => void }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [show, setShow] = useState(false);
   const submit = async () => {
+    if (!pw) return;
     try { await rpc("unlock", { password: pw }); onDone(); } catch (e) { setErr(errMsg(e)); }
   };
   return (
-    <main class="welcome">
-      <section class="welcome__hero">
-        <Sky seed="aetherbase" lights="two" size="short">
-          <Brand word={false} size={36} />
-          <h1 class="welcome__title">Welcome back</h1>
-          <p class="welcome__tag">Enter your password to unlock AetherBase.</p>
-        </Sky>
-      </section>
-      <form class="stack" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        <Field label="Password"><input type="password" autoFocus value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
+    <main class="lock">
+      <div class="lock__sky" aria-hidden="true"><Sky seed="aetherbase" lights="two" /></div>
+      <header class="lock__head">
+        <Brand word={false} size={56} />
+        <h1 class="lock__title">Welcome back</h1>
+        <p class="lock__tag">Enter your password to unlock AetherBase.</p>
+      </header>
+      <form class="lock__form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <label class="lock__pw">
+          <span class="sr-only">Password</span>
+          <input type={show ? "text" : "password"} autoFocus placeholder="Password" autoComplete="current-password" value={pw} onInput={(e) => { setPw((e.target as HTMLInputElement).value); setErr(null); }} />
+          <button type="button" class="lock__eye" aria-label={show ? "Hide password" : "Show password"} aria-pressed={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
+        </label>
         <Err msg={err} />
-        <Btn type="submit" onClick={submit}>Unlock</Btn>
-      </form>
-      <div class="stack spaced center-x">
+        <Btn type="submit" disabled={!pw} onClick={submit}>Unlock</Btn>
         {!confirmReset ? (
-          <button class="link" onClick={() => setConfirmReset(true)}>Forgot password? Restore from words</button>
+          <button type="button" class="link-btn lock__forgot" onClick={() => setConfirmReset(true)}>Forgot password? Restore from words</button>
         ) : (
           <div class="warn">
             This removes the wallet from this browser. You need your recovery words to restore it. Your accounts on chain are not affected.
             <Btn kind="danger" onClick={async () => { await rpc("reset"); onDone(); }}>Remove and restore</Btn>
           </div>
         )}
-      </div>
+      </form>
       <ClaimBanner />
     </main>
   );

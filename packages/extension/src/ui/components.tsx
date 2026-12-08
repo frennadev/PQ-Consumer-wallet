@@ -63,13 +63,13 @@ export function Sky({ seed, lights, fresh, size = "full", children }: { seed: st
         <defs>
           <linearGradient id={`${id}a`} x1="0" x2="1">
             <stop offset="0" stop-color="#5CF2B0" stop-opacity="0" />
-            <stop offset=".35" stop-color="#5CF2B0" stop-opacity=".9" />
-            <stop offset="1" stop-color="#5CF2B0" stop-opacity=".1" />
+            <stop offset=".35" stop-color="#5CF2B0" stop-opacity=".55" />
+            <stop offset="1" stop-color="#5CF2B0" stop-opacity=".06" />
           </linearGradient>
           <linearGradient id={`${id}b`} x1="0" x2="1">
             <stop offset="0" stop-color={lights === "broken" ? "#FF6FB5" : "#9B7BFF"} stop-opacity=".1" />
-            <stop offset=".6" stop-color={lights === "broken" ? "#FF6FB5" : "#9B7BFF"} stop-opacity=".95" />
-            <stop offset="1" stop-color="#FF6FB5" stop-opacity=".2" />
+            <stop offset=".6" stop-color={lights === "broken" ? "#FF6FB5" : "#9B7BFF"} stop-opacity=".58" />
+            <stop offset="1" stop-color="#FF6FB5" stop-opacity=".1" />
           </linearGradient>
           <filter id={`${id}f`} x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="6" /></filter>
         </defs>
@@ -77,13 +77,13 @@ export function Sky({ seed, lights, fresh, size = "full", children }: { seed: st
         {lights !== "none" && (
           <g class="ribbon ribbon--a">
             <path class="ribbon__glow" d={RIBBON_A} stroke={`url(#${id}a)`} stroke-width="34" fill="none" filter={`url(#${id}f)`} />
-            <path class="ribbon__line" d={RIBBON_A} pathLength={1} stroke="#BFF8E0" stroke-opacity=".55" stroke-width="1.2" fill="none" />
+            <path class="ribbon__line" d={RIBBON_A} pathLength={1} stroke="#BFF8E0" stroke-opacity=".3" stroke-width="1.2" fill="none" />
           </g>
         )}
         {second && (
           <g class="ribbon ribbon--b">
             <path class="ribbon__glow" d={RIBBON_B} stroke={`url(#${id}b)`} stroke-width="26" fill="none" filter={`url(#${id}f)`} />
-            <path class="ribbon__line" d={RIBBON_B} pathLength={1} stroke={lights === "broken" ? "#FFC2DE" : "#D9CCFF"} stroke-opacity=".6" stroke-width="1.2" fill="none" />
+            <path class="ribbon__line" d={RIBBON_B} pathLength={1} stroke={lights === "broken" ? "#FFC2DE" : "#D9CCFF"} stroke-opacity=".32" stroke-width="1.2" fill="none" />
           </g>
         )}
       </svg>

@@ -169,7 +169,7 @@ main > *:nth-child(n + 5) { animation-delay: 100ms; }
 .sky--short { min-height: 156px; }
 .sky--short .sky__body { justify-content: flex-end; min-height: inherit; }
 .sky--short .sky__art { height: 70%; }
-.sky__art { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.sky__art { filter: saturate(0.72); position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
 .sky__body { position: relative; height: 100%; padding: 18px 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .sky--full .sky__body > .sky__balance { margin-top: auto; }
 .sky__title { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }
@@ -582,6 +582,23 @@ main.welcome { justify-content: flex-start; gap: 14px; }
 .welcome__lede { font-size: 13.5px; color: var(--muted); padding: 0 4px; }
 .welcome__lede b { color: var(--text); }
 .welcome__actions { margin-top: auto; }
+
+/* ---------- Lock: the night fills the window; the form sits on the ground below it ---------- */
+main.lock { position: relative; padding: 0 16px 14px; gap: 0; overflow: hidden; }
+.lock__sky { position: absolute; inset: 0 0 auto; height: 360px; z-index: 0; -webkit-mask-image: linear-gradient(#000 60%, transparent 94%); mask-image: linear-gradient(#000 60%, transparent 94%); }
+.lock__sky .sky { height: 100%; border-radius: 0; }
+.lock__head { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 92px 8px 0; text-align: center; color: #eaf0ff; }
+.lock__head .brand { margin-bottom: 10px; filter: drop-shadow(0 6px 18px rgb(8 12 32 / 0.6)); }
+.lock__head .mark-glyph { filter: none; }
+.lock__title { font-size: 32px; font-weight: 800; letter-spacing: -0.035em; line-height: 1.1; }
+.lock__tag { font-size: 14px; font-weight: 600; color: #c9d3f5; }
+.lock__form { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 10px; margin-top: 64px; }
+.lock__pw { position: relative; display: block; }
+.lock__pw input { height: 52px; padding-right: 72px; font-size: 15px; }
+.lock__eye { position: absolute; top: 8px; right: 8px; height: 36px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--raised); color: var(--muted); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.lock__eye:hover { color: var(--text); }
+.lock__forgot { align-self: center; margin-top: 4px; }
+main.lock .claim { position: relative; z-index: 1; }
 
 /* ---------- Account tray ---------- */
 .tray { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-end; background: var(--tray-scrim); animation: fade var(--duration-ui) var(--ease-out) both; }
