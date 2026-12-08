@@ -263,7 +263,14 @@ export async function importAccount(address: string, profile: EcdsaProfile, labe
  * "pq" index i the original address is the OZ counterfactual address of key i; it stays the same
  * after migration and rotation. Checks indices 0..9 and adds every deployed one not yet listed.
  */
-export async function discoverCreatedAccounts() {
+let discovering: Promise<StoredAccount[]> | null = null;
+/** One scan at a time: the popup runs it unasked whenever the list is empty, so two windows can overlap. */
+export function discoverCreatedAccounts() {
+  discovering ??= scanCreatedAccounts().finally(() => { discovering = null; });
+  return discovering;
+}
+
+async function scanCreatedAccounts() {
   const accounts = await store.getAccounts();
   const added: StoredAccount[] = [];
   for (let i = 0; i < 10; i++) {
@@ -287,8 +294,12 @@ export async function discoverCreatedAccounts() {
     }
     added.push({ id: newId(), label: `Vault ${accounts.length + added.length + 1}`, address, profile: "pq", keyIndex, status, kind: info.kind, verified: false, createdHere: true });
   }
-  if (added.length) await store.setAccounts([...accounts, ...added]);
-  return added;
+  if (!added.length) return added;
+  // The scan makes network calls; re-read so an account added meanwhile is kept, not overwritten.
+  const now = await store.getAccounts();
+  const fresh = added.filter((a) => !now.some((b) => BigInt(b.address) === BigInt(a.address)));
+  if (fresh.length) await store.setAccounts([...now, ...fresh]);
+  return fresh;
 }
 
 async function findKeyIndex(profile: EcdsaProfile, state: Awaited<ReturnType<typeof readHybridState>>) {

@@ -229,6 +229,16 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
   const [tray, setTray] = useState(false);
   useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, []);
+  // With no accounts listed (right after restoring from words, typically), look for the vault
+  // accounts these words created without being asked. Add/Create stay hidden while it runs:
+  // creating index 0 before the scan lists a deployed index-0 account would duplicate it.
+  const [scan, setScan] = useState<"idle" | "running" | "failed">("idle");
+  const discover = async () => {
+    setScan("running"); setErr(null);
+    try { const found = await rpc<unknown[]>("discover"); setScan("idle"); if (found.length) await reload(); }
+    catch (e) { setScan("failed"); setErr(errMsg(e)); }
+  };
+  useEffect(() => { if (!selected) discover(); }, []);
   const hybrid = selected?.status === "hybrid";
 
   return (
@@ -257,13 +267,25 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       )}
       {!selected && (
         <section class="stack">
-          <Sky seed="empty" lights="none" size="short">
-            <h1 class="sky__title">No accounts yet</h1>
-            <p class="sky__text">Add the account you want to protect, or find accounts this wallet created earlier.</p>
-          </Sky>
-          <Btn onClick={() => go("add")}>Add an existing account</Btn>
-          <Btn kind="ghost" onClick={async () => { try { const r = await rpc<any[]>("discover"); if (!r.length) setErr("No accounts created by this wallet were found for these words."); reload(); } catch (e) { setErr(errMsg(e)); } }}>Find accounts created by this wallet</Btn>
-          <Btn kind="ghost" onClick={async () => { await rpc("createAccount"); reload(); }}>Create a new vault account</Btn>
+          {scan === "running" ? (
+            <>
+              <Sky seed="empty" lights="none" size="short">
+                <h1 class="sky__title">Looking for your accounts</h1>
+                <p class="sky__text">Checking which vault accounts these recovery words created.</p>
+              </Sky>
+              <p class="scan-status" role="status"><span class="spinner" aria-hidden="true" />This takes a few seconds</p>
+            </>
+          ) : (
+            <>
+              <Sky seed="empty" lights="none" size="short">
+                <h1 class="sky__title">No accounts yet</h1>
+                <p class="sky__text">Add the account you want to protect, or create a new vault account.</p>
+              </Sky>
+              <Btn onClick={() => go("add")}>Add an existing account</Btn>
+              {scan === "failed" && <Btn kind="ghost" onClick={discover}>Look for my accounts again</Btn>}
+              <Btn kind="ghost" onClick={async () => { await rpc("createAccount"); reload(); }}>Create a new vault account</Btn>
+            </>
+          )}
           <Err msg={err} />
         </section>
       )}

@@ -190,6 +190,7 @@ main > *:nth-child(n + 5) { animation-delay: 100ms; }
 .sky--full .sky__body > .sky__balance { margin-top: auto; }
 .sky__title { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }
 .sky__text { font-size: 13px; color: #c9d3f5; max-width: 34ch; }
+.scan-status { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 0; font-size: 13px; color: var(--muted); }
 
 .sky__balance { display: flex; align-items: baseline; gap: 8px; line-height: 1.05; }
 .sky__balance b { font-size: 44px; font-weight: 800; letter-spacing: -0.035em; animation: rise var(--duration-ui) var(--ease-out) both; }
