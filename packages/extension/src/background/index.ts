@@ -54,6 +54,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   inspect: ({ id }) => wallet.inspect(id),
   prepareMigration: ({ id, acceptDroppedProtections }) => wallet.prepareMigration(id, !!acceptDroppedProtections),
   runMigration: ({ id, prepId }) => wallet.runMigration(id, prepId),
+  prepareHandover: ({ address }) => wallet.prepareHandover(address),
+  finishHandover: ({ address, keyIndex, txHash, label }) => wallet.finishHandover(address, Number(keyIndex), txHash, label),
   resumeVerification: ({ id }) => wallet.resumeVerification(id),
   migrationProgress: () => store.getLocal("migration"),
   clearMigrationProgress: () => store.setLocal("migration", null),

@@ -16,6 +16,8 @@ interface LocalShape {
   migration?: MigrationProgress | null;
   /** Accounts a system notification was already shown for while exposed (threat model C3). */
   notifiedEmergencies?: string[];
+  /** A hand-over waiting for the other wallet to send it: its key index stays reserved. */
+  handover?: { address: string; keyIndex: number } | null;
 }
 
 export async function getLocal<K extends keyof LocalShape>(key: K): Promise<LocalShape[K]> {

@@ -345,3 +345,45 @@ describe.runIf(!!DEVNET)("gate 7: return to classical (devnet fork)", () => {
     TIMEOUT,
   );
 });
+
+// ----------------------------------------------------------------------------- hand-over
+
+describe.runIf(!!DEVNET)("hand-over: the old wallet signs, new keys take over (devnet fork)", () => {
+  // The account's own wallet (its recovery words stay there) signs the upgrade to NEW keys made
+  // from a different set of words. Nothing from the old wallet is needed except its signature.
+  const NEW_WORDS = entropyToMnemonic(sha256(utf8ToBytes("pq-vault public fixture handover")), wordlist);
+  const CASES = WALLETS.filter((w) => ["openzeppelin", "argent-0.4.0", "argent-0.5.0", "braavos-1.2.0"].includes(w.name));
+
+  it("refuses new keys unless the caller asks for a hand-over", async () => {
+    const { address, keys: oldKeys } = await deployClassical(WALLETS[0]!, RUN + 300);
+    const info = await kit.inspectAccount(provider, address);
+    const fresh = kit.prepareKeys(kit.deriveAccountKeys(NEW_WORDS, RUN + 300, "pq"));
+    expect(oldKeys.ecdsaPublicKey).not.toBe(fresh.ecdsaPublicKey);
+    expect(() => kit.migrationCalls(info, fresh, { verifierClass: kit.VERIFIERS["shake-baseline"] })).toThrow(/do not control/);
+  }, TIMEOUT);
+
+  it.each(CASES.map((w, i) => [w.name, w, i] as const))(
+    "%s: old wallet signs once; only the new keys control the account",
+    async (_, w, i) => {
+      const { address, keys: oldKeys, classical } = await deployClassical(w, RUN + 310 + i);
+      const fresh = kit.prepareKeys(kit.deriveAccountKeys(NEW_WORDS, RUN + 310 + i, "pq"));
+      const info = await kit.inspectAccount(provider, address);
+      expect(info.migratable, info.reason).toBe(true);
+      const calls = kit.migrationCalls(info, fresh, { verifierClass: kit.VERIFIERS["shake-baseline"], handover: true });
+      expect(await status((await classical.execute(calls)).transaction_hash)).toBe("SUCCEEDED");
+
+      const state = await kit.readHybridState(provider, address);
+      expect(kit.verifyStoredKeys(state, fresh)).toEqual([]);
+      expect(kit.isPinnedAccountClass(state.classHash)).toBe(true);
+
+      const sent = await kit.simulateThenExecute(account(address, new kit.HybridSigner(fresh)), [transfer(10n ** 15n)]);
+      expect(await status(sent.transaction_hash!)).toBe("SUCCEEDED");
+      const bounds = { resourceBounds: (sent.simulation as any).resourceBounds } as any;
+      // The old wallet's key no longer signs for the account, alone or with the new Falcon key.
+      await expect(account(address, new EcdsaOnlySigner(oldKeys.ecdsaPrivateKey)).execute([transfer(10n ** 15n)], bounds)).rejects.toThrow(/invalid signature|validat/i);
+      const mixed = { ...fresh, ecdsaPrivateKey: oldKeys.ecdsaPrivateKey, ecdsaPublicKey: oldKeys.ecdsaPublicKey };
+      await expect(account(address, new kit.HybridSigner(mixed)).execute([transfer(10n ** 15n)], bounds)).rejects.toThrow(/invalid signature|validat/i);
+    },
+    TIMEOUT,
+  );
+});

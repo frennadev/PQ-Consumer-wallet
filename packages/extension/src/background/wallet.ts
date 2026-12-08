@@ -290,6 +290,79 @@ export async function discoverCreatedAccounts() {
   return added;
 }
 
+/**
+ * Free "pq" key index for a new key pair. Below 10, because restoring an account by address scans
+ * indices 0..9; a pending hand-over keeps its index reserved.
+ */
+async function freePqIndex(accounts: StoredAccount[]) {
+  const pending = await store.getLocal("handover");
+  const used = new Set(accounts.filter((a) => a.profile === "pq").map((a) => a.keyIndex));
+  if (pending) used.add(pending.keyIndex);
+  for (let i = 0; i < 10; i++) if (!used.has(i)) return i;
+  throw new Error("this wallet already holds 10 accounts");
+}
+
+/**
+ * Hand-over: upgrades an account another wallet controls (Ready/Argent X, Braavos, ...) to NEW keys
+ * from these words. That wallet signs and sends the returned calls itself, so its recovery words
+ * and keys never come here. After it lands, only the new keys control the account.
+ */
+export async function prepareHandover(address: string) {
+  const addr = num.toHex(address);
+  const accounts = await store.getAccounts();
+  if (accounts.some((a) => BigInt(a.address) === BigInt(addr))) throw new Error("account already added");
+  const info = await withProvider((p) => inspectAccount(p, addr));
+  if (info.kind === "not-deployed") throw new Error(info.reason);
+  if (info.kind === "pq-hybrid") throw new Error("this account is already hybrid");
+  const keyIndex = await freePqIndex(accounts);
+  const keys = await keysFor("pq", keyIndex);
+  const calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], handover: true });
+  // A fee estimate without the other wallet's signature; that wallet shows the real fee.
+  let estimatedFee: string | null = null;
+  try {
+    const p = await provider();
+    const est: any = await new Account({ provider: p, address: addr, signer: "0x1", cairoVersion: "1" }).estimateInvokeFee(calls, { skipValidate: true } as any);
+    estimatedFee = BigInt(est.overall_fee).toString();
+  } catch {
+    /* unknown until the other wallet quotes it */
+  }
+  await store.setLocal("handover", { address: addr, keyIndex });
+  return { address: addr, keyIndex, info, estimatedFee, calls: toPlainCalls(calls) };
+}
+
+/**
+ * After the other wallet sent the hand-over: waits for it, checks the account now stores exactly
+ * our new keys on a pinned class, adds it, then runs the usual hybrid test transfer.
+ */
+export async function finishHandover(address: string, keyIndex: number, txHash: string, label?: string) {
+  const addr = num.toHex(address);
+  const progress: MigrationProgress = { accountId: `handover:${addr}`, step: 1, txHash };
+  await setProgress(progress);
+  try {
+    await waitTx(txHash);
+    const keys = await keysFor("pq", keyIndex);
+    const state = await withProvider((p) => readHybridState(p, addr));
+    const problems = verifyStoredKeys(state, keys);
+    if (!isPinnedAccountClass(state.classHash)) problems.push(`class ${state.classHash} is not pinned`);
+    if (problems.length) throw new Error(`hand-over landed but verification failed: ${problems.join("; ")}`);
+    const accounts = await store.getAccounts();
+    let acc = accounts.find((a) => BigInt(a.address) === BigInt(addr));
+    if (!acc) {
+      acc = { id: newId(), label: label || `Account ${accounts.length + 1}`, address: addr, profile: "pq", keyIndex, status: "hybrid", kind: "pq-hybrid", verified: false };
+      await store.setAccounts([...accounts, acc]);
+    }
+    await store.setLocal("selectedId", acc.id);
+    await store.setLocal("handover", null);
+    progress.accountId = acc.id;
+    await finishMigration(acc.id, progress);
+    return { ...progress, accountId: acc.id };
+  } catch (e: any) {
+    progress.error = e?.message ?? String(e);
+    await setProgress(progress);
+    throw e;
+  }
+}
+
 async function findKeyIndex(profile: EcdsaProfile, state: Awaited<ReturnType<typeof readHybridState>>) {
   for (let i = 0; i < 10; i++) {
     if (verifyStoredKeys(state, await keysFor(profile, i)).length === 0) return i;

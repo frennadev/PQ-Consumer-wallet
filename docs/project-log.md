@@ -162,6 +162,20 @@ Now on `HybridMigratableAccount` with the SHAKE-256 baseline verifier. Balance a
   reason, "Account: invalid signature"), on a plain account (correctly FAILS), and on the mainnet
   vault above: **all 19 keyless checks pass**. The owner checks are for the owner to run.
 
+### Hand-over: upgrade an existing wallet without its recovery words (Dec 8)
+
+- Asking for another wallet's recovery words is a red flag, so existing accounts can now be
+  **handed over** instead: this wallet makes NEW keys, the account's own wallet (Ready/Argent X,
+  Braavos, ...) signs one upgrade transaction that installs them, and only the new keys control
+  the account afterwards. Same address and funds. The contract already allowed it (`migrate`
+  takes any key pair that proves itself); only the kit refused a different key.
+- Kit: `migrationCalls(..., { handover: true })`. Engine: `prepareHandover(address)` (calls for
+  the other wallet, a fee estimate, the key index kept reserved) and `finishHandover(...)` (waits,
+  checks the stored keys, adds the account, runs the usual hybrid test transfer).
+- Devnet (Sepolia fork): OpenZeppelin, Argent 0.4.0 and 0.5.0, Braavos 1.2.0 all hand over; the
+  new keys sign; the old key alone, or old ECDSA + new Falcon, is rejected. Without the flag the
+  kit still refuses keys that don't match.
+
 ---
 
 ## 3. Questions answered along the way

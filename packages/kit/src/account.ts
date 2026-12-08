@@ -87,6 +87,12 @@ export interface MigrationOptions {
   verifierClass: string;
   acceptDroppedProtections?: boolean;
   allowedVerifiers?: Record<string, string>;
+  /**
+   * Hand-over: `keys` are NEW keys from this wallet, not the account's current key. The account's
+   * current wallet (e.g. Ready/Argent X, Braavos) signs the upgrade itself, so this wallet never
+   * needs that wallet's recovery words; afterwards only the new keys control the account.
+   */
+  handover?: boolean;
 }
 
 /**
@@ -95,7 +101,7 @@ export interface MigrationOptions {
  * acceptDroppedProtections: true after showing them to the user. Always upgrade+migrate together.
  */
 export function migrationCalls(info: AccountInfo, keys: PreparedKeys, opts: MigrationOptions): Call[] {
-  const { migratableClass = CLASSES.HybridMigratableAccount, verifierClass, acceptDroppedProtections = false, allowedVerifiers = KNOWN_VERIFIERS } = opts;
+  const { migratableClass = CLASSES.HybridMigratableAccount, verifierClass, acceptDroppedProtections = false, allowedVerifiers = KNOWN_VERIFIERS, handover = false } = opts;
   if (!info.migratable) throw new Error(`not migratable: ${info.reason}`);
   if (info.needs.length) throw new Error(`migration needs: ${info.needs.join("; ")}. This wallet cannot provide it.`);
   if (info.drops.length && !acceptDroppedProtections) {
@@ -103,7 +109,7 @@ export function migrationCalls(info: AccountInfo, keys: PreparedKeys, opts: Migr
   }
   if (!same(migratableClass, CLASSES.HybridMigratableAccount)) throw new Error("migratable class is not the pinned one");
   assertAllowedVerifier(verifierClass, allowedVerifiers);
-  if (info.currentEcdsaKey && !same(info.currentEcdsaKey, keys.ecdsaPublicKey)) {
+  if (!handover && info.currentEcdsaKey && !same(info.currentEcdsaKey, keys.ecdsaPublicKey)) {
     throw new Error("these words do not control this account (derived ECDSA key differs from the on-chain key)");
   }
   const args = migrationArgs(keys, verifierClass);
