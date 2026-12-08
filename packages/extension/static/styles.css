@@ -296,7 +296,8 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12.5px; l
 .hero { gap: 16px; padding: 16px; }
 .hero__id { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .hero__id strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.addr { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.addr { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.hero__id .row strong { min-width: 0; }
 .addr a { text-decoration: none; }
 .addr a:hover code { color: var(--text); }
 .addr .btn.small { min-height: 24px; padding: 0 8px; font-size: 11px; }

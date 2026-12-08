@@ -258,15 +258,15 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       )}
       {selected && (
         <section class="card hero">
-          <div class="row">
-            <div class="hero__id">
+          <div class="hero__id">
+            <div class="row">
               <strong>{selected.label}</strong>
-              <span class="addr">
-                <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
-                <Copy text={selected.address} />
-              </span>
+              <StatusBadge a={selected} />
             </div>
-            <StatusBadge a={selected} />
+            <span class="addr">
+              <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
+              <Copy text={selected.address} />
+            </span>
           </div>
           <div class="hero__balance">
             <span class="eyebrow">STRK balance</span>
