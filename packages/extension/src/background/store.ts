@@ -10,7 +10,7 @@ interface LocalShape {
   /** Symbol and decimals of tokens seen in transactions (token address -> info). */
   tokenMeta?: Record<string, { symbol: string; decimals: number }>;
   /** Per account: tokens other than STRK/ETH it has received, and the newest block searched for them. */
-  tokens?: Record<string, { address: string; list: string[]; scanned: number }>;
+  tokens?: Record<string, { address: string; list: string[]; scanned: number; v?: number }>;
   /** Legacy location of the vault, moved to IndexedDB on first read (see getVault). */
   vault?: VaultBlob;
   accounts?: StoredAccount[];

@@ -54,3 +54,16 @@ export function allowancesInCalls(calls: { contractAddress: string; entrypoint: 
   }
   return out;
 }
+
+/** Tokens that sent `account` something in a list of receipt events (both Transfer layouts). */
+export function tokensReceived(events: { from_address?: string; keys?: string[]; data?: string[] }[], account: string): string[] {
+  const out = new Set<string>();
+  for (const e of events) {
+    const keys = e.keys ?? [];
+    const data = e.data ?? [];
+    if (!e.from_address || !keys.length || !eq(keys[0], TRANSFER_KEY)) continue;
+    const to = keys.length >= 3 ? keys[2] : keys.length === 1 && data.length >= 4 ? data[1] : undefined;
+    if (to && eq(to, account)) out.add(num.toHex(e.from_address));
+  }
+  return [...out];
+}

@@ -1,6 +1,6 @@
 // Token effects shown in the approval window ("You send / You receive / Allows").
 import { describe, it, expect } from "vitest";
-import { transfersInTrace, netChanges, allowancesInCalls } from "../src/background/changes.js";
+import { transfersInTrace, netChanges, allowancesInCalls, tokensReceived } from "../src/background/changes.js";
 import { TRANSFER_KEY } from "../src/background/history.js";
 
 const ME = "0xabc";
@@ -45,5 +45,15 @@ describe("token effects", () => {
     expect(a).toHaveLength(2);
     expect(a[0]).toMatchObject({ amount: 100n, unlimited: false });
     expect(a[1].unlimited).toBe(true);
+  });
+
+  it("finds tokens received in receipts, both layouts", () => {
+    const got = tokensReceived([
+      { from_address: STRK, keys: [TRANSFER_KEY, ME, POOL], data: ["0x5", "0x0"] },
+      { from_address: USDC, keys: [TRANSFER_KEY], data: [POOL, ME, "0x5", "0x0"] },
+      { from_address: "0x77", keys: [TRANSFER_KEY, POOL, ME], data: ["0x5", "0x0"] },
+      { from_address: "0x88", keys: ["0x1234", POOL, ME], data: [] },
+    ], ME);
+    expect(got).toEqual([USDC, "0x77"]);
   });
 });

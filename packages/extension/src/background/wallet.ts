@@ -1,6 +1,6 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
 import { Account, RpcProvider, byteArray, hash, num, shortString, uint256, type Call, type TypedData } from "starknet";
-import { allowancesInCalls, netChanges, transfersInTrace } from "./changes.js";
+import { allowancesInCalls, netChanges, tokensReceived, transfersInTrace } from "./changes.js";
 import {
   CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
   migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
@@ -711,16 +711,18 @@ export async function sendPrepared(prepId: string) {
 
 const TOKEN_SCAN_FIRST = 300_000; // blocks searched back on the first look at an account
 const TOKEN_SCAN_PAGES = 20;
+const TOKEN_SCAN_V = 2; // bump to search the whole first window again (search method changed)
 const isBuiltin = (t: string) => Object.values(TOKENS).some((k) => same(k.address, t));
 
 /** Adds tokens to an account's list (kept on this device only); `scanned` > 0 also moves the search mark. */
 async function rememberTokens(acc: StoredAccount, tokens: string[], scanned: number) {
   const all = (await store.getLocal("tokens")) ?? {};
   let e = all[acc.id];
-  if (!e || !same(e.address, acc.address)) e = { address: num.toHex(acc.address), list: [], scanned: 0 };
+  if (!e || !same(e.address, acc.address)) e = { address: num.toHex(acc.address), list: [], scanned: 0, v: TOKEN_SCAN_V };
+  if (e.v !== TOKEN_SCAN_V) e = { ...e, scanned: 0, v: TOKEN_SCAN_V };
   const list = [...e.list];
   for (const t of tokens) { const k = num.toHex(t); if (!isBuiltin(k) && !list.some((x) => same(x, k))) list.push(k); }
-  all[acc.id] = { address: e.address, list: list.slice(-100), scanned: Math.max(e.scanned, scanned) };
+  all[acc.id] = { address: e.address, list: list.slice(-100), scanned: Math.max(e.scanned, scanned), v: TOKEN_SCAN_V };
   await store.setLocal("tokens", all);
   return all[acc.id];
 }
@@ -767,6 +769,28 @@ async function tokensSentTo(who: string, from: number, to: number): Promise<stri
 }
 
 /**
+ * Tokens received in the account's own transactions in [from, to]: every transaction it sends pays
+ * its fee in STRK, so STRK transfers from it list them; their receipts show what came in. Catches
+ * tokens whose Transfer event keeps the recipient in data (not searchable by key).
+ */
+async function tokensFromOwnTxs(who: string, from: number, to: number): Promise<string[]> {
+  const hashes = await withProvider(async (p) => {
+    const found = new Set<string>();
+    let continuation_token: string | undefined;
+    for (let page = 0; page < TOKEN_SCAN_PAGES; page++) {
+      const r: any = await timed(p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, address: TOKENS.STRK.address, keys: [[TRANSFER_KEY], [who]], chunk_size: 100, continuation_token } as any), 12_000);
+      for (const e of r.events ?? []) if (e.transaction_hash) found.add(e.transaction_hash);
+      continuation_token = r.continuation_token;
+      if (!continuation_token) break;
+    }
+    return [...found].slice(-60);
+  });
+  const lists = await Promise.all(hashes.map((h) =>
+    timed(withProvider((p) => p.getTransactionReceipt(h)), HISTORY_CALL_MS).then((r: any) => tokensReceived(r?.events ?? r?.value?.events ?? [], who)).catch(() => [] as string[])));
+  return lists.flat();
+}
+
+/**
  * Tokens the account holds besides STRK and ETH: ones it received in transactions from this wallet
  * and ones found by searching the chain for transfers to it (only new blocks after the first look).
  * Only non-zero balances are returned.
@@ -780,8 +804,9 @@ export async function otherTokens(accountId: string): Promise<TokenBalance[]> {
     const head = await timed(withProvider((p) => p.getBlockNumber()), HISTORY_CALL_MS);
     const from = entry.scanned ? entry.scanned + 1 : Math.max(0, head - TOKEN_SCAN_FIRST);
     if (from <= head) {
-      const found = await tokensSentTo(who, from, head)
-        .catch(() => (entry.scanned ? Promise.reject(new Error("scan failed")) : tokensSentTo(who, Math.max(0, head - 20_000), head)));
+      const scan = (a: number) => Promise.all([tokensSentTo(who, a, head), tokensFromOwnTxs(who, a, head)]).then(([x, y]) => [...x, ...y]);
+      const found = await scan(from)
+        .catch(() => (entry.scanned ? Promise.reject(new Error("scan failed")) : scan(Math.max(0, head - 20_000))));
       entry = await rememberTokens(acc, found, head);
     }
   } catch { /* keep the known list; the next look searches again */ }
