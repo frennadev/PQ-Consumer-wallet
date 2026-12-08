@@ -80,3 +80,34 @@ export function pendingFromNotes(notes: TxNote[], items: HistoryItem[], now: num
       kind: n.token ? "send" : "call", token: n.token, amount: n.amount, counterparty: n.to,
     }));
 }
+
+/**
+ * What a transaction did, read from the transaction itself, for history lines this wallet has no note for
+ * (sent before notes existed, from another wallet, or a note that was lost). `names` maps selectors
+ * (normalized hex) to entrypoint names. Returns null when it is just some contract call.
+ */
+export function labelFromTx(tx: { type?: string; calldata?: string[] } | null | undefined, account: string, names: Map<string, string>): string | null {
+  if (!tx) return null;
+  if (tx.type === "DEPLOY_ACCOUNT") return "Deployed account";
+  if (tx.type !== "INVOKE" || !tx.calldata?.length) return null;
+  // Cairo 1 multicall: [count, (to, selector, data_len, ...data) * count].
+  const d = tx.calldata;
+  const calls: { to: string; name: string | undefined; data: string[] }[] = [];
+  try {
+    let i = 1;
+    for (let k = 0, n = Number(BigInt(d[0])); k < n && k < 32; k++) {
+      const len = Number(BigInt(d[i + 2]));
+      calls.push({ to: d[i], name: names.get(normHash(d[i + 1])), data: d.slice(i + 3, i + 3 + len) });
+      i += 3 + len;
+    }
+  } catch { return null; }
+  if (!calls.length) return null;
+  const has = (n: string) => calls.some((c) => c.name === n);
+  if (has("migrate")) return has("upgrade") ? "Hybrid upgrade" : "Registered keys";
+  if (has("finish_rollback")) return "Returned to classical";
+  if (has("rotate_ecdsa_public_key") || has("rotate_falcon_public_key")) return "Rotated keys";
+  if (has("set_verifier_class_hash")) return "Verifier update";
+  if (calls.length === 1 && calls[0].name === "transfer" && calls[0].data[0] && eq(calls[0].data[0], account)) return "Test transfer";
+  if (calls.length === 1 && calls[0].name === "approve") return "Token approval";
+  return null;
+}

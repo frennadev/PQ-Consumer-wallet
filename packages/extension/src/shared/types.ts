@@ -128,6 +128,8 @@ export interface HistoryPage {
   items: HistoryItem[];
   /** False once the scan reached the start of the chain. */
   more: boolean;
+  /** From what this wallet remembered, without asking the chain (shown first, then refreshed). */
+  cached?: boolean;
 }
 
 /** What the wallet remembers about a transaction it sent itself. */

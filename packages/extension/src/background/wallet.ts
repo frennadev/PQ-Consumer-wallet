@@ -8,7 +8,7 @@ import {
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
 import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
-import { TRANSFER_KEY, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
+import { TRANSFER_KEY, labelFromTx, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
 import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
 
 // ---------------------------------------------------------------- lock state and keys
@@ -738,7 +738,16 @@ const HISTORY_MIN_WINDOW = 2_000; // blocks; first backward step
 const HISTORY_MAX_WINDOW = 2_000_000;
 const HISTORY_STEPS = 10; // most backward steps per request
 const HISTORY_KEEP = 600; // most transactions remembered per account
-const HISTORY_BUDGET_MS = 7_000; // stop scanning further back after this; the next request continues
+const HISTORY_BUDGET_MS = 7_000; // stop scanning further back after this ("Load older"); the next request continues
+const HISTORY_FIRST_MS = 3_000; // the same, for the first look at an account: show something soon
+const HISTORY_CALL_MS = 6_000; // one getEvents page; a public node can hang ~30 s on a busy range, so move to the next one
+/** Rejects if the call takes longer than `ms`, so withProvider moves on to the next provider. */
+const timed = <T>(p: Promise<T>, ms: number) => new Promise<T>((ok, fail) => {
+  const t = setTimeout(() => fail(new Error(`RPC timeout after ${ms / 1000} s`)), ms);
+  p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); fail(e); });
+});
+const HISTORY_STEP_MS = 9_000; // one window scan (four filters, all their pages)
+const HISTORY_EXTRAS_MS = 3_000; // block times and labels for the lines shown
 const HISTORY_PAGES = 10; // pages of 100 per filter before a window counts as too big
 
 /** Every Transfer of STRK and ETH from and to the address in [from, to]. One provider per scan, so continuation tokens stay valid. */
@@ -756,7 +765,9 @@ async function scanTransfers(address: string, from: number, to: number): Promise
     let continuation_token: string | undefined;
     for (let page = 0; ; page++) {
       if (page === HISTORY_PAGES) { complete = false; break; } // too many for one window: the caller retries it smaller
-      const r: any = await p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, address: TOKENS[f.token].address, keys: f.keys, chunk_size: 100, continuation_token } as any);
+      // Any failure here (a hang, a 500 on a busy range) is the node's: let withProvider try the next one.
+      const r: any = await timed(p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, address: TOKENS[f.token].address, keys: f.keys, chunk_size: 100, continuation_token } as any), HISTORY_CALL_MS)
+        .catch((e) => { throw new Error(`events: network error from the node (${String(e?.message ?? e).slice(0, 120)})`); });
       for (const e of r.events ?? []) { const t = parseTransfer(f.token, e); if (t) found.push(t); }
       continuation_token = r.continuation_token;
       if (!continuation_token) break;
@@ -766,16 +777,26 @@ async function scanTransfers(address: string, from: number, to: number): Promise
   return { events: out, complete };
 }
 
-/** Block time, asking each provider in turn (one returned no timestamp for a fresh block). */
+/** Block time from whichever provider answers first with one (one returned no timestamp for a fresh block). */
 async function blockTime(block: number): Promise<number | undefined> {
   const { rpcUrls } = await store.getSettings();
-  for (const nodeUrl of rpcUrls) {
-    try {
-      const b: any = await (await rpcFor(nodeUrl)).getBlockWithTxHashes(block);
-      if (typeof b?.timestamp === "number") return b.timestamp;
-    } catch { /* next provider */ }
-  }
-  return undefined;
+  return Promise.any(rpcUrls.map(async (nodeUrl) => {
+    const b: any = await (await rpcFor(nodeUrl)).getBlockWithTxHashes(block);
+    if (typeof b?.timestamp !== "number") throw new Error("no timestamp");
+    return b.timestamp as number;
+  })).catch(() => undefined);
+}
+
+/** Entrypoint names this wallet's own transactions use, by selector, for labelling history. */
+const SELECTOR_NAMES = new Map(
+  ["upgrade", "migrate", "finish_rollback", "rotate_ecdsa_public_key", "rotate_falcon_public_key", "set_verifier_class_hash", "transfer", "approve"]
+    .map((n) => [normHash(hash.getSelectorFromName(n)), n] as const),
+);
+
+/** "" = read it, a plain contract call; null = could not read it now (asked again next time). */
+async function txLabel(txHash: string, account: string): Promise<string | null> {
+  try { return labelFromTx(await withProvider((p) => p.getTransactionByHash(txHash)) as any, account, SELECTOR_NAMES) ?? ""; }
+  catch { return null; }
 }
 
 const txCount = (events: { hash: string }[]) => new Set(events.map((e) => e.hash)).size;
@@ -787,28 +808,45 @@ const txCount = (events: { hash: string }[]) => new Set(events.map((e) => e.hash
  * when crowded, so a quiet account and a busy one both answer in a few requests. Only STRK and
  * ETH movements and the account's own transactions show up (other tokens are not tracked).
  */
-export async function accountHistory(accountId: string, count = HISTORY_PAGE, older = false): Promise<HistoryPage> {
+export async function accountHistory(accountId: string, count = HISTORY_PAGE, older = false, cachedOnly = false): Promise<HistoryPage> {
   const acc = await getAccount(accountId);
   const notes = ((await store.getLocal("txNotes")) ?? []).filter((n) => n.accountId === accountId);
   if (acc.status === "undeployed") return { items: pendingFromNotes(notes, [], Date.now()), more: false };
   const all = (await store.getLocal("history")) ?? {};
   let c: store.HistoryCache | undefined = all[accountId];
   if (c && (!same(c.address, acc.address) || !c.window)) c = undefined;
-  const head = await withProvider((p) => p.getBlockNumber());
+  if (cachedOnly) {
+    // What is already here, at once; the caller asks again for the fresh version.
+    if (!c) return { items: pendingFromNotes(notes, [], Date.now()), more: true, cached: true };
+    const items = summarize(c.events.map((e) => ({ ...e, value: BigInt(e.value) })), acc.address, notes);
+    const shown = items.slice(0, count);
+    for (const it of shown) { it.time = c.times[it.block]; if (!it.label && c.labels?.[it.hash]) it.label = c.labels[it.hash]; }
+    return { items: [...pendingFromNotes(notes, items, Date.now()), ...shown], more: true, cached: true };
+  }
+  // Public nodes can stall; every network step below has a time limit, and a failed step keeps what is
+  // already known instead of failing the whole history.
+  let head: number;
+  try { head = await timed(withProvider((p) => p.getBlockNumber()), HISTORY_CALL_MS); }
+  catch (e) { if (c) return accountHistory(accountId, count, older, true); throw e; }
   const toRaw = (e: RawEvent) => ({ ...e, value: e.value.toString() });
   if (c && head > c.head) {
     // New blocks since the last look. If that gap is too big to read in one go, start over from the top.
-    const fresh = head - c.head <= HISTORY_MAX_WINDOW ? await scanTransfers(acc.address, c.head + 1, head) : null;
-    if (fresh?.complete) { c.events.push(...fresh.events.map(toRaw)); c.head = head; }
-    else c = undefined;
+    if (head - c.head > HISTORY_MAX_WINDOW) c = undefined;
+    else {
+      const fresh = await timed(scanTransfers(acc.address, c.head + 1, head), HISTORY_STEP_MS).catch(() => null);
+      if (!fresh) return accountHistory(accountId, count, older, true); // try again next time
+      if (fresh.complete) { c.events.push(...fresh.events.map(toRaw)); c.head = head; }
+      else c = undefined;
+    }
   }
   const first = !c;
   if (!c) c = { address: acc.address, head, oldest: head + 1, window: HISTORY_MIN_WINDOW, events: [], times: {} };
   // Reach further back only on the first look or when asked; reopening just reads the new blocks.
-  const deadline = Date.now() + HISTORY_BUDGET_MS;
+  const deadline = Date.now() + (older ? HISTORY_BUDGET_MS : HISTORY_FIRST_MS);
   for (let step = 0; (first || older) && step < HISTORY_STEPS && c.oldest > 0 && txCount(c.events) < count && Date.now() < deadline; step++) {
     const from = Math.max(0, c.oldest - c.window);
-    const found = await scanTransfers(acc.address, from, c.oldest - 1);
+    const found = await timed(scanTransfers(acc.address, from, c.oldest - 1), HISTORY_STEP_MS).catch(() => null);
+    if (!found) break; // a node is struggling: show what is here; "Load older" carries on
     if (!found.complete) { c.window = Math.max(100, Math.floor(c.window / 4)); continue; } // nothing kept: retry this range smaller
     c.events.push(...found.events.map(toRaw));
     c.oldest = from;
@@ -824,14 +862,22 @@ export async function accountHistory(accountId: string, count = HISTORY_PAGE, ol
     items = items.filter((i) => i.block >= keepFrom);
   }
   const shown = items.slice(0, count);
+  const labels = (c.labels ??= {});
   const missing = [...new Set(shown.map((i) => i.block).filter((b) => c!.times[b] == null))];
-  for (let i = 0; i < missing.length; i += 5) {
-    const times = await Promise.all(missing.slice(i, i + 5).map(blockTime));
-    times.forEach((t, k) => { if (t != null) c!.times[missing[i + k]] = t; });
-  }
-  for (const it of shown) it.time = c.times[it.block];
+  const unlabelled = shown.filter((i) => i.kind === "call" && !i.label && labels[i.hash] == null).map((i) => i.hash);
+  // Block times and labels together, a few at a time.
+  const jobs: (() => Promise<void>)[] = [
+    ...missing.map((b) => async () => { const t = await blockTime(b); if (t != null) c!.times[b] = t; }),
+    ...unlabelled.map((h) => async () => { const l = await txLabel(h, acc.address); if (l != null) labels[h] = l; }),
+  ];
+  // Whatever arrives within the limit is shown; the rest is fetched on the next look.
+  const extras = (async () => { for (let i = 0; i < jobs.length; i += 8) await Promise.all(jobs.slice(i, i + 8).map((j) => j())); })();
+  await timed(extras, HISTORY_EXTRAS_MS).catch(() => {});
+  for (const it of shown) { it.time = c.times[it.block]; if (!it.label && labels[it.hash]) it.label = labels[it.hash]; }
   const keepBlocks = new Set(c.events.map((e) => e.block));
   for (const b of Object.keys(c.times)) if (!keepBlocks.has(Number(b))) delete c.times[Number(b)];
+  const keepHashes = new Set(c.events.map((e) => normHash(e.hash)));
+  for (const h of Object.keys(labels)) if (!keepHashes.has(h)) delete labels[h];
   all[accountId] = c;
   await store.setLocal("history", all);
   return { items: [...pendingFromNotes(notes, items, Date.now()), ...shown], more: c.oldest > 0 || items.length > count };

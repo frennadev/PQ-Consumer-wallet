@@ -64,3 +64,25 @@ describe("history: pending lines from the wallet's own notes", () => {
     expect(pendingFromNotes([{ hash: "0x9", accountId: "a", label: "Sent", at: now - 31 * 60_000 }], [], now)).toEqual([]);
   });
 });
+
+describe("labelFromTx", async () => {
+  const { labelFromTx, normHash } = await import("../src/background/history.js");
+  const { hash } = await import("starknet");
+  const names = new Map(["upgrade", "migrate", "finish_rollback", "rotate_ecdsa_public_key", "rotate_falcon_public_key", "transfer", "approve"].map((n) => [normHash(hash.getSelectorFromName(n)), n] as const));
+  const sel = (n: string) => hash.getSelectorFromName(n);
+  const me = "0x0abc";
+  const multicall = (...calls: [string, string, string[]][]) => ["0x" + calls.length.toString(16), ...calls.flatMap(([to, name, data]) => [to, sel(name), "0x" + data.length.toString(16), ...data])];
+  it("deploys", () => expect(labelFromTx({ type: "DEPLOY_ACCOUNT" }, me, names)).toBe("Deployed account"));
+  it("upgrade + migrate is the hybrid upgrade", () => expect(labelFromTx({ type: "INVOKE", calldata: multicall([me, "upgrade", ["0x1"]], [me, "migrate", ["0x2", "0x3"]]) }, me, names)).toBe("Hybrid upgrade"));
+  it("migrate alone registers keys", () => expect(labelFromTx({ type: "INVOKE", calldata: multicall([me, "migrate", []]) }, me, names)).toBe("Registered keys"));
+  it("a 1-unit transfer to itself is the test transfer", () => expect(labelFromTx({ type: "INVOKE", calldata: multicall(["0x4718", "transfer", ["0xabc", "0x1", "0x0"]]) }, me, names)).toBe("Test transfer"));
+  it("rotation and rollback", () => {
+    expect(labelFromTx({ type: "INVOKE", calldata: multicall([me, "rotate_ecdsa_public_key", ["0x5"]], [me, "rotate_falcon_public_key", ["0x6"]]) }, me, names)).toBe("Rotated keys");
+    expect(labelFromTx({ type: "INVOKE", calldata: multicall([me, "upgrade", ["0x1"]], [me, "finish_rollback", []]) }, me, names)).toBe("Returned to classical");
+  });
+  it("unknown calls and junk stay unlabelled", () => {
+    expect(labelFromTx({ type: "INVOKE", calldata: multicall(["0x9", "swap", ["0x1"]]) }, me, names)).toBeNull();
+    expect(labelFromTx({ type: "INVOKE", calldata: ["0xzz"] }, me, names)).toBeNull();
+    expect(labelFromTx(null, me, names)).toBeNull();
+  });
+});

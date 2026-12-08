@@ -429,7 +429,9 @@ function RecentActivity({ account, onAll }: { account: AccountView; onAll: () =>
   useEffect(() => {
     let live = true;
     setPage(null); setFailed(false);
-    rpc<HistoryPage>("history", { id: account.id, count: 3 }).then((p) => { if (live) setPage(p); }).catch(() => { if (live) setFailed(true); });
+    let fresh = false;
+    rpc<HistoryPage>("history", { id: account.id, count: 3, cached: true }).then((p) => { if (live && !fresh && p.items.length) setPage(p); }).catch(() => {});
+    rpc<HistoryPage>("history", { id: account.id, count: 3 }).then((p) => { fresh = true; if (live) setPage(p); }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
   }, [account.id]);
   if (failed) return null;
@@ -454,7 +456,13 @@ function History({ account, onBack }: { account: AccountView; onBack: () => void
     catch (e) { setErr(errMsg(e)); }
     finally { setLoading(false); }
   };
-  useEffect(() => { load(25, true); }, [account.id]);
+  useEffect(() => {
+    // What the wallet remembers first (instant), then only the new blocks; "Load older" reaches further back.
+    let live = true;
+    rpc<HistoryPage>("history", { id: account.id, count: 25, cached: true }).then((p) => { if (live && p.items.length) setPage((cur) => cur ?? p); }).catch(() => {});
+    load(25, false).finally(() => { live = false; });
+    return () => { live = false; };
+  }, [account.id]);
   const groups: { day: string; items: HistoryItem[] }[] = [];
   for (const i of page?.items ?? []) {
     const day = i.pending ? "Pending" : i.time ? dayLabel(i.time) : "Earlier";

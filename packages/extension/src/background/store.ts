@@ -31,6 +31,8 @@ export interface HistoryCache {
   window: number;
   events: { token: "STRK" | "ETH"; from: string; to: string; value: string; hash: string; block: number }[];
   times: Record<number, number>;
+  /** What each unlabelled transaction did, read from the chain ("" = a plain contract call). */
+  labels?: Record<string, string>;
 }
 
 export async function getLocal<K extends keyof LocalShape>(key: K): Promise<LocalShape[K]> {
@@ -43,10 +45,16 @@ export async function setLocal<K extends keyof LocalShape>(key: K, value: LocalS
 export const getAccounts = async () => (await getLocal("accounts")) ?? [];
 export const setAccounts = (a: StoredAccount[]) => setLocal("accounts", a);
 export const getSettings = async () => ({ ...DEFAULT_SETTINGS, ...((await getLocal("settings")) ?? {}) });
-export async function addTxNote(n: TxNote) {
-  const notes = (await getLocal("txNotes")) ?? [];
-  notes.push(n);
-  await setLocal("txNotes", notes.slice(-300));
+// Notes are read-modify-write: queue them so two at once (an upgrade and its test transfer) both stay.
+let noteQueue: Promise<unknown> = Promise.resolve();
+export function addTxNote(n: TxNote) {
+  const run = noteQueue.then(async () => {
+    const notes = (await getLocal("txNotes")) ?? [];
+    notes.push(n);
+    await setLocal("txNotes", notes.slice(-300));
+  });
+  noteQueue = run.catch(() => {});
+  return run;
 }
 
 export const getConnections = async () => (await getLocal("connections")) ?? {};

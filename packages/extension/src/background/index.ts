@@ -84,7 +84,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return hash;
   },
   drop: ({ prepId }) => { pendingSends.delete(prepId); return wallet.dropPrepared(prepId); },
-  history: ({ id, count, older }) => wallet.accountHistory(id, Math.min(600, Math.max(1, Number(count) || 25)), !!older),
+  history: ({ id, count, older, cached }) => wallet.accountHistory(id, Math.min(600, Math.max(1, Number(count) || 25)), !!older, !!cached),
   prepareRotation: ({ id }) => wallet.prepareRotation(id),
   runRotation: async ({ id, prepId, nextIndex }) => { const h = await wallet.runRotation(id, prepId, nextIndex); note(id, h, "Rotated keys"); return h; },
   prepareRollback: ({ id, password }) => wallet.prepareRollback(id, password),
