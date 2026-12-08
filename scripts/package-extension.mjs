@@ -1,5 +1,5 @@
 // Builds the mainnet extension and zips it for the Chrome Web Store.
-//   node scripts/package-extension.mjs   ->  store/out/pq-vault-mainnet-<version>.zip (+ .sha256)
+//   node scripts/package-extension.mjs   ->  store/out/aetherbase-<version>.zip (+ .sha256)
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -27,7 +27,7 @@ for (const f of ["manifest.json", "background.js", "popup.html", "popup.js", "ap
 if (problems.length) { console.error("refusing to package:\n- " + problems.join("\n- ")); process.exit(1); }
 
 mkdirSync(OUT, { recursive: true });
-const zip = join(OUT, `pq-vault-mainnet-${manifest.version}.zip`);
+const zip = join(OUT, `aetherbase-${manifest.version}.zip`);
 if (existsSync(zip)) rmSync(zip);
 execFileSync("zip", ["-X", "-q", "-r", zip, "."], { cwd: DIST });
 const sha = createHash("sha256").update(readFileSync(zip)).digest("hex");

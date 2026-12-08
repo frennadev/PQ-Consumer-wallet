@@ -960,6 +960,39 @@ const LOCK_CHOICES = [1, 5, 15, 30, 60, 120, 240];
 const minutes = (m: number) => (m < 60 ? `${m} min` : m === 60 ? "1 hour" : `${m / 60} hours`);
 
 /** One settings row: icon, title and description, with a control or a chevron at the end. */
+/** Name the selected account, or take it off this wallet's list (it stays on chain). */
+function AccountSettings({ account, onChanged }: { account: AccountView; onChanged: () => void }) {
+  const [open, setOpen] = useState<"rename" | "remove" | null>(null);
+  const [name, setName] = useState(account.label);
+  const [err, setErr] = useState<string | null>(null);
+  const toggle = (k: "rename" | "remove") => { setErr(null); setOpen(open === k ? null : k); };
+  return (
+    <section class="set-section">
+      <h2>This account</h2>
+      <div class="set-list">
+        <SetRow icon="key" title="Name" sub={account.label} open={open === "rename"} onClick={() => toggle("rename")} />
+        {open === "rename" && (
+          <div class="set-panel">
+            <form class="set-inline" onSubmit={(e) => e.preventDefault()}>
+              <label class="sr-only" for="set-name">Account name</label>
+              <input id="set-name" maxLength={40} value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+              <Btn type="submit" disabled={!name.trim() || name.trim() === account.label} onClick={async () => { try { await rpc("rename", { id: account.id, label: name.trim() }); setOpen(null); onChanged(); } catch (e) { setErr(errMsg(e)); } }}>Save name</Btn>
+            </form>
+          </div>
+        )}
+        <SetRow icon="alert" title="Remove from this wallet" sub="It stays on chain; add it again from your words" danger open={open === "remove"} onClick={() => toggle("remove")} />
+        {open === "remove" && (
+          <div class="set-panel">
+            <p class="small muted">{account.label} (<code>{shortAddr(account.address)}</code>) leaves this wallet's list. Its funds stay at its address; you can add it again with the same recovery words.</p>
+            <Btn kind="danger" onClick={async () => { try { await rpc("removeAccount", { id: account.id }); setOpen(null); onChanged(); } catch (e) { setErr(errMsg(e)); } }}>Remove {account.label}</Btn>
+          </div>
+        )}
+      </div>
+      <Err msg={err} />
+    </section>
+  );
+}
+
 function SetRow(props: { icon: IconName; title: string; sub?: ComponentChildren; end?: ComponentChildren; open?: boolean; danger?: boolean; label?: string; onClick?: () => unknown }) {
   const body = (
     <>
@@ -1033,6 +1066,8 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
           )}
         </div>
       </section>
+
+      {selected && <AccountSettings key={selected.id} account={selected} onChanged={onReset} />}
 
       {hybrid && (
         <section class="set-section">

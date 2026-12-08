@@ -60,6 +60,7 @@ const ctx = await chromium.launchPersistentContext(profile, {
   channel: "chromium",
   headless: !process.env.HEADED,
   viewport: { width: 400, height: 760 },
+  colorScheme: process.env.PQ_COLOR_SCHEME === "dark" ? "dark" : "light",
   args: [`--disable-extensions-except=${DIST}`, `--load-extension=${DIST}`],
 });
 try {
@@ -106,7 +107,7 @@ try {
     throw new Error(`review did not load: ${(await popup.locator(".error").allTextContents()).join(" | ")}`);
   }
   await popup.screenshot({ path: resolve(SHOTS, "emergency-review.png"), fullPage: true });
-  const entrypoints = await popup.locator("ol.calls li code:first-child").allTextContents();
+  const entrypoints = await popup.locator("ol.calls li > code").allTextContents();
   check("review lists the key registration only", JSON.stringify(entrypoints) === '["migrate"]', entrypoints.join(", "));
   await popup.getByRole("button", { name: "Register keys now" }).click();
   await popup.getByText("Keys registered and verified", { exact: false }).waitFor({ timeout: 240_000 });

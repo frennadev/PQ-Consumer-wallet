@@ -6,6 +6,7 @@ import { Btn, CallsList, Err, FeeBox, Field, Header, LightBars, SiteIcon, Skelet
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
 import { shortAddr } from "../shared/format.js";
+import { shortString } from "starknet";
 
 const id = location.hash.slice(1);
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -27,6 +28,8 @@ function App() {
     }
   };
   useEffect(() => { load().catch((e) => setErr(errMsg(e))); }, []);
+  // Keep the service worker, and this request waiting in it, alive while the window is open.
+  useEffect(() => { const t = setInterval(() => { rpc("ping").catch(() => {}); }, 20_000); return () => clearInterval(t); }, []);
 
   if (req === undefined || !state) return <main class="center"><span class="spinner" /></main>;
   if (req === null) return <main><Header title="Request" /><p>This request is no longer pending.</p></main>;
@@ -52,7 +55,8 @@ function App() {
     );
   }
 
-  const selected = state.accounts.find((a) => a.id === state.selectedId);
+  // The account that will sign: the one the request is bound to (connect: the one selected now).
+  const selected = state.accounts.find((a) => a.id === ("accountId" in req && req.accountId ? req.accountId : state.selectedId));
   const hybrid = selected?.status === "hybrid";
 
   return (
@@ -96,8 +100,8 @@ function App() {
       )}
       {req.kind === "signTypedData" && (
         <section class="stack">
+          <TypedDataHead data={req.typedData as any} />
           <pre class="typed">{JSON.stringify((req.typedData as any)?.message ?? req.typedData, null, 2)}</pre>
-          <div class="muted small">Domain: {JSON.stringify((req.typedData as any)?.domain ?? {})}</div>
           <Err msg={err} />
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
@@ -106,6 +110,20 @@ function App() {
         </section>
       )}
     </main>
+  );
+}
+
+/** What is being signed, in plain terms: the app named in the data, the message type and the network. */
+function TypedDataHead({ data }: { data: any }) {
+  const d = data?.domain ?? {};
+  let chain = d.chainId === undefined ? "not stated" : String(d.chainId);
+  try { if (/^0x/i.test(chain)) chain = shortString.decodeShortString(chain); } catch { /* keep as given */ }
+  return (
+    <dl class="summary__rows typed-head">
+      <dt>App named in the message</dt><dd><b>{String(d.name ?? "not stated")}</b>{d.version !== undefined && <small> v{String(d.version)}</small>}</dd>
+      <dt>Message type</dt><dd><code>{String(data?.primaryType ?? "?")}</code></dd>
+      <dt>Network</dt><dd>{chain}</dd>
+    </dl>
   );
 }
 

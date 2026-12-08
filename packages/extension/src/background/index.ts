@@ -43,6 +43,8 @@ chrome.alarms.onAlarm.addListener(async (a) => {
 const note = (accountId: string, hash: string | null | undefined, label: string, extra: { token?: "STRK" | "ETH"; amount?: string; to?: string } = {}) => {
   if (hash) store.addTxNote({ hash, accountId, label, at: Date.now(), ...extra }).catch(() => {});
 };
+/** Approval id -> the quote prepared for it (approvalConfirm sends only that one). */
+const approvalQuotes = new Map<string, string>();
 /** What each prepared send moves, kept until it is signed or dropped. */
 const pendingSends = new Map<string, { accountId: string; token?: "STRK" | "ETH"; amount: string; to: string; label?: string }>();
 const hostOf = (origin: string) => { try { return new URL(origin).host; } catch { return origin; } };
@@ -59,7 +61,14 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   discover: () => wallet.discoverCreatedAccounts(),
   select: async ({ id }) => { await store.setLocal("selectedId", id); await dapp.broadcastAccounts(); },
   rename: ({ id, label }) => store.updateAccount(id, { label: String(label).slice(0, 40) }),
-  removeAccount: async ({ id }) => store.setAccounts((await store.getAccounts()).filter((a) => a.id !== id)),
+  removeAccount: async ({ id }) => {
+    // Only from this wallet's list: the account stays on chain and can be added again from the words.
+    const rest = (await store.getAccounts()).filter((a) => a.id !== id);
+    await store.setAccounts(rest);
+    if ((await store.getLocal("selectedId")) === id) await store.setLocal("selectedId", rest[0]?.id ?? null);
+    await store.dropBalances(String(id)).catch(() => {});
+    await dapp.broadcastAccounts();
+  },
   inspect: ({ id }) => wallet.inspect(id),
   balancesOf: ({ address }) => wallet.balancesOf(String(address)),
   usdPrices: () => wallet.usdPrices(),
@@ -117,28 +126,36 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
 
   // approval window
   getApproval: ({ id }) => dapp.getApproval(id),
+  // The approval page calls this every 20 s while open: keeps the service worker (and the request
+  // waiting in it) alive while the user reads. It does not extend auto-lock.
+  ping: () => true,
   approvalQuote: async ({ id }) => {
     const req = dapp.getApproval(id);
     if (!req || req.kind !== "invoke") throw new Error("no such request");
     // Checked again here, before anything is signed (dapp.ts already refused it at request time).
     assertDappCallsAllowed(req.calls as any, (await wallet.getAccount(req.accountId)).address);
-    return wallet.prepareInvoke(req.accountId, req.calls as any, "hybrid");
+    const q = await wallet.prepareInvoke(req.accountId, req.calls as any, "hybrid");
+    approvalQuotes.set(id, q.prepId);
+    return q;
   },
   approvalConfirm: async ({ id, prepId }) => {
     const req = dapp.getApproval(id);
     if (!req) throw new Error("no such request");
     if (req.kind === "connect") dapp.settleApproval(id, true);
     else if (req.kind === "invoke") {
+      // Only the quote made for this request (same account, same calls) can be sent for it.
+      if (!prepId || approvalQuotes.get(id) !== prepId) throw new Error("this quote does not belong to this request: review it again");
+      approvalQuotes.delete(id);
       const hash = await wallet.sendPrepared(prepId);
       note(req.accountId, hash, `Approved on ${hostOf(req.origin)}`);
       dapp.settleApproval(id, true, hash);
     }
     else dapp.settleApproval(id, true, await wallet.signTypedData(req.accountId, req.typedData as TypedData));
   },
-  approvalReject: ({ id, prepId }) => { if (prepId) wallet.dropPrepared(prepId); dapp.settleApproval(id, false); },
+  approvalReject: ({ id, prepId }) => { if (prepId) wallet.dropPrepared(prepId); approvalQuotes.delete(id); dapp.settleApproval(id, false); },
 };
 
-const LOCKED_OK = new Set(["state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress", "usdPrices", "balancesOf"]);
+const LOCKED_OK = new Set(["ping", "state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress", "usdPrices", "balancesOf"]);
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Only our own pages may call the UI RPC. Content scripts use the "dapp" port below.

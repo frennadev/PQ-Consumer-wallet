@@ -16,7 +16,8 @@ interface LocalShape {
   accounts?: StoredAccount[];
   selectedId?: string | null;
   settings?: Settings;
-  connections?: Record<string, true>;
+  /** Site origin -> account addresses it was granted (legacy `true`: granted before per-account grants). */
+  connections?: Record<string, true | string[]>;
   migration?: MigrationProgress | null;
   /** Accounts a system notification was already shown for while exposed (threat model C3). */
   notifiedEmergencies?: string[];

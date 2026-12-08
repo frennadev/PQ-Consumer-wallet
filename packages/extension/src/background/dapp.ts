@@ -1,6 +1,6 @@
 // Starknet wallet API (wallet_* JSON-RPC, as used by get-starknet and starknet.js WalletAccount).
 // The origin always comes from chrome's port sender, never from the page's message.
-import { num, typedData as td, type Call, type TypedData } from "starknet";
+import { num, shortString, typedData as td, type Call, type TypedData } from "starknet";
 import * as store from "./store.js";
 import * as wallet from "./wallet.js";
 import { CallRefusedError, assertDappCallsAllowed } from "./policy.js";
@@ -29,6 +29,8 @@ interface Pending {
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
   windowId?: number;
+  /** Repeated connect requests from the same site while one is open share its answer. */
+  also?: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[];
 }
 const pending = new Map<string, Pending>();
 
@@ -37,6 +39,15 @@ export function getApproval(id: string) {
 }
 
 async function askUser<T>(req: ApprovalRequest): Promise<T> {
+  // One open approval per site: a site cannot stack windows to wear the user down.
+  const open = [...pending.values()].find((p) => p.req.origin === req.origin);
+  if (open) {
+    if (open.windowId !== undefined) chrome.windows.update(open.windowId, { focused: true }).catch(() => {});
+    if (open.req.kind === "connect" && req.kind === "connect") {
+      return new Promise<T>((resolve, reject) => { (open.also ??= []).push({ resolve: resolve as any, reject }); });
+    }
+    throw new WalletApiError(ERR.USER_REFUSED_OP, "another request from this site is waiting for approval in the wallet");
+  }
   return new Promise<T>(async (resolve, reject) => {
     const entry: Pending = { req, resolve: resolve as any, reject };
     pending.set(req.id, entry);
@@ -50,19 +61,25 @@ async function askUser<T>(req: ApprovalRequest): Promise<T> {
   });
 }
 
-/** Called by the approval page. `result` is whatever that request kind resolves with. */
-export function settleApproval(id: string, approved: boolean, result?: unknown) {
+/**
+ * Called by the approval page. `result` is whatever that request kind resolves with. `closed`: the
+ * window was closed without an answer (not an explicit Reject).
+ */
+export function settleApproval(id: string, approved: boolean, result?: unknown, closed = false) {
   const p = pending.get(id);
   if (!p) return;
   pending.delete(id);
+  for (const w of p.also ?? []) approved ? w.resolve(result) : w.reject(refused(closed));
   if (approved) p.resolve(result);
-  else p.reject(new WalletApiError(ERR.USER_REFUSED_OP, "User refused the operation"));
+  else p.reject(refused(closed));
   if (p.windowId !== undefined) chrome.windows.remove(p.windowId).catch(() => {});
 }
 
 chrome.windows.onRemoved.addListener((windowId) => {
-  for (const [id, p] of pending) if (p.windowId === windowId) settleApproval(id, false);
+  for (const [id, p] of pending) if (p.windowId === windowId) settleApproval(id, false, undefined, true);
 });
+
+const refused = (closed: boolean) => Object.assign(new WalletApiError(ERR.USER_REFUSED_OP, closed ? "the request window was closed" : "User refused the operation"), { closed });
 
 // ---------------------------------------------------------------- connections and events
 
@@ -70,8 +87,37 @@ type Emit = (origin: string, event: "accountsChanged" | "networkChanged", data: 
 let emit: Emit = () => {};
 export function setEmitter(e: Emit) { emit = e; }
 
+const sameAddr = (a: string, b: string) => { try { return BigInt(a) === BigInt(b); } catch { return false; } };
+
+/** Granted addresses per site. A legacy grant (`true`, from before per-account grants) becomes the selected hybrid account. */
+async function grants(): Promise<Record<string, string[] | true>> {
+  const raw = { ...(await store.getConnections()) } as Record<string, string[] | true>;
+  const sel = await selectedHybridAccount();
+  let changed = false;
+  if (sel) for (const [o, v] of Object.entries(raw)) if (v === true) { raw[o] = [num.toHex(sel.address)]; changed = true; }
+  if (changed) await store.setLocal("connections", raw);
+  return raw;
+}
+
+/** The site has any grant at all (shown as allowed in the wallet). */
+async function hasGrant(origin: string) {
+  const g = (await grants())[origin];
+  return g === true || (Array.isArray(g) && g.length > 0);
+}
+
+/** The site was granted the account selected now (and it is hybrid). */
 async function isConnected(origin: string) {
-  return !!(await store.getConnections())[origin];
+  const g = (await grants())[origin];
+  const sel = await selectedHybridAccount();
+  return !!sel && Array.isArray(g) && g.some((a) => sameAddr(a, sel.address));
+}
+
+async function grant(origin: string, address: string) {
+  const all = await grants();
+  const cur = all[origin];
+  const list = Array.isArray(cur) ? cur.filter((a) => !sameAddr(a, address)) : [];
+  all[origin] = [...list, num.toHex(address)];
+  await store.setLocal("connections", all as Record<string, string[]>);
 }
 
 async function selectedHybridAccount() {
@@ -118,14 +164,29 @@ function parseCalls(params: any): Call[] {
 }
 
 async function requireAccount(origin: string) {
-  if (!(await isConnected(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected: call wallet_requestAccounts first");
+  if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected: call wallet_requestAccounts first");
   const acc = await selectedHybridAccount();
   if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no hybrid account selected in the wallet");
+  if (!(await isConnected(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet is not connected to this site: call wallet_requestAccounts");
   return acc;
 }
 
+/** Typed data must be for this network when it names one (domain.chainId as hex, number or short string). */
+function assertTypedDataChain(data: any) {
+  const c = data?.domain?.chainId;
+  if (c === undefined || c === null || c === "") return;
+  let v: bigint;
+  try {
+    v = typeof c === "number" || /^(0x[0-9a-f]+|\d+)$/i.test(String(c)) ? BigInt(c) : BigInt(shortString.encodeShortString(String(c)));
+  } catch {
+    throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "typed data has an unreadable domain.chainId");
+  }
+  if (v !== BigInt(CHAIN_ID)) throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, `typed data is for another network (domain.chainId ${String(c)}); this wallet signs for Starknet ${NETWORK_LABEL} only`);
+}
+
 export async function handleRequest(origin: string, type: string, params: any): Promise<unknown> {
-  await wallet.touchAutoLock();
+  // No touchAutoLock here: a site's requests must never keep the wallet unlocked. Only the user's
+  // own actions in the wallet's pages do (index.ts).
   switch (type) {
     case "wallet_supportedWalletApi":
       return ["0.8"];
@@ -150,15 +211,16 @@ export async function handleRequest(origin: string, type: string, params: any): 
       if (params?.silent_mode) return [];
       try {
         await askUser<void>({ id: newId(), origin, kind: "connect" });
-      } catch (e) {
-        // Rejecting a connect request (or closing its window) also withdraws any earlier permission:
-        // the wallet must not keep showing the site as connected after the user said no.
-        if (await isConnected(origin)) await disconnect(origin);
+      } catch (e: any) {
+        // An explicit Reject also withdraws any earlier permission: the wallet must not keep showing
+        // the site as connected after the user said no. Closing the window keeps it.
+        if (!e?.closed && (await hasGrant(origin))) await disconnect(origin);
         throw e;
       }
-      const c = await store.getConnections();
-      c[origin] = true;
-      await store.setLocal("connections", c);
+      // Granted: the account selected when the user approved (the approval window shows it).
+      const acc = await selectedHybridAccount();
+      if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no hybrid account selected in the wallet");
+      await grant(origin, acc.address);
       return connectedAccounts(origin);
     }
 
@@ -177,6 +239,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
 
     case "wallet_signTypedData": {
       const acc = await requireAccount(origin);
+      assertTypedDataChain(params);
       try {
         td.getMessageHash(params as TypedData, acc.address); // validates shape before showing it
       } catch (e: any) {

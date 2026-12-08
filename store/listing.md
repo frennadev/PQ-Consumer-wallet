@@ -1,7 +1,7 @@
 # Chrome Web Store listing (mainnet build)
 
 Package: `node scripts/package-extension.mjs` builds `packages/extension/dist-mainnet` and writes
-`store/out/pq-vault-mainnet-<version>.zip` plus its SHA-256. Images: `node scripts/store-images.mjs`
+`store/out/aetherbase-<version>.zip` plus its SHA-256. Images: `node scripts/store-images.mjs`
 writes `store/out/images/` from the e2e screenshots (run the mainnet e2e on a devnet fork first).
 Upload in the Chrome Web Store developer dashboard: https://chrome.google.com/webstore/devconsole
 
@@ -24,8 +24,9 @@ post-quantum signature scheme selected by NIST. A future quantum computer that c
 signatures still cannot move funds from an upgraded account.
 
 What it does:
-- Creates or restores a wallet from 24 recovery words; finds accounts made by Argent, Braavos,
-  OKX, Xverse or OpenZeppelin-style wallets from the same words.
+- Creates or restores a wallet from 24 recovery words and finds the accounts it created. Accounts
+  made by Argent/Ready, Braavos, OKX, Xverse or OpenZeppelin-style wallets from the same words can
+  be added by their address (the wallet checks the words control them).
 - Upgrades an account in place to the hybrid class, checks the keys stored on chain against the
   words, and sends a test transfer before calling it done.
 - Sends tokens and connects to Starknet websites; every request is shown in the wallet's own

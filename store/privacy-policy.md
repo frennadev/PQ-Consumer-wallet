@@ -20,11 +20,13 @@ We (the developers) receive no data from it.
   requests to Starknet RPC providers: by default `api.zan.top` and `starknet-rpc.publicnode.com`,
   or the providers you set in Settings. These requests contain your account addresses, the
   transactions you sign and their signatures (all of which are public on Starknet anyway), and
-  your IP address. The providers' own privacy policies apply to them.
+  your IP address. The providers' own privacy policies apply to them. About once a minute, even
+  while the wallet is locked or closed, the extension also asks them about each of your accounts
+  (a safety check that warns you if an upgraded account ever needs its keys registered).
 - **Token logos and prices (mainnet).** For tokens other than STRK and ETH that your account
   holds, the extension asks AVNU's public token API (`starknet.impulse.avnu.fi`) for the token's
   logo and USD price. The request contains only the token's contract address and your IP
-  address, never your account address. Logos are then loaded from the address that API gives.
+  address, never your account address. Logos are then loaded from the image address that API gives (often the token's own website), which sees your IP address.
   STRK and ETH prices are read on-chain from the Pragma oracle through the RPC providers.
 - **Websites you connect.** A website you approve can see your account address and request
   signatures. Every transaction or message to sign is shown to you in the wallet's own window

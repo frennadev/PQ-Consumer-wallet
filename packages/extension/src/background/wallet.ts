@@ -10,7 +10,7 @@ import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
 import type { AccountView, FeeQuote, TokenAllowance, TokenBalance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
 import { TRANSFER_KEY, labelFromTx, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
-import { CHAIN_ID, IS_MAINNET, NETWORK_LABEL } from "../shared/types.js";
+import { CHAIN_ID, IS_MAINNET, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -248,10 +248,11 @@ export async function importAccount(address: string, profile: EcdsaProfile, labe
   } else if (info.kind === "not-deployed") {
     throw new Error(info.reason);
   } else {
-    const keys = await keysFor(profile, 0);
-    if (info.currentEcdsaKey && BigInt(info.currentEcdsaKey) !== BigInt(keys.ecdsaPublicKey)) {
-      throw new Error("these words (with this wallet type) do not control this account: the derived key differs from the on-chain key");
-    }
+    // The words must be proven to control the account before it is added: its key read from chain
+    // must be one derived from them (indices 0 to 9, e.g. Argent account #2).
+    if (!info.currentEcdsaKey) throw new Error("could not read this account's signing key from chain, so the wallet cannot check that these words control it");
+    keyIndex = await findEcdsaIndex(profile, info.currentEcdsaKey);
+    if (keyIndex < 0) throw new Error("these words (with this wallet type) do not control this account: no key derived from them (indices 0 to 9) matches the on-chain key");
   }
   const acc: StoredAccount = { id: newId(), label: label || `Account ${accounts.length + 1}`, address: addr, profile, keyIndex, status, kind: info.kind, verified: false };
   await store.setAccounts([...accounts, acc]);
@@ -395,7 +396,7 @@ async function setEmergencyBadge(on: boolean) {
   if (!chrome.action) return;
   await chrome.action.setBadgeBackgroundColor({ color: "#c62828" });
   await chrome.action.setBadgeText({ text: on ? "!" : "" });
-  await chrome.action.setTitle({ title: on ? "PQ Vault: an account needs your keys registered NOW" : "PQ Vault" });
+  await chrome.action.setTitle({ title: on ? `${WALLET_NAME}: an account needs your keys registered NOW` : WALLET_NAME });
 }
 
 /**
@@ -430,8 +431,8 @@ async function notifyEmergencies(exposed: string[]) {
     await chrome.notifications?.create(`emergency:${id}`, {
       type: "basic",
       iconUrl: "icons/128.png",
-      title: "PQ Vault: register your keys NOW",
-      message: `${label} was upgraded but its Falcon key is not registered. Until it is, an ECDSA signature alone can take it. Open PQ Vault and press "Register my keys now".`,
+      title: `${WALLET_NAME}: register your keys NOW`,
+      message: `${label} was upgraded but its Falcon key is not registered. Until it is, an ECDSA signature alone can take it. Open ${WALLET_NAME} and press "Register my keys now".`,
       priority: 2,
       requireInteraction: true,
     });

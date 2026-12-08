@@ -9,17 +9,26 @@ const OUT = "pqvault-content";
 // or a site that never reconnected reads as not connected. The popup asks for it (below).
 let linked = false;
 const accountRequests = new Set<unknown>();
+/** Requests sent to the wallet and not answered yet. */
+const outstanding = new Set<unknown>();
 
 let port: chrome.runtime.Port | null = null;
 function getPort() {
   if (port) return port;
   port = chrome.runtime.connect({ name: "dapp" });
   port.onMessage.addListener((msg) => {
+    if (msg && !msg.event) outstanding.delete(msg.id);
     if (msg?.event === "accountsChanged") linked = Array.isArray(msg.data) && msg.data.length > 0;
     else if (msg && accountRequests.delete(msg.id) && Array.isArray(msg.result)) linked = msg.result.length > 0;
     window.postMessage({ source: OUT, ...msg }, window.location.origin);
   });
-  port.onDisconnect.addListener(() => { port = null; });
+  port.onDisconnect.addListener(() => {
+    port = null;
+    // The wallet's worker stopped while requests were open: answer them so the site never hangs.
+    for (const id of outstanding) window.postMessage({ source: OUT, id, error: { code: 163, message: "the wallet restarted while this request was open: try again" } }, window.location.origin);
+    outstanding.clear();
+    accountRequests.clear();
+  });
   return port;
 }
 
@@ -27,6 +36,7 @@ window.addEventListener("message", (e) => {
   if (e.source !== window || e.data?.source !== IN) return;
   const { id, type, params } = e.data;
   if (type === "wallet_requestAccounts") accountRequests.add(id);
+  outstanding.add(id);
   try {
     getPort().postMessage({ id, type, params });
   } catch {

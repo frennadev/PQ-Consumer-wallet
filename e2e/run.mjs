@@ -61,6 +61,7 @@ async function launch(profile) {
     channel: "chromium",
     headless: !process.env.HEADED,
     viewport: { width: 400, height: 760 },
+    colorScheme: process.env.PQ_COLOR_SCHEME === "dark" ? "dark" : "light",
     args: [`--disable-extensions-except=${DIST}`, `--load-extension=${DIST}`],
   });
   let sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
@@ -199,7 +200,7 @@ async function flow() {
       const classical = new Account({ provider, address: s.address, signer: k0.ecdsaPrivateKey, cairoVersion: "1" });
       const V = kit.VERIFIERS["shake-baseline"];
       const good = kit.migrationCalls(info, k0, { verifierClass: V });
-      check("correct migration simulates cleanly", (await simulateReason(classical, good)) === null);
+      const why0 = await simulateReason(classical, good); check("correct migration simulates cleanly", why0 === null, why0?.slice(-300));
       // registers k0's keys, but the proof is signed with another Falcon key
       const badFalcon = { ...k0, falconSecretKey: k1.falconSecretKey, falconPublicKey: k1.falconPublicKey };
       const proofF = kit.hybridSignature(kit.registrationHash(k0.ecdsaPublicKey, k0.falconFelts), badFalcon);

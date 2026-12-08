@@ -13,7 +13,7 @@ const area = (obj: Record<string, any>) => ({
   storage: { local: area(local), session: area(session) },
   alarms: { create: async () => {}, clear: async () => {} },
   runtime: { getURL: (p: string) => `chrome-extension://x/${p}`, id: "x" },
-  windows: { create: vi.fn(async ({ url }: any) => { created.push(url); return { id: 1 }; }), remove: async () => {}, onRemoved: { addListener: () => {} } },
+  windows: { create: vi.fn(async ({ url }: any) => { created.push(url); return { id: 1 }; }), remove: async () => {}, update: async () => ({}), onRemoved: { addListener: () => {} } },
 };
 
 const dapp = await import("../src/background/dapp.js");
@@ -145,5 +145,59 @@ describe("wallet API", () => {
 
   it("unknown methods fail with UNKNOWN_ERROR", async () => {
     await expect(dapp.handleRequest("https://a.xyz", "wallet_nope", {})).rejects.toMatchObject({ code: 163 });
+  });
+});
+
+describe("wallet API hardening", () => {
+  const B = { ...HYBRID, id: "b1", label: "B", address: "0xdef" };
+
+  it("a site sees only the account it was granted, not one selected later", async () => {
+    local.accounts = [HYBRID, B];
+    local.selectedId = "a1";
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    dapp.settleApproval(created[0].split("#")[1], true);
+    expect(await p).toEqual(["0xabc"]);
+    local.selectedId = "b1";
+    expect(await dapp.connectedAccounts("https://a.xyz")).toEqual([]);
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x1", entry_point: "x", calldata: [] }] }))
+      .rejects.toMatchObject({ code: 113 });
+  });
+
+  it("one open approval per site: a second connect shares it, other requests are refused", async () => {
+    local.accounts = [HYBRID];
+    session.mnemonic = "x";
+    const p1 = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    const p2 = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await new Promise((r) => setTimeout(r, 20));
+    expect(created).toHaveLength(1);
+    dapp.settleApproval(created[0].split("#")[1], true);
+    expect(await p1).toEqual(["0xabc"]);
+    expect(await p2).toEqual(["0xabc"]);
+  });
+
+  it("closing the connect window keeps an earlier permission; Reject withdraws it", async () => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": ["0x999"] };
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    dapp.settleApproval(created[0].split("#")[1], false, undefined, true);
+    await expect(p).rejects.toMatchObject({ code: 113 });
+    expect(local.connections["https://a.xyz"]).toEqual(["0x999"]);
+  });
+
+  it("typed data for another network is refused before asking", async () => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": true };
+    session.mnemonic = "x";
+    const { IS_MAINNET } = await import("../src/shared/network.js");
+    const other = IS_MAINNET ? "SN_SEPOLIA" : "SN_MAIN";
+    const data = { types: { StarknetDomain: [{ name: "name", type: "shortstring" }, { name: "version", type: "shortstring" }, { name: "chainId", type: "shortstring" }, { name: "revision", type: "shortstring" }], M: [{ name: "a", type: "felt" }] },
+      primaryType: "M", domain: { name: "x", version: "1", chainId: other, revision: "1" }, message: { a: "1" } };
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_signTypedData", data)).rejects.toMatchObject({ code: 114, message: expect.stringMatching(/another network/) });
+    expect(created).toHaveLength(0);
   });
 });
