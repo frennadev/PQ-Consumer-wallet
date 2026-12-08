@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Polar Night Aurora</title>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{width:380px;height:600px;overflow:hidden;background:#0B1026;color:#EAF0FF;font-family:Manrope,sans-serif;font-size:14px}
+.top{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 10px}
+.pill{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px 0 6px;border-radius:999px;background:#141B3A;font-weight:700}
+.dot{width:24px;height:24px;border-radius:50%;background:conic-gradient(from 200deg,#5CF2B0,#9B7BFF,#FF6FB5,#5CF2B0)}
+.chev{opacity:.6;font-size:11px}
+.icons{display:flex;gap:6px}.ic{width:36px;height:36px;border-radius:50%;background:#141B3A;display:grid;place-items:center;color:#AEB9E0;font-size:15px}
+.sky{position:relative;margin:4px 12px 0;height:212px;border-radius:24px;overflow:hidden;background:linear-gradient(180deg,#0E1738 0%,#16204A 100%)}
+.sky svg{position:absolute;inset:0}
+.sky .in{position:relative;padding:18px 20px;height:100%;display:flex;flex-direction:column}
+.chip{align-self:flex-start;display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:rgba(11,16,38,.55);backdrop-filter:blur(6px);font-size:11.5px;font-weight:700;color:#BFF8E0}
+.bars{display:flex;gap:3px}.bars i{width:14px;height:3px;border-radius:2px;background:#5CF2B0}.bars i+i{background:#9B7BFF}
+.lbl{margin-top:auto;font-size:12px;color:#C9D3F5;font-weight:600}
+.bal{font-size:44px;font-weight:800;letter-spacing:-.03em;line-height:1.05}.bal small{font-size:18px;font-weight:700;color:#C9D3F5;margin-left:6px}
+.addr{font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#9DA9D6;margin-top:4px}
+.acts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:14px 12px 4px}
+.a{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#DCE4FF}
+.a b{width:52px;height:52px;border-radius:18px;display:grid;place-items:center;background:#141B3A;font-size:20px}
+.a.p b{background:#EAF0FF;color:#0B1026}
+.list{margin:10px 12px 0;border-radius:20px;background:#111839;padding:4px 14px}
+.row{display:flex;align-items:center;gap:12px;height:56px}.row+.row{border-top:1px solid #1E2852}
+.tk{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:800}
+.s{background:#2A2470;color:#C9B8FF}.e{background:#1B3550;color:#9FD7FF}
+.nm{flex:1;font-weight:700}.nm span{display:block;font-size:11.5px;color:#8C98C6;font-weight:500}
+.v{font-weight:700;font-variant-numeric:tabular-nums}
+.warn{margin:10px 12px 0;font-size:11px;color:#8C98C6;display:flex;gap:6px;align-items:center}.warn i{width:6px;height:6px;border-radius:50%;background:#FFB86B}
+</style></head><body>
+<div class="top"><div class="pill"><span class="dot"></span>Vault 1 <span class="chev">▾</span></div><div class="icons"><span class="ic">⚙</span><span class="ic">⏻</span></div></div>
+<div class="sky">
+<svg viewBox="0 0 356 212" preserveAspectRatio="none" aria-hidden="true"><defs>
+<linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#5CF2B0" stop-opacity="0"/><stop offset=".35" stop-color="#5CF2B0" stop-opacity=".9"/><stop offset="1" stop-color="#5CF2B0" stop-opacity=".1"/></linearGradient>
+<linearGradient id="g2" x1="0" x2="1"><stop offset="0" stop-color="#9B7BFF" stop-opacity=".1"/><stop offset=".6" stop-color="#9B7BFF" stop-opacity=".95"/><stop offset="1" stop-color="#FF6FB5" stop-opacity=".2"/></linearGradient>
+<filter id="b"><feGaussianBlur stdDeviation="6"/></filter></defs>
+<path d="M-20 120 C 60 40, 140 150, 220 70 S 340 60, 380 20" stroke="url(#g1)" stroke-width="34" fill="none" filter="url(#b)"/>
+<path d="M-20 150 C 80 90, 150 170, 240 110 S 330 80, 380 70" stroke="url(#g2)" stroke-width="26" fill="none" filter="url(#b)"/>
+<path d="M-20 120 C 60 40, 140 150, 220 70 S 340 60, 380 20" stroke="#BFF8E0" stroke-opacity=".5" stroke-width="1.2" fill="none"/>
+<path d="M-20 150 C 80 90, 150 170, 240 110 S 330 80, 380 70" stroke="#D9CCFF" stroke-opacity=".5" stroke-width="1.2" fill="none"/>
+</svg>
+<div class="in"><span class="chip"><span class="bars"><i></i><i></i></span>Quantum-safe · 2 signatures</span>
+<span class="lbl">Balance</span><div class="bal">99.96<small>STRK</small></div><div class="addr">0x232d…f14eb8</div></div>
+</div>
+<div class="acts"><div class="a p"><b>↗</b>Send</div><div class="a"><b>↙</b>Receive</div><div class="a"><b>⋯</b>More</div></div>
+<div class="list"><div class="row"><span class="tk s">STRK</span><div class="nm">Starknet Token<span>Pays network fees</span></div><span class="v">99.9617</span></div>
+<div class="row"><span class="tk e">ETH</span><div class="nm">Ether<span>Ethereum on Starknet</span></div><span class="v">0</span></div></div>
+<div class="warn"><i></i>Experimental · unaudited · Sepolia</div>
+</body></html>
