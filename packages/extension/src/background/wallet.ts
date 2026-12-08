@@ -8,7 +8,7 @@ import {
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
-import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
+import { CHAIN_ID, IS_MAINNET, NETWORK_LABEL } from "../shared/types.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -439,6 +439,25 @@ export const VERIFIER_REVOKED_WARNING =
 async function balanceOf(p: RpcProvider, token: string, owner: string) {
   const r = await p.callContract({ contractAddress: token, entrypoint: "balance_of", calldata: [owner] }, "latest");
   return uint256.uint256ToBN({ low: r[0], high: r[1] }).toString();
+}
+
+/** Pragma oracle on Starknet mainnet (median spot prices). Testnet tokens have no price. */
+const PRAGMA_MAINNET = "0x2a85bd616f912537c50a49a4076db02c00b29b2cdc8a197ce92ed1837fa875b";
+const PRICE_PAIRS = { STRK: "0x5354524b2f555344", ETH: "0x4554482f555344" } as const; // "STRK/USD", "ETH/USD"
+export interface UsdPrice { price: string; decimals: number; updatedAt: number }
+
+/** USD prices for STRK and ETH, read on-chain from Pragma. Null on testnets. */
+export async function usdPrices(): Promise<Record<keyof typeof PRICE_PAIRS, UsdPrice> | null> {
+  if (!IS_MAINNET) return null;
+  return withProvider(async (p) => {
+    const read = async (pair: string): Promise<UsdPrice> => {
+      // get_data_median(DataType::SpotEntry(pair)) -> (price, decimals, last_updated_timestamp, ...)
+      const r = await p.callContract({ contractAddress: PRAGMA_MAINNET, entrypoint: "get_data_median", calldata: ["0", pair] }, "latest");
+      return { price: BigInt(r[0]).toString(), decimals: Number(r[1]), updatedAt: Number(r[2]) };
+    };
+    const [STRK, ETH] = await Promise.all([read(PRICE_PAIRS.STRK), read(PRICE_PAIRS.ETH)]);
+    return { STRK, ETH };
+  });
 }
 
 /** STRK and ETH balances of any address (read-only; e.g. an account another wallet controls). */
