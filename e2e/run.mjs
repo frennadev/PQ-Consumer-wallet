@@ -269,6 +269,7 @@ async function flow() {
 
     // --- dapp: connect, sign typed data, invoke --------------------------------------------
     await dappFlow(ctx, s, kCur);
+    await dappLibsFlow(ctx, s);
 
     // --- rotation through the UI ------------------------------------------------------------
     await popup.reload();
@@ -359,6 +360,72 @@ async function dappFlow(ctx, s, keys) {
       return resultP;
     })();
     check("dapp: rejecting in the approval window returns USER_REFUSED_OP (113)", rejected === 113, String(rejected));
+  } finally {
+    await page.close().catch(() => {});
+    server.close();
+  }
+}
+
+// The same, through the libraries real dapps use: get-starknet discovery (what starknet-react and
+// starknetkit list) and a starknet.js WalletAccount for connect, sign and execute.
+async function dappLibsFlow(ctx, s) {
+  const out = resolve(HERE, ".build/dapp-libs.js");
+  await esbuild.build({ entryPoints: [resolve(HERE, "dapp-libs.entry.mjs")], bundle: true, format: "iife", platform: "browser", outfile: out, logLevel: "error" });
+  const js = readFileSync(out);
+  const html = `<!doctype html><meta charset=utf-8><title>e2e dapp (libraries)</title><body><script src="/dapp.js"></script>`;
+  const server = createServer(async (req, res) => {
+    if (req.url === "/dapp.js") { res.writeHead(200, { "content-type": "text/javascript" }); return res.end(js); }
+    if (req.url === "/rpc" && req.method === "POST") {
+      // Same-origin RPC for the page's starknet.js provider (the node may not send CORS headers).
+      const body = await new Promise((r) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => r(b)); });
+      const up = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body });
+      res.writeHead(up.status, { "content-type": "application/json" });
+      return res.end(await up.text());
+    }
+    res.writeHead(200, { "content-type": "text/html" }); res.end(html);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`http://localhost:${server.address().port}/`);
+    await page.waitForFunction(() => !!window.dappLibs);
+    const found = await page.evaluate(() => dappLibs.discover());
+    const me = found.find((w) => w.id === "pqvault");
+    check("dapp libs: get-starknet lists the wallet", !!me, JSON.stringify(found));
+    check("dapp libs: listed with its name and icon", !!me && me.hasIcon && /AetherBase|PQ Vault/.test(me.name), me?.name);
+
+    const approve = async (button, action, arg) => {
+      const popupP = ctx.waitForEvent("page", { predicate: (p) => p.url().includes("approve.html"), timeout: 30_000 });
+      const resultP = page.evaluate(action, arg);
+      const ap = await popupP;
+      await ap.waitForLoadState();
+      await ap.getByRole("button", { name: button }).and(ap.locator(":not([disabled])")).waitFor({ timeout: 120_000 });
+      await shot(ap, `06-libs-approve-${button.replace(/\W+/g, "-").toLowerCase()}`);
+      await ap.getByRole("button", { name: button }).click();
+      return resultP;
+    };
+    // This origin is new to the wallet, so connecting asks for approval again.
+    const address = await approve("Connect", () => dappLibs.connect("pqvault"));
+    check("dapp libs: WalletAccount.connect returns the hybrid account", BigInt(address) === BigInt(s.address), address);
+
+    const td = {
+      types: { StarknetDomain: [{ name: "name", type: "shortstring" }, { name: "version", type: "shortstring" }, { name: "chainId", type: "shortstring" }, { name: "revision", type: "shortstring" }], Mail: [{ name: "contents", type: "shortstring" }] },
+      primaryType: "Mail",
+      domain: { name: "e2e-libs", version: "1", chainId: MAINNET ? "SN_MAIN" : "SN_SEPOLIA", revision: "1" },
+      message: { contents: "hello from starknet.js" },
+    };
+    const sig = await approve("Sign", (t) => dappLibs.signMessage(t), td);
+    const { typedData } = await import("starknet");
+    const valid = await provider.callContract({ contractAddress: s.address, entrypoint: "is_valid_signature", calldata: [typedData.getMessageHash(td, s.address), num.toHex(sig.length), ...sig] }, "latest");
+    check("dapp libs: WalletAccount.signMessage is valid on chain", BigInt(valid[0]) === 0x56414c4944n, `${sig.length} felts`);
+
+    const before = await strkBalance(s.address);
+    const call = transferCall(s.address, 2n);
+    const hash = await approve("Sign and send", (c) => dappLibs.execute([c]), call);
+    check("dapp libs: WalletAccount.execute returns a transaction hash", typeof hash === "string", hash);
+    await waitTx(hash, "dapp libs execute (hybrid-signed)");
+    const after = await strkBalance(s.address);
+    check("dapp libs: the transaction ran and paid its fee", after < before, `${before} -> ${after}`);
   } finally {
     await page.close().catch(() => {});
     server.close();
