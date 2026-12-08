@@ -99,7 +99,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   approvalReject: ({ id, prepId }) => { if (prepId) wallet.dropPrepared(prepId); dapp.settleApproval(id, false); },
 };
 
-const LOCKED_OK = new Set(["state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress"]);
+const LOCKED_OK = new Set(["state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress", "usdPrices", "balancesOf"]);
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Only our own pages may call the UI RPC. Content scripts use the "dapp" port below.
