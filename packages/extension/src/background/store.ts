@@ -50,6 +50,8 @@ export const getSettings = async () => ({ ...DEFAULT_SETTINGS, ...((await getLoc
 // Notes are read-modify-write: queue them so two at once (an upgrade and its test transfer) both stay.
 let noteQueue: Promise<unknown> = Promise.resolve();
 export function addTxNote(n: TxNote) {
+  // A transaction from this account changes its balances: never show the remembered ones again.
+  dropBalances(n.accountId).catch(() => {});
   const run = noteQueue.then(async () => {
     const notes = (await getLocal("txNotes")) ?? [];
     notes.push(n);
@@ -58,6 +60,38 @@ export function addTxNote(n: TxNote) {
   noteQueue = run.catch(() => {});
   return run;
 }
+
+// ---------------------------------------------------------------- balance cache
+// Last balances read per account, so the wallet can show numbers at once while it reads fresh ones.
+// chrome.storage.session: memory only, wiped on lock (clearSession) and when the browser closes.
+// Rules that keep it from ever showing stale numbers:
+//  - entries older than BALANCE_TTL_MS are never shown;
+//  - any transaction this wallet sends for an account drops that account's entry (dropBalances);
+//  - a read that started before the drop cannot write its (older) result back (putBalances `startedAt`);
+//  - the UI marks cached numbers as updating and never uses them for decisions (Max, fee checks).
+export const BALANCE_TTL_MS = 5 * 60_000;
+export interface CachedBalances { address: string; STRK: string; ETH: string; at: number }
+interface BalanceCache { entries: Record<string, CachedBalances>; dropped: Record<string, number> }
+const readBalanceCache = async (): Promise<BalanceCache> =>
+  ((await chrome.storage.session.get("balanceCache")).balanceCache as BalanceCache | undefined) ?? { entries: {}, dropped: {} };
+let balanceQueue: Promise<unknown> = Promise.resolve();
+const updateBalanceCache = (fn: (c: BalanceCache) => void) => {
+  const run = balanceQueue.then(async () => { const c = await readBalanceCache(); fn(c); await chrome.storage.session.set({ balanceCache: c }); });
+  balanceQueue = run.catch(() => {});
+  return run;
+};
+/** Fresh cached balances for an account at this address, or null. */
+export async function cachedBalances(accountId: string, address: string): Promise<CachedBalances | null> {
+  await balanceQueue;
+  const e = (await readBalanceCache()).entries[accountId];
+  if (!e || BigInt(e.address) !== BigInt(address) || Date.now() - e.at > BALANCE_TTL_MS) return null;
+  return e;
+}
+/** Store balances read from the chain; `startedAt` is when that read began. */
+export const putBalances = (accountId: string, e: CachedBalances, startedAt: number) =>
+  updateBalanceCache((c) => { if ((c.dropped[accountId] ?? 0) <= startedAt) c.entries[accountId] = e; });
+export const dropBalances = (accountId: string) =>
+  updateBalanceCache((c) => { delete c.entries[accountId]; c.dropped[accountId] = Date.now(); });
 
 export const getConnections = async () => (await getLocal("connections")) ?? {};
 

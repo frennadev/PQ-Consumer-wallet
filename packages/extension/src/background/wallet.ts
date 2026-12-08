@@ -483,10 +483,12 @@ export async function balancesOf(address: string): Promise<{ STRK: string; ETH: 
 
 export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
   const view: AccountView = { ...acc, problems: [] };
+  const startedAt = Date.now();
   try {
     await withProvider(async (p) => {
       const [strk, eth] = await Promise.all([balanceOf(p, TOKENS.STRK.address, acc.address), balanceOf(p, TOKENS.ETH.address, acc.address)]);
       view.balances = { STRK: strk, ETH: eth };
+      await store.putBalances(acc.id, { address: acc.address, STRK: strk, ETH: eth, at: Date.now() }, startedAt).catch(() => {});
       if (acc.status === "hybrid") {
         // Spec s6: read account class and keys from chain on every start.
         const state = await readHybridState(p, acc.address);
@@ -520,12 +522,21 @@ async function refreshAll(accounts: StoredAccount[]) {
   return views;
 }
 
+/** Accounts with their last balances from the cache (marked so), for an instant first paint. */
+async function withCachedBalances(accounts: StoredAccount[]): Promise<AccountView[]> {
+  if (!(await isUnlocked())) return accounts;
+  return Promise.all(accounts.map(async (a) => {
+    const c = await store.cachedBalances(a.id, a.address).catch(() => null);
+    return c ? { ...a, balances: { STRK: c.STRK, ETH: c.ETH }, balancesCachedAt: c.at } : a;
+  }));
+}
+
 export async function publicState(withBalances: boolean): Promise<PublicState> {
   const accounts = await store.getAccounts();
   return {
     initialized: !!(await store.getVault()),
     unlocked: await isUnlocked(),
-    accounts: withBalances ? await refreshAll(accounts) : accounts,
+    accounts: withBalances ? await refreshAll(accounts) : await withCachedBalances(accounts),
     selectedId: (await store.getLocal("selectedId")) ?? accounts[0]?.id ?? null,
     settings: await store.getSettings(),
     connections: Object.keys(await store.getConnections()),
@@ -651,6 +662,7 @@ export async function sendPrepared(prepId: string) {
   const account = p.signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
   const classHash = await checkBeforeSigning(acc, p.signer);
   if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
+  await store.dropBalances(acc.id).catch(() => {});
   const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip } as any);
   return transaction_hash;
 }

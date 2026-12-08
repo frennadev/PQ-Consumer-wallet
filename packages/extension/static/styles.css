@@ -677,3 +677,7 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .site-bar__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); }
 .site-bar--on .site-bar__dot { background: #5ee6a8; box-shadow: 0 0 0 3px rgba(94, 230, 168, 0.18); }
 .origin__glyph img, .set-row__icon--site img { display: block; border-radius: 6px; }
+
+/* Cached balance shown while the fresh one loads. */
+.updating { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.spinner--xs { width: 10px; height: 10px; border-width: 1.5px; }

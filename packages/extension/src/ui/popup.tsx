@@ -309,6 +309,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
             <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton w="5ch" />}</b>
             <span>STRK</span>
           </div>
+          {selected.balancesCachedAt && <span class="updating" role="status"><span class="spinner spinner--xs" aria-hidden="true" />Updating</span>}
           <span class="sky__addr">
             <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
             <Copy text={selected.address} bare />
@@ -407,7 +408,7 @@ function Tile(props: { icon: IconName; label: string; hint?: string; primary?: b
 function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n: Screen["name"]) => void; onErr: (e: string | null) => void; reload: (b?: boolean) => Promise<void> }) {
   const tiles: preact.JSX.Element[] = [];
   if (a.status === "undeployed") {
-    const funded = !!a.balances && BigInt(a.balances.STRK) > 0n;
+    const funded = !!a.balances && !a.balancesCachedAt && BigInt(a.balances.STRK) > 0n;
     tiles.push(<Tile key="deploy" icon="key" label="Deploy" hint={funded ? "Activate it now" : "Add STRK first"} primary={funded} disabled={!funded}
       onClick={async () => { try { onErr(null); await rpc("activate", { id: a.id }); await reload(); } catch (e) { onErr(errMsg(e)); } }} />);
     tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Add funds"} primary={!funded} onClick={() => go("receive")} />);
@@ -479,9 +480,10 @@ function RecentActivity({ account, onAll }: { account: AccountView; onAll: () =>
   useEffect(() => {
     let live = true;
     setPage(null); setFailed(false);
-    let fresh = false;
-    rpc<HistoryPage>("history", { id: account.id, count: 3, cached: true }).then((p) => { if (live && !fresh && p.items.length) setPage(p); }).catch(() => {});
-    rpc<HistoryPage>("history", { id: account.id, count: 3 }).then((p) => { fresh = true; if (live) setPage(p); }).catch(() => { if (live) setFailed(true); });
+    let fresh = false, shown = false;
+    rpc<HistoryPage>("history", { id: account.id, count: 3, cached: true }).then((p) => { if (live && !fresh && p.items.length) { shown = true; setPage(p); } }).catch(() => {});
+    // If the fresh read fails, keep what was already shown rather than hiding the list.
+    rpc<HistoryPage>("history", { id: account.id, count: 3 }).then((p) => { fresh = true; if (live) setPage(p); }).catch(() => { if (live && !shown) setFailed(true); });
     return () => { live = false; };
   }, [account.id]);
   if (failed) return null;
@@ -582,7 +584,7 @@ function AccountTray({ state, selected, onClose, onPick, onAdd }: { state: Publi
 
 function Activate({ account, onDone }: { account: AccountView; onDone: () => void }) {
   const [err, setErr] = useState<string | null>(null);
-  const funded = account.balances && BigInt(account.balances.STRK) > 0n;
+  const funded = account.balances && !account.balancesCachedAt && BigInt(account.balances.STRK) > 0n;
   return (
     <div class="stack tight">
       <p class="small muted">It exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}.</p>
@@ -743,7 +745,8 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
   const [quote, setQuote] = useState<FeeQuote | null>(null);
   const [tx, setTx] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const bal = account.balances?.[token];
+  // Remembered balances only paint the home screen; sending always works from a fresh read.
+  const bal = account.balancesCachedAt ? undefined : account.balances?.[token];
   const amountWei = useMemo(() => { try { return parseUnits(amount); } catch { return null; } }, [amount]);
 
   // Amount first, then recipient, then the signed review (quote). Checks are the same as before,

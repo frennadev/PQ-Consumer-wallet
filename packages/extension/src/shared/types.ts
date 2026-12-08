@@ -48,6 +48,8 @@ export interface Balances {
 
 export interface AccountView extends StoredAccount {
   balances?: Balances;
+  /** Set when `balances` came from the short-lived cache (shown while fresh ones load; never used for decisions). */
+  balancesCachedAt?: number;
   problems?: string[];
   /** Set when the account can be taken with an ECDSA signature alone (threat model C3). */
   emergency?: string;
