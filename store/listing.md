@@ -19,30 +19,19 @@ Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 (post-quantum) 
 
 **Description:**
 
-AetherBase upgrades a Starknet account, at the same address, so that every transaction needs two
-signatures: the usual Starknet ECDSA signature and a Falcon-512 signature. Falcon-512 is a
-post-quantum signature scheme selected by NIST. A future quantum computer that can forge ECDSA
-signatures still cannot move funds from an upgraded account.
+AetherBase upgrades your Starknet account, at the same address, so that every transaction needs two signatures: the usual Starknet ECDSA signature and a Falcon-512 signature. Falcon-512 is a post-quantum signature scheme selected by NIST. A future quantum computer that can forge ECDSA signatures still cannot move funds from an upgraded account.
 
 What it does:
-- Creates or restores a wallet from 24 recovery words and finds the accounts it created. Accounts
-  made by Argent/Ready, Braavos, OKX, Xverse or OpenZeppelin-style wallets from the same words can
-  be added by their address (the wallet checks the words control them).
-- Upgrades an account in place to the hybrid class, checks the keys stored on chain against the
-  words, and sends a test transfer before calling it done.
-- Sends tokens and connects to Starknet websites; every request is shown in the wallet's own
-  window for approval.
-- Rotates keys, rescues an account whose upgrade was interrupted, and can return an account to
-  a plain (classical) account.
+- Creates or restores a wallet from 24 recovery words and finds the accounts it created. Accounts made by Ready (Argent), Braavos, OKX, Xverse or OpenZeppelin-style wallets from the same words can be added by their address (the wallet checks the words control them).
+- Upgrades an account in place, checks the keys stored on chain against your words, and sends a test transfer before calling it done.
+- Shows all your tokens with logos and USD values, and sends any of them.
+- Connects to Starknet apps. Every request opens in the wallet's own window and shows what you send, what you receive, any allowance, and the fee.
+- Rotates keys, rescues an interrupted upgrade, and can return an account to a classical one.
 - Reads the chain from two RPC providers and refuses to sign if they disagree.
 
-What it does not do: it protects how your account authorizes transactions. It does not change
-bridges, Ethereum settlement, other wallets, or the security of other contracts.
+What it does not do: it protects how your account authorizes transactions. It does not change bridges, Ethereum settlement, other wallets, or the security of other contracts.
 
-Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24 words offline:
-anyone with them controls your accounts.
-
-Source code: https://github.com/frennadev/PQ-Consumer-wallet
+Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24 words offline: anyone with them controls your accounts. Your keys never leave your device.
 
 **Screenshots:** `store/out/images/screenshot-*.png` (1280×800).
 **Small promo tile:** `store/out/images/promo-small.png` (440×280).
@@ -78,10 +67,11 @@ its SHA-256 is pinned in the source.
 - Certify: not sold to third parties; not used or transferred for purposes unrelated to the
   single purpose; not used for creditworthiness or lending.
 
-**Privacy policy URL:**
-https://github.com/frennadev/PQ-Consumer-wallet/blob/main/store/privacy-policy.md
+**Privacy policy URL:** must be a public page (the GitHub repo is private), e.g.
+https://aetherbase.xyz/privacy with the text of `store/privacy-policy.md`.
 
 ## Distribution tab
 
-Visibility: start as **Unlisted** (only people with the link can install) for the capped trial,
-then Public after the audit.
+Visibility: **Public** to launch, or **Unlisted** (only people with the link) for a quiet first round.
+
+Store item ID: fpdpncdcckpddippjlpgdiefoojmfchf
