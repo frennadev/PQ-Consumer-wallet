@@ -1,4 +1,4 @@
-import { render } from "preact";
+import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
 import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, lightsOf, statusText } from "./components.js";
@@ -782,9 +782,27 @@ function Receive({ account, onBack }: { account: AccountView; onBack: () => void
 
 // ---------------------------------------------------------------- settings
 
+const LOCK_CHOICES = [1, 5, 15, 30, 60, 120, 240];
+const minutes = (m: number) => (m < 60 ? `${m} min` : m === 60 ? "1 hour" : `${m / 60} hours`);
+
+/** One settings row: icon, title and description, with a control or a chevron at the end. */
+function SetRow(props: { icon: IconName; title: string; sub?: ComponentChildren; end?: ComponentChildren; open?: boolean; danger?: boolean; label?: string; onClick?: () => unknown }) {
+  const body = (
+    <>
+      <span class="set-row__icon"><Icon name={props.icon} size={16} /></span>
+      <span class="set-row__text"><strong>{props.title}</strong>{props.sub && <small>{props.sub}</small>}</span>
+      {props.end ?? (props.onClick && <span class={`set-row__chev${props.open ? " is-open" : ""}`}><Icon name="chevron" size={16} /></span>)}
+    </>
+  );
+  const cls = `set-row${props.danger ? " set-row--danger" : ""}`;
+  if (!props.onClick) return <div class={cls}>{body}</div>;
+  return <button type="button" class={cls} aria-expanded={props.open} aria-label={props.label} onClick={props.onClick}>{body}</button>;
+}
+
 function Settings({ state, selected, onBack, onReset }: { state: PublicState; selected: AccountView | null; onBack: () => void; onReset: () => void }) {
-  const [autoLock, setAutoLock] = useState(String(state.settings.autoLockMinutes));
+  const [autoLock, setAutoLock] = useState(state.settings.autoLockMinutes);
   const [rpcs, setRpcs] = useState(state.settings.rpcUrls.join("\n"));
+  const [saved, setSaved] = useState(state.settings.rpcUrls);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [pw, setPw] = useState("");
@@ -793,6 +811,13 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
   const [confirmReset, setConfirmReset] = useState(false);
   const [connections, setConnections] = useState(state.connections);
   const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const toggle = (k: string) => { setErr(null); setOpen(open === k ? null : k); };
+  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[] }, note: string) => {
+    try { await rpc("setSettings", { settings }); setErr(null); setMsg(note); return true; } catch (e) { setErr(errMsg(e)); return false; }
+  };
+  const lockChoices = LOCK_CHOICES.includes(autoLock) ? LOCK_CHOICES : [...LOCK_CHOICES, autoLock].sort((x, y) => x - y);
+  const hybrid = selected?.status === "hybrid" ? selected : null;
 
   return (
     <main class="settings">
@@ -803,86 +828,126 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
           <span>You can upgrade it again from the home screen.</span>
         </section>
       )}
-      <section class="stack group">
+      {msg && <div class="set-note" role="status"><Icon name="check" size={14} /><span>{msg}</span></div>}
+      <Err msg={err} />
+
+      <section class="set-section">
         <h2>Security</h2>
-        <Field label="Auto-lock after (minutes)"><input type="number" min={1} max={240} value={autoLock} onInput={(e) => setAutoLock((e.target as HTMLInputElement).value)} /></Field>
-        <Field label={`${NETWORK_LABEL} RPC URLs (one per line, tried in order)`}><textarea rows={3} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} /></Field>
-        <Btn onClick={async () => { try { await rpc("setSettings", { settings: { autoLockMinutes: Number(autoLock), rpcUrls: rpcs.split("\n") } }); setMsg("Saved."); setErr(null); } catch (e) { setErr(errMsg(e)); } }}>Save</Btn>
-        {msg && <div class="muted small">{msg}</div>}
-      </section>
-
-      <section class="stack group">
-        <h2>Recovery words</h2>
-        {words ? (
-          <>
-            <ol class="words">{words.split(" ").map((w, i) => <li key={i}><span>{i + 1}</span>{w}</li>)}</ol>
-            <Btn kind="ghost" onClick={() => setWords(null)}>Hide</Btn>
-          </>
-        ) : (
-          <>
-            <Field label="Password"><input type="password" value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
-            <Btn kind="ghost" onClick={async () => { try { setWords(await rpc("revealWords", { password: pw })); setPw(""); } catch (e) { setErr(errMsg(e)); } }}>Show recovery words</Btn>
-          </>
-        )}
-      </section>
-
-      {selected?.status === "hybrid" && (
-        <section class="stack group">
-          <h2>Rotate keys</h2>
-          <p class="small muted">Moves {selected.label} to a new ECDSA + Falcon key pair from the same words.</p>
-          <More><p class="small muted">Key index {selected.keyIndex} → {selected.keyIndex + 1}. The account checks a proof by the new pair, so a bad key reverts instead of locking you out.</p></More>
-          {!rot ? (
-            <Btn kind="ghost" onClick={async () => { try { setRot(await rpc("prepareRotation", { id: selected.id })); } catch (e) { setErr(errMsg(e)); } }}>Review rotation</Btn>
-          ) : (
-            <>
-              <CallsList calls={rot.calls} />
-              <FeeBox quote={rot} />
-              <Btn onClick={async () => { try { const h = await rpc("runRotation", { id: selected.id, prepId: rot.prepId, nextIndex: rot.nextIndex }); setMsg(`Rotated: ${h}`); setRot(null); } catch (e) { setErr(errMsg(e)); } }}>Rotate now</Btn>
-            </>
+        <div class="set-list">
+          <SetRow icon="lock" title="Auto-lock" sub="Locks after this long idle" end={
+            <select class="set-select" aria-label="Auto-lock after" value={String(autoLock)} onChange={async (e) => {
+              const m = Number((e.target as HTMLSelectElement).value);
+              if (await save({ autoLockMinutes: m }, `Auto-lock set to ${minutes(m)}.`)) setAutoLock(m);
+            }}>{lockChoices.map((m) => <option key={m} value={m}>{minutes(m)}</option>)}</select>
+          } />
+          <SetRow icon="key" title="Recovery words" sub="Shown after you enter your password" open={open === "words"} onClick={() => { setWords(null); toggle("words"); }} />
+          {open === "words" && (
+            <div class="set-panel">
+              {words ? (
+                <>
+                  <ol class="words">{words.split(" ").map((w, i) => <li key={i}><span>{i + 1}</span>{w}</li>)}</ol>
+                  <Btn kind="ghost" onClick={() => setWords(null)}>Hide</Btn>
+                </>
+              ) : (
+                <form class="set-inline" onSubmit={(e) => e.preventDefault()}>
+                  <label class="sr-only" for="set-pw">Password</label>
+                  <input id="set-pw" type="password" placeholder="Password" autoComplete="current-password" value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} />
+                  <Btn type="submit" disabled={!pw} onClick={async () => { try { setWords(await rpc("revealWords", { password: pw })); setPw(""); setErr(null); } catch (e) { setErr(errMsg(e)); } }}>Show recovery words</Btn>
+                </form>
+              )}
+            </div>
           )}
+        </div>
+      </section>
+
+      {hybrid && (
+        <section class="set-section">
+          <h2>{hybrid.label}</h2>
+          <div class="set-list">
+            <SetRow icon="rotate" title="Rotate keys" sub={`New ECDSA + Falcon pair · key ${hybrid.keyIndex} → ${hybrid.keyIndex + 1}`} label={`Review rotation for ${hybrid.label}`} open={open === "rotate"}
+              onClick={async () => {
+                if (open === "rotate") { if (rot) rpc("drop", { prepId: rot.prepId }); setRot(null); return toggle("rotate"); }
+                toggle("rotate");
+                try { setRot(await rpc("prepareRotation", { id: hybrid.id })); } catch (e) { setErr(errMsg(e)); }
+              }} />
+            {open === "rotate" && (
+              <div class="set-panel">
+                <p class="small muted">Moves {hybrid.label} to a new key pair from the same words. The account checks a proof by the new pair first, so a bad key reverts instead of locking you out.</p>
+                {!rot ? <div class="center"><span class="spinner" /></div> : (
+                  <>
+                    <CallsList calls={rot.calls} />
+                    <FeeBox quote={rot} />
+                    <Btn onClick={async () => { try { const h = await rpc("runRotation", { id: hybrid.id, prepId: rot.prepId, nextIndex: rot.nextIndex }); setMsg(`Rotated: ${h}`); setRot(null); setOpen(null); } catch (e) { setErr(errMsg(e)); } }}>Rotate now</Btn>
+                  </>
+                )}
+              </div>
+            )}
+            <ReturnToClassical account={hybrid} open={open === "classical"} onToggle={() => toggle("classical")} onDone={(tx) => { setRolledBack({ label: hybrid.label, tx }); setOpen(null); onReset(); }} />
+          </div>
         </section>
       )}
 
-      {selected?.status === "hybrid" && (
-        <ReturnToClassical account={selected} onDone={(tx) => { setRolledBack({ label: selected.label, tx }); onReset(); }} />
-      )}
-
-      <section class="stack group">
+      <section class="set-section">
         <h2>Connected sites</h2>
-        {connections.length === 0 && <span class="muted small">None</span>}
-        {connections.map((o) => (
-          <div class="row" key={o}><code>{o}</code><button class="btn ghost small" onClick={async () => { await rpc("disconnect", { origin: o }); setConnections(connections.filter((x) => x !== o)); }}>Disconnect</button></div>
-        ))}
+        <div class="set-list">
+          {connections.length === 0 && <SetRow icon="plug" title="No connected sites" sub="Sites you connect to appear here" />}
+          {connections.map((o) => {
+            const host = o.replace(/^https?:\/\//, "");
+            return (
+              <div class="set-row" key={o}>
+                <span class="set-row__icon set-row__icon--site" aria-hidden="true">{host.replace(/^(www|app)\./, "").charAt(0).toUpperCase()}</span>
+                <span class="set-row__text"><strong>{host}</strong></span>
+                <button type="button" class="set-pill" onClick={async () => { await rpc("disconnect", { origin: o }); setConnections(connections.filter((x) => x !== o)); }}>Disconnect</button>
+              </div>
+            );
+          })}
+        </div>
       </section>
 
-      <section class="stack group group--danger">
-        <h2>Danger zone</h2>
-        {!confirmReset ? (
-          <Btn kind="danger" onClick={() => setConfirmReset(true)}>Remove wallet from this browser</Btn>
-        ) : (
-          <div class="warn">Only continue if your recovery words are written down. <Btn kind="danger" onClick={async () => { await rpc("reset"); onReset(); }}>Remove now</Btn></div>
-        )}
+      <section class="set-section">
+        <h2>Network</h2>
+        <div class="set-list">
+          <SetRow icon="plug" title="RPC endpoints" sub={`Starknet ${NETWORK_LABEL} · ${saved.length} ${saved.length === 1 ? "endpoint" : "endpoints"}`} open={open === "rpc"} onClick={() => toggle("rpc")} />
+          {open === "rpc" && (
+            <div class="set-panel">
+              <label class="sr-only" for="set-rpc">{NETWORK_LABEL} RPC URLs, one per line</label>
+              <textarea id="set-rpc" rows={4} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} />
+              <span class="hint">One https URL per line. The first that answers is used.</span>
+              <Btn onClick={async () => { const urls = rpcs.split("\n"); if (await save({ rpcUrls: urls }, "RPC endpoints saved.")) setSaved(urls.map((u) => u.trim()).filter((u) => /^https:\/\//.test(u))); }}>Save endpoints</Btn>
+            </div>
+          )}
+        </div>
       </section>
-      <Err msg={err} />
+
+      <section class="set-section">
+        <div class="set-list">
+          <SetRow icon="alert" title="Remove wallet from this browser" sub="Your accounts stay on chain" danger open={open === "reset"} onClick={() => { setConfirmReset(false); toggle("reset"); }} />
+          {open === "reset" && (
+            <div class="set-panel">
+              <p class="small muted">Only continue if your recovery words are written down. Without them you cannot get these accounts back.</p>
+              {!confirmReset
+                ? <Btn kind="danger" onClick={() => setConfirmReset(true)}>Remove wallet</Btn>
+                : <Btn kind="danger" onClick={async () => { await rpc("reset"); onReset(); }}>Remove now</Btn>}
+            </div>
+          )}
+        </div>
+      </section>
     </main>
   );
 }
 
 /** Gate 7 / decision D10: one hybrid-signed transaction back to a plain OpenZeppelin account. */
-function ReturnToClassical({ account, onDone }: { account: AccountView; onDone: (txHash: string) => void }) {
-  const [open, setOpen] = useState(false);
+function ReturnToClassical({ account, open, onToggle, onDone }: { account: AccountView; open: boolean; onToggle: () => void; onDone: (txHash: string) => void }) {
   const [understand, setUnderstand] = useState(false);
   const [pw, setPw] = useState("");
   const [quote, setQuote] = useState<FeeQuote | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   return (
-    <section class="stack group">
-      <h2>Return to a classical account</h2>
-      {!open ? (
-        <Btn kind="ghost" onClick={() => setOpen(true)}>Remove Falcon from this account…</Btn>
-      ) : (
-        <>
+    <>
+      <SetRow icon="shield" title="Return to classical" sub="Remove Falcon from this account" open={open} onClick={onToggle} />
+      {open && (
+        <div class="set-panel">
           <div class="warn small">
             <span>Afterwards <b>your ECDSA signature alone</b> controls {account.label}, as before the upgrade: it is <b>not quantum-safe</b>.
             Same address and funds. Use this to leave, or if a flaw is found in the Falcon verifier and no fixed verifier is available.</span>
@@ -909,9 +974,9 @@ function ReturnToClassical({ account, onDone }: { account: AccountView; onDone: 
             </>
           )}
           <Err msg={err} />
-        </>
+        </div>
       )}
-    </section>
+    </>
   );
 }
 

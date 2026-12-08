@@ -595,6 +595,33 @@ main.night .welcome__actions { position: relative; z-index: 1; margin-top: auto;
 .lock__eye:hover { color: var(--text); }
 .lock__forgot { align-self: center; margin-top: 4px; }
 
+/* ---------- Settings: grouped lists, one row per setting, panels open in place ---------- */
+main.settings { gap: 18px; }
+.set-section { display: flex; flex-direction: column; gap: 8px; }
+.set-section h2 { padding: 0 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.set-list { display: flex; flex-direction: column; border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
+.set-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 14px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+button.set-row { cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out); }
+@media (hover: hover) { button.set-row:hover { background: var(--raised); } }
+.set-row__icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: var(--r-sm); background: var(--raised); color: var(--muted); }
+.set-row__icon--site { font-size: 14px; font-weight: 800; color: var(--text); }
+.set-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.set-row__text strong { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-row__text small { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-row__chev { display: grid; color: var(--subtle); transition: transform var(--duration-fast) var(--ease-out); }
+.set-row__chev.is-open { transform: rotate(180deg); }
+.set-row--danger, .set-row--danger .set-row__icon { color: var(--danger); }
+.set-row--danger .set-row__icon { background: var(--danger-soft); }
+.set-list .set-row + .set-row, .set-list .set-panel + .set-row { border-top: 1px solid var(--line); }
+.set-panel { display: flex; flex-direction: column; gap: 10px; padding: 4px 14px 14px; }
+.set-panel input, .set-panel textarea { background: var(--ground); }
+.set-inline { display: flex; flex-direction: column; gap: 10px; }
+.set-select { width: auto; min-height: 0; height: 36px; padding: 0 12px; border-radius: var(--r-sm); background: var(--raised); border-color: transparent; font-size: 13px; font-weight: 700; cursor: pointer; }
+.set-pill { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: none; color: var(--text); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+@media (hover: hover) { .set-pill:hover { background: var(--raised); } }
+.set-note { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--r-md); background: var(--success-soft); color: var(--success); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.set-note .ico { flex: none; }
+
 /* ---------- Account tray ---------- */
 .tray { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-end; background: var(--tray-scrim); animation: fade var(--duration-ui) var(--ease-out) both; }
 .tray__sheet { width: 100%; max-height: 80%; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 16px; border-radius: var(--r-xl) var(--r-xl) 0 0; background: var(--ground); box-shadow: 0 -16px 40px rgb(0 0 0 / 0.35); animation: sheet-up 320ms var(--ease-out) both; }
@@ -612,13 +639,6 @@ main.night .welcome__actions { position: relative; z-index: 1; margin-top: auto;
 @keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
 
 /* ---------- Settings ---------- */
-main.settings { gap: 14px; }
-.group { padding: 14px; border-radius: var(--r-lg); background: var(--surface); }
-.group .btn.ghost { --btn-border: var(--line-strong); }
-.group--danger { margin-top: 16px; background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
-.group--danger h2 { color: var(--danger); }
-.group .row code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group input, .group textarea { background: var(--ground); }
 
 /* ---------- Approval window ---------- */
 .origin { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--r-lg); background: var(--surface); word-break: break-all; }
