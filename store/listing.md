@@ -7,10 +7,10 @@ Upload in the Chrome Web Store developer dashboard: https://chrome.google.com/we
 
 ## Store listing tab
 
-**Name** (from the manifest): PQ Vault (experimental)
+**Name** (from the manifest): AetherBase
 
 **Summary** (manifest description, max 132 characters):
-Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 signing. Experimental and unaudited: real funds at risk.
+Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 (post-quantum) signing. Same address, same funds.
 
 **Category:** Productivity → Tools (there is no finance category for extensions)
 
@@ -18,7 +18,7 @@ Upgrade a Starknet account in place to hybrid ECDSA + Falcon-512 signing. Experi
 
 **Description:**
 
-PQ Vault upgrades a Starknet account, at the same address, so that every transaction needs two
+AetherBase upgrades a Starknet account, at the same address, so that every transaction needs two
 signatures: the usual Starknet ECDSA signature and a Falcon-512 signature. Falcon-512 is a
 post-quantum signature scheme selected by NIST. A future quantum computer that can forge ECDSA
 signatures still cannot move funds from an upgraded account.
@@ -37,9 +37,8 @@ What it does:
 What it does not do: it protects how your account authorizes transactions. It does not change
 bridges, Ethereum settlement, other wallets, or the security of other contracts.
 
-IMPORTANT: experimental and NOT audited. The contracts and the extension have not had an
-independent security audit. Use small amounts only. Hybrid transactions cost more gas than
-ordinary ones. Keep your 24 words offline: anyone with them controls your accounts.
+Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24 words offline:
+anyone with them controls your accounts.
 
 Source code: https://github.com/frennadev/PQ-Consumer-wallet
 
@@ -55,6 +54,7 @@ Source code: https://github.com/frennadev/PQ-Consumer-wallet
 **Permission justifications:**
 - `storage`: keeps the encrypted wallet, settings, account list and connected sites on the device.
 - `alarms`: auto-lock timer, and the periodic check for accounts that need urgent action.
+- `activeTab`: when the user opens the wallet, shows whether the site in the current tab is connected.
 - `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
 - Host permissions (`api.zan.top`, `starknet-rpc.publicnode.com`): the default Starknet RPC providers used to read the chain and send transactions.
 - Content scripts on `https://*/*` and localhost: make the wallet available to Starknet websites

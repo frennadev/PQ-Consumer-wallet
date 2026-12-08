@@ -17,7 +17,7 @@ const texts = [
   "Review return to classical", "Return to classical now", "Connect", "Sign and send", "Reject",
   'aria-label="Settings"',
   // labels and messages
-  "I wrote these words down", 'label="To"', 'label="Amount"', "experimental, unaudited",
+  "I wrote these words down", 'label="To"', 'label="Amount"', "I understand this",
   "no longer be quantum-safe", "Upgraded and verified", "Keys registered and verified", "Not deployed",
   "Rotated:", "is a classical account again", "View on Voyager",
 ];

@@ -693,7 +693,7 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
             </More>
           )}
           {!blocked && !rescue && (
-            <label class="check"><input type="checkbox" checked={understand} onChange={(e) => setUnderstand((e.target as HTMLInputElement).checked)} /> {IS_MAINNET ? "I understand this is experimental, unaudited software and I can lose the funds in this account" : "I understand this is experimental, unaudited software for Sepolia testnet"}</label>
+            <label class="check"><input type="checkbox" checked={understand} onChange={(e) => setUnderstand((e.target as HTMLInputElement).checked)} /> {IS_MAINNET ? "I understand this changes how my account signs, and that anyone with my recovery words controls it" : "I understand this is Sepolia testnet: tokens have no value"}</label>
           )}
           {!blocked && !quote && (
             <Btn disabled={!understand || (!rescue && info.drops.length > 0 && !acceptDrops)} onClick={async () => {
