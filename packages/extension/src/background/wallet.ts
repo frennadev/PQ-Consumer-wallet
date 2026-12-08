@@ -8,7 +8,7 @@ import {
 } from "@pq-vault/kit";
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
-import type { AccountView, FeeQuote, TokenAllowance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+import type { AccountView, FeeQuote, TokenAllowance, TokenBalance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
 import { TRANSFER_KEY, labelFromTx, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, NETWORK_LABEL } from "../shared/types.js";
 
@@ -608,7 +608,7 @@ async function checkBeforeSigning(acc: StoredAccount, signer: "hybrid" | "classi
   return state.classHash;
 }
 
-interface Prepared { accountId: string; calls: Call[]; resourceBounds: any; tip: bigint; signer: "hybrid" | "classical"; classHash: string; expires: number }
+interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: "hybrid" | "classical"; classHash: string; expires: number }
 const prepared = new Map<string, Prepared>();
 
 /**
@@ -645,6 +645,8 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer: "h
   const prepId = newId();
   prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000 });
   const { changes, allowances } = await tokenEffects(acc.address, calls, sim).catch(() => ({ changes: undefined, allowances: undefined }));
+  const prep = prepared.get(prepId);
+  if (prep && changes) prep.receives = changes.filter((c) => BigInt(c.amount) > 0n).map((c) => c.token);
   return {
     changes,
     allowances,
@@ -701,7 +703,69 @@ export async function sendPrepared(prepId: string) {
   if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
   await store.dropBalances(acc.id).catch(() => {});
   const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip } as any);
+  if (p.receives?.length) await rememberTokens(acc, p.receives, 0).catch(() => {});
   return transaction_hash;
+}
+
+// ---------------------------------------------------------------- other tokens
+
+const TOKEN_SCAN_FIRST = 300_000; // blocks searched back on the first look at an account
+const TOKEN_SCAN_PAGES = 20;
+const isBuiltin = (t: string) => Object.values(TOKENS).some((k) => same(k.address, t));
+
+/** Adds tokens to an account's list (kept on this device only); `scanned` > 0 also moves the search mark. */
+async function rememberTokens(acc: StoredAccount, tokens: string[], scanned: number) {
+  const all = (await store.getLocal("tokens")) ?? {};
+  let e = all[acc.id];
+  if (!e || !same(e.address, acc.address)) e = { address: num.toHex(acc.address), list: [], scanned: 0 };
+  const list = [...e.list];
+  for (const t of tokens) { const k = num.toHex(t); if (!isBuiltin(k) && !list.some((x) => same(x, k))) list.push(k); }
+  all[acc.id] = { address: e.address, list: list.slice(-100), scanned: Math.max(e.scanned, scanned) };
+  await store.setLocal("tokens", all);
+  return all[acc.id];
+}
+
+/** Contracts that sent Transfer events to `who` in [from, to] (Cairo 1 tokens: `to` is the second key). */
+async function tokensSentTo(who: string, from: number, to: number): Promise<string[]> {
+  return withProvider(async (p) => {
+    const found = new Set<string>();
+    let continuation_token: string | undefined;
+    for (let page = 0; page < TOKEN_SCAN_PAGES; page++) {
+      const r: any = await timed(p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, keys: [[TRANSFER_KEY], [], [who]], chunk_size: 100, continuation_token } as any), 12_000);
+      for (const e of r.events ?? []) if (e.from_address) found.add(num.toHex(e.from_address));
+      continuation_token = r.continuation_token;
+      if (!continuation_token) break;
+    }
+    return [...found];
+  });
+}
+
+/**
+ * Tokens the account holds besides STRK and ETH: ones it received in transactions from this wallet
+ * and ones found by searching the chain for transfers to it (only new blocks after the first look).
+ * Only non-zero balances are returned.
+ */
+export async function otherTokens(accountId: string): Promise<TokenBalance[]> {
+  const acc = await getAccount(accountId);
+  if (acc.status === "undeployed") return [];
+  const who = num.toHex(acc.address);
+  let entry = await rememberTokens(acc, [], 0);
+  try {
+    const head = await timed(withProvider((p) => p.getBlockNumber()), HISTORY_CALL_MS);
+    const from = entry.scanned ? entry.scanned + 1 : Math.max(0, head - TOKEN_SCAN_FIRST);
+    if (from <= head) {
+      const found = await tokensSentTo(who, from, head)
+        .catch(() => (entry.scanned ? Promise.reject(new Error("scan failed")) : tokensSentTo(who, Math.max(0, head - 20_000), head)));
+      entry = await rememberTokens(acc, found, head);
+    }
+  } catch { /* keep the known list; the next look searches again */ }
+  const rows = await Promise.all(entry.list.map(async (t) => {
+    try {
+      const balance = await timed(withProvider((p) => balanceOf(p, t, who)), HISTORY_CALL_MS);
+      return BigInt(balance) > 0n ? { ...(await tokenInfo(t)), balance } : null;
+    } catch { return null; }
+  }));
+  return rows.filter((r): r is TokenBalance => !!r);
 }
 
 export function dropPrepared(prepId: string) {

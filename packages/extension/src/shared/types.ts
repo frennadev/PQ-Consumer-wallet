@@ -78,6 +78,7 @@ export interface FeeQuote {
 }
 
 export interface TokenInfo { token: string; symbol: string; decimals: number }
+export interface TokenBalance extends TokenInfo { balance: string }
 export interface TokenChange extends TokenInfo { amount: string }
 export interface TokenAllowance extends TokenInfo { spender: string; amount: string; unlimited: boolean }
 

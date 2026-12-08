@@ -5,7 +5,7 @@ import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err,
 import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
-import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState } from "../shared/types.js";
+import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
 
 type Screen =
@@ -350,10 +350,33 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         <ul class="assets" aria-label="Assets">
           <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b></li>
           <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b></li>
+          <OtherTokens account={selected} />
         </ul>
       )}
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
     </main>
+  );
+}
+
+/** Tokens besides STRK and ETH (found on chain, cached by the background); refreshed with the balances. */
+function OtherTokens({ account }: { account: AccountView }) {
+  const [rows, setRows] = useState<TokenBalance[]>([]);
+  const fresh = account.balances && !account.balancesCachedAt ? account.balances.STRK + account.balances.ETH : "";
+  useEffect(() => {
+    let live = true;
+    rpc<TokenBalance[]>("otherTokens", { id: account.id }).then((r) => { if (live) setRows(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [account.id, fresh]);
+  return (
+    <>
+      {rows.map((t) => (
+        <li class="asset" key={t.token}>
+          <span class="effect__glyph asset__glyph" aria-hidden="true">{t.symbol.charAt(0)}</span>
+          <span class="asset__name">{t.symbol}<small><a href={EXPLORER_CONTRACT + t.token} target="_blank" rel="noreferrer">{shortAddr(t.token)}</a></small></span>
+          <b class="num">{formatUnits(t.balance, t.decimals, 4)}</b>
+        </li>
+      ))}
+    </>
   );
 }
 
