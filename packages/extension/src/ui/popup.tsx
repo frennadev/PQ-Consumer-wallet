@@ -360,7 +360,7 @@ function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n
     const funded = !!a.balances && BigInt(a.balances.STRK) > 0n;
     tiles.push(<Tile key="deploy" icon="key" label="Deploy" hint={funded ? "Activate it now" : "Add STRK first"} primary={funded} disabled={!funded}
       onClick={async () => { try { onErr(null); await rpc("activate", { id: a.id }); await reload(); } catch (e) { onErr(errMsg(e)); } }} />);
-    tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Fund this address"} primary={!funded} onClick={() => go("receive")} />);
+    tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Add funds"} primary={!funded} onClick={() => go("receive")} />);
     if (FAUCET_URL && !funded) tiles.push(<Tile key="faucet" icon="external" label="Faucet" hint="Free test STRK" href={FAUCET_URL} />);
   } else {
     if (a.emergency) tiles.push(<Tile key="register" icon="shield" label="Register keys" primary onClick={() => go("migrate")} />);
