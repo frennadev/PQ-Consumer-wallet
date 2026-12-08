@@ -46,4 +46,4 @@ upgraded account whose keys are not registered). It is generated locally.
 
 ## Contact
 
-Questions: open an issue at https://github.com/frennadev/PQ-Consumer-wallet/issues.
+Questions: message us on X at https://x.com/Aether_base.

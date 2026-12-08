@@ -69,8 +69,7 @@ its SHA-256 is pinned in the source.
 - Certify: not sold to third parties; not used or transferred for purposes unrelated to the
   single purpose; not used for creditworthiness or lending.
 
-**Privacy policy URL:** must be a public page (the GitHub repo is private), e.g.
-https://aetherbase.xyz/privacy with the text of `store/privacy-policy.md`.
+**Privacy policy URL:** https://www.aetherbase.xyz/privacy (same text as `store/privacy-policy.md`).
 
 ## Distribution tab
 
