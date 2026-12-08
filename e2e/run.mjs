@@ -248,8 +248,10 @@ async function flow() {
     await popup.reload();
     await unlockIfNeeded(popup);
     await click(popup, "Send");
-    await popup.getByLabel("To", { exact: true }).fill(s.address);
+    // Send is three steps: amount, recipient, review.
     await popup.getByLabel(/^Amount/).fill("0.01");
+    await click(popup, "Next");
+    await popup.getByLabel("To", { exact: true }).fill(s.address);
     await click(popup, "Review");
     await popup.getByRole("button", { name: /Sign with ECDSA \+ Falcon/ }).waitFor({ timeout: 120_000 });
     const sendQuote = await popup.locator(".fee strong").textContent();

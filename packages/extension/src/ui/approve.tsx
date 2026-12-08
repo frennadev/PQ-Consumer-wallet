@@ -2,7 +2,8 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, CallsList, ClaimBanner, Err, FeeBox, Field, Header } from "./components.js";
+import { Btn, CallsList, ClaimBanner, Err, FeeBox, Field, Header, Skeleton } from "./components.js";
+import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
 import { shortAddr } from "../shared/format.js";
 
@@ -39,7 +40,8 @@ function App() {
     return (
       <main>
         <Header title="Unlock to continue" />
-        <p class="small"><b>{req.origin}</b> is asking the wallet for something.</p>
+        <Origin origin={req.origin} />
+        <p class="muted small">This site is asking the wallet for something. Unlock to see the request.</p>
         <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
           <Field label="Password"><input type="password" autoFocus value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
           <Err msg={err} />
@@ -54,21 +56,22 @@ function App() {
   const hybrid = selected?.status === "hybrid";
 
   return (
-    <main>
+    <main class="approval">
       <Header title={req.kind === "connect" ? "Connect" : req.kind === "invoke" ? "Approve transaction" : "Sign message"} />
       <ClaimBanner />
-      <div class="origin"><span class="muted small">Requested by</span><b>{req.origin}</b></div>
+      <Origin origin={req.origin} />
       {req.kind === "connect" && (
         <section class="stack">
           {hybrid ? (
             <>
+              <p class="muted">This site is asking to see your account address and to request signatures. Every transaction still needs your approval here.</p>
               <p>Share <b>{selected!.label}</b> (<code>{shortAddr(selected!.address)}</code>) with this site?</p>
               <div class="muted small">This is a <b>hybrid account</b>: its signatures are 62 felts (ECDSA + Falcon-512). Sites that expect a 2-felt signature or check the ECDSA key themselves may not work.</div>
             </>
           ) : (
             <div class="error">Select a hybrid account in the wallet first. Only upgraded accounts connect to sites.</div>
           )}
-          <div class="grid2">
+          <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
             <Btn disabled={!hybrid} onClick={approve}>Connect</Btn>
           </div>
@@ -77,9 +80,9 @@ function App() {
       {req.kind === "invoke" && (
         <section class="stack">
           <CallsList calls={req.calls} />
-          {quote ? <FeeBox quote={quote} /> : !err && <div class="center"><span class="spinner" /></div>}
+          {quote ? <FeeBox quote={quote} /> : !err && <div class="fee fee--loading"><span class="muted small">Estimating the fee…</span><Skeleton w="40%" /></div>}
           <Err msg={err} />
-          <div class="grid2">
+          <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
             <Btn disabled={!quote} onClick={approve}>Sign and send</Btn>
           </div>
@@ -90,13 +93,26 @@ function App() {
           <pre class="typed">{JSON.stringify((req.typedData as any)?.message ?? req.typedData, null, 2)}</pre>
           <div class="muted small">Domain: {JSON.stringify((req.typedData as any)?.domain ?? {})}</div>
           <Err msg={err} />
-          <div class="grid2">
+          <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
             <Btn onClick={approve}>Sign</Btn>
           </div>
         </section>
       )}
     </main>
+  );
+}
+
+/** Who is asking: the origin, with its first letter as a stand-in icon (site icons are not trusted). */
+function Origin({ origin }: { origin: string }) {
+  let host = origin;
+  try { host = new URL(origin).host; } catch { /* show as given */ }
+  return (
+    <div class="origin">
+      <span class="origin__glyph" aria-hidden="true">{host.replace(/^www\./, "").charAt(0).toUpperCase()}</span>
+      <div><span class="eyebrow">Requested by</span><b>{origin}</b></div>
+      <Icon name="plug" size={16} />
+    </div>
   );
 }
 

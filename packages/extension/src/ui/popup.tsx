@@ -1,7 +1,8 @@
 import { render } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header } from "./components.js";
+import { AddressGroups, AddressQr, Brand, Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, Skeleton } from "./components.js";
+import { Icon } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState } from "../shared/types.js";
@@ -94,12 +95,21 @@ function Onboarding({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <main>
-      <Header title="PQ Vault" />
+    <main class={mode === "welcome" ? "welcome" : undefined}>
+      {mode === "welcome" ? (
+        <section class="welcome__hero">
+          <Brand word={false} size={64} />
+          <h1 class="welcome__title">Aether<span>Base</span></h1>
+          <p class="welcome__tag">Your account, upgraded.</p>
+          <p class="muted">Upgrade a Starknet account in place so every transaction needs <b>both</b> its ECDSA signature and a Falcon-512 signature. Same address, same funds.</p>
+        </section>
+      ) : (
+        <Header title={mode === "create" ? "Your recovery words" : mode === "quiz" ? "Confirm your words" : mode === "restore" ? "Restore with words" : "Set a password"} onBack={() => { setErr(null); setMode(mode === "quiz" ? "create" : mode === "password" ? (create ? "quiz" : "restore") : "welcome"); }} />
+      )}
+      {mode !== "welcome" && <Steps total={create ? 3 : 2} at={mode === "create" ? 1 : mode === "quiz" ? 2 : mode === "restore" ? 1 : create ? 3 : 2} />}
       <ClaimBanner />
       {mode === "welcome" && (
-        <section class="stack">
-          <p>Upgrade a Starknet account in place so every transaction needs <b>both</b> its ECDSA signature and a Falcon-512 signature. Same address, same funds.</p>
+        <section class="stack welcome__actions">
           <Btn onClick={() => setMode("restore")}>I have recovery words (Ready, Argent X, Braavos…)</Btn>
           <Btn kind="ghost" onClick={startCreate}>Create a new vault account</Btn>
         </section>
@@ -115,7 +125,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
       )}
       {mode === "quiz" && (
         <section class="stack">
-          <p>Confirm your copy:</p>
+          <p class="muted">Type these words from your written copy.</p>
           {quiz.map((q, k) => (
             <Field key={q.i} label={`Word #${q.i + 1}`}>
               <input autocomplete="off" value={q.v} onInput={(e) => setQuiz(quiz.map((x, j) => (j === k ? { ...x, v: (e.target as HTMLInputElement).value } : x)))} />
@@ -132,12 +142,11 @@ function Onboarding({ onDone }: { onDone: () => void }) {
           </Field>
           <Err msg={err} />
           <Btn onClick={() => { setErr(null); setCreate(false); setMode("password"); }} disabled={words.trim().split(/\s+/).length < 12}>Continue</Btn>
-          <Btn kind="ghost" onClick={() => setMode("welcome")}>Back</Btn>
         </section>
       )}
       {mode === "password" && (
         <section class="stack">
-          <p>Set a password to lock this extension. It encrypts your words on this device only.</p>
+          <p class="muted">Set a password to lock this extension. It encrypts your words on this device only.</p>
           <Field label="Password"><input type="password" value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
           <Field label="Repeat password"><input type="password" value={pw2} onInput={(e) => setPw2((e.target as HTMLInputElement).value)} /></Field>
           <Err msg={err} />
@@ -156,15 +165,19 @@ function Unlock({ onDone }: { onDone: () => void }) {
     try { await rpc("unlock", { password: pw }); onDone(); } catch (e) { setErr(errMsg(e)); }
   };
   return (
-    <main>
-      <Header title="Unlock" />
+    <main class="welcome">
+      <section class="welcome__hero">
+        <Brand word={false} size={56} />
+        <h1 class="welcome__title">Welcome back</h1>
+        <p class="muted">Enter your password to unlock AetherBase.</p>
+      </section>
       <ClaimBanner />
       <form class="stack" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Field label="Password"><input type="password" autoFocus value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
         <Err msg={err} />
         <Btn type="submit" onClick={submit}>Unlock</Btn>
       </form>
-      <div class="stack spaced">
+      <div class="stack spaced center-x">
         {!confirmReset ? (
           <button class="link" onClick={() => setConfirmReset(true)}>Forgot password? Restore from words</button>
         ) : (
@@ -181,10 +194,20 @@ function Unlock({ onDone }: { onDone: () => void }) {
 // ---------------------------------------------------------------- home
 
 function StatusBadge({ a }: { a: AccountView }) {
-  if (a.status === "hybrid") return <span class={`badge ${a.verified ? "ok" : "warn"}`}>{a.verified ? "Hybrid · verified" : "Hybrid · checks pending"}</span>;
+  if (a.status === "hybrid") return <span class={`badge ${a.verified ? "ok" : "warn"}`}>{a.verified && <Icon name="shieldCheck" size={12} />}{a.verified ? "Hybrid · verified" : "Hybrid · checks pending"}</span>;
   if (a.emergency) return <span class="badge fail">Keys not registered</span>;
   if (a.status === "classical") return <span class="badge warn">Classical · ECDSA only</span>;
   return <span class="badge muted">Not deployed</span>;
+}
+
+/** Step counter for short flows ("2 of 3"), with a bar that fills as you go. */
+function Steps({ at, total }: { at: number; total: number }) {
+  return (
+    <div class="steps-bar" role="progressbar" aria-valuemin={1} aria-valuemax={total} aria-valuenow={at} aria-label={`Step ${at} of ${total}`}>
+      {Array.from({ length: total }, (_, i) => <span key={i} class={i < at ? "on" : undefined} />)}
+      <em>{at}/{total}</em>
+    </div>
+  );
 }
 
 function Home({ state, selected, go, reload }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void> }) {
@@ -192,25 +215,26 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
   useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, []);
 
-  const right = (
-    <>
-      <button class="icon" title="Settings" aria-label="Settings" onClick={() => go("settings")}>⚙</button>
-      <button class="icon" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}>🔒</button>
-    </>
-  );
-
   return (
     <main>
-      <Header title="PQ Vault" right={right} />
-      <ClaimBanner />
-      {state.accounts.length > 0 && (
-        <div class="acct-select">
-          <select value={selected?.id} onChange={async (e) => { await rpc("select", { id: (e.target as HTMLSelectElement).value }); reload(); }}>
-            {state.accounts.map((a) => <option key={a.id} value={a.id}>{a.label} · {shortAddr(a.address)}</option>)}
-          </select>
-          <button class="btn ghost small" onClick={() => go("add")}>+ Add</button>
+      <header class="topbar">
+        {state.accounts.length > 0 ? (
+          <label class="acct-pill">
+            <Brand word={false} size={20} />
+            <span class="sr-only">Account</span>
+            <select value={selected?.id} onChange={async (e) => { await rpc("select", { id: (e.target as HTMLSelectElement).value }); reload(); }}>
+              {state.accounts.map((a) => <option key={a.id} value={a.id}>{a.label} · {shortAddr(a.address)}</option>)}
+            </select>
+            <Icon name="chevron" size={14} />
+          </label>
+        ) : <Brand />}
+        <div class="hdr-right">
+          {state.accounts.length > 0 && <button class="icon-btn" title="Add account" aria-label="Add account" onClick={() => go("add")}><Icon name="plus" /></button>}
+          <button class="icon-btn" title="Settings" aria-label="Settings" onClick={() => go("settings")}><Icon name="settings" /></button>
+          <button class="icon-btn" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
-      )}
+      </header>
+      <ClaimBanner />
       {!selected && (
         <section class="stack">
           <p>No accounts yet. Add the account you want to protect, or find accounts this wallet created earlier.</p>
@@ -221,7 +245,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </section>
       )}
       {selected?.emergency && (
-        <section class="error stack">
+        <section class="error stack alert-card">
           <b>{selected.emergency}</b>
           <Btn kind="danger" onClick={() => go("migrate")}>Register my keys now</Btn>
         </section>
@@ -233,19 +257,27 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </section>
       )}
       {selected && (
-        <section class="card">
+        <section class="card hero">
           <div class="row">
-            <strong>{selected.label}</strong>
+            <div class="hero__id">
+              <strong>{selected.label}</strong>
+              <span class="addr">
+                <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
+                <Copy text={selected.address} />
+              </span>
+            </div>
             <StatusBadge a={selected} />
           </div>
-          <div class="row addr">
-            <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer"><code>{shortAddr(selected.address)}</code></a>
-            <Copy text={selected.address} />
+          <div class="hero__balance">
+            <span class="eyebrow">STRK balance</span>
+            <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton w="7ch" />}</b>
           </div>
-          <div class="balances">
-            <div><span class="muted small">STRK</span><b>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : "…"}</b></div>
-            <div><span class="muted small">ETH</span><b>{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : "…"}</b></div>
-          </div>
+          {selected.status === "hybrid" && (
+            <div class="quick-actions">
+              <button class="qa" onClick={() => go("send")}><span class="qa__icon qa__icon--primary"><Icon name="send" /></span>Send</button>
+              <button class="qa" onClick={() => go("receive")}><span class="qa__icon"><Icon name="receive" /></span>Receive</button>
+            </div>
+          )}
           {selected.problems?.map((p, i) => <div key={i} class="warn small">{p}</div>)}
         </section>
       )}
@@ -256,20 +288,32 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
           {migration.txHash && <> <a href={EXPLORER_TX + migration.txHash} target="_blank" rel="noreferrer">View tx</a>.</>}
         </div>
       )}
+      {selected && selected.status === "undeployed" && (
+        <section class="card next">
+          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p class="muted small">Deploy it, then upgrade it to hybrid signing.</p></div></div>
+          <Activate account={selected} onDone={() => reload()} />
+        </section>
+      )}
+      {selected && selected.status === "classical" && !selected.emergency && (
+        <section class="card next">
+          <div class="next__head"><span class="next__icon"><Icon name="shield" /></span><div><strong>This account signs with one method</strong><p class="muted small">Upgrade it to require ECDSA and Falcon-512, keeping the same address.</p></div></div>
+          <Btn onClick={() => go("migrate")}>Upgrade to hybrid (ECDSA + Falcon-512)</Btn>
+        </section>
+      )}
+      {selected && selected.status === "hybrid" && !selected.verified && (
+        <section class="card next">
+          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>Checks still running</strong><p class="muted small">The upgrade went through. Finish the checks to confirm both keys sign.</p></div></div>
+          <Btn kind="ghost" onClick={async () => { try { await rpc("resumeVerification", { id: selected.id }); setErr(null); reload(); } catch (e) { setErr(errMsg(e)); } }}>Finish post-upgrade checks</Btn>
+        </section>
+      )}
+      {selected && <Err msg={err} />}
       {selected && (
-        <section class="actions">
-          {selected.status === "undeployed" && <Activate account={selected} onDone={() => reload()} />}
-          {selected.status === "classical" && !selected.emergency && <Btn onClick={() => go("migrate")}>Upgrade to hybrid (ECDSA + Falcon-512)</Btn>}
-          {selected.status === "hybrid" && !selected.verified && (
-            <Btn kind="ghost" onClick={async () => { try { await rpc("resumeVerification", { id: selected.id }); setErr(null); reload(); } catch (e) { setErr(errMsg(e)); } }}>Finish post-upgrade checks</Btn>
-          )}
-          {selected.status === "hybrid" && (
-            <div class="grid2">
-              <Btn onClick={() => go("send")}>Send</Btn>
-              <Btn kind="ghost" onClick={() => go("receive")}>Receive</Btn>
-            </div>
-          )}
-          <Err msg={err} />
+        <section class="assets" aria-label="Assets">
+          <h2>Assets</h2>
+          <ul class="list">
+            <li class="asset"><span class="token-glyph">STRK</span><span class="asset__name">Starknet Token<small>STRK</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b></li>
+            <li class="asset"><span class="token-glyph">ETH</span><span class="asset__name">Ether<small>ETH</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b></li>
+          </ul>
         </section>
       )}
     </main>
@@ -280,8 +324,8 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
   const [err, setErr] = useState<string | null>(null);
   const funded = account.balances && BigInt(account.balances.STRK) > 0n;
   return (
-    <div class="stack">
-      <p class="small">This new account exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas ({IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}), then activate it.</p>
+    <div class="stack tight">
+      <p class="small muted">This new account exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas ({IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}), then activate it.</p>
       {FAUCET_URL && <a class="btn ghost" href={FAUCET_URL} target="_blank" rel="noreferrer">Open the Sepolia faucet</a>}
       <Btn disabled={!funded} onClick={async () => { try { await rpc("activate", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } }}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
@@ -439,6 +483,15 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
   const bal = account.balances?.[token];
   const amountWei = useMemo(() => { try { return parseUnits(amount); } catch { return null; } }, [amount]);
 
+  // Amount first, then recipient, then the signed review (quote). Checks are the same as before,
+  // each run at the step where its input is entered.
+  const [step, setStep] = useState<"amount" | "to">("amount");
+  const next = () => {
+    setErr(null);
+    if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
+    if (bal && amountWei > BigInt(bal)) return setErr("Amount is more than the balance.");
+    setStep("to");
+  };
   const review = async () => {
     setErr(null);
     if (!isAddress(to)) return setErr("Enter a valid Starknet address.");
@@ -446,33 +499,60 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
     if (bal && amountWei > BigInt(bal)) return setErr("Amount is more than the balance.");
     try { setQuote(await rpc("prepareSend", { id: account.id, token, to: to.trim(), amountWei: amountWei.toString() })); } catch (e) { setErr(errMsg(e)); }
   };
+  const edit = () => { if (quote) rpc("drop", { prepId: quote.prepId }); setQuote(null); setErr(null); };
+  const backOne = () => {
+    if (tx) return onBack();
+    if (quote) return edit();
+    if (step === "to") { setErr(null); return setStep("amount"); }
+    onBack();
+  };
 
   return (
     <main>
-      <Header title="Send" onBack={() => { if (quote && !tx) rpc("drop", { prepId: quote.prepId }); onBack(); }} />
+      <Header title="Send" onBack={backOne} />
+      {!tx && <Steps total={3} at={quote ? 3 : step === "to" ? 2 : 1} />}
       {tx ? (
-        <section class="ok-box">Sent. <a href={EXPLORER_TX + tx} target="_blank" rel="noreferrer">View on Voyager</a><Btn onClick={onBack}>Done</Btn></section>
-      ) : !quote ? (
-        <section class="stack">
-          <Field label="Token">
-            <select value={token} onChange={(e) => setToken((e.target as HTMLSelectElement).value as any)}><option>STRK</option><option>ETH</option></select>
-          </Field>
-          <Field label="To"><input spellcheck={false} placeholder="0x…" value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} /></Field>
-          <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal)} ${token}` : undefined}>
-            <input inputMode="decimal" placeholder="0.0" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
-          </Field>
-          <Err msg={err} />
-          <Btn onClick={review}>Review</Btn>
+        <section class="result">
+          <span class="result__icon"><Icon name="check" size={28} /></span>
+          <h2 class="result__title">Sent</h2>
+          <p class="muted"><b class="num">{amount} {token}</b> to <code>{shortAddr(to.trim())}</code>, signed with ECDSA + Falcon-512.</p>
+          <a class="btn ghost" href={EXPLORER_TX + tx} target="_blank" rel="noreferrer">View on Voyager<Icon name="external" size={14} /></a>
+          <Btn onClick={onBack}>Done</Btn>
         </section>
-      ) : (
+      ) : quote ? (
         <section class="stack">
-          <div class="row"><span>Send</span><b>{amount} {token}</b></div>
-          <div class="row"><span>To</span><code>{shortAddr(to.trim())}</code></div>
+          <div class="summary">
+            <div class="summary__amount"><span class="eyebrow">You send</span><b class="num">{amount} {token}</b></div>
+            <dl class="summary__rows">
+              <dt>To</dt><dd><code title={to.trim()}>{shortAddr(to.trim())}</code></dd>
+              <dt>From</dt><dd>{account.label} · <code>{shortAddr(account.address)}</code></dd>
+            </dl>
+          </div>
           <FeeBox quote={quote} />
           <Err msg={err} />
           <Btn onClick={async () => { try { setTx(await rpc("send", { prepId: quote.prepId })); } catch (e) { setErr(errMsg(e)); } }}>Sign with ECDSA + Falcon and send</Btn>
-          <Btn kind="ghost" onClick={() => { rpc("drop", { prepId: quote.prepId }); setQuote(null); }}>Edit</Btn>
+          <Btn kind="ghost" onClick={edit}>Edit</Btn>
         </section>
+      ) : step === "amount" ? (
+        <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
+          <div class="segmented" role="radiogroup" aria-label="Token">
+            {(["STRK", "ETH"] as const).map((t) => (
+              <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => setToken(t)} />{t}</label>
+            ))}
+          </div>
+          <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal)} ${token}` : undefined}>
+            <input class="amount-input num" inputMode="decimal" placeholder="0.0" autoFocus value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
+          </Field>
+          <Err msg={err} />
+          <Btn type="submit" onClick={next}>Next</Btn>
+        </form>
+      ) : (
+        <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
+          <p class="muted small">Sending <b class="num">{amount} {token}</b> on Starknet {NETWORK_LABEL}.</p>
+          <Field label="To"><input class="input--mono" spellcheck={false} autoFocus placeholder="0x…" value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} /></Field>
+          <Err msg={err} />
+          <Btn type="submit" onClick={review}>Review</Btn>
+        </form>
       )}
     </main>
   );
@@ -482,10 +562,12 @@ function Receive({ account, onBack }: { account: AccountView; onBack: () => void
   return (
     <main>
       <Header title="Receive" onBack={onBack} />
-      <section class="stack">
-        <p class="small">Send only Starknet <b>{NETWORK_LABEL}</b> assets to this address.</p>
-        <code class="addr-full">{account.address}</code>
+      <section class="stack receive">
+        <AddressQr value={account.address} />
+        <div class="receive__who"><strong>{account.label}</strong><span class="badge muted">Starknet {NETWORK_LABEL}</span></div>
+        <AddressGroups address={account.address} />
         <Copy text={account.address} label="Copy address" />
+        <p class="notice"><Icon name="info" size={16} /><span>Send only Starknet <b>{NETWORK_LABEL}</b> assets to this address.</span></p>
       </section>
     </main>
   );
@@ -506,7 +588,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
   const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
 
   return (
-    <main>
+    <main class="settings">
       <Header title="Settings" onBack={() => { setWords(null); onBack(); }} />
       {rolledBack && (
         <section class="ok-box">
@@ -514,7 +596,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
           <span>You can upgrade it again from the home screen.</span>
         </section>
       )}
-      <section class="stack">
+      <section class="stack group">
         <h2>Security</h2>
         <Field label="Auto-lock after (minutes)"><input type="number" min={1} max={240} value={autoLock} onInput={(e) => setAutoLock((e.target as HTMLInputElement).value)} /></Field>
         <Field label={`${NETWORK_LABEL} RPC URLs (one per line, tried in order)`}><textarea rows={3} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} /></Field>
@@ -522,7 +604,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
         {msg && <div class="muted small">{msg}</div>}
       </section>
 
-      <section class="stack">
+      <section class="stack group">
         <h2>Recovery words</h2>
         {words ? (
           <>
@@ -538,7 +620,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
       </section>
 
       {selected?.status === "hybrid" && (
-        <section class="stack">
+        <section class="stack group">
           <h2>Rotate keys</h2>
           <p class="small muted">Moves {selected.label} to a new ECDSA + Falcon key pair from the same words (index {selected.keyIndex} → {selected.keyIndex + 1}). The account checks a proof by the new pair, so a bad key reverts instead of locking you out.</p>
           {!rot ? (
@@ -557,7 +639,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
         <ReturnToClassical account={selected} onDone={(tx) => { setRolledBack({ label: selected.label, tx }); onReset(); }} />
       )}
 
-      <section class="stack">
+      <section class="stack group">
         <h2>Connected sites</h2>
         {connections.length === 0 && <span class="muted small">None</span>}
         {connections.map((o) => (
@@ -565,7 +647,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
         ))}
       </section>
 
-      <section class="stack">
+      <section class="stack group group--danger">
         <h2>Danger zone</h2>
         {!confirmReset ? (
           <Btn kind="danger" onClick={() => setConfirmReset(true)}>Remove wallet from this browser</Btn>
@@ -587,7 +669,7 @@ function ReturnToClassical({ account, onDone }: { account: AccountView; onDone: 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   return (
-    <section class="stack">
+    <section class="stack group">
       <h2>Return to a classical account</h2>
       {!open ? (
         <Btn kind="ghost" onClick={() => setOpen(true)}>Remove Falcon from this account…</Btn>
