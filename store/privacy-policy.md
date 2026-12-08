@@ -1,8 +1,8 @@
-# PQ Vault privacy policy
+# AetherBase privacy policy
 
-Last updated: December 7, 2026
+Last updated: December 8, 2026
 
-PQ Vault is a browser extension wallet for Starknet. It has no servers and no accounts with us.
+AetherBase is a browser extension wallet for Starknet. It has no servers and no accounts with us.
 We (the developers) receive no data from it.
 
 ## What stays on your device
@@ -21,6 +21,11 @@ We (the developers) receive no data from it.
   or the providers you set in Settings. These requests contain your account addresses, the
   transactions you sign and their signatures (all of which are public on Starknet anyway), and
   your IP address. The providers' own privacy policies apply to them.
+- **Token logos and prices (mainnet).** For tokens other than STRK and ETH that your account
+  holds, the extension asks AVNU's public token API (`starknet.impulse.avnu.fi`) for the token's
+  logo and USD price. The request contains only the token's contract address and your IP
+  address, never your account address. Logos are then loaded from the address that API gives.
+  STRK and ETH prices are read on-chain from the Pragma oracle through the RPC providers.
 - **Websites you connect.** A website you approve can see your account address and request
   signatures. Every transaction or message to sign is shown to you in the wallet's own window
   first, and nothing is signed without your approval.

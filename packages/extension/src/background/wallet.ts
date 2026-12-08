@@ -725,6 +725,32 @@ async function rememberTokens(acc: StoredAccount, tokens: string[], scanned: num
   return all[acc.id];
 }
 
+const TOKEN_API = "https://starknet.impulse.avnu.fi/v1/tokens/";
+const marketCache = new Map<string, { at: number; logo?: string; usd?: number }>();
+
+/**
+ * Logo and USD price of a token from AVNU's public token API (mainnet only, cached 5 minutes).
+ * Only the token's contract address is sent: never the account address or anything about the user.
+ */
+async function tokenMarket(token: string): Promise<{ logo?: string; usd?: number }> {
+  if (!IS_MAINNET) return {};
+  const k = num.toHex(token);
+  const c = marketCache.get(k);
+  if (c && Date.now() - c.at < 5 * 60_000) return c;
+  try {
+    const r = await timed(fetch(TOKEN_API + k, { credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" }), 6_000);
+    if (!r.ok) throw new Error(String(r.status));
+    const j: any = await r.json();
+    const logo = typeof j?.logoUri === "string" && /^https:\/\/[^\s"'<>]+$/.test(j.logoUri) && j.logoUri.length < 500 ? j.logoUri : undefined;
+    const price = Number(j?.market?.currentPrice);
+    const v = { at: Date.now(), logo, usd: Number.isFinite(price) && price > 0 ? price : undefined };
+    marketCache.set(k, v);
+    return v;
+  } catch {
+    return c ?? {};
+  }
+}
+
 /** Contracts that sent Transfer events to `who` in [from, to] (Cairo 1 tokens: `to` is the second key). */
 async function tokensSentTo(who: string, from: number, to: number): Promise<string[]> {
   return withProvider(async (p) => {
@@ -762,7 +788,12 @@ export async function otherTokens(accountId: string): Promise<TokenBalance[]> {
   const rows = await Promise.all(entry.list.map(async (t) => {
     try {
       const balance = await timed(withProvider((p) => balanceOf(p, t, who)), HISTORY_CALL_MS);
-      return BigInt(balance) > 0n ? { ...(await tokenInfo(t)), balance } : null;
+      if (BigInt(balance) === 0n) return null;
+      const [info, market] = await Promise.all([tokenInfo(t), tokenMarket(t)]);
+      const row: TokenBalance = { ...info, balance };
+      if (market.logo) row.logo = market.logo;
+      if (market.usd) row.usd = market.usd;
+      return row;
     } catch { return null; }
   }));
   return rows.filter((r): r is TokenBalance => !!r);

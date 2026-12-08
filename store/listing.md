@@ -58,6 +58,9 @@ Source code: https://github.com/frennadev/PQ-Consumer-wallet
 - `activeTab`: when the user opens the wallet, shows whether the site in the current tab is connected.
 - `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
 - Host permissions (`api.zan.top`, `starknet-rpc.publicnode.com`): the default Starknet RPC providers used to read the chain and send transactions.
+- Network request without a host permission: `starknet.impulse.avnu.fi` (AVNU's public token
+  API, CORS-enabled) for logos and USD prices of tokens the account holds. Only the token's
+  contract address is sent. Token logos are images only, never scripts.
 - Content scripts on `https://*/*` and localhost: make the wallet available to Starknet websites
   (the standard `window.starknet_*` provider). They do not read or change page content; every
   request goes to the wallet's own approval window.

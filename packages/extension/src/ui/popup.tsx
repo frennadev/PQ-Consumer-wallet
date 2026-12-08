@@ -225,6 +225,7 @@ function Steps({ at, total }: { at: number; total: number }) {
 }
 
 function Home({ state, selected, go, reload }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void> }) {
+  const prices = useCorePrices();
   const [err, setErr] = useState<string | null>(null);
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
   const [tray, setTray] = useState(false);
@@ -348,14 +349,41 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && <Err msg={err} />}
       {selected && selected.status !== "undeployed" && (
         <ul class="assets" aria-label="Assets">
-          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b></li>
-          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b></li>
+          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.STRK, 18, prices.STRK) && <small>{usdOf(selected.balances.STRK, 18, prices.STRK)}</small>}</span></li>
+          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.ETH, 18, prices.ETH) && <small>{usdOf(selected.balances.ETH, 18, prices.ETH)}</small>}</span></li>
           <OtherTokens account={selected} />
         </ul>
       )}
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
     </main>
   );
+}
+
+/** "≈ $1,234.56" for a token amount, or null without a price. */
+function usdOf(amount: string, decimals: number, price?: number): string | null {
+  if (!price) return null;
+  const v = (Number(BigInt(amount)) / 10 ** decimals) * price;
+  if (!Number.isFinite(v)) return null;
+  if (v > 0 && v < 0.01) return "< $0.01";
+  return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** USD price per whole STRK / ETH from the on-chain oracle (mainnet), once per popup. */
+function useCorePrices() {
+  const [p, setP] = useState<{ STRK?: number; ETH?: number }>({});
+  useEffect(() => {
+    rpc<Record<"STRK" | "ETH", { price: string; decimals: number }> | null>("usdPrices")
+      .then((r) => { if (r) setP({ STRK: Number(r.STRK.price) / 10 ** r.STRK.decimals, ETH: Number(r.ETH.price) / 10 ** r.ETH.decimals }); })
+      .catch(() => {});
+  }, []);
+  return p;
+}
+
+/** A token's logo; its first letter when there is none or it fails to load. */
+function TokenLogo({ t }: { t: TokenBalance }) {
+  const [bad, setBad] = useState(false);
+  if (t.logo && !bad) return <img class="asset__logo" src={t.logo} alt="" width={36} height={36} referrerpolicy="no-referrer" loading="lazy" onError={() => setBad(true)} />;
+  return <span class="effect__glyph asset__glyph" aria-hidden="true">{t.symbol.charAt(0)}</span>;
 }
 
 /** Tokens besides STRK and ETH (found on chain, cached by the background); refreshed with the balances. */
@@ -369,13 +397,16 @@ function OtherTokens({ account }: { account: AccountView }) {
   }, [account.id, fresh]);
   return (
     <>
-      {rows.map((t) => (
-        <li class="asset" key={t.token}>
-          <span class="effect__glyph asset__glyph" aria-hidden="true">{t.symbol.charAt(0)}</span>
-          <span class="asset__name">{t.symbol}<small><a href={EXPLORER_CONTRACT + t.token} target="_blank" rel="noreferrer">{shortAddr(t.token)}</a></small></span>
-          <b class="num">{formatUnits(t.balance, t.decimals, 4)}</b>
-        </li>
-      ))}
+      {rows.map((t) => {
+        const usd = usdOf(t.balance, t.decimals, t.usd);
+        return (
+          <li class="asset" key={t.token}>
+            <TokenLogo t={t} />
+            <span class="asset__name">{t.symbol}<small><a href={EXPLORER_CONTRACT + t.token} target="_blank" rel="noreferrer">{shortAddr(t.token)}</a></small></span>
+            <span class="asset__value"><b class="num">{formatUnits(t.balance, t.decimals, 4)}</b>{usd && <small>{usd}</small>}</span>
+          </li>
+        );
+      })}
     </>
   );
 }

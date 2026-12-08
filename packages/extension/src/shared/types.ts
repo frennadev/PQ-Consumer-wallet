@@ -78,7 +78,12 @@ export interface FeeQuote {
 }
 
 export interface TokenInfo { token: string; symbol: string; decimals: number }
-export interface TokenBalance extends TokenInfo { balance: string }
+export interface TokenBalance extends TokenInfo {
+  balance: string;
+  /** https logo URL and USD price per whole token, from AVNU's public token API (mainnet only). */
+  logo?: string;
+  usd?: number;
+}
 export interface TokenChange extends TokenInfo { amount: string }
 export interface TokenAllowance extends TokenInfo { spender: string; amount: string; unlimited: boolean }
 
