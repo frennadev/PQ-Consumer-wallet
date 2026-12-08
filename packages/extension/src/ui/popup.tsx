@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { AddressGroups, AddressQr, Brand, Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, lightsOf, statusText } from "./components.js";
+import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, lightsOf, statusText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
@@ -169,7 +169,6 @@ function Onboarding({ onDone }: { onDone: () => void }) {
           <Btn onClick={finish}>Create wallet</Btn>
         </section>
       )}
-      <ClaimBanner />
     </main>
   );
 }
@@ -208,7 +207,6 @@ function Unlock({ onDone }: { onDone: () => void }) {
           </div>
         )}
       </form>
-      <ClaimBanner />
     </main>
   );
 }
@@ -330,7 +328,6 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </ul>
       )}
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
-      <ClaimBanner />
     </main>
   );
 }
@@ -674,7 +671,6 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
         </section>
       )}
       <Err msg={err} />
-      {!done && <ClaimBanner />}
     </main>
   );
 }

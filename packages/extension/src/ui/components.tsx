@@ -1,5 +1,4 @@
 import { friendlyError } from "../shared/errors.js";
-import { IS_MAINNET } from "../shared/network.js";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { AccountView, FeeQuote } from "../shared/types.js";
@@ -129,20 +128,6 @@ export function TokenIcon({ sym, size = 36 }: { sym: "STRK" | "ETH"; size?: numb
 }
 
 // ---------------------------------------------------------------- notices
-
-/** Spec D13 wording: authorization only. One quiet line; the full scope opens below it. */
-export function ClaimBanner() {
-  return (
-    <details class={`claim${IS_MAINNET ? " claim--risk" : ""}`}>
-      <summary>
-        <span class="claim__dot" aria-hidden="true" />
-        <span class="claim__line">{IS_MAINNET ? "Experimental · unaudited · mainnet · real funds at risk" : "Experimental · unaudited · Sepolia testnet only"}</span>
-        <Icon name="chevron" size={14} />
-      </summary>
-      <p>Protects how your account authorizes transactions (ECDSA + Falcon-512). Does not cover bridges, Ethereum settlement or other wallets.</p>
-    </details>
-  );
-}
 
 export function Err({ msg }: { msg: string | null }) {
   if (!msg) return null;

@@ -374,18 +374,6 @@ a.tx:hover { background: var(--raised); }
 .next__icon .bars i { width: 10px; }
 
 /* ---------- Claim line (spec D13): a quiet footnote ---------- */
-.claim { margin-top: auto; font-size: 12px; color: var(--subtle); }
-.claim summary { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 2px 4px; cursor: pointer; list-style: none; border-radius: 8px; }
-.claim summary::-webkit-details-marker { display: none; }
-.claim__dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--amber); }
-.claim__line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.claim summary > .ico:last-child { transition: transform var(--duration-fast) var(--ease-out); }
-.claim[open] summary > .ico:last-child { transform: rotate(180deg); }
-.claim p { padding: 2px 4px 4px 18px; color: var(--muted); }
-.claim--risk { padding: 4px 8px; border-radius: var(--r-md); background: var(--danger-soft); color: var(--danger); }
-.claim--risk summary { font-weight: 700; }
-.claim--risk .claim__line { white-space: normal; overflow: visible; }
-.claim--risk .claim__dot { background: var(--rose); }
 
 /* ---------- Disclosure ---------- */
 .more { border-radius: var(--r-md); }
@@ -598,7 +586,6 @@ main.lock { position: relative; padding: 0 16px 14px; gap: 0; overflow: hidden; 
 .lock__eye { position: absolute; top: 8px; right: 8px; height: 36px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--raised); color: var(--muted); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
 .lock__eye:hover { color: var(--text); }
 .lock__forgot { align-self: center; margin-top: 4px; }
-main.lock .claim { position: relative; z-index: 1; }
 
 /* ---------- Account tray ---------- */
 .tray { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-end; background: var(--tray-scrim); animation: fade var(--duration-ui) var(--ease-out) both; }

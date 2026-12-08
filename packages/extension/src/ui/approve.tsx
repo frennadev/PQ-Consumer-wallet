@@ -2,7 +2,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, CallsList, ClaimBanner, Err, FeeBox, Field, Header, LightBars, Skeleton, SkyDot, lightsOf, statusText } from "./components.js";
+import { Btn, CallsList, Err, FeeBox, Field, Header, LightBars, Skeleton, SkyDot, lightsOf, statusText } from "./components.js";
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
 import { shortAddr } from "../shared/format.js";
@@ -104,7 +104,6 @@ function App() {
           </div>
         </section>
       )}
-      <ClaimBanner />
     </main>
   );
 }
