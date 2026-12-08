@@ -429,10 +429,11 @@ function totalUsd(a: AccountView, prices: { STRK: number; ETH: number } | null |
 const fmtUsd = (v: number) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** A token's logo; its first letter when there is none or it fails to load. */
-function TokenLogo({ t }: { t: TokenBalance }) {
+function TokenLogo({ t, size = 36 }: { t: TokenBalance; size?: number }) {
   const [bad, setBad] = useState(false);
-  if (t.logo && !bad) return <img class="asset__logo" src={t.logo} alt="" width={36} height={36} referrerpolicy="no-referrer" loading="lazy" onError={() => setBad(true)} />;
-  return <span class="effect__glyph asset__glyph" aria-hidden="true">{t.symbol.charAt(0)}</span>;
+  const st = { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.42)}px` };
+  if (t.logo && !bad) return <img class="asset__logo" style={st} src={t.logo} alt="" width={size} height={size} referrerpolicy="no-referrer" loading="lazy" onError={() => setBad(true)} />;
+  return <span class="effect__glyph asset__glyph" style={st} aria-hidden="true">{t.symbol.charAt(0)}</span>;
 }
 
 /** Rows for tokens besides STRK and ETH. */
@@ -842,15 +843,21 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
 // ---------------------------------------------------------------- send / receive
 
 function Send({ account, onBack }: { account: AccountView; onBack: () => void }) {
-  const [token, setToken] = useState<"STRK" | "ETH">("STRK");
+  // "STRK", "ETH", or the address of another token this account holds (fresh read below).
+  const [token, setToken] = useState<string>("STRK");
+  const [others, setOthers] = useState<TokenBalance[]>([]);
+  useEffect(() => { rpc<TokenBalance[]>("otherTokens", { id: account.id }).then(setOthers).catch(() => {}); }, [account.id]);
+  const other = others.find((t) => t.token === token);
+  const decimals = other ? other.decimals : 18;
+  const symbol = other ? other.symbol : token;
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState<FeeQuote | null>(null);
   const [tx, setTx] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   // Remembered balances only paint the home screen; sending always works from a fresh read.
-  const bal = account.balancesCachedAt ? undefined : account.balances?.[token];
-  const amountWei = useMemo(() => { try { return parseUnits(amount); } catch { return null; } }, [amount]);
+  const bal = other ? other.balance : token === "STRK" || token === "ETH" ? (account.balancesCachedAt ? undefined : account.balances?.[token]) : undefined;
+  const amountWei = useMemo(() => { try { return parseUnits(amount, decimals); } catch { return null; } }, [amount, decimals]);
 
   // Amount first, then recipient, then the signed review (quote). Checks are the same as before,
   // each run at the step where its input is entered.
@@ -884,14 +891,14 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
         <section class="result">
           <span class="result__icon"><Icon name="check" size={28} /></span>
           <h2 class="result__title">Sent</h2>
-          <p class="muted"><b class="num">{amount} {token}</b> to <code>{shortAddr(to.trim())}</code>, signed with ECDSA + Falcon-512.</p>
+          <p class="muted"><b class="num">{amount} {symbol}</b> to <code>{shortAddr(to.trim())}</code>, signed with ECDSA + Falcon-512.</p>
           <a class="btn ghost" href={EXPLORER_TX + tx} target="_blank" rel="noreferrer">View on Voyager<Icon name="external" size={14} /></a>
           <Btn onClick={onBack}>Done</Btn>
         </section>
       ) : quote ? (
         <section class="stack">
           <div class="summary">
-            <b class="summary__amount num">{amount} <span>{token}</span></b>
+            <b class="summary__amount num">{amount} <span>{symbol}</span></b>
             <dl class="summary__rows">
               <dt>You send to</dt><dd><code title={to.trim()}>{shortAddr(to.trim())}</code></dd>
               <dt>From</dt><dd>{account.label} · <code>{shortAddr(account.address)}</code></dd>
@@ -906,10 +913,13 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
         <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
           <div class="segmented" role="radiogroup" aria-label="Token">
             {(["STRK", "ETH"] as const).map((t) => (
-              <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => setToken(t)} /><TokenIcon sym={t} size={20} />{t}</label>
+              <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => { setToken(t); setErr(null); }} /><TokenIcon sym={t} size={20} />{t}</label>
+            ))}
+            {others.map((t) => (
+              <label key={t.token}><input type="radio" name="token" value={t.token} checked={token === t.token} onChange={() => { setToken(t.token); setErr(null); }} /><TokenLogo t={t} size={20} />{t.symbol}</label>
             ))}
           </div>
-          <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal)} ${token}` : undefined}>
+          <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal, decimals)} ${symbol}` : undefined}>
             <input class="amount-input num" inputMode="decimal" placeholder="0.0" autoFocus value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
           </Field>
           <Err msg={err} />
@@ -917,7 +927,7 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
         </form>
       ) : (
         <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
-          <p class="lede">Sending <b class="num">{amount} {token}</b> on Starknet {NETWORK_LABEL}.</p>
+          <p class="lede">Sending <b class="num">{amount} {symbol}</b> on Starknet {NETWORK_LABEL}.</p>
           <Field label="To"><input class="input--mono" spellcheck={false} autoFocus placeholder="0x…" value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} /></Field>
           <Err msg={err} />
           <Btn type="submit" onClick={review}>Review</Btn>

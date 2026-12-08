@@ -317,7 +317,12 @@ export function TokenEffects({ quote }: { quote: FeeQuote }) {
   const changes = quote.changes ?? [];
   const allowances = quote.allowances ?? [];
   if (!changes.length && !allowances.length) return null;
-  const dollars = (symbol: string, amount: bigint, decimals: number) => {
+  const dollars = (symbol: string, amount: bigint, decimals: number, perToken?: number) => {
+    if (perToken) {
+      const v = (Number(amount) / 10 ** decimals) * perToken;
+      if (!Number.isFinite(v)) return null;
+      return v < 0.01 ? "≈ < $0.01" : `≈ $${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
     const p = usd?.[symbol];
     if (!p) return null;
     const cents = (amount * BigInt(p.price) * 100n) / 10n ** BigInt(decimals + p.decimals);
@@ -329,10 +334,10 @@ export function TokenEffects({ quote }: { quote: FeeQuote }) {
       {changes.map((c) => {
         const v = BigInt(c.amount);
         const abs = v < 0n ? -v : v;
-        const d = dollars(c.symbol, abs, c.decimals);
+        const d = dollars(c.symbol, abs, c.decimals, c.usd);
         return (
           <div class={`effect ${v < 0n ? "effect--out" : "effect--in"}`} key={c.token}>
-            {known(c.symbol) ? <TokenIcon sym={c.symbol} size={28} /> : <span class="effect__glyph" aria-hidden="true">{c.symbol.charAt(0)}</span>}
+            {known(c.symbol) ? <TokenIcon sym={c.symbol} size={28} /> : c.logo ? <img class="effect__logo" src={c.logo} alt="" width={28} height={28} referrerpolicy="no-referrer" /> : <span class="effect__glyph" aria-hidden="true">{c.symbol.charAt(0)}</span>}
             <span class="effect__label">{v < 0n ? "You send" : "You receive"}</span>
             <span class="effect__amount"><b class="num">{v < 0n ? "−" : "+"}{formatUnits(abs, c.decimals, 6)} {c.symbol}</b>{d && <small>{d}</small>}</span>
           </div>

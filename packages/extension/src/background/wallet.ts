@@ -687,7 +687,13 @@ async function tokenInfo(token: string): Promise<TokenInfo> {
 /** What the transaction does to this account's tokens (from its simulation) and which allowances it grants. */
 async function tokenEffects(address: string, calls: Call[], sim: any): Promise<{ changes: TokenChange[]; allowances: TokenAllowance[] }> {
   const net = netChanges(transfersInTrace(sim.transaction_trace?.execute_invocation), address);
-  const changes = await Promise.all([...net].map(async ([token, amount]) => ({ ...(await tokenInfo(token)), amount: amount.toString() })));
+  const changes = await Promise.all([...net].map(async ([token, amount]) => {
+    const [info, market] = await Promise.all([tokenInfo(token), isBuiltin(token) ? Promise.resolve({} as { logo?: string; usd?: number }) : tokenMarket(token)]);
+    const c: TokenChange = { ...info, amount: amount.toString() };
+    if (market.logo) c.logo = market.logo;
+    if (market.usd) c.usd = market.usd;
+    return c;
+  }));
   changes.sort((a, b) => (BigInt(a.amount) < 0n ? -1 : 1) - (BigInt(b.amount) < 0n ? -1 : 1)); // out first, then in
   const allowances = await Promise.all(allowancesInCalls(toPlainCalls(calls)).map(async (a) => ({ ...(await tokenInfo(a.token)), spender: a.spender, amount: a.amount.toString(), unlimited: a.unlimited })));
   return { changes, allowances };
@@ -751,6 +757,14 @@ async function tokenMarket(token: string): Promise<{ logo?: string; usd?: number
   } catch {
     return c ? { logo: c.logo } : {}; // never show an old price as current
   }
+}
+
+/** A send of a token other than STRK/ETH: only one already in this account's token list. */
+export async function otherTokenForSend(accountId: string, token: string): Promise<TokenInfo> {
+  const acc = await getAccount(accountId);
+  const e = ((await store.getLocal("tokens")) ?? {})[acc.id];
+  if (!e || !same(e.address, acc.address) || !e.list.some((t) => same(t, token))) throw new Error("unknown token: it is not in this account's token list");
+  return tokenInfo(token);
 }
 
 /** Contracts that sent Transfer events to `who` in [from, to] (Cairo 1 tokens: `to` is the second key). */
@@ -849,10 +863,11 @@ export function dropPrepared(prepId: string) {
   prepared.delete(prepId);
 }
 
-export function transferCall(token: "STRK" | "ETH", to: string, amountWei: bigint): Call {
+export function transferCall(token: "STRK" | "ETH" | string, to: string, amountWei: bigint): Call {
   if (amountWei <= 0n) throw new Error("amount must be positive");
   const u = uint256.bnToUint256(amountWei);
-  return { contractAddress: TOKENS[token].address, entrypoint: "transfer", calldata: [num.toHex(to), num.toHex(u.low), num.toHex(u.high)] };
+  const contractAddress = token === "STRK" || token === "ETH" ? TOKENS[token].address : num.toHex(token);
+  return { contractAddress, entrypoint: "transfer", calldata: [num.toHex(to), num.toHex(u.low), num.toHex(u.high)] };
 }
 
 export async function waitTx(txHash: string) {

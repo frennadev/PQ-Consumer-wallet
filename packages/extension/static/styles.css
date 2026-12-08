@@ -479,7 +479,7 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12.5px; l
 .check input:checked::after { content: ""; position: absolute; inset: 1px; background: var(--primary-text); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat; }
 .check input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-.segmented { display: grid; grid-template-columns: 1fr 1fr; padding: 4px; gap: 4px; border-radius: var(--r-pill); background: var(--surface); }
+.segmented { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); padding: 4px; gap: 4px; border-radius: var(--r-pill); background: var(--surface); }
 .segmented label { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; border-radius: var(--r-pill); font-weight: 700; font-size: 13px; color: var(--muted); cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
 .segmented input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
 .segmented label:has(input:checked) { background: var(--primary-bg); color: var(--primary-text); }
@@ -698,3 +698,4 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .asset__logo { width: 36px; height: 36px; flex: none; border-radius: 50%; object-fit: cover; background: var(--raised); }
 .asset__value { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
 .asset__value small { font-size: 12px; color: var(--muted); }
+.effect__logo { width: 28px; height: 28px; flex: none; border-radius: 50%; object-fit: cover; }

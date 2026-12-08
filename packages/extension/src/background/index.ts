@@ -6,6 +6,7 @@ import { assertDappCallsAllowed } from "./policy.js";
 import * as store from "./store.js";
 import { WrongPasswordError } from "./vault.js";
 import type { TypedData } from "starknet";
+import { formatUnits } from "../shared/format.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -43,7 +44,7 @@ const note = (accountId: string, hash: string | null | undefined, label: string,
   if (hash) store.addTxNote({ hash, accountId, label, at: Date.now(), ...extra }).catch(() => {});
 };
 /** What each prepared send moves, kept until it is signed or dropped. */
-const pendingSends = new Map<string, { accountId: string; token: "STRK" | "ETH"; amount: string; to: string }>();
+const pendingSends = new Map<string, { accountId: string; token?: "STRK" | "ETH"; amount: string; to: string; label?: string }>();
 const hostOf = (origin: string) => { try { return new URL(origin).host; } catch { return origin; } };
 
 const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
@@ -82,15 +83,19 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   clearMigrationProgress: () => store.setLocal("migration", null),
   activate: async ({ id }) => { note(id, await wallet.activateNewAccount(id), "Deployed account"); },
   prepareSend: async ({ id, token, to, amountWei }) => {
-    const q = await wallet.prepareInvoke(id, [wallet.transferCall(token, to, BigInt(amountWei))], "hybrid");
-    pendingSends.set(q.prepId, { accountId: id, token, amount: String(amountWei), to });
+    const builtin = token === "STRK" || token === "ETH";
+    const info = builtin ? null : await wallet.otherTokenForSend(id, String(token));
+    const q = await wallet.prepareInvoke(id, [wallet.transferCall(builtin ? token : info!.token, to, BigInt(amountWei))], "hybrid");
+    pendingSends.set(q.prepId, builtin
+      ? { accountId: id, token, amount: String(amountWei), to }
+      : { accountId: id, amount: String(amountWei), to, label: `Sent ${formatUnits(BigInt(amountWei), info!.decimals, 6)} ${info!.symbol}` });
     return q;
   },
   send: async ({ prepId }) => {
     const meta = pendingSends.get(prepId);
     pendingSends.delete(prepId);
     const hash = await wallet.sendPrepared(prepId);
-    if (meta) note(meta.accountId, hash, "Sent", { token: meta.token, amount: meta.amount, to: meta.to });
+    if (meta) note(meta.accountId, hash, meta.label ?? "Sent", meta.token ? { token: meta.token, amount: meta.amount, to: meta.to } : { to: meta.to });
     return hash;
   },
   drop: ({ prepId }) => { pendingSends.delete(prepId); return wallet.dropPrepared(prepId); },

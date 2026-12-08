@@ -84,7 +84,7 @@ export interface TokenBalance extends TokenInfo {
   logo?: string;
   usd?: number;
 }
-export interface TokenChange extends TokenInfo { amount: string }
+export interface TokenChange extends TokenInfo { amount: string; logo?: string; usd?: number }
 export interface TokenAllowance extends TokenInfo { spender: string; amount: string; unlimited: boolean }
 
 export interface PublicState {
