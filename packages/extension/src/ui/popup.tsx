@@ -1,7 +1,7 @@
 import { render } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { AddressGroups, AddressQr, Brand, Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, Skeleton } from "./components.js";
+import { AddressGroups, AddressQr, Brand, Btn, CallsList, ClaimBanner, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, lightsOf, statusText } from "./components.js";
 import { Icon } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
@@ -18,12 +18,21 @@ function App() {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
   const [loadErr, setLoadErr] = useState<string | null>(null);
 
+  // Every state request takes a ticket; a reply is used only if no newer request started since.
+  // Without this, a balance fetch still in flight when you press Lock lands afterwards and
+  // puts the unlocked home screen back.
+  const seq = useRef(0);
   const reload = async (balances = true) => {
+    const ticket = ++seq.current;
     try {
       const s = await rpc<PublicState>("state", { balances: false });
+      if (ticket !== seq.current) return;
       setState(s);
-      if (balances && s.unlocked && s.accounts.length) setState(await rpc<PublicState>("state", { balances: true }));
-    } catch (e) { setLoadErr(errMsg(e)); }
+      if (balances && s.unlocked && s.accounts.length) {
+        const full = await rpc<PublicState>("state", { balances: true });
+        if (ticket === seq.current) setState(full);
+      }
+    } catch (e) { if (ticket === seq.current) setLoadErr(errMsg(e)); }
   };
   useEffect(() => { reload(); }, []);
   // Keep balances current while the home screen is open (the web preview page stays open for
@@ -32,7 +41,11 @@ function App() {
   useEffect(() => {
     if (!onHome) return;
     // One call with balances, so the numbers update in place instead of blanking first.
-    const tick = () => { if (document.visibilityState === "visible") rpc<PublicState>("state", { balances: true }).then(setState).catch(() => {}); };
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      const ticket = ++seq.current;
+      rpc<PublicState>("state", { balances: true }).then((s) => { if (ticket === seq.current) setState(s); }).catch(() => {});
+    };
     const t = setInterval(tick, 15_000);
     document.addEventListener("visibilitychange", tick);
     window.addEventListener("focus", tick);
@@ -45,8 +58,8 @@ function App() {
   if (!state.unlocked) return <Unlock onDone={() => reload()} />;
 
   const selected = state.accounts.find((a) => a.id === state.selectedId) ?? state.accounts[0] ?? null;
-  const go = (name: Screen["name"]) => setScreen({ name } as Screen);
-  const back = () => { setScreen({ name: "home" }); reload(); };
+  const go = (name: Screen["name"]) => { document.body.dataset.dir = "fwd"; setScreen({ name } as Screen); };
+  const back = () => { document.body.dataset.dir = "back"; setScreen({ name: "home" }); reload(); };
 
   switch (screen.name) {
     case "add": return <AddAccount onBack={back} />;
@@ -98,25 +111,27 @@ function Onboarding({ onDone }: { onDone: () => void }) {
     <main class={mode === "welcome" ? "welcome" : undefined}>
       {mode === "welcome" ? (
         <section class="welcome__hero">
-          <Brand word={false} size={64} />
-          <h1 class="welcome__title">Aether<span>Base</span></h1>
-          <p class="welcome__tag">Your account, upgraded.</p>
-          <p class="muted">Upgrade a Starknet account in place so every transaction needs <b>both</b> its ECDSA signature and a Falcon-512 signature. Same address, same funds.</p>
+          <Sky seed="aetherbase" lights="two">
+            <Brand word={false} size={40} />
+            <h1 class="welcome__title">Aether<span>Base</span></h1>
+            <p class="welcome__tag">Your account, upgraded.</p>
+          </Sky>
+          <p class="welcome__lede">Keep your Starknet account and add a second light to it: every transaction then needs <b>both</b> its ECDSA signature and a Falcon-512 signature. Same address, same funds.</p>
         </section>
       ) : (
         <Header title={mode === "create" ? "Your recovery words" : mode === "quiz" ? "Confirm your words" : mode === "restore" ? "Restore with words" : "Set a password"} onBack={() => { setErr(null); setMode(mode === "quiz" ? "create" : mode === "password" ? (create ? "quiz" : "restore") : "welcome"); }} />
       )}
       {mode !== "welcome" && <Steps total={create ? 3 : 2} at={mode === "create" ? 1 : mode === "quiz" ? 2 : mode === "restore" ? 1 : create ? 3 : 2} />}
-      <ClaimBanner />
       {mode === "welcome" && (
         <section class="stack welcome__actions">
-          <Btn onClick={() => setMode("restore")}>I have recovery words (Ready, Argent X, Braavos…)</Btn>
+          <Btn onClick={() => setMode("restore")}>I have recovery words</Btn>
+          <span class="hint center-text">From Ready (Argent X), Braavos or another Starknet wallet.</span>
           <Btn kind="ghost" onClick={startCreate}>Create a new vault account</Btn>
         </section>
       )}
       {mode === "create" && (
         <section class="stack">
-          <p>These 24 words restore <b>both</b> keys. Write them down on paper. Anyone with them controls the account.</p>
+          <p class="lede">These 24 words restore <b>both</b> keys. Write them down on paper. Anyone with them controls the account.</p>
           <ol class="words">{words.split(" ").map((w, i) => <li key={i}><span>{i + 1}</span>{w}</li>)}</ol>
           <CopySecret text={words} />
           <label class="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved((e.target as HTMLInputElement).checked)} /> I wrote these words down</label>
@@ -153,6 +168,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
           <Btn onClick={finish}>Create wallet</Btn>
         </section>
       )}
+      <ClaimBanner />
     </main>
   );
 }
@@ -167,11 +183,12 @@ function Unlock({ onDone }: { onDone: () => void }) {
   return (
     <main class="welcome">
       <section class="welcome__hero">
-        <Brand word={false} size={56} />
-        <h1 class="welcome__title">Welcome back</h1>
-        <p class="muted">Enter your password to unlock AetherBase.</p>
+        <Sky seed="aetherbase" lights="two" size="short">
+          <Brand word={false} size={36} />
+          <h1 class="welcome__title">Welcome back</h1>
+          <p class="welcome__tag">Enter your password to unlock AetherBase.</p>
+        </Sky>
       </section>
-      <ClaimBanner />
       <form class="stack" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Field label="Password"><input type="password" autoFocus value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
         <Err msg={err} />
@@ -187,18 +204,12 @@ function Unlock({ onDone }: { onDone: () => void }) {
           </div>
         )}
       </div>
+      <ClaimBanner />
     </main>
   );
 }
 
 // ---------------------------------------------------------------- home
-
-function StatusBadge({ a }: { a: AccountView }) {
-  if (a.status === "hybrid") return <span class={`badge ${a.verified ? "ok" : "warn"}`}>{a.verified && <Icon name="shieldCheck" size={12} />}{a.verified ? "Hybrid · verified" : "Hybrid · checks pending"}</span>;
-  if (a.emergency) return <span class="badge fail">Keys not registered</span>;
-  if (a.status === "classical") return <span class="badge warn">Classical · ECDSA only</span>;
-  return <span class="badge muted">Not deployed</span>;
-}
 
 /** Step counter for short flows ("2 of 3"), with a bar that fills as you go. */
 function Steps({ at, total }: { at: number; total: number }) {
@@ -213,31 +224,40 @@ function Steps({ at, total }: { at: number; total: number }) {
 function Home({ state, selected, go, reload }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void> }) {
   const [err, setErr] = useState<string | null>(null);
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
+  const [tray, setTray] = useState(false);
   useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, []);
+  const hybrid = selected?.status === "hybrid";
 
   return (
-    <main>
+    <main class="home">
       <header class="topbar">
-        {state.accounts.length > 0 ? (
-          <label class="acct-pill">
-            <Brand word={false} size={20} />
-            <span class="sr-only">Account</span>
-            <select value={selected?.id} onChange={async (e) => { await rpc("select", { id: (e.target as HTMLSelectElement).value }); reload(); }}>
-              {state.accounts.map((a) => <option key={a.id} value={a.id}>{a.label} · {shortAddr(a.address)}</option>)}
-            </select>
+        {selected ? (
+          <button class="acct-pill" aria-haspopup="dialog" aria-expanded={tray} onClick={() => setTray(true)}>
+            <SkyDot seed={selected.address} />
+            <span class="acct-pill__name">{selected.label}</span>
             <Icon name="chevron" size={14} />
-          </label>
+          </button>
         ) : <Brand />}
         <div class="hdr-right">
-          {state.accounts.length > 0 && <button class="icon-btn" title="Add account" aria-label="Add account" onClick={() => go("add")}><Icon name="plus" /></button>}
-          <button class="icon-btn" title="Settings" aria-label="Settings" onClick={() => go("settings")}><Icon name="settings" /></button>
-          <button class="icon-btn" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
+          <button class="icon-btn icon-btn--round" title="Settings" aria-label="Settings" onClick={() => go("settings")}><Icon name="settings" /></button>
+          <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
-      <ClaimBanner />
+      {tray && selected && (
+        <AccountTray
+          state={state}
+          selected={selected}
+          onClose={() => setTray(false)}
+          onPick={async (id) => { setTray(false); if (id !== selected.id) { await rpc("select", { id }); reload(); } }}
+          onAdd={() => { setTray(false); go("add"); }}
+        />
+      )}
       {!selected && (
         <section class="stack">
-          <p>No accounts yet. Add the account you want to protect, or find accounts this wallet created earlier.</p>
+          <Sky seed="empty" lights="none" size="short">
+            <h1 class="sky__title">No accounts yet</h1>
+            <p class="sky__text">Add the account you want to protect, or find accounts this wallet created earlier.</p>
+          </Sky>
           <Btn onClick={() => go("add")}>Add an existing account</Btn>
           <Btn kind="ghost" onClick={async () => { try { const r = await rpc<any[]>("discover"); if (!r.length) setErr("No accounts created by this wallet were found for these words."); reload(); } catch (e) { setErr(errMsg(e)); } }}>Find accounts created by this wallet</Btn>
           <Btn kind="ghost" onClick={async () => { await rpc("createAccount"); reload(); }}>Create a new vault account</Btn>
@@ -245,7 +265,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </section>
       )}
       {selected?.emergency && (
-        <section class="error stack alert-card">
+        <section class="alert-card" role="alert">
           <b>{selected.emergency}</b>
           <Btn kind="danger" onClick={() => go("migrate")}>Register my keys now</Btn>
         </section>
@@ -257,30 +277,26 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </section>
       )}
       {selected && (
-        <section class="card hero">
-          <div class="hero__id">
-            <div class="row">
-              <strong>{selected.label}</strong>
-              <StatusBadge a={selected} />
-            </div>
-            <span class="addr">
-              <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
-              <Copy text={selected.address} />
-            </span>
+        <Sky seed={selected.address} lights={lightsOf(selected)}>
+          <StatusChip a={selected} />
+          <div class="sky__balance">
+            <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton w="5ch" />}</b>
+            <span>STRK</span>
           </div>
-          <div class="hero__balance">
-            <span class="eyebrow">STRK balance</span>
-            <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton w="7ch" />}</b>
-          </div>
-          {selected.status === "hybrid" && (
-            <div class="quick-actions">
-              <button class="qa" onClick={() => go("send")}><span class="qa__icon qa__icon--primary"><Icon name="send" /></span>Send</button>
-              <button class="qa" onClick={() => go("receive")}><span class="qa__icon"><Icon name="receive" /></span>Receive</button>
-            </div>
-          )}
-          {selected.problems?.map((p, i) => <div key={i} class="warn small">{p}</div>)}
-        </section>
+          <span class="sky__addr">
+            <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
+            <Copy text={selected.address} bare />
+          </span>
+        </Sky>
       )}
+      {selected && (
+        <nav class="tiles" aria-label="Actions">
+          {hybrid && <button class="tile tile--primary" onClick={() => go("send")}><span class="tile__icon"><Icon name="send" size={20} /></span>Send</button>}
+          <button class="tile" onClick={() => go("receive")}><span class="tile__icon"><Icon name="receive" size={20} /></span>Receive</button>
+          {selected.status !== "undeployed" && <a class="tile" href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer"><span class="tile__icon"><Icon name="activity" size={20} /></span><span class="tile__ext">Activity<Icon name="external" size={11} /></span></a>}
+        </nav>
+      )}
+      {selected?.problems?.map((p, i) => <div key={i} class="warn small">{p}</div>)}
       {selected && migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length) && (
         <div class="warn small">
           Last upgrade stopped at “{MIGRATION_STEPS[Math.min(migration.step, MIGRATION_STEPS.length - 1)]}”{migration.error ? `: ${friendlyError(migration.error).text}` : "."}
@@ -289,34 +305,64 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </div>
       )}
       {selected && selected.status === "undeployed" && (
-        <section class="card next">
-          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p class="muted small">Deploy it, then upgrade it to hybrid signing.</p></div></div>
+        <section class="next">
+          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p>Fund it, deploy it, then add the second light.</p></div></div>
           <Activate account={selected} onDone={() => reload()} />
         </section>
       )}
       {selected && selected.status === "classical" && !selected.emergency && (
-        <section class="card next">
-          <div class="next__head"><span class="next__icon"><Icon name="shield" /></span><div><strong>This account signs with one method</strong><p class="muted small">Upgrade it to require ECDSA and Falcon-512, keeping the same address.</p></div></div>
+        <section class="next">
+          <div class="next__head"><span class="next__icon"><LightBars lights="pending" /></span><div><strong>Add the second light</strong><p>Require ECDSA and Falcon-512 for every transaction. Same address, same funds.</p></div></div>
           <Btn onClick={() => go("migrate")}>Upgrade to hybrid (ECDSA + Falcon-512)</Btn>
         </section>
       )}
       {selected && selected.status === "hybrid" && !selected.verified && (
-        <section class="card next">
-          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>Checks still running</strong><p class="muted small">The upgrade went through. Finish the checks to confirm both keys sign.</p></div></div>
+        <section class="next">
+          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>Checks still running</strong><p>The upgrade went through. Finish the checks to confirm both keys sign.</p></div></div>
           <Btn kind="ghost" onClick={async () => { try { await rpc("resumeVerification", { id: selected.id }); setErr(null); reload(); } catch (e) { setErr(errMsg(e)); } }}>Finish post-upgrade checks</Btn>
         </section>
       )}
       {selected && <Err msg={err} />}
-      {selected && (
-        <section class="assets" aria-label="Assets">
-          <h2>Assets</h2>
-          <ul class="list">
-            <li class="asset"><span class="token-glyph">STRK</span><span class="asset__name">Starknet Token<small>STRK</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b></li>
-            <li class="asset"><span class="token-glyph">ETH</span><span class="asset__name">Ether<small>ETH</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b></li>
-          </ul>
-        </section>
+      {selected && selected.status !== "undeployed" && (
+        <ul class="assets" aria-label="Assets">
+          <li class="asset"><span class="token token--strk" aria-hidden="true">STRK</span><span class="asset__name">Starknet Token<small>Pays network fees</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b></li>
+          <li class="asset"><span class="token token--eth" aria-hidden="true">ETH</span><span class="asset__name">Ether<small>Ether on Starknet</small></span><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b></li>
+        </ul>
       )}
+      <ClaimBanner />
     </main>
+  );
+}
+
+/** Account switcher, as a tray that rises from the bottom over the home screen. */
+function AccountTray({ state, selected, onClose, onPick, onAdd }: { state: PublicState; selected: AccountView; onClose: () => void; onPick: (id: string) => void; onAdd: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    (document.querySelector(".tray__sheet") as HTMLElement | null)?.focus();
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <div class="tray" onClick={onClose}>
+      <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Accounts" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+        <div class="tray__head">
+          <h2>Accounts</h2>
+          <button class="icon-btn" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
+        </div>
+        <ul class="tray__list">
+          {state.accounts.map((a) => (
+            <li key={a.id}>
+              <button class={`acct-row${a.id === selected.id ? " is-on" : ""}`} aria-current={a.id === selected.id || undefined} onClick={() => onPick(a.id)}>
+                <SkyDot seed={a.address} size={32} />
+                <span class="acct-row__name">{a.label}<small><code>{shortAddr(a.address)}</code> · {statusText(a)}</small></span>
+                {a.id === selected.id && <Icon name="check" size={16} />}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <Btn kind="ghost" icon="plus" onClick={onAdd}>Add account</Btn>
+      </div>
+    </div>
   );
 }
 
@@ -325,12 +371,11 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
   const funded = account.balances && BigInt(account.balances.STRK) > 0n;
   return (
     <div class="stack tight">
-      <p class="small muted">This new account exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas ({IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}), then activate it.</p>
-      {FAUCET_URL && <a class="btn ghost" href={FAUCET_URL} target="_blank" rel="noreferrer">Open the Sepolia faucet</a>}
+      <p class="small muted">It exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}.</p>
+      {FAUCET_URL && <a class="btn ghost" href={FAUCET_URL} target="_blank" rel="noreferrer">Open the Sepolia faucet<Icon name="external" size={14} /></a>}
       <Btn disabled={!funded} onClick={async () => { try { await rpc("activate", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } }}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
-      <span class="muted small">After deploying, the next step upgrades it to hybrid.</span>
       <Err msg={err} />
     </div>
   );
@@ -406,13 +451,15 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
   return (
     <main>
       <Header title={rescue ? "Register your keys" : "Upgrade to hybrid"} onBack={running ? undefined : () => { if (quote) rpc("drop", { prepId: quote.prepId }); onBack(); }} />
-      <ClaimBanner />
+      <Sky seed={account.address} lights={done ? "two" : progress ? "pending" : rescue ? "broken" : "one"} fresh={!!done} size="short">
+        <p class="sky__title">{done ? "Two lights" : rescue ? "Finish the second light" : "Add the second light"}</p>
+        <p class="sky__text">{done ? "ECDSA + Falcon-512 now sign every transaction." : `${account.label} · same address, same funds`}</p>
+      </Sky>
       {!info && !err && <div class="center"><span class="spinner" /></div>}
       {info && (
         <section class="stack">
-          <div class="row"><span>Account type</span><b>{info.kind}{info.version ? ` ${info.version}` : ""}</b></div>
           {rescue && <div class="error">{account.emergency} This sends only the key registration (<code>migrate</code>), signed with your ECDSA key.</div>}
-          <p class="small">{rescue
+          <p class="lede">{rescue
             ? <>Once your keys are registered, every transaction from <code>{shortAddr(account.address)}</code> needs your ECDSA signature <b>and</b> a Falcon-512 signature from the same words, and nobody else can register keys. Address and balances stay where they are.</>
             : <>After the upgrade, every transaction from <code>{shortAddr(account.address)}</code> needs your current ECDSA signature <b>and</b> a Falcon-512 signature from the same words. Address, balances and positions stay where they are.</>}</p>
           {blocked && <div class="error">This account cannot be upgraded by this wallet: {info.needs.length ? `it needs a ${info.needs.join(", ")}, and the guardian would be removed. Remove the guardian in your current wallet first.` : info.reason}</div>}
@@ -424,10 +471,13 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
             </div>
           )}
           {!blocked && !rescue && (
-            <div class="muted small">
-              Also not available after the upgrade (yet): session keys, paymasters / gasless transactions, and dapps that check a 2-felt signature or allowlist wallet class hashes.
-              Gas: a hybrid transfer costs roughly 20× a plain one {IS_MAINNET ? "(paid in real STRK)" : "(cents on Sepolia prices)"}.
-            </div>
+            <More summary="What changes">
+              <dl class="fee__rows">
+                <dt>Account type now</dt><dd>{info.kind}{info.version ? ` ${info.version}` : ""}</dd>
+                <dt>Gas per transfer</dt><dd>about 20× a plain one</dd>
+              </dl>
+              <p class="fee__note">Also not available after the upgrade (yet): session keys, paymasters / gasless transactions, and dapps that check a 2-felt signature or allowlist wallet class hashes. Gas is paid {IS_MAINNET ? "in real STRK" : "at Sepolia prices, in cents"}.</p>
+            </More>
           )}
           {!blocked && !rescue && (
             <label class="check"><input type="checkbox" checked={understand} onChange={(e) => setUnderstand((e.target as HTMLInputElement).checked)} /> {IS_MAINNET ? "I understand this is experimental, unaudited software and I can lose the funds in this account" : "I understand this is experimental, unaudited software for Sepolia testnet"}</label>
@@ -463,10 +513,11 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
               })}
             </ol>
           )}
-          {done && <div class="ok-box">{rescue ? "Keys registered and verified." : "Upgraded and verified."} ECDSA-only signatures are now rejected for this account.<Btn onClick={onBack}>Done</Btn></div>}
+          {done && <div class="ok-box"><span><b>{rescue ? "Keys registered and verified." : "Upgraded and verified."}</b> ECDSA-only signatures are now rejected for this account.</span><Btn onClick={onBack}>Done</Btn></div>}
         </section>
       )}
       <Err msg={err} />
+      {!done && <ClaimBanner />}
     </main>
   );
 }
@@ -522,9 +573,9 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
       ) : quote ? (
         <section class="stack">
           <div class="summary">
-            <div class="summary__amount"><span class="eyebrow">You send</span><b class="num">{amount} {token}</b></div>
+            <b class="summary__amount num">{amount} <span>{token}</span></b>
             <dl class="summary__rows">
-              <dt>To</dt><dd><code title={to.trim()}>{shortAddr(to.trim())}</code></dd>
+              <dt>You send to</dt><dd><code title={to.trim()}>{shortAddr(to.trim())}</code></dd>
               <dt>From</dt><dd>{account.label} · <code>{shortAddr(account.address)}</code></dd>
             </dl>
           </div>
@@ -548,7 +599,7 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
         </form>
       ) : (
         <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
-          <p class="muted small">Sending <b class="num">{amount} {token}</b> on Starknet {NETWORK_LABEL}.</p>
+          <p class="lede">Sending <b class="num">{amount} {token}</b> on Starknet {NETWORK_LABEL}.</p>
           <Field label="To"><input class="input--mono" spellcheck={false} autoFocus placeholder="0x…" value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} /></Field>
           <Err msg={err} />
           <Btn type="submit" onClick={review}>Review</Btn>
@@ -563,8 +614,10 @@ function Receive({ account, onBack }: { account: AccountView; onBack: () => void
     <main>
       <Header title="Receive" onBack={onBack} />
       <section class="stack receive">
-        <AddressQr value={account.address} />
-        <div class="receive__who"><strong>{account.label}</strong><span class="badge muted">Starknet {NETWORK_LABEL}</span></div>
+        <div class="receive__plate">
+          <AddressQr value={account.address} />
+          <div class="receive__who"><SkyDot seed={account.address} size={20} /><strong>{account.label}</strong><span class="badge">Starknet {NETWORK_LABEL}</span></div>
+        </div>
         <AddressGroups address={account.address} />
         <Copy text={account.address} label="Copy address" />
         <p class="notice"><Icon name="info" size={16} /><span>Send only Starknet <b>{NETWORK_LABEL}</b> assets to this address.</span></p>
@@ -622,7 +675,8 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
       {selected?.status === "hybrid" && (
         <section class="stack group">
           <h2>Rotate keys</h2>
-          <p class="small muted">Moves {selected.label} to a new ECDSA + Falcon key pair from the same words (index {selected.keyIndex} → {selected.keyIndex + 1}). The account checks a proof by the new pair, so a bad key reverts instead of locking you out.</p>
+          <p class="small muted">Moves {selected.label} to a new ECDSA + Falcon key pair from the same words.</p>
+          <More><p class="small muted">Key index {selected.keyIndex} → {selected.keyIndex + 1}. The account checks a proof by the new pair, so a bad key reverts instead of locking you out.</p></More>
           {!rot ? (
             <Btn kind="ghost" onClick={async () => { try { setRot(await rpc("prepareRotation", { id: selected.id })); } catch (e) { setErr(errMsg(e)); } }}>Review rotation</Btn>
           ) : (
