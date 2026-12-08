@@ -148,7 +148,14 @@ export async function handleRequest(origin: string, type: string, params: any): 
       const accounts = await connectedAccounts(origin);
       if (accounts.length) return accounts;
       if (params?.silent_mode) return [];
-      await askUser<void>({ id: newId(), origin, kind: "connect" });
+      try {
+        await askUser<void>({ id: newId(), origin, kind: "connect" });
+      } catch (e) {
+        // Rejecting a connect request (or closing its window) also withdraws any earlier permission:
+        // the wallet must not keep showing the site as connected after the user said no.
+        if (await isConnected(origin)) await disconnect(origin);
+        throw e;
+      }
       const c = await store.getConnections();
       c[origin] = true;
       await store.setLocal("connections", c);

@@ -2,7 +2,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, CallsList, Err, FeeBox, Field, Header, LightBars, Skeleton, SkyDot, lightsOf, statusText } from "./components.js";
+import { Btn, CallsList, Err, FeeBox, Field, Header, LightBars, SiteIcon, Skeleton, SkyDot, lightsOf, statusText } from "./components.js";
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
 import { shortAddr } from "../shared/format.js";
@@ -108,13 +108,13 @@ function App() {
   );
 }
 
-/** Who is asking: the origin, with its first letter as a stand-in icon (site icons are not trusted). */
+/** Who is asking: the site's icon (or first letter) and, above all, its host name. */
 function Origin({ origin }: { origin: string }) {
   let host = origin;
   try { host = new URL(origin).host; } catch { /* show as given */ }
   return (
     <div class="origin">
-      <span class="origin__glyph" aria-hidden="true">{host.replace(/^www\./, "").charAt(0).toUpperCase()}</span>
+      <SiteIcon origin={origin} />
       <div><b>{host}</b><span class="origin__full">{origin}</span></div>
       <Icon name="plug" size={16} />
     </div>

@@ -290,3 +290,21 @@ export function AddressGroups({ address }: { address: string }) {
   const groups = hex.match(/.{1,4}/g) ?? [];
   return <code class="addr-full" aria-label={address}><span class="addr-full__pre">0x</span>{groups.map((g, i) => <span key={i}>{g}</span>)}</code>;
 }
+
+/** A site's icon from Chrome's own favicon cache (the "favicon" permission: no request goes to the
+ *  site), or its first letter when Chrome has none. The host name next to it stays the thing to
+ *  check: a site chooses its own icon and can copy another's. */
+export function SiteIcon({ origin, class: cls = "origin__glyph", size = 24 }: { origin: string; class?: string; size?: number }) {
+  const [failed, setFailed] = useState(false);
+  let host = origin;
+  try { host = new URL(origin).host; } catch { /* show as given */ }
+  const letter = host.replace(/^(www|app)\./, "").charAt(0).toUpperCase();
+  const src = typeof chrome !== "undefined" && chrome.runtime?.getURL
+    ? `${chrome.runtime.getURL("/_favicon/")}?pageUrl=${encodeURIComponent(origin)}&size=${size * 2}`
+    : null;
+  return (
+    <span class={cls} aria-hidden="true">
+      {src && !failed ? <img src={src} width={size} height={size} alt="" onError={() => setFailed(true)} /> : letter}
+    </span>
+  );
+}

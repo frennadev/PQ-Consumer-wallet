@@ -51,6 +51,17 @@ describe("wallet API", () => {
     expect(await dapp.handleRequest("https://a.xyz", "wallet_getPermissions", undefined)).toEqual([]);
   });
 
+  it("rejecting a connect request (e.g. from the locked screen) withdraws the earlier permission", async () => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": true }; // connected before; the wallet is now locked
+    const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    dapp.settleApproval(created[0].split("#")[1], false);
+    await expect(p).rejects.toMatchObject({ code: 113 });
+    expect(local.connections).toEqual({});
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_getPermissions", undefined)).toEqual([]);
+  });
+
   it("approved connect exposes only the selected hybrid account, only while unlocked", async () => {
     local.accounts = [HYBRID];
     session.mnemonic = "x";

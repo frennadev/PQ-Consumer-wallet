@@ -1,7 +1,7 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, lightsOf, statusText } from "./components.js";
+import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, lightsOf, statusText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
@@ -953,7 +953,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
             const host = o.replace(/^https?:\/\//, "");
             return (
               <div class="set-row" key={o}>
-                <span class="set-row__icon set-row__icon--site" aria-hidden="true">{host.replace(/^(www|app)\./, "").charAt(0).toUpperCase()}</span>
+                <SiteIcon origin={o} class="set-row__icon set-row__icon--site" size={18} />
                 <span class="set-row__text"><strong>{host}</strong></span>
                 <button type="button" class="set-pill" onClick={async () => { await rpc("disconnect", { origin: o }); setConnections(connections.filter((x) => x !== o)); }}>Disconnect</button>
               </div>

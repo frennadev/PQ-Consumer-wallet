@@ -54,6 +54,7 @@ Source code: https://github.com/frennadev/PQ-Consumer-wallet
 **Permission justifications:**
 - `storage`: keeps the encrypted wallet, settings, account list and connected sites on the device.
 - `alarms`: auto-lock timer, and the periodic check for accounts that need urgent action.
+- `favicon`: shows a connected or requesting site's icon from Chrome's own cache, next to its address.
 - `activeTab`: when the user opens the wallet, shows whether the site in the current tab is connected.
 - `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
 - Host permissions (`api.zan.top`, `starknet-rpc.publicnode.com`): the default Starknet RPC providers used to read the chain and send transactions.
