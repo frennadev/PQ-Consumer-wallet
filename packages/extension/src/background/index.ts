@@ -62,7 +62,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   inspect: ({ id }) => wallet.inspect(id),
   balancesOf: ({ address }) => wallet.balancesOf(String(address)),
   usdPrices: () => wallet.usdPrices(),
-  otherTokens: ({ id }) => wallet.otherTokens(String(id)),
+  otherTokens: ({ id, cached }) => (cached ? wallet.cachedOtherTokens(String(id)) : wallet.otherTokens(String(id))),
   prepareMigration: ({ id, acceptDroppedProtections }) => wallet.prepareMigration(id, !!acceptDroppedProtections),
   runMigration: async ({ id, prepId }) => {
     const r = await wallet.runMigration(id, prepId);

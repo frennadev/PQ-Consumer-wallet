@@ -75,7 +75,8 @@ export function addTxNote(n: TxNote) {
 //  - the UI marks cached numbers as updating and never uses them for decisions (Max, fee checks).
 export const BALANCE_TTL_MS = 5 * 60_000;
 export interface CachedBalances { address: string; STRK: string; ETH: string; at: number }
-interface BalanceCache { entries: Record<string, CachedBalances>; dropped: Record<string, number> }
+export interface CachedTokens<T = unknown> { address: string; rows: T[]; at: number }
+interface BalanceCache { entries: Record<string, CachedBalances>; dropped: Record<string, number>; tokens?: Record<string, CachedTokens> }
 const readBalanceCache = async (): Promise<BalanceCache> =>
   ((await chrome.storage.session.get("balanceCache")).balanceCache as BalanceCache | undefined) ?? { entries: {}, dropped: {} };
 let balanceQueue: Promise<unknown> = Promise.resolve();
@@ -95,7 +96,16 @@ export async function cachedBalances(accountId: string, address: string): Promis
 export const putBalances = (accountId: string, e: CachedBalances, startedAt: number) =>
   updateBalanceCache((c) => { if ((c.dropped[accountId] ?? 0) <= startedAt) c.entries[accountId] = e; });
 export const dropBalances = (accountId: string) =>
-  updateBalanceCache((c) => { delete c.entries[accountId]; c.dropped[accountId] = Date.now(); });
+  updateBalanceCache((c) => { delete c.entries[accountId]; delete c.tokens?.[accountId]; c.dropped[accountId] = Date.now(); });
+/** Other-token balances, under the same rules (TTL, dropped on a transaction, no late writes, wiped on lock). */
+export async function cachedTokens<T>(accountId: string, address: string): Promise<CachedTokens<T> | null> {
+  await balanceQueue;
+  const e = (await readBalanceCache()).tokens?.[accountId];
+  if (!e || BigInt(e.address) !== BigInt(address) || Date.now() - e.at > BALANCE_TTL_MS) return null;
+  return e as CachedTokens<T>;
+}
+export const putTokens = (accountId: string, e: CachedTokens, startedAt: number) =>
+  updateBalanceCache((c) => { if ((c.dropped[accountId] ?? 0) <= startedAt) (c.tokens ??= {})[accountId] = e; });
 
 export const getConnections = async () => (await getLocal("connections")) ?? {};
 

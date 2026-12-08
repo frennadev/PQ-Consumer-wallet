@@ -806,7 +806,15 @@ export function otherTokens(accountId: string): Promise<TokenBalance[]> {
 }
 const tokenRuns = new Map<string, Promise<TokenBalance[]>>();
 
+/** Last other-token balances if still fresh (shown while new ones load; never used for decisions). */
+export async function cachedOtherTokens(accountId: string): Promise<{ rows: TokenBalance[]; at: number } | null> {
+  const acc = await getAccount(accountId);
+  const c = await store.cachedTokens<TokenBalance>(acc.id, acc.address).catch(() => null);
+  return c ? { rows: c.rows, at: c.at } : null;
+}
+
 async function readOtherTokens(accountId: string): Promise<TokenBalance[]> {
+  const startedAt = Date.now();
   const acc = await getAccount(accountId);
   if (acc.status === "undeployed") return [];
   const who = num.toHex(acc.address);
@@ -832,7 +840,9 @@ async function readOtherTokens(accountId: string): Promise<TokenBalance[]> {
       return row;
     } catch { return null; }
   }));
-  return rows.filter((r): r is TokenBalance => !!r);
+  const out = rows.filter((r): r is TokenBalance => !!r);
+  await store.putTokens(acc.id, { address: acc.address, rows: out, at: Date.now() }, startedAt).catch(() => {});
+  return out;
 }
 
 export function dropPrepared(prepId: string) {

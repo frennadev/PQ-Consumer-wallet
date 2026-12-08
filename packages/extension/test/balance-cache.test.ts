@@ -50,3 +50,25 @@ describe("balance cache", () => {
     expect(await store.cachedBalances("a1", A)).toBeNull();
   });
 });
+
+describe("other-token cache", () => {
+  const rows = [{ token: "0x1", symbol: "AETHER", decimals: 18, balance: "7" }];
+  it("same rules: address match, TTL, dropped by a transaction, no late writes, wiped on lock", async () => {
+    await store.putTokens("a1", { address: A, rows, at: Date.now() }, Date.now());
+    expect((await store.cachedTokens("a1", A))?.rows).toEqual(rows);
+    expect(await store.cachedTokens("a1", "0xdef")).toBeNull();
+
+    await store.putTokens("a1", { address: A, rows, at: Date.now() - store.BALANCE_TTL_MS - 1 }, Date.now());
+    expect(await store.cachedTokens("a1", A)).toBeNull();
+
+    await store.putTokens("a1", { address: A, rows, at: Date.now() }, Date.now());
+    await store.addTxNote({ hash: "0x2", accountId: "a1", label: "Sent", at: Date.now() });
+    expect(await store.cachedTokens("a1", A)).toBeNull();
+    await store.putTokens("a1", { address: A, rows, at: Date.now() }, Date.now() - 1000);
+    expect(await store.cachedTokens("a1", A)).toBeNull();
+
+    await store.putTokens("a1", { address: A, rows, at: Date.now() }, Date.now() + 1);
+    await store.clearSession();
+    expect(await store.cachedTokens("a1", A)).toBeNull();
+  });
+});

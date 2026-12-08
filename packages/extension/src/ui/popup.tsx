@@ -225,7 +225,9 @@ function Steps({ at, total }: { at: number; total: number }) {
 }
 
 function Home({ state, selected, go, reload }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void> }) {
-  const prices = useCorePrices();
+  const { rows: others, cached: othersCached } = useOtherTokens(selected);
+  const prices = useCorePrices(selected && !selected.balancesCachedAt ? selected : null);
+  const total = selected ? totalUsd(selected, prices, others) : null;
   const [err, setErr] = useState<string | null>(null);
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
   const [tray, setTray] = useState(false);
@@ -307,10 +309,16 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         <Sky seed={selected.address} lights={lightsOf(selected)}>
           <StatusChip a={selected} />
           <div class="sky__balance">
-            <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton w="5ch" />}</b>
-            <span>STRK</span>
+            {prices === null || selected.status === "undeployed" ? (
+              <>
+                <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton w="5ch" />}</b>
+                <span>STRK</span>
+              </>
+            ) : (
+              <b class="num" key={total ?? "-"} title="Total value of this account's tokens that have a price">{total !== null ? fmtUsd(total) : <Skeleton w="5ch" />}</b>
+            )}
           </div>
-          {selected.balancesCachedAt && <span class="updating" role="status"><span class="spinner spinner--xs" aria-hidden="true" />Updating</span>}
+          {(selected.balancesCachedAt || othersCached) && <span class="updating" role="status"><span class="spinner spinner--xs" aria-hidden="true" />Updating</span>}
           <span class="sky__addr">
             <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
             <Copy text={selected.address} bare />
@@ -349,9 +357,9 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && <Err msg={err} />}
       {selected && selected.status !== "undeployed" && (
         <ul class="assets" aria-label="Assets">
-          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.STRK, 18, prices.STRK) && <small>{usdOf(selected.balances.STRK, 18, prices.STRK)}</small>}</span></li>
-          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.ETH, 18, prices.ETH) && <small>{usdOf(selected.balances.ETH, 18, prices.ETH)}</small>}</span></li>
-          <OtherTokens account={selected} />
+          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.STRK, 18, prices?.STRK) && <small>{usdOf(selected.balances.STRK, 18, prices?.STRK)}</small>}</span></li>
+          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.ETH, 18, prices?.ETH) && <small>{usdOf(selected.balances.ETH, 18, prices?.ETH)}</small>}</span></li>
+          <OtherTokens rows={others} />
         </ul>
       )}
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
@@ -368,16 +376,57 @@ function usdOf(amount: string, decimals: number, price?: number): string | null 
   return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-/** USD price per whole STRK / ETH from the on-chain oracle (mainnet), once per popup. */
-function useCorePrices() {
-  const [p, setP] = useState<{ STRK?: number; ETH?: number }>({});
+/** USD price per whole STRK / ETH from the on-chain oracle (mainnet). undefined = loading, null = unavailable. */
+function useCorePrices(tick: unknown) {
+  const [p, setP] = useState<{ STRK: number; ETH: number } | null | undefined>(IS_MAINNET ? undefined : null);
   useEffect(() => {
+    if (!IS_MAINNET) return;
+    let live = true;
     rpc<Record<"STRK" | "ETH", { price: string; decimals: number }> | null>("usdPrices")
-      .then((r) => { if (r) setP({ STRK: Number(r.STRK.price) / 10 ** r.STRK.decimals, ETH: Number(r.ETH.price) / 10 ** r.ETH.decimals }); })
-      .catch(() => {});
-  }, []);
+      .then((r) => { if (live) setP(r ? { STRK: Number(r.STRK.price) / 10 ** r.STRK.decimals, ETH: Number(r.ETH.price) / 10 ** r.ETH.decimals } : null); })
+      .catch(() => { if (live) setP(null); }); // no old price shown as current
+    return () => { live = false; };
+  }, [tick]);
   return p;
 }
+
+/**
+ * Tokens besides STRK and ETH, re-read on every fresh balance refresh. Shows the short-lived cache
+ * first (marked `cached`) until the first fresh read lands. rows null until something is known.
+ */
+function useOtherTokens(account: AccountView | null) {
+  const [shown, setShown] = useState<{ id: string; at: number; rows: TokenBalance[]; cached?: boolean } | null>(null);
+  const tick = !account || account.balancesCachedAt ? null : account;
+  useEffect(() => {
+    if (!account || account.status === "undeployed") return;
+    rpc<{ rows: TokenBalance[]; at: number } | null>("otherTokens", { id: account.id, cached: true })
+      .then((c) => { if (c) setShown((s) => (s && s.id === account.id ? s : { id: account.id, at: c.at, rows: c.rows, cached: true })); })
+      .catch(() => {});
+  }, [account?.id]);
+  useEffect(() => {
+    if (!account || account.status === "undeployed") return;
+    let live = true;
+    rpc<TokenBalance[]>("otherTokens", { id: account.id })
+      .then((rows) => { if (live) setShown({ id: account.id, at: Date.now(), rows }); })
+      // A failed read keeps the last rows only while they are recent.
+      .catch(() => { if (live) setShown((s) => (s && Date.now() - s.at < 45_000 ? s : null)); });
+    return () => { live = false; };
+  }, [account?.id, tick]);
+  // Never another account's tokens.
+  const mine = account && shown && shown.id === account.id ? shown : null;
+  return { rows: mine?.rows ?? null, cached: !!mine?.cached };
+}
+
+/** Sum of everything the account holds that has a price, in USD; null while any part is loading. */
+function totalUsd(a: AccountView, prices: { STRK: number; ETH: number } | null | undefined, others: TokenBalance[] | null): number | null {
+  if (!prices || !a.balances || !others) return null;
+  const units = (v: string, d: number) => Number(BigInt(v)) / 10 ** d;
+  let t = units(a.balances.STRK, 18) * prices.STRK + units(a.balances.ETH, 18) * prices.ETH;
+  for (const o of others) if (o.usd) t += units(o.balance, o.decimals) * o.usd;
+  return Number.isFinite(t) ? t : null;
+}
+
+const fmtUsd = (v: number) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** A token's logo; its first letter when there is none or it fails to load. */
 function TokenLogo({ t }: { t: TokenBalance }) {
@@ -386,24 +435,11 @@ function TokenLogo({ t }: { t: TokenBalance }) {
   return <span class="effect__glyph asset__glyph" aria-hidden="true">{t.symbol.charAt(0)}</span>;
 }
 
-/** Tokens besides STRK and ETH (found on chain, cached by the background); refreshed with the balances. */
-function OtherTokens({ account }: { account: AccountView }) {
-  const [shown, setShown] = useState<{ id: string; at: number; rows: TokenBalance[] } | null>(null);
-  // Read again on every fresh balance refresh of the home screen (every 15 s, and on focus).
-  const tick = account.balancesCachedAt ? null : account;
-  useEffect(() => {
-    let live = true;
-    rpc<TokenBalance[]>("otherTokens", { id: account.id })
-      .then((rows) => { if (live) setShown({ id: account.id, at: Date.now(), rows }); })
-      // A failed read keeps the last rows only while they are recent.
-      .catch(() => { if (live) setShown((s) => (s && Date.now() - s.at < 45_000 ? s : null)); });
-    return () => { live = false; };
-  }, [account.id, tick]);
-  // Never another account's tokens.
-  const rows = shown && shown.id === account.id ? shown.rows : [];
+/** Rows for tokens besides STRK and ETH. */
+function OtherTokens({ rows }: { rows: TokenBalance[] | null }) {
   return (
     <>
-      {rows.map((t) => {
+      {(rows ?? []).map((t) => {
         const usd = usdOf(t.balance, t.decimals, t.usd);
         return (
           <li class="asset" key={t.token}>
@@ -421,26 +457,33 @@ function OtherTokens({ account }: { account: AccountView }) {
 /** Whether the site in the current tab is connected to this wallet, with a quick way out. */
 function SiteBar({ connections }: { connections: string[] }) {
   const [origin, setOrigin] = useState<string | null>(null);
-  const [connected, setConnected] = useState(false);
+  const [allowed, setAllowed] = useState(false);
+  const [linked, setLinked] = useState(false);
   useEffect(() => {
     // activeTab: opening the popup lets it read the current tab's address (nothing else).
     if (!chrome.tabs?.query) return;
-    chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+    chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
       try {
         const u = new URL(tab?.url ?? "");
-        if (u.protocol === "https:" || u.protocol === "http:") { setOrigin(u.origin); setConnected(connections.includes(u.origin)); }
+        if (u.protocol !== "https:" && u.protocol !== "http:") return;
+        setOrigin(u.origin);
+        setAllowed(connections.includes(u.origin));
+        // Ask the page itself whether it is using the wallet right now (no answer: it is not).
+        const r = tab?.id !== undefined ? await chrome.tabs.sendMessage(tab.id, { kind: "linked?" }).catch(() => null) : null;
+        setLinked(!!r?.linked);
       } catch { /* not a web page */ }
     }).catch(() => {});
   }, [connections]);
   if (!origin) return null;
   const host = origin.replace(/^https?:\/\//, "");
+  const on = allowed && linked;
+  const revoke = async () => { await rpc("disconnect", { origin }); setAllowed(false); setLinked(false); };
   return (
-    <div class={`site-bar${connected ? " site-bar--on" : ""}`} role="status">
+    <div class={`site-bar${on ? " site-bar--on" : ""}`} role="status">
       <span class="site-bar__dot" aria-hidden="true" />
-      <span class="site-bar__text">{connected ? <>Connected to <strong>{host}</strong></> : <>Not connected to <strong>{host}</strong></>}</span>
-      {connected && (
-        <button type="button" class="set-pill" onClick={async () => { await rpc("disconnect", { origin }); setConnected(false); }}>Disconnect</button>
-      )}
+      <span class="site-bar__text">{on ? <>Connected to <strong>{host}</strong></> : <>Not connected to <strong>{host}</strong></>}</span>
+      {on && <button type="button" class="set-pill" onClick={revoke}>Disconnect</button>}
+      {allowed && !linked && <button type="button" class="set-pill" title="This site may reconnect without asking. Remove that permission." onClick={revoke}>Revoke access</button>}
     </div>
   );
 }

@@ -216,7 +216,7 @@ async function flow() {
 
       // --- upgrade through the UI ---------------------------------------------------------
       await click(popup, "Upgrade to hybrid");
-      await popup.getByLabel(/^I understand/).check({ timeout: 60_000 });
+      await popup.getByLabel(/I understand/).check({ timeout: 60_000 });
       await click(popup, "Review upgrade");
       await popup.getByRole("button", { name: "Upgrade now" }).waitFor({ timeout: 120_000 });
       const feeText = await popup.locator(".fee strong").textContent();
@@ -478,7 +478,7 @@ async function rollback() {
     await popup.reload();
     await unlockIfNeeded(popup);
     await click(popup, "Upgrade to hybrid");
-    await popup.getByLabel(/^I understand/).check({ timeout: 60_000 });
+    await popup.getByLabel(/I understand/).check({ timeout: 60_000 });
     await click(popup, "Review upgrade");
     await click(popup, "Upgrade now", { timeout: 120_000 });
     await popup.getByText("Upgraded and verified").waitFor({ timeout: 600_000 });
