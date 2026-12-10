@@ -7,6 +7,8 @@ import * as store from "./store.js";
 import { WrongPasswordError } from "./vault.js";
 import type { TypedData } from "starknet";
 import { formatUnits } from "../shared/format.js";
+import { IS_MAINNET } from "../shared/types.js";
+import { findTokens } from "./discover.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -77,6 +79,10 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   addToken: ({ id, address }) => wallet.addCustomToken(String(id), String(address)),
   removeToken: ({ id, token }) => wallet.removeCustomToken(String(id), String(token)),
   customTokens: ({ id }) => wallet.listCustomTokens(String(id)),
+  findTokens: async ({ query, kind }) => {
+    if (!IS_MAINNET) throw new Error("Token search is available on mainnet. On Sepolia, paste the token's contract address.");
+    return findTokens(String(query ?? ""), kind === "community" ? "community" : "popular");
+  },
   quoteSwap: ({ id, sellToken, buyToken, sellAmountWei, slippage }) =>
     wallet.quoteSwap(String(id), String(sellToken), String(buyToken), String(sellAmountWei), Number(slippage)),
   prepareSwap: async ({ id, quoteId, slippage }) => {

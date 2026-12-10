@@ -119,6 +119,14 @@ export function SkyDot({ seed, size = 24 }: { seed: string; size?: number }) {
 }
 
 /** A token's own logo (bundled locally; see DESIGN.md for where the images come from). */
+/** A token's logo; its first letter when there is none or it fails to load. */
+export function TokenLogo({ t, size = 36 }: { t: { symbol: string; logo?: string | undefined }; size?: number }) {
+  const [bad, setBad] = useState(false);
+  const st = { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.42)}px` };
+  if (t.logo && !bad) return <img class="asset__logo" style={st} src={t.logo} alt="" width={size} height={size} referrerpolicy="no-referrer" loading="lazy" onError={() => setBad(true)} />;
+  return <span class="effect__glyph asset__glyph" style={st} aria-hidden="true">{t.symbol.charAt(0)}</span>;
+}
+
 export function TokenIcon({ sym, size = 36 }: { sym: "STRK" | "ETH"; size?: number }) {
   const s = sym.toLowerCase();
   return (

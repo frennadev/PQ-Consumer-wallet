@@ -1,6 +1,6 @@
 # AetherBase privacy policy
 
-Last updated: December 10, 2026
+Last updated: December 11, 2026
 
 AetherBase is a browser extension wallet for Starknet. It has no servers and no accounts with us.
 We (the developers) receive no data from it.
@@ -39,6 +39,10 @@ We (the developers) receive no data from it.
   the tokens, the amount, your account address and your IP address. No API key is sent, and this
   wallet adds no integrator fee. The signed transaction then goes to the RPC providers, like any
   other send.
+- **Finding tokens (mainnet).** When you search for a token to buy, the wallet asks AVNU's public
+  token list (`starknet.api.avnu.fi`) for matches. The request contains only what you typed and
+  your IP address, never your account address. The token you pick is then read from its own
+  contract through the RPC providers.
 - **Websites you connect.** A website you approve can see the account you chose to share and can
   request signatures. Every transaction or message to sign is shown to you in the wallet's own window
   first, and nothing is signed without your approval.

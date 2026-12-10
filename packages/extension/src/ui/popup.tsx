@@ -1,7 +1,7 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, lightsOf, statusText } from "./components.js";
+import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, TokenLogo, lightsOf, statusText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
@@ -438,13 +438,6 @@ function totalUsd(a: AccountView, prices: { STRK: number; ETH: number } | null |
 
 const fmtUsd = (v: number) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** A token's logo; its first letter when there is none or it fails to load. */
-function TokenLogo({ t, size = 36 }: { t: TokenBalance; size?: number }) {
-  const [bad, setBad] = useState(false);
-  const st = { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.42)}px` };
-  if (t.logo && !bad) return <img class="asset__logo" style={st} src={t.logo} alt="" width={size} height={size} referrerpolicy="no-referrer" loading="lazy" onError={() => setBad(true)} />;
-  return <span class="effect__glyph asset__glyph" style={st} aria-hidden="true">{t.symbol.charAt(0)}</span>;
-}
 
 /** Second line under a token's symbol. */
 function tokenNote(t: TokenBalance, detail: boolean): ComponentChildren {

@@ -2,12 +2,13 @@
 // background over the same RPC as the rest of the popup; signing stays there.
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, Err, FeeBox, Field, Header, More, TokenIcon } from "./components.js";
+import { Btn, Err, FeeBox, Field, Header, TokenIcon, TokenLogo } from "./components.js";
 import { Icon } from "./icons.js";
 import { IMPACT_WARN_BPS } from "../background/swap.js";
-import { formatUnits, isAddress, parseUnits } from "../shared/format.js";
+import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
+import type { FoundToken } from "../background/discover.js";
 import type { AccountView, FeeQuote, TokenBalance, TokenInfo } from "../shared/types.js";
-import { EXPLORER_TX } from "../shared/types.js";
+import { EXPLORER_CONTRACT, EXPLORER_TX } from "../shared/types.js";
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const SLIPPAGE_PRESETS = [0.005, 0.01, 0.03];
@@ -117,12 +118,91 @@ function TokenChoices({ tokens, value, onChange, label }: { tokens: { id: string
   );
 }
 
+/**
+ * Search tokens by name or symbol (AVNU's list) or paste a contract address. The chosen token is
+ * read again from its contract before it is used, so the list only helps find it.
+ */
+function TokenFinder({ account, onPick, onClose }: { account: AccountView; onPick: (row: TokenBalance, verified: boolean) => void; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const [kind, setKind] = useState<"popular" | "community">("popular");
+  const [rows, setRows] = useState<FoundToken[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const text = q.trim();
+  const byAddress = isAddress(text);
+
+  useEffect(() => {
+    if (byAddress) { setRows([]); setErr(null); return; }
+    let live = true;
+    setErr(null); setRows(null);
+    const t = setTimeout(() => {
+      rpc<FoundToken[]>("findTokens", { query: text, kind })
+        .then((r) => { if (live) setRows(r); })
+        .catch((e) => { if (live) { setRows([]); setErr(errMsg(e)); } });
+    }, text ? 300 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [text, kind, byAddress]);
+
+  const pick = async (address: string, verified: boolean, logo?: string) => {
+    setErr(null); setBusy(address);
+    try {
+      const row = await rpc<TokenBalance>("lookupToken", { id: account.id, address });
+      onPick(logo && !row.logo ? { ...row, logo } : row, row.builtin ? true : verified);
+    } catch (e) { setErr(errMsg(e)); }
+    finally { setBusy(null); }
+  };
+
+  return (
+    <main>
+      <Header title="Find a token" onBack={onClose} />
+      <section class="stack">
+        <input type="search" autoFocus spellcheck={false} autoComplete="off" placeholder="Name, symbol or 0x contract address" aria-label="Search tokens" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
+        {!text && (
+          <div class="segmented" role="radiogroup" aria-label="Token list">
+            <label><input type="radio" name="token-list" checked={kind === "popular"} onChange={() => setKind("popular")} />Popular</label>
+            <label><input type="radio" name="token-list" checked={kind === "community"} onChange={() => setKind("community")} />Community &amp; memes</label>
+          </div>
+        )}
+        {byAddress && (
+          <ul class="assets" aria-label="Token by address">
+            <li class="asset">
+              <button type="button" class="asset__pick" disabled={!!busy} onClick={() => pick(text, false)}>
+                <span class="effect__glyph asset__glyph" aria-hidden="true">#</span>
+                <span class="asset__name">{busy ? "Reading the contract…" : "Use this contract"}<small>{shortAddr(text)}</small></span>
+              </button>
+            </li>
+          </ul>
+        )}
+        {!byAddress && rows === null && <p class="muted" role="status">Searching…</p>}
+        {!byAddress && rows?.length === 0 && !err && <p class="muted" role="status">No tokens found. Paste the token's contract address instead.</p>}
+        {!byAddress && rows && rows.length > 0 && (
+          <ul class="assets" aria-label="Tokens">
+            {rows.map((t) => (
+              <li class="asset" key={t.token}>
+                <button type="button" class="asset__pick" disabled={!!busy} onClick={() => pick(t.token, t.verified, t.logo)}>
+                  <TokenLogo t={t} />
+                  <span class="asset__name">{busy === t.token ? "Reading the contract…" : t.symbol}<small>{t.name} · {shortAddr(t.token)}</small></span>
+                  {t.verified ? <span class="badge">Verified</span> : <span class="badge badge--warn">Unverified</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p class="hint">From AVNU's public token list; only your search text is sent. Anyone can create a token with any name, so check the contract address.</p>
+        <Err msg={err} />
+      </section>
+    </main>
+  );
+}
+
 export function Swap({ account, onBack }: { account: AccountView; onBack: () => void }) {
   const [others, setOthers] = useState<TokenBalance[]>([]);
   const [sell, setSell] = useState("STRK");
   const [buy, setBuy] = useState("ETH");
   const [buyExtra, setBuyExtra] = useState<TokenBalance | null>(null);
-  const [buyAddress, setBuyAddress] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [buyVerified, setBuyVerified] = useState<boolean>(true);
+  const [unverifiedOk, setUnverifiedOk] = useState(false);
   const [amount, setAmount] = useState("");
   const [slippage, setSlippage] = useState(0.01);
   const [customPct, setCustomPct] = useState("");
@@ -153,6 +233,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
 
   const sellRow = choices.find((c) => c.id === sell) ?? choices[0];
   const buyRow = choices.find((c) => c.id === buy);
+  const pickedUnverified = !!buyExtra && buyRow?.id === buyExtra.token && !buyVerified;
   const clearQuote = () => { setQuote(null); setPrepared(null); setImpactOk(false); setTx(null); };
 
   const useSlippage = (n: number) => { setSlippage(n); setCustomPct(""); clearQuote(); };
@@ -162,6 +243,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
     setErr(null); setPrepared(null); setTx(null); setImpactOk(false);
     if (!sellRow || !buyRow) return setErr("Choose a token to buy.");
     if (sellRow.id === buyRow.id) return setErr("Choose two different tokens.");
+    if (pickedUnverified && !unverifiedOk) return setErr("Confirm you checked the token's contract address.");
     if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
     if (sellRow.balance && amountWei > BigInt(sellRow.balance)) return setErr("Amount is more than the balance.");
     try {
@@ -180,6 +262,25 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
 
   const steep = quote?.priceImpactBps != null && quote.priceImpactBps <= IMPACT_WARN_BPS;
   const routes = quote?.routes.filter((r) => r.name).map((r) => `${r.name} ${Math.round(r.percent * 100)}%`).join(" · ");
+
+  if (picking) {
+    return (
+      <TokenFinder
+        account={account}
+        onClose={() => setPicking(false)}
+        onPick={(row, verified) => {
+          const id = row.builtin ? row.symbol : row.token;
+          if (!row.builtin) setBuyExtra(row);
+          setBuyVerified(verified);
+          setUnverifiedOk(false);
+          if (id === sell) setSell(id === "STRK" ? "ETH" : "STRK");
+          setBuy(id);
+          clearQuote();
+          setPicking(false);
+        }}
+      />
+    );
+  }
 
   return (
     <main>
@@ -206,20 +307,22 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
             <span class="label">You buy</span>
             <TokenChoices label="Buy token" tokens={choices.filter((c) => c.id !== sell)} value={buy} onChange={(id) => { setBuy(id); clearQuote(); }} />
           </div>
-          <More summary="Buy a token by address">
-            <Field label="Token contract" hint="Looked up on chain. It does not have to be in your list.">
-              <input class="input--mono" spellcheck={false} placeholder="0x…" value={buyAddress} onInput={(e) => setBuyAddress((e.target as HTMLInputElement).value)} />
-            </Field>
-            <Btn kind="ghost" disabled={!isAddress(buyAddress)} onClick={async () => {
-              setErr(null);
-              try {
-                const row = await rpc<TokenBalance>("lookupToken", { id: account.id, address: buyAddress.trim() });
-                setBuyExtra(row);
-                setBuy(row.builtin ? row.symbol : row.token);
-                clearQuote();
-              } catch (e) { setErr(errMsg(e)); }
-            }}>Use this token</Btn>
-          </More>
+          <Btn kind="ghost" onClick={() => { setErr(null); setPicking(true); }}>Find a token</Btn>
+          {buyExtra && buyRow?.id === buyExtra.token && (
+            <ul class="assets" aria-label="Token to buy">
+              <li class="asset">
+                <TokenLogo t={buyExtra} />
+                <span class="asset__name">{buyExtra.symbol}<small>{buyExtra.name || buyExtra.symbol} · <a href={EXPLORER_CONTRACT + buyExtra.token} target="_blank" rel="noreferrer">{shortAddr(buyExtra.token)}</a></small></span>
+                {buyVerified ? <span class="badge">Verified</span> : <span class="badge badge--warn">Unverified</span>}
+              </li>
+            </ul>
+          )}
+          {pickedUnverified && (
+            <>
+              <p class="notice notice--warn">AVNU has not verified this token. Anyone can create a token called {buyExtra!.symbol}. Make sure {shortAddr(buyExtra!.token)} is the contract the project itself lists.</p>
+              <label class="check"><input type="checkbox" checked={unverifiedOk} onChange={(e) => { setUnverifiedOk((e.target as HTMLInputElement).checked); setErr(null); }} /> I checked the contract address</label>
+            </>
+          )}
           <div class="field">
             <span class="label">Slippage</span>
             <div class="segmented" role="radiogroup" aria-label="Slippage">
@@ -235,7 +338,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
             }} />
             <span class="hint">The least you accept is the quote minus this. 1% is the default.</span>
           </div>
-          {!quote && <Btn onClick={getQuote}>Get quote</Btn>}
+          {!quote && <Btn disabled={pickedUnverified && !unverifiedOk} onClick={getQuote}>Get quote</Btn>}
           {quote && !prepared && (
             <div class="summary">
               <b class="summary__amount num">{formatUnits(quote.buyAmount, quote.buyDecimals, 4)} <span>{quote.buySymbol}</span></b>
