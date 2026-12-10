@@ -1,6 +1,6 @@
 # AetherBase privacy policy
 
-Last updated: December 8, 2026
+Last updated: December 10, 2026
 
 AetherBase is a browser extension wallet for Starknet. It has no servers and no accounts with us.
 We (the developers) receive no data from it.
@@ -23,13 +23,24 @@ We (the developers) receive no data from it.
   your IP address. The providers' own privacy policies apply to them. About once a minute, even
   while the wallet is locked or closed, the extension also asks them about each of your accounts
   (a safety check that warns you if an upgraded account ever needs its keys registered).
+- **Token holdings.** To list the tokens an account holds, the wallet can ask Voyager
+  (`public-api.voyager.online` on mainnet, `public-sepolia-api.voyager.online` on Sepolia) for that
+  account's token balances. The request contains the account address and an API key, and Voyager
+  sees your IP address. The balances shown are then read from the RPC providers, not from Voyager.
+  When that request is unavailable, the wallet looks through recent transfers on the RPC
+  providers instead.
 - **Token logos and prices (mainnet).** For tokens other than STRK and ETH that your account
   holds, the extension asks AVNU's public token API (`starknet.impulse.avnu.fi`) for the token's
   logo and USD price. The request contains only the token's contract address and your IP
   address, never your account address. Logos are then loaded from the image address that API gives (often the token's own website), which sees your IP address.
   STRK and ETH prices are read on-chain from the Pragma oracle through the RPC providers.
-- **Websites you connect.** A website you approve can see your account address and request
-  signatures. Every transaction or message to sign is shown to you in the wallet's own window
+- **Swaps.** A swap asks AVNU's public swap API (`starknet.api.avnu.fi` on mainnet,
+  `sepolia.api.avnu.fi` on Sepolia) for a quote and for the calls to sign. The request contains
+  the tokens, the amount, your account address and your IP address. No API key is sent, and this
+  wallet adds no integrator fee. The signed transaction then goes to the RPC providers, like any
+  other send.
+- **Websites you connect.** A website you approve can see the account you chose to share and can
+  request signatures. Every transaction or message to sign is shown to you in the wallet's own window
   first, and nothing is signed without your approval.
 - **Links you click.** Links to the Voyager block explorer open in a normal browser tab.
 

@@ -27,6 +27,7 @@ What it does:
 - Creates or restores a wallet from 24 recovery words and finds the accounts it created. Accounts made by Ready (Argent), Braavos, OKX, Xverse or OpenZeppelin-style wallets from the same words can be added by their address (the wallet checks the words control them).
 - Upgrades an account in place, checks the keys stored on chain against your words, and sends a test transfer before calling it done.
 - Shows all your tokens with logos and USD values, and sends any of them.
+- Swaps tokens in the wallet through AVNU. The trade is simulated first, and nothing is signed unless only the token you sell leaves and at least the minimum arrives.
 - Connects to Starknet apps. Every request opens in the wallet's own window and shows what you send, what you receive, any allowance, and the fee.
 - Rotates keys, rescues an interrupted upgrade, and can return an account to a classical one.
 - Reads the chain from two RPC providers and refuses to sign if they disagree.
@@ -54,6 +55,9 @@ Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24
 - Network request without a host permission: `starknet.impulse.avnu.fi` (AVNU's public token
   API, CORS-enabled) for logos and USD prices of tokens the account holds. Only the token's
   contract address is sent. Token logos are images only, never scripts.
+- Network request without a host permission: `starknet.api.avnu.fi` (AVNU's public swap API,
+  CORS-enabled), only when the user asks for a swap: returns a quote and the calls to sign. The
+  wallet checks those calls and simulates them before showing them to the user.
 - Content scripts on `https://*/*` and localhost: make the wallet available to Starknet websites
   (the standard `window.starknet_*` provider). They do not read or change page content; every
   request goes to the wallet's own approval window.
@@ -63,6 +67,9 @@ its SHA-256 is pinned in the source.
 
 **Data usage** (check these boxes):
 - Collected: *Website content*: no. *Personally identifiable information*: no.
+  *Financial and payment information*: **yes**. Account addresses and the transactions the user
+  signs go to the RPC providers, and a swap sends the account address, tokens and amount to
+  AVNU, only to do what the user asked.
   *Authentication information*: the recovery words and password are handled **only locally**
   (encrypted on the device, never transmitted). Declare "Authentication information" if the
   form treats locally handled credentials as handled data; it is not transmitted.

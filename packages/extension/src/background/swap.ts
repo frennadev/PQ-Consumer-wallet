@@ -161,7 +161,7 @@ function parseFelt(v: unknown): string {
  */
 export function assertSwapCalls(
   raw: unknown,
-  expected: { chainId: string; sellToken: string; account: string; guard: string },
+  expected: { chainId: string; sellToken: string; account: string; guard: string; sellAmount?: bigint },
 ): SwapCall[] {
   if (!raw || typeof raw !== "object") throw new Error("The swap could not be built.");
   const body = raw as Record<string, unknown>;
@@ -192,6 +192,9 @@ export function assertSwapCalls(
       if (!sameAddr(contractAddress, expected.sellToken)) throw new Error("The swap asks to approve a different token than the one you are selling.");
       if (calldata.length < 3) throw new Error("The approval call was incomplete.");
       if (sameAddr(calldata[0]!, expected.account) || BigInt(calldata[0]!) === 0n) throw new Error("The approval spender is not usable.");
+      // u256 (low, high). Never leave the router a bigger allowance than this one trade needs.
+      const approved = BigInt(calldata[1]!) + (BigInt(calldata[2]!) << 128n);
+      if (expected.sellAmount !== undefined && approved > expected.sellAmount) throw new Error("The swap asks to approve more than you are selling.");
     } else if (entrypoint === "transferFrom") {
       throw new Error("The swap asks to pull tokens with transferFrom.");
     } else if (entrypoint === "transfer" && !sameAddr(contractAddress, expected.sellToken)) {
@@ -280,7 +283,7 @@ export async function fetchAvnuQuotes(
  * list. The caller submits that list as a single transaction.
  */
 export async function fetchAvnuBuild(
-  args: { network: AvnuNetwork; chainId: string; quoteId: string; taker: string; slippage: number; sellToken: string; account: string; guard: string },
+  args: { network: AvnuNetwork; chainId: string; quoteId: string; taker: string; slippage: number; sellToken: string; account: string; guard: string; sellAmount?: bigint },
   fetchImpl: typeof fetch = fetch,
 ): Promise<SwapCall[]> {
   assertSlippage(args.slippage);
@@ -294,5 +297,5 @@ export async function fetchAvnuBuild(
       includeApprove: true,
     }),
   });
-  return assertSwapCalls(body, { chainId: args.chainId, sellToken: args.sellToken, account: args.account, guard: args.guard });
+  return assertSwapCalls(body, { chainId: args.chainId, sellToken: args.sellToken, account: args.account, guard: args.guard, ...(args.sellAmount !== undefined ? { sellAmount: args.sellAmount } : {}) });
 }

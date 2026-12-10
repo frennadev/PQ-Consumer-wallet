@@ -73,6 +73,13 @@ describe("swap calls before they can be signed", () => {
     expect(calls.map((c) => c.entrypoint)).toEqual(["approve", "multi_route_swap"]);
   });
 
+  it("refuses an approval larger than the amount sold", () => {
+    const capped = { ...expectCalls, sellAmount: 10n ** 18n };
+    expect(assertSwapCalls(okBuild, capped)).toHaveLength(2);
+    const big = { contractAddress: SELL, entrypoint: "approve", calldata: [ROUTER, "0xffffffffffffffffffffffffffffffff", "0xffffffffffffffffffffffffffffffff"] };
+    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [big, okBuild.calls[1]] }, capped)).toThrow(/more than you are selling/);
+  });
+
   it("allows a swap with no approve", () => {
     expect(assertSwapCalls({ chainId: CHAIN, calls: [okBuild.calls[1]] }, expectCalls)).toHaveLength(1);
   });

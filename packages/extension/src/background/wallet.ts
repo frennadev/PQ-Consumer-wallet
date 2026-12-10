@@ -1188,6 +1188,7 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
     taker: num.toHex(acc.address),
     slippage,
     sellToken: held.quote.sellToken,
+    sellAmount: held.quote.sellAmount,
     account: acc.address,
     guard: GUARD_INSTANCE,
   });
