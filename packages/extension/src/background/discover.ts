@@ -22,6 +22,37 @@ export interface FoundToken {
   verified: boolean;
   /** Last day's trading volume in USD, when AVNU gave one. */
   volumeUsd?: number;
+  /** AetherBase's own token, pinned by its fixed contract address. */
+  featured?: boolean;
+}
+
+/**
+ * AetherBase's token (the contract address published on aetherbase.xyz). Pinned first in the
+ * Popular list and in matching searches. Matched by address only, never by name, so a copycat
+ * token called AETHER is still shown as unverified.
+ */
+export const AETHER: FoundToken = {
+  token: "0x2184716b34e907a79daaafe02e86cb8a1e3853366468bd27f1d474f3789ea19",
+  symbol: "AETHER",
+  name: "AetherBase",
+  decimals: 18,
+  logo: "brand/mark.png",
+  verified: true,
+  featured: true,
+};
+
+export const isFeatured = (token: string): boolean => {
+  try { return BigInt(token) === BigInt(AETHER.token); } catch { return false; }
+};
+
+/** Put AETHER first: always in Popular, and in a search that names it or already returned it. */
+export function pinFeatured(rows: FoundToken[], query: string, kind: TokenListKind): FoundToken[] {
+  const q = cleanQuery(query).toLowerCase();
+  const rest = rows.filter((r) => !isFeatured(r.token));
+  const found = rest.length !== rows.length;
+  const named = !!q && (AETHER.symbol.toLowerCase().startsWith(q) || AETHER.name.toLowerCase().startsWith(q) || "aether base".startsWith(q) || isFeatured(q));
+  const show = found || named || (!q && kind === "popular");
+  return show ? [AETHER, ...rest].slice(0, MAX_ROWS) : rest;
 }
 
 const MAX_ROWS = 25;
@@ -91,7 +122,7 @@ export async function findTokens(query: string, kind: TokenListKind, fetchImpl: 
     throw new Error("Token search did not answer. Try again, or paste the token's contract address.");
   }
   if (!r.ok) throw new Error(`Token search returned ${r.status}. Paste the token's contract address instead.`);
-  const rows = parseTokenList(await r.json());
+  const rows = pinFeatured(parseTokenList(await r.json()), query, kind);
   if (cache.size > 50) cache.clear();
   cache.set(url, { at: Date.now(), rows });
   return rows;

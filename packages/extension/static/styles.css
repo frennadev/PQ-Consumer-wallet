@@ -710,3 +710,4 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .asset__pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 8px; }
 .badge--warn { color: var(--warning); background: var(--warning-soft); }
 .notice--warn { color: var(--warning); background: var(--warning-soft); }
+.badge--ours { color: var(--focus); background: rgb(155 123 255 / 0.14); }

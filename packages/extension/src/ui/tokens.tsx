@@ -6,7 +6,7 @@ import { Btn, Err, FeeBox, Field, Header, TokenIcon, TokenLogo } from "./compone
 import { Icon } from "./icons.js";
 import { IMPACT_WARN_BPS } from "../background/swap.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
-import type { FoundToken } from "../background/discover.js";
+import { isFeatured, type FoundToken } from "../background/discover.js";
 import type { AccountView, FeeQuote, TokenBalance, TokenInfo } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX } from "../shared/types.js";
 
@@ -147,7 +147,7 @@ function TokenFinder({ account, onPick, onClose }: { account: AccountView; onPic
     setErr(null); setBusy(address);
     try {
       const row = await rpc<TokenBalance>("lookupToken", { id: account.id, address });
-      onPick(logo && !row.logo ? { ...row, logo } : row, row.builtin ? true : verified);
+      onPick(logo && !row.logo ? { ...row, logo } : row, row.builtin || isFeatured(row.token) ? true : verified);
     } catch (e) { setErr(errMsg(e)); }
     finally { setBusy(null); }
   };
@@ -182,7 +182,7 @@ function TokenFinder({ account, onPick, onClose }: { account: AccountView; onPic
                 <button type="button" class="asset__pick" disabled={!!busy} onClick={() => pick(t.token, t.verified, t.logo)}>
                   <TokenLogo t={t} />
                   <span class="asset__name">{busy === t.token ? "Reading the contract…" : t.symbol}<small>{t.name} · {shortAddr(t.token)}</small></span>
-                  {t.verified ? <span class="badge">Verified</span> : <span class="badge badge--warn">Unverified</span>}
+                  {t.featured ? <span class="badge badge--ours">AetherBase</span> : t.verified ? <span class="badge">Verified</span> : <span class="badge badge--warn">Unverified</span>}
                 </button>
               </li>
             ))}
@@ -313,7 +313,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
               <li class="asset">
                 <TokenLogo t={buyExtra} />
                 <span class="asset__name">{buyExtra.symbol}<small>{buyExtra.name || buyExtra.symbol} · <a href={EXPLORER_CONTRACT + buyExtra.token} target="_blank" rel="noreferrer">{shortAddr(buyExtra.token)}</a></small></span>
-                {buyVerified ? <span class="badge">Verified</span> : <span class="badge badge--warn">Unverified</span>}
+                {isFeatured(buyExtra.token) ? <span class="badge badge--ours">AetherBase</span> : buyVerified ? <span class="badge">Verified</span> : <span class="badge badge--warn">Unverified</span>}
               </li>
             </ul>
           )}
