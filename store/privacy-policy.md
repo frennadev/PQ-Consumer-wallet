@@ -17,7 +17,7 @@ We (the developers) receive no data from it.
 ## What leaves your device, and to whom
 
 - **Starknet RPC providers.** To show balances and send transactions the extension sends
-  requests to Starknet RPC providers: by default `api.zan.top` and `starknet-rpc.publicnode.com`,
+  requests to Starknet RPC providers: by default Alchemy (`starknet-mainnet.g.alchemy.com`), `starknet-rpc.publicnode.com` and `api.zan.top`,
   or the providers you set in Settings. These requests contain your account addresses, the
   transactions you sign and their signatures (all of which are public on Starknet anyway), and
   your IP address. The providers' own privacy policies apply to them. About once a minute, even

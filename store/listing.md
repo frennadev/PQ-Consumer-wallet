@@ -51,7 +51,7 @@ Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24
 - `favicon`: shows a connected or requesting site's icon from Chrome's own cache, next to its address.
 - `activeTab`: when the user opens the wallet, shows whether the site in the current tab is connected.
 - `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
-- Host permissions (`api.zan.top`, `starknet-rpc.publicnode.com`): the default Starknet RPC providers used to read the chain and send transactions.
+- Host permissions (`starknet-mainnet.g.alchemy.com`, `starknet-rpc.publicnode.com`, `api.zan.top`): the default Starknet RPC providers used to read the chain and send transactions.
 - Network request without a host permission: `starknet.impulse.avnu.fi` (AVNU's public token
   API, CORS-enabled) for logos and USD prices of tokens the account holds. Only the token's
   contract address is sent. Token logos are images only, never scripts.
