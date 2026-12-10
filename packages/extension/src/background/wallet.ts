@@ -8,6 +8,9 @@ import {
 } from "@pq-vault/kit";
 import { cleanTokenText, decodeCairoString, parseDecimals, visibleHeld } from "./tokens.js";
 import {
+  fetchBalanceOfBatch, fetchVoyagerHoldings, holdingsToRefresh, rankHoldings, type IndexedToken, type RankedHolding,
+} from "./holdings.js";
+import {
   assertSwapFills, fetchAvnuBuild, fetchAvnuQuotes, minReceived, type AvnuQuote,
 } from "./swap.js";
 import { decryptVault, encryptVault } from "./vault.js";
@@ -865,8 +868,8 @@ async function tokenMarket(token: string): Promise<{ logo?: string; usd?: number
 }
 
 /**
- * A send of a token other than STRK/ETH: one this account holds (discovered from transfers)
- * or one the user added by contract address.
+ * A send of a token other than STRK/ETH: one this account holds (from the index, or from
+ * transfer search when the index is unavailable) or one the user added by contract address.
  */
 export async function otherTokenForSend(accountId: string, token: string): Promise<TokenInfo> {
   const acc = await getAccount(accountId);
@@ -916,9 +919,11 @@ async function tokensFromOwnTxs(who: string, from: number, to: number): Promise<
 }
 
 /**
- * Tokens the account holds besides STRK and ETH: ones it received in transactions from this wallet
- * and ones found by searching the chain for transfers to it (only new blocks after the first look).
- * Only non-zero balances are returned.
+ * Tokens the account holds besides STRK and ETH. With a Voyager key, one holdings request
+ * lists them and one JSON-RPC batch refreshes the balances. Otherwise: tokens it received
+ * in transactions from this wallet, and tokens found by searching the chain for transfers
+ * to it (only new blocks after the first look). A zero balance is shown only for a token
+ * the user added.
  */
 export function otherTokens(accountId: string): Promise<TokenBalance[]> {
   // One run per account at a time: overlapping popup ticks share it (and never race on the saved list).
@@ -938,10 +943,76 @@ export async function cachedOtherTokens(accountId: string): Promise<{ rows: Toke
   return c ? { rows: c.rows, at: c.at } : null;
 }
 
+async function readBalancesBatch(tokens: string[], owner: string): Promise<Map<string, string | null> | null> {
+  const { rpcUrls } = await store.getSettings();
+  for (const url of rpcUrls) {
+    try {
+      await rpcFor(url);
+      const values = await fetchBalanceOfBatch(url, tokens, owner);
+      const map = new Map<string, string | null>();
+      tokens.forEach((t, i) => map.set(num.toHex(t), values[i] ?? null));
+      return map;
+    } catch { /* the next node */ }
+  }
+  return null;
+}
+
+function holdingRow(r: RankedHolding): TokenBalance {
+  const row: TokenBalance = { token: r.token, symbol: r.symbol, decimals: r.decimals, name: r.name, balance: r.balance };
+  if (r.watched) row.watched = true;
+  if (r.logo) row.logo = r.logo;
+  if (r.usd) row.usd = r.usd;
+  if (typeof r.verified === "boolean") row.verified = r.verified;
+  if (r.raw) row.raw = true;
+  return row;
+}
+
+async function rememberMeta(rows: RankedHolding[]) {
+  const meta = { ...((await store.getLocal("tokenMeta")) ?? {}) };
+  let changed = false;
+  for (const r of rows) {
+    if (r.raw || r.symbol === "Unknown") continue;
+    meta[r.token] = { symbol: r.symbol, decimals: r.decimals, name: r.name };
+    changed = true;
+  }
+  if (changed) await store.setLocal("tokenMeta", meta);
+}
+
+/** Indexer list, then one balance batch. Transfer search is not used on this path. */
+async function rowsFromIndex(acc: StoredAccount, tokens: IndexedToken[], startedAt: number): Promise<TokenBalance[]> {
+  const custom = await customTokensOf(acc);
+  const indexed = holdingsToRefresh(tokens, isBuiltin);
+  const keys = indexed.map((t) => t.token);
+  for (const c of custom) {
+    const k = num.toHex(c.token);
+    if (!isBuiltin(k) && !keys.some((x) => same(x, k))) keys.push(k);
+  }
+  let balances = new Map<string, string | null>();
+  if (keys.length) {
+    const live = await readBalancesBatch(keys, num.toHex(acc.address));
+    if (live) balances = live;
+    else for (const t of indexed) if (t.balance !== null) balances.set(t.token, t.balance);
+  }
+  const ranked = rankHoldings(indexed, balances, custom, isBuiltin);
+  // Largest last, so the remembered cap keeps the ones with the most balance.
+  await rememberTokens(acc, [...ranked].reverse().map((r) => r.token), 0);
+  await rememberMeta(ranked).catch(() => {});
+  const rows = ranked.map(holdingRow);
+  await store.putTokens(acc.id, { address: acc.address, rows, at: Date.now() }, startedAt).catch(() => {});
+  return rows;
+}
+
 async function readOtherTokens(accountId: string): Promise<TokenBalance[]> {
   const startedAt = Date.now();
   const acc = await getAccount(accountId);
   if (acc.status === "undeployed") return [];
+  const indexed = await fetchVoyagerHoldings(num.toHex(acc.address), IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA");
+  if (indexed.ok) return rowsFromIndex(acc, indexed.tokens, startedAt);
+  return rowsFromScan(acc, startedAt);
+}
+
+/** Recent transfers plus tokens the user added. Used when Voyager has no key or does not answer. */
+async function rowsFromScan(acc: StoredAccount, startedAt: number): Promise<TokenBalance[]> {
   const who = num.toHex(acc.address);
   let entry = await rememberTokens(acc, [], 0);
   try {
@@ -958,15 +1029,18 @@ async function readOtherTokens(accountId: string): Promise<TokenBalance[]> {
   const keys = [...entry.list];
   for (const t of custom) if (!keys.some((k) => same(k, t.token))) keys.push(t.token);
   const watched = (t: string) => custom.some((c) => same(c.token, t));
-  const read = await Promise.all(keys.map(async (t) => {
-    const added = watched(t);
-    try {
-      const balance = await timed(withProvider((p) => balanceOf(p, t, who)), HISTORY_CALL_MS);
-      return { token: t, balance, watched: added };
-    } catch {
-      return { token: t, balance: null, watched: added };
-    }
-  }));
+  const batched = keys.length ? await readBalancesBatch(keys, who) : new Map<string, string | null>();
+  const read = batched
+    ? keys.map((t) => ({ token: t, balance: batched.get(num.toHex(t)) ?? null, watched: watched(t) }))
+    : await Promise.all(keys.map(async (t) => {
+      const added = watched(t);
+      try {
+        const balance = await timed(withProvider((p) => balanceOf(p, t, who)), HISTORY_CALL_MS);
+        return { token: t, balance, watched: added };
+      } catch {
+        return { token: t, balance: null, watched: added };
+      }
+    }));
   const rows = await Promise.all(visibleHeld(read).map(async (item) => {
     const added = custom.find((c) => same(c.token, item.token));
     const [info, market] = await Promise.all([

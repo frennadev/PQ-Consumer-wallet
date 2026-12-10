@@ -38,7 +38,12 @@ const common = {
   // The in-page script hands dapps our logo as a data URL.
   loader: { ".png": "dataurl" },
   logLevel: "info",
-  define: { "process.env.NODE_ENV": '"production"', __PQ_NETWORK__: JSON.stringify(NETWORK) },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    __PQ_NETWORK__: JSON.stringify(NETWORK),
+    // Inlined at build time. Empty when unset. Never commit the value.
+    __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
+  },
 };
 
 const configs = [

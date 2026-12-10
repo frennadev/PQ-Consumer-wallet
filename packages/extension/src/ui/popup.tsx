@@ -10,7 +10,7 @@ import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS
 import { AddToken, Swap } from "./tokens.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "receive" } | { name: "settings" } | { name: "history" };
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "receive" } | { name: "settings" } | { name: "history" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -65,6 +65,7 @@ function App() {
   switch (screen.name) {
     case "add": return <AddAccount onBack={back} />;
     case "add-token": return selected ? <AddToken account={selected} onBack={back} /> : null;
+    case "tokens": return selected ? <TokenList account={selected} onBack={back} onAdd={() => go("add-token")} /> : null;
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
     case "swap": return selected ? <Swap account={selected} onBack={back} /> : null;
     case "send": return selected ? <Send account={selected} onBack={back} /> : null;
@@ -366,6 +367,9 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </ul>
       )}
       {selected && selected.status !== "undeployed" && (
+        <Btn kind="ghost" onClick={() => go("tokens")}>Token list</Btn>
+      )}
+      {selected && selected.status !== "undeployed" && (
         <Btn kind="ghost" onClick={() => go("add-token")}>Add a token</Btn>
       )}
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
@@ -442,21 +446,57 @@ function TokenLogo({ t, size = 36 }: { t: TokenBalance; size?: number }) {
   return <span class="effect__glyph asset__glyph" style={st} aria-hidden="true">{t.symbol.charAt(0)}</span>;
 }
 
+/** Second line under a token's symbol. */
+function tokenNote(t: TokenBalance, detail: boolean): ComponentChildren {
+  if (t.watched && BigInt(t.balance) === 0n) return "Added · no balance yet";
+  const bits: string[] = [];
+  if (t.name && t.name !== t.symbol) bits.push(t.name);
+  if (t.raw) bits.push("raw units");
+  if (t.verified === false) bits.push("Unverified");
+  const text = bits.join(" · ");
+  const addr = t.token.startsWith("0x")
+    ? <a href={EXPLORER_CONTRACT + t.token} target="_blank" rel="noreferrer">{shortAddr(t.token)}</a>
+    : null;
+  if (detail) return text && addr ? <>{text}<br />{addr}</> : (text || addr);
+  if (text) return text;
+  return addr;
+}
+
+function AssetRow({ t, detail = false }: { t: TokenBalance; detail?: boolean }) {
+  const usd = t.raw ? null : usdOf(t.balance, t.decimals, t.usd);
+  const amount = t.raw ? formatUnits(t.balance, 0, 0) : formatUnits(t.balance, t.decimals, 4);
+  return (
+    <li class="asset">
+      <TokenLogo t={t} />
+      <span class="asset__name">{t.symbol}<small>{tokenNote(t, detail)}</small></span>
+      <span class="asset__value"><b class="num">{amount}</b>{usd && <small>{usd}</small>}</span>
+    </li>
+  );
+}
+
 /** Rows for tokens besides STRK and ETH. */
 function OtherTokens({ rows }: { rows: TokenBalance[] | null }) {
+  return <>{(rows ?? []).map((t) => <AssetRow key={t.token} t={t} />)}</>;
+}
+
+/** Every token the account holds, with the contract address. STRK and ETH are included. */
+function TokenList({ account, onBack, onAdd }: { account: AccountView; onBack: () => void; onAdd: () => void }) {
+  const { rows } = useOtherTokens(account);
+  const strk: TokenBalance | null = account.balances ? { token: "STRK", symbol: "STRK", name: "Starknet Token", decimals: 18, balance: account.balances.STRK } : null;
+  const eth: TokenBalance | null = account.balances ? { token: "ETH", symbol: "ETH", name: "Ether", decimals: 18, balance: account.balances.ETH } : null;
   return (
-    <>
-      {(rows ?? []).map((t) => {
-        const usd = usdOf(t.balance, t.decimals, t.usd);
-        return (
-          <li class="asset" key={t.token}>
-            <TokenLogo t={t} />
-            <span class="asset__name">{t.symbol}<small>{t.watched && BigInt(t.balance) === 0n ? "Added · no balance yet" : t.name && t.name !== t.symbol ? t.name : <a href={EXPLORER_CONTRACT + t.token} target="_blank" rel="noreferrer">{shortAddr(t.token)}</a>}</small></span>
-            <span class="asset__value"><b class="num">{formatUnits(t.balance, t.decimals, 4)}</b>{usd && <small>{usd}</small>}</span>
-          </li>
-        );
-      })}
-    </>
+    <main>
+      <Header title="Tokens" onBack={onBack} />
+      <p class="token-list__lead">Every token this account holds. A zero balance stays only for a token you added. Unverified tokens can be spam.</p>
+      <ul class="assets" aria-label="All tokens">
+        {strk && <AssetRow t={strk} detail />}
+        {eth && <AssetRow t={eth} detail />}
+        {rows === null && <li class="asset"><span class="asset__name">Loading<small>Reading holdings</small></span></li>}
+        {(rows ?? []).map((t) => <AssetRow key={t.token} t={t} detail />)}
+      </ul>
+      {!rows?.length && rows !== null && <p class="small">No other tokens yet. STRK and ETH are listed above.</p>}
+      <Btn kind="ghost" onClick={onAdd}>Add a token</Btn>
+    </main>
   );
 }
 

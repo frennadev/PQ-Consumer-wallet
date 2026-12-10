@@ -25,7 +25,10 @@ const ctx = await esbuild.context({
   jsxImportSource: "preact",
   sourcemap: "inline",
   logLevel: "info",
-  define: { "process.env.NODE_ENV": '"development"' },
+  define: {
+    "process.env.NODE_ENV": '"development"',
+    __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
+  },
 });
 await ctx.watch();
 // esbuild picks its own free port; only the front server's port is fixed.
