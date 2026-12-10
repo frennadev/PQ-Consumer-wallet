@@ -9,6 +9,9 @@
 // Verified is shown with a warning, since anyone can deploy a token with any name.
 // Mainnet only: AVNU's Sepolia token list does not answer.
 import { cleanTokenText } from "./tokens.js";
+import { AETHER_TOKEN, isFeatured } from "../shared/featured.js";
+
+export { isFeatured };
 
 export const TOKEN_LIST_API = "https://starknet.api.avnu.fi/v1/starknet/tokens";
 export type TokenListKind = "popular" | "community";
@@ -26,23 +29,14 @@ export interface FoundToken {
   featured?: boolean;
 }
 
-/**
- * AetherBase's token (the contract address published on aetherbase.xyz). Pinned first in the
- * Popular list and in matching searches. Matched by address only, never by name, so a copycat
- * token called AETHER is still shown as unverified.
- */
 export const AETHER: FoundToken = {
-  token: "0x2184716b34e907a79daaafe02e86cb8a1e3853366468bd27f1d474f3789ea19",
+  token: AETHER_TOKEN,
   symbol: "AETHER",
   name: "AetherBase",
   decimals: 18,
   logo: "brand/mark.png",
   verified: true,
   featured: true,
-};
-
-export const isFeatured = (token: string): boolean => {
-  try { return BigInt(token) === BigInt(AETHER.token); } catch { return false; }
 };
 
 /** Put AETHER first: always in Popular, and in a search that names it or already returned it. */

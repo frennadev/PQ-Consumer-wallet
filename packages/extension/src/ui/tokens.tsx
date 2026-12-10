@@ -6,7 +6,8 @@ import { Btn, Err, FeeBox, Field, Header, TokenIcon, TokenLogo } from "./compone
 import { Icon } from "./icons.js";
 import { IMPACT_WARN_BPS } from "../background/swap.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
-import { isFeatured, type FoundToken } from "../background/discover.js";
+import type { FoundToken } from "../background/discover.js";
+import { isFeatured } from "../shared/featured.js";
 import type { AccountView, FeeQuote, TokenBalance, TokenInfo } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX } from "../shared/types.js";
 
