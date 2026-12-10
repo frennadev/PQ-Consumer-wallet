@@ -12,6 +12,9 @@ if (NETWORK !== "SN_SEPOLIA" && NETWORK !== "SN_MAIN") throw new Error(`unknown 
 const MAINNET = NETWORK === "SN_MAIN";
 const out = resolve(here, MAINNET ? "dist-mainnet" : "dist");
 const watch = process.argv.includes("--watch");
+// Our own mainnet RPC URL (with its key), first in the default provider list. Never commit it.
+const BUILTIN_RPC = (process.env.PQ_RPC_MAINNET ?? "").trim();
+if (BUILTIN_RPC && !/^https:\/\/[^\s"']+$/.test(BUILTIN_RPC)) throw new Error("PQ_RPC_MAINNET must be one https URL");
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -22,6 +25,7 @@ if (MAINNET) {
   m.name = "AetherBase";
   m.description = "The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.";
   m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*"];
+  if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
 }
 
@@ -43,6 +47,7 @@ const common = {
     __PQ_NETWORK__: JSON.stringify(NETWORK),
     // Inlined at build time. Empty when unset. Never commit the value.
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
+    __PQ_BUILTIN_RPC__: JSON.stringify(MAINNET ? BUILTIN_RPC : ""),
   },
 };
 

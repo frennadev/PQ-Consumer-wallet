@@ -184,6 +184,10 @@ async function flow() {
     if (!s.deployed) {
       await popup.getByRole("button", { name: "Deploy account" }).waitFor({ timeout: 60_000 });
       await click(popup, "Deploy account");
+      // Deploying shows its fee first, then needs a confirm.
+      await popup.getByText(/^Deploy fee/).waitFor({ timeout: 60_000 });
+      check("deploy shows its fee before sending", /about [\d.]+ STRK/.test(await popup.locator(".fee__head").first().innerText()));
+      await click(popup, "Confirm deploy");
       await popup.getByRole("button", { name: /Upgrade to hybrid/ }).waitFor({ timeout: 240_000 });
       const cls = await provider.getClassHashAt(s.address, "latest");
       check("deployed as the plain OpenZeppelin class", BigInt(cls) === BigInt(kit.OZ_ACCOUNT_CLASS), cls);

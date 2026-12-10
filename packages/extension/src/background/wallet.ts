@@ -89,14 +89,20 @@ export const isTransient = (e: any) => TRANSIENT.test(String(e?.message ?? e));
 export const retryDelay = { ms: 400 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** One provider, up to 3 tries on transport problems (0.4 s, then 1.2 s apart). */
+const RATE_LIMITED = /429|too many requests|too fast|cu limit|rate limit/i;
+/**
+ * One provider, up to 3 tries on transport problems (0.4 s, then 1.2 s apart). A rate limit gets
+ * 5 tries with longer pauses (up to about 13 s in all): public providers such as api.zan.top answer
+ * 429 to short bursts, and the check before signing needs a second provider's answer.
+ */
 async function retrying<T>(fn: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
     } catch (e) {
-      if (attempt >= 2 || !isTransient(e)) throw e;
-      await sleep(retryDelay.ms * 3 ** attempt);
+      const limited = RATE_LIMITED.test(String((e as any)?.message ?? e));
+      if (!isTransient(e) || attempt >= (limited ? 4 : 2)) throw e;
+      await sleep((limited ? retryDelay.ms * 2 : retryDelay.ms) * (limited ? 2 : 3) ** attempt);
     }
   }
 }
@@ -178,6 +184,17 @@ async function tip(): Promise<bigint> {
 export function maxFee(bounds: any, t: bigint): bigint {
   const b = (r: any) => BigInt(r?.max_amount ?? 0) * BigInt(r?.max_price_per_unit ?? 0);
   return b(bounds?.l1_gas) + b(bounds?.l2_gas) + b(bounds?.l1_data_gas) + BigInt(bounds?.l2_gas?.max_amount ?? 0) * t;
+}
+/**
+ * What the transaction will most likely cost. starknet.js pads every resource bound by 50% in amount
+ * and 50% in price (its default resourceBoundsOverhead), and its overall_fee carries the same padding,
+ * so it reads about 2.25x the real fee. Undo the padding and add the tip on the L2 gas actually used.
+ * Checked against a mainnet upgrade: 2.954 STRK estimated, 2.956 STRK charged.
+ */
+export function likelyFee(bounds: any, t: bigint): bigint {
+  const unpad = (v: unknown) => (BigInt((v as any) ?? 0) * 2n) / 3n;
+  const b = (r: any) => unpad(r?.max_amount) * unpad(r?.max_price_per_unit);
+  return b(bounds?.l1_gas) + b(bounds?.l2_gas) + b(bounds?.l1_data_gas) + unpad(bounds?.l2_gas?.max_amount) * t;
 }
 const strk = (fri: bigint) => (Number(fri) / 1e18).toFixed(4);
 
@@ -648,7 +665,7 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer: "h
   if (most > have) {
     throw new Error(
       `Not enough STRK for this transaction's fee limit: the network requires a balance of at least ${strk(most)} STRK ` +
-        `(you have ${strk(have)}). It will likely cost about ${strk(BigInt(sim.overall_fee))} STRK. Add STRK and try again.`,
+        `(you have ${strk(have)}). It will likely cost about ${strk(likelyFee(sim.resourceBounds, t))} STRK. Add STRK and try again.`,
     );
   }
   const prepId = newId();
@@ -660,7 +677,7 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer: "h
     changes,
     allowances,
     prepId,
-    overallFee: sim.overall_fee.toString(),
+    overallFee: likelyFee(sim.resourceBounds, t).toString(),
     maxFee: most.toString(),
     tipFee: (BigInt(sim.resourceBounds?.l2_gas?.max_amount ?? 0) * t).toString(),
     balance: have.toString(),
@@ -1302,6 +1319,22 @@ export async function resumeVerification(accountId: string) {
 }
 
 /** New accounts: deploy the plain OZ account with the ECDSA key, then the account is classical. */
+/** Fee of deploying a new account, before anything is sent (the Activate screen shows it first). */
+export async function estimateDeploy(accountId: string): Promise<{ likely: string; max: string; balance: string }> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "undeployed") throw new Error("account is already deployed");
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const p = await provider();
+  const t = await tip();
+  const account = new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey, cairoVersion: "1" });
+  const est: any = await account.estimateAccountDeployFee(
+    { classHash: OZ_ACCOUNT_CLASS, constructorCalldata: [keys.ecdsaPublicKey], addressSalt: keys.ecdsaPublicKey, contractAddress: acc.address },
+    { tip: t } as any,
+  );
+  const balance = await withProvider((pp) => balanceOf(pp, TOKENS.STRK.address, acc.address));
+  return { likely: likelyFee(est.resourceBounds, t).toString(), max: maxFee(est.resourceBounds, t).toString(), balance };
+}
+
 export async function activateNewAccount(accountId: string) {
   const acc = await getAccount(accountId);
   if (acc.status !== "undeployed") throw new Error("account is already deployed");

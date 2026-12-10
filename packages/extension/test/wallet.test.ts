@@ -436,3 +436,13 @@ describe("revoked verifier (decision D10)", () => {
     expect((await wallet.refreshAccount(local.accounts[0])).verifierRevoked).toBeUndefined();
   });
 });
+
+describe("fee estimate", () => {
+  it("undoes starknet.js's 50% amount and price padding (mainnet upgrade 0x154fe9…: 2.956 STRK charged)", async () => {
+    const { likelyFee } = await import("../src/background/wallet.js");
+    const bounds = { l1_gas: { max_amount: "0x0", max_price_per_unit: "0x4baff5e7b2d8" }, l2_gas: { max_amount: 206328480n, max_price_per_unit: 31454034217n }, l1_data_gas: { max_amount: 4848n, max_price_per_unit: 251505242329n } };
+    const fee = Number(likelyFee(bounds, 500000004n)) / 1e18;
+    expect(fee).toBeGreaterThan(2.94);
+    expect(fee).toBeLessThan(2.97);
+  });
+});

@@ -25,15 +25,24 @@ export interface Settings {
   rpcUrls: string[];
 }
 
+// Our own mainnet RPC (with its key), set at build time by PQ_RPC_MAINNET (build.mjs). Empty when
+// unset (tests, the web preview, a build without it). Visible in the package like any wallet's RPC
+// key: restrict it to the extension's origin at the provider.
+declare const __PQ_BUILTIN_RPC__: string | undefined;
+const BUILTIN_RPC = typeof __PQ_BUILTIN_RPC__ === "string" && /^https:\/\//.test(__PQ_BUILTIN_RPC__) ? __PQ_BUILTIN_RPC__ : "";
+
+/** Mainnet defaults before the built-in RPC: saved settings equal to this are upgraded (store.getSettings). */
+export const OLD_MAINNET_DEFAULTS = ["https://api.zan.top/public/starknet-mainnet/rpc/v0_10", "https://starknet-rpc.publicnode.com"];
+
 export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
   // Spec s6: at least two providers with failover. Three, so the agreement check before signing
   // (two must answer, all answers must agree) still passes while one is down or rate-limiting.
-  // All serve RPC 0.10 with CORS (checked Dec 7, 2026). Our own RPC is still recommended.
-  // Mainnet: only two public providers serve every method the wallet uses (drpc's mainnet endpoint
-  // lacks starknet_blockNumber), so both must answer before signing; add your own in Settings.
+  // Mainnet: our own RPC first, then publicnode; api.zan.top last, as its public endpoint answers
+  // 429 to bursts of about 7 requests (Dec 10, 2026). Without our own RPC (a build without
+  // PQ_RPC_MAINNET) both public providers must answer before signing.
   rpcUrls: IS_MAINNET
-    ? ["https://api.zan.top/public/starknet-mainnet/rpc/v0_10", "https://starknet-rpc.publicnode.com"]
+    ? [...(BUILTIN_RPC ? [BUILTIN_RPC] : []), "https://starknet-rpc.publicnode.com", "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"]
     : [
         "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
         "https://starknet-sepolia.drpc.org",

@@ -354,8 +354,8 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       )}
       {selected && selected.status === "hybrid" && !selected.verified && (
         <section class="next">
-          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>Checks still running</strong><p>The upgrade went through. Finish the checks to confirm both keys sign.</p></div></div>
-          <Btn kind="ghost" onClick={async () => { try { await rpc("resumeVerification", { id: selected.id }); setErr(null); reload(); } catch (e) { setErr(errMsg(e)); } }}>Finish post-upgrade checks</Btn>
+          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. The wallet still has to prove both keys sign, with a tiny test transfer to yourself. If it fails, a network provider was busy: wait a minute and try again, or add your own RPC in Settings.</p></div></div>
+          <Btn kind="ghost" onClick={async () => { try { await rpc("resumeVerification", { id: selected.id }); setErr(null); reload(); } catch (e) { setErr(errMsg(e)); } }}>Run the test transfer</Btn>
         </section>
       )}
       {selected && <Err msg={err} />}
@@ -737,11 +737,29 @@ function AccountTray({ state, selected, onClose, onPick, onAdd }: { state: Publi
 
 function Activate({ account, onDone }: { account: AccountView; onDone: () => void }) {
   const [err, setErr] = useState<string | null>(null);
+  // Deploying spends STRK: show the fee and ask first.
+  const [quote, setQuote] = useState<{ likely: string; max: string; balance: string } | null>(null);
+  const [busy, setBusy] = useState(false);
   const funded = account.balances && !account.balancesCachedAt && BigInt(account.balances.STRK) > 0n;
+  if (quote) {
+    const short = BigInt(quote.balance) < BigInt(quote.max);
+    return (
+      <div class="stack tight">
+        <div class="fee">
+          <div class="fee__head"><span>Deploy fee</span><strong class="num">about {formatUnits(quote.likely)} STRK</strong></div>
+          <p class="fee__note">At most {formatUnits(quote.max)} STRK. Your balance: {formatUnits(quote.balance)} STRK. This puts the account on chain; the upgrade to hybrid is a separate step with its own fee.</p>
+        </div>
+        {short && <div class="error">Your balance is below the fee limit, so the network would refuse it. Add a little more STRK first.</div>}
+        <Btn disabled={short} onClick={async () => { try { await rpc("activate", { id: account.id }); setQuote(null); onDone(); } catch (e) { setErr(errMsg(e)); } }}>Confirm deploy</Btn>
+        <Btn kind="ghost" onClick={() => { setQuote(null); setErr(null); }}>Cancel</Btn>
+        <Err msg={err} />
+      </div>
+    );
+  }
   return (
     <div class="stack tight">
-      <p class="small muted">It exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "the upgrade alone costs several STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}.</p>
-      <Btn disabled={!funded} onClick={async () => { try { await rpc("activate", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } }}>
+      <p class="small muted">It exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "deploying costs a few cents and the upgrade a few STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}.</p>
+      <Btn disabled={!funded || busy} onClick={async () => { setBusy(true); try { setErr(null); setQuote(await rpc("estimateDeploy", { id: account.id })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } }}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
       <Err msg={err} />

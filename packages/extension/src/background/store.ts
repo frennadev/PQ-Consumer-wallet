@@ -3,7 +3,7 @@
 // K5). chrome.storage.local = public account data and settings; chrome.storage.session = memory
 // only, cleared on browser restart, trusted contexts only (the unlocked words).
 import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } from "../shared/types.js";
-import { DEFAULT_SETTINGS } from "../shared/types.js";
+import { DEFAULT_SETTINGS, OLD_MAINNET_DEFAULTS } from "../shared/types.js";
 import type { VaultBlob } from "./vault.js";
 
 interface LocalShape {
@@ -53,7 +53,15 @@ export async function setLocal<K extends keyof LocalShape>(key: K, value: LocalS
 
 export const getAccounts = async () => (await getLocal("accounts")) ?? [];
 export const setAccounts = (a: StoredAccount[]) => setLocal("accounts", a);
-export const getSettings = async () => ({ ...DEFAULT_SETTINGS, ...((await getLocal("settings")) ?? {}) });
+export const getSettings = async () => {
+  const saved: Partial<Settings> = (await getLocal("settings")) ?? {};
+  const s = { ...DEFAULT_SETTINGS, ...saved };
+  // Saved before the built-in RPC existed, still the old defaults (in any order): use the new ones.
+  // A list the user edited is kept as it is.
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((u) => b.includes(u));
+  if (saved.rpcUrls && same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) && !same(DEFAULT_SETTINGS.rpcUrls, OLD_MAINNET_DEFAULTS)) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
+  return s;
+};
 // Notes are read-modify-write: queue them so two at once (an upgrade and its test transfer) both stay.
 let noteQueue: Promise<unknown> = Promise.resolve();
 export function addTxNote(n: TxNote) {

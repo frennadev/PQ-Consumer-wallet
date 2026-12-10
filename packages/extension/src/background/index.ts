@@ -101,6 +101,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   resumeVerification: ({ id }) => wallet.resumeVerification(id),
   migrationProgress: () => store.getLocal("migration"),
   clearMigrationProgress: () => store.setLocal("migration", null),
+  estimateDeploy: ({ id }) => wallet.estimateDeploy(id),
   activate: async ({ id }) => { note(id, await wallet.activateNewAccount(id), "Deployed account"); },
   prepareSend: async ({ id, token, to, amountWei }) => {
     const builtin = token === "STRK" || token === "ETH";

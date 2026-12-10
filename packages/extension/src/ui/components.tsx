@@ -101,7 +101,7 @@ export function LightBars({ lights }: { lights: Lights }) {
 
 /** Plain-language status line for an account; the only place these words appear on home. */
 export function statusText(a: AccountView): string {
-  if (a.status === "hybrid") return a.verified ? "Hybrid · ECDSA + Falcon" : "Hybrid · checks pending";
+  if (a.status === "hybrid") return a.verified ? "Hybrid · ECDSA + Falcon" : "Hybrid · finish checks";
   if (a.emergency) return "Keys not registered";
   if (a.status === "classical") return "Classical · ECDSA only";
   return "Not deployed";
@@ -198,14 +198,14 @@ export function Field(props: { label: string; children: ComponentChildren; hint?
 export function FeeBox({ quote }: { quote: FeeQuote }) {
   return (
     <div class="fee">
-      <div class="fee__head"><span>Network fee</span><strong class="num">{formatUnits(quote.overallFee)} STRK</strong></div>
+      <div class="fee__head"><span>Network fee</span><strong class="num">about {formatUnits(quote.overallFee)} STRK</strong></div>
       <More>
         <dl class="fee__rows">
           <dt>Fee limit (most you can be charged)</dt><dd class="num">{formatUnits(quote.maxFee)} STRK</dd>
           <dt>of which priority tip, at most</dt><dd class="num">{formatUnits(quote.tipFee)} STRK</dd>
           <dt>Your STRK balance</dt><dd class="num">{formatUnits(quote.balance)} STRK</dd>
         </dl>
-        <p class="fee__note">You pay the actual fee, usually close to the estimate. The network only accepts the transaction if your balance covers the fee limit. Estimated with the Falcon check included; hybrid signature: 62 felts.</p>
+        <p class="fee__note">You pay the actual fee, usually close to the estimate and never above the limit. The network only accepts the transaction if your balance covers the fee limit. Estimated with the Falcon check included; hybrid signature: 62 felts.</p>
       </More>
     </div>
   );
