@@ -27,12 +27,17 @@ services:
         value: SN_SEPOLIA
       - key: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
         value: "1"
+      # Voyager token holdings. Set the value in the dashboard for this service; it is
+      # inlined at build time and is not stored in the repo. Leave it empty to use the
+      # transfer-search fallback. The key will be visible in the built JavaScript.
+      - key: PQ_VOYAGER_API_KEY
+        sync: false
     headers:
       - path: /*
         name: Content-Security-Policy
         # wasm-unsafe-eval: the Falcon signer is WebAssembly. connect-src https: the RPC URLs are
         # user-configurable in Settings.
-        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
       - path: /*
         name: X-Frame-Options
         value: DENY
@@ -70,12 +75,17 @@ services:
         value: SN_MAIN
       - key: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
         value: "1"
+      # Voyager token holdings. Set the value in the dashboard for this service; it is
+      # inlined at build time and is not stored in the repo. Leave it empty to use the
+      # transfer-search fallback. The key will be visible in the built JavaScript.
+      - key: PQ_VOYAGER_API_KEY
+        sync: false
     headers:
       - path: /*
         name: Content-Security-Policy
         # wasm-unsafe-eval: the Falcon signer is WebAssembly. connect-src https: the RPC URLs are
         # user-configurable in Settings.
-        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        value: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
       - path: /*
         name: X-Frame-Options
         value: DENY

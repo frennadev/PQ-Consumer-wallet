@@ -1,14 +1,22 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
-import { Account, RpcProvider, byteArray, hash, num, shortString, uint256, type Call, type TypedData } from "starknet";
+import { Account, RpcProvider, hash, num, uint256, type Call, type TypedData } from "starknet";
 import { allowancesInCalls, netChanges, tokensReceived, transfersInTrace } from "./changes.js";
 import {
-  CLASSES, DEFAULT_VERIFIER, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
+  CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
   migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
   same, verifyStoredKeys, type AccountInfo, type EcdsaProfile, type PreparedKeys,
 } from "@pq-vault/kit";
+import { cleanTokenText, decodeCairoString, parseDecimals, visibleHeld } from "./tokens.js";
+import {
+  fetchBalanceOfBatch, fetchVoyagerHoldings, holdingsToRefresh, rankHoldings, type IndexedToken, type RankedHolding,
+} from "./holdings.js";
+import {
+  assertSwapFills, fetchAvnuBuild, fetchAvnuQuotes, minReceived, type AvnuQuote,
+} from "./swap.js";
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
 import type { AccountView, FeeQuote, TokenAllowance, TokenBalance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+import { formatUnits, isAddress } from "../shared/format.js";
 import { TRANSFER_KEY, labelFromTx, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 
@@ -661,28 +669,127 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer: "h
   };
 }
 
+const BUILTIN_NAMES: Record<string, string> = { STRK: "Starknet Token", ETH: "Ether" };
+
+function builtinInfo(token: string): TokenInfo | null {
+  const key = num.toHex(token);
+  for (const [symbol, t] of Object.entries(TOKENS)) {
+    if (same(t.address, key)) return { token: key, symbol, name: BUILTIN_NAMES[symbol], decimals: t.decimals };
+  }
+  return null;
+}
+
 /** Symbol and decimals of a token: known ones, then the cache, then the token contract itself. */
 async function tokenInfo(token: string): Promise<TokenInfo> {
   const key = num.toHex(token);
-  for (const [symbol, t] of Object.entries(TOKENS)) if (same(t.address, key)) return { token: key, symbol, decimals: t.decimals };
+  const known = builtinInfo(key);
+  if (known) return known;
   const cache = (await store.getLocal("tokenMeta")) ?? {};
   if (cache[key]) return { token: key, ...cache[key] };
   const short = `${key.slice(0, 6)}…${key.slice(-4)}`;
   try {
-    const [sym, dec] = await timed(withProvider((p) => Promise.all([
-      p.callContract({ contractAddress: key, entrypoint: "symbol", calldata: [] }, "latest"),
-      p.callContract({ contractAddress: key, entrypoint: "decimals", calldata: [] }, "latest"),
-    ])), 6_000);
-    // felt short string, or a ByteArray (data_len, ...data, pending_word, pending_len).
-    const symbol = sym.length === 1
-      ? shortString.decodeShortString(sym[0])
-      : byteArray.stringFromByteArray({ data: sym.slice(1, 1 + Number(sym[0])), pending_word: sym[1 + Number(sym[0])], pending_word_len: Number(sym[2 + Number(sym[0])]) });
-    const info = { symbol: symbol.replace(/[^\x20-\x7e]/g, "").slice(0, 12) || short, decimals: Math.min(36, Number(dec[0])) };
-    await store.setLocal("tokenMeta", { ...cache, [key]: info });
-    return { token: key, ...info };
+    return await readErc20(key);
   } catch {
     return { token: key, symbol: short, decimals: 18 };
   }
+}
+
+/**
+ * Name, symbol and decimals from the token contract. Throws when the address does not answer
+ * as an ERC-20, so adding or swapping a token never guesses decimals.
+ */
+async function readErc20(token: string): Promise<TokenInfo> {
+  const key = num.toHex(token);
+  const known = builtinInfo(key);
+  if (known) return known;
+  const call = (entrypoint: string) => withProvider((p) => p.callContract({ contractAddress: key, entrypoint, calldata: [] }, "latest"));
+  let sym: string[];
+  let dec: string[];
+  try {
+    [sym, dec] = await timed(Promise.all([call("symbol"), call("decimals")]), 8_000);
+  } catch {
+    throw new Error("This address did not answer as a token (symbol and decimals). Check the contract address.");
+  }
+  let nameFelts: string[] | null = null;
+  try { nameFelts = await timed(call("name"), 6_000); } catch { nameFelts = null; }
+  let symbol: string;
+  let name: string;
+  let decimals: number;
+  try {
+    symbol = cleanTokenText(decodeCairoString(sym), 16);
+    decimals = parseDecimals(dec);
+    name = nameFelts ? cleanTokenText(decodeCairoString(nameFelts), 40) || symbol : symbol;
+  } catch {
+    throw new Error("This address did not return a readable token name, symbol and decimals.");
+  }
+  if (!symbol) throw new Error("This address did not return a token symbol.");
+  const info: TokenInfo = { token: key, symbol, name, decimals };
+  const cache = (await store.getLocal("tokenMeta")) ?? {};
+  await store.setLocal("tokenMeta", { ...cache, [key]: { symbol, name, decimals } });
+  return info;
+}
+
+function tokenAddress(address: string): string {
+  const a = address.trim();
+  if (a === "STRK" || a === "ETH") return num.toHex(TOKENS[a].address);
+  if (!isAddress(a)) throw new Error("Enter a Starknet token contract address.");
+  return num.toHex(a);
+}
+
+async function customTokensOf(acc: StoredAccount): Promise<TokenInfo[]> {
+  const all = (await store.getLocal("customTokens")) ?? {};
+  const e = all[acc.id];
+  if (!e || !same(e.address, acc.address)) return [];
+  return e.tokens;
+}
+
+async function saveCustomTokens(acc: StoredAccount, tokens: TokenInfo[]) {
+  const all = (await store.getLocal("customTokens")) ?? {};
+  all[acc.id] = { address: num.toHex(acc.address), tokens };
+  await store.setLocal("customTokens", all);
+}
+
+/** Read a token by address without saving it. STRK and ETH come back as the built-in rows. */
+export async function lookupToken(accountId: string, address: string): Promise<TokenBalance> {
+  const acc = await getAccount(accountId);
+  if (acc.status === "undeployed") throw new Error("Deploy the account before adding a token.");
+  const key = tokenAddress(address);
+  const info = await readErc20(key);
+  const balance = await withProvider((p) => balanceOf(p, key, acc.address));
+  const market: { logo?: string; usd?: number } = builtinInfo(key) ? {} : await tokenMarket(key);
+  const row: TokenBalance = { ...info, balance, watched: !builtinInfo(key), builtin: !!builtinInfo(key) };
+  if (market.logo) row.logo = market.logo;
+  if (market.usd) row.usd = market.usd;
+  return row;
+}
+
+const MAX_CUSTOM_TOKENS = 40;
+
+/** Remember a token contract on this account. Later balance reads include it even at zero. */
+export async function addCustomToken(accountId: string, address: string): Promise<TokenBalance> {
+  const acc = await getAccount(accountId);
+  const row = await lookupToken(accountId, address);
+  if (builtinInfo(row.token)) throw new Error(`${row.symbol} is already in the wallet.`);
+  const list = await customTokensOf(acc);
+  const next = list.filter((t) => !same(t.token, row.token));
+  if (!list.some((t) => same(t.token, row.token)) && next.length >= MAX_CUSTOM_TOKENS) {
+    throw new Error(`This account already has ${MAX_CUSTOM_TOKENS} added tokens. Remove one first.`);
+  }
+  next.push({ token: row.token, symbol: row.symbol, name: row.name, decimals: row.decimals });
+  await saveCustomTokens(acc, next);
+  await rememberTokens(acc, [row.token], 0);
+  return { ...row, watched: true };
+}
+
+/** Stop showing a token the user added. A later incoming transfer can still surface it. */
+export async function removeCustomToken(accountId: string, token: string) {
+  const acc = await getAccount(accountId);
+  const key = tokenAddress(token);
+  await saveCustomTokens(acc, (await customTokensOf(acc)).filter((t) => !same(t.token, key)));
+}
+
+export async function listCustomTokens(accountId: string): Promise<TokenInfo[]> {
+  return customTokensOf(await getAccount(accountId));
 }
 
 /** What the transaction does to this account's tokens (from its simulation) and which allowances it grants. */
@@ -760,12 +867,18 @@ async function tokenMarket(token: string): Promise<{ logo?: string; usd?: number
   }
 }
 
-/** A send of a token other than STRK/ETH: only one already in this account's token list. */
+/**
+ * A send of a token other than STRK/ETH: one this account holds (from the index, or from
+ * transfer search when the index is unavailable) or one the user added by contract address.
+ */
 export async function otherTokenForSend(accountId: string, token: string): Promise<TokenInfo> {
   const acc = await getAccount(accountId);
   const e = ((await store.getLocal("tokens")) ?? {})[acc.id];
-  if (!e || !same(e.address, acc.address) || !e.list.some((t) => same(t, token))) throw new Error("unknown token: it is not in this account's token list");
-  return tokenInfo(token);
+  const discovered = !!e && same(e.address, acc.address) && e.list.some((t) => same(t, token));
+  const added = (await customTokensOf(acc)).some((t) => same(t.token, token));
+  if (!discovered && !added) throw new Error("unknown token: add it by contract address first");
+  const custom = (await customTokensOf(acc)).find((t) => same(t.token, token));
+  return custom ?? tokenInfo(token);
 }
 
 /** Contracts that sent Transfer events to `who` in [from, to] (Cairo 1 tokens: `to` is the second key). */
@@ -806,9 +919,11 @@ async function tokensFromOwnTxs(who: string, from: number, to: number): Promise<
 }
 
 /**
- * Tokens the account holds besides STRK and ETH: ones it received in transactions from this wallet
- * and ones found by searching the chain for transfers to it (only new blocks after the first look).
- * Only non-zero balances are returned.
+ * Tokens the account holds besides STRK and ETH. With a Voyager key, one holdings request
+ * lists them and one JSON-RPC batch refreshes the balances. Otherwise: tokens it received
+ * in transactions from this wallet, and tokens found by searching the chain for transfers
+ * to it (only new blocks after the first look). A zero balance is shown only for a token
+ * the user added.
  */
 export function otherTokens(accountId: string): Promise<TokenBalance[]> {
   // One run per account at a time: overlapping popup ticks share it (and never race on the saved list).
@@ -828,10 +943,76 @@ export async function cachedOtherTokens(accountId: string): Promise<{ rows: Toke
   return c ? { rows: c.rows, at: c.at } : null;
 }
 
+async function readBalancesBatch(tokens: string[], owner: string): Promise<Map<string, string | null> | null> {
+  const { rpcUrls } = await store.getSettings();
+  for (const url of rpcUrls) {
+    try {
+      await rpcFor(url);
+      const values = await fetchBalanceOfBatch(url, tokens, owner);
+      const map = new Map<string, string | null>();
+      tokens.forEach((t, i) => map.set(num.toHex(t), values[i] ?? null));
+      return map;
+    } catch { /* the next node */ }
+  }
+  return null;
+}
+
+function holdingRow(r: RankedHolding): TokenBalance {
+  const row: TokenBalance = { token: r.token, symbol: r.symbol, decimals: r.decimals, name: r.name, balance: r.balance };
+  if (r.watched) row.watched = true;
+  if (r.logo) row.logo = r.logo;
+  if (r.usd) row.usd = r.usd;
+  if (typeof r.verified === "boolean") row.verified = r.verified;
+  if (r.raw) row.raw = true;
+  return row;
+}
+
+async function rememberMeta(rows: RankedHolding[]) {
+  const meta = { ...((await store.getLocal("tokenMeta")) ?? {}) };
+  let changed = false;
+  for (const r of rows) {
+    if (r.raw || r.symbol === "Unknown") continue;
+    meta[r.token] = { symbol: r.symbol, decimals: r.decimals, name: r.name };
+    changed = true;
+  }
+  if (changed) await store.setLocal("tokenMeta", meta);
+}
+
+/** Indexer list, then one balance batch. Transfer search is not used on this path. */
+async function rowsFromIndex(acc: StoredAccount, tokens: IndexedToken[], startedAt: number): Promise<TokenBalance[]> {
+  const custom = await customTokensOf(acc);
+  const indexed = holdingsToRefresh(tokens, isBuiltin);
+  const keys = indexed.map((t) => t.token);
+  for (const c of custom) {
+    const k = num.toHex(c.token);
+    if (!isBuiltin(k) && !keys.some((x) => same(x, k))) keys.push(k);
+  }
+  let balances = new Map<string, string | null>();
+  if (keys.length) {
+    const live = await readBalancesBatch(keys, num.toHex(acc.address));
+    if (live) balances = live;
+    else for (const t of indexed) if (t.balance !== null) balances.set(t.token, t.balance);
+  }
+  const ranked = rankHoldings(indexed, balances, custom, isBuiltin);
+  // Largest last, so the remembered cap keeps the ones with the most balance.
+  await rememberTokens(acc, [...ranked].reverse().map((r) => r.token), 0);
+  await rememberMeta(ranked).catch(() => {});
+  const rows = ranked.map(holdingRow);
+  await store.putTokens(acc.id, { address: acc.address, rows, at: Date.now() }, startedAt).catch(() => {});
+  return rows;
+}
+
 async function readOtherTokens(accountId: string): Promise<TokenBalance[]> {
   const startedAt = Date.now();
   const acc = await getAccount(accountId);
   if (acc.status === "undeployed") return [];
+  const indexed = await fetchVoyagerHoldings(num.toHex(acc.address), IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA");
+  if (indexed.ok) return rowsFromIndex(acc, indexed.tokens, startedAt);
+  return rowsFromScan(acc, startedAt);
+}
+
+/** Recent transfers plus tokens the user added. Used when Voyager has no key or does not answer. */
+async function rowsFromScan(acc: StoredAccount, startedAt: number): Promise<TokenBalance[]> {
   const who = num.toHex(acc.address);
   let entry = await rememberTokens(acc, [], 0);
   try {
@@ -844,24 +1025,171 @@ async function readOtherTokens(accountId: string): Promise<TokenBalance[]> {
       entry = await rememberTokens(acc, found, head);
     }
   } catch { /* keep the known list; the next look searches again */ }
-  const rows = await Promise.all(entry.list.map(async (t) => {
-    try {
-      const balance = await timed(withProvider((p) => balanceOf(p, t, who)), HISTORY_CALL_MS);
-      if (BigInt(balance) === 0n) return null;
-      const [info, market] = await Promise.all([tokenInfo(t), tokenMarket(t)]);
-      const row: TokenBalance = { ...info, balance };
-      if (market.logo) row.logo = market.logo;
-      if (market.usd) row.usd = market.usd;
-      return row;
-    } catch { return null; }
+  const custom = await customTokensOf(acc);
+  const keys = [...entry.list];
+  for (const t of custom) if (!keys.some((k) => same(k, t.token))) keys.push(t.token);
+  const watched = (t: string) => custom.some((c) => same(c.token, t));
+  const batched = keys.length ? await readBalancesBatch(keys, who) : new Map<string, string | null>();
+  const read = batched
+    ? keys.map((t) => ({ token: t, balance: batched.get(num.toHex(t)) ?? null, watched: watched(t) }))
+    : await Promise.all(keys.map(async (t) => {
+      const added = watched(t);
+      try {
+        const balance = await timed(withProvider((p) => balanceOf(p, t, who)), HISTORY_CALL_MS);
+        return { token: t, balance, watched: added };
+      } catch {
+        return { token: t, balance: null, watched: added };
+      }
+    }));
+  const rows = await Promise.all(visibleHeld(read).map(async (item) => {
+    const added = custom.find((c) => same(c.token, item.token));
+    const [info, market] = await Promise.all([
+      added ? Promise.resolve(added) : tokenInfo(item.token),
+      tokenMarket(item.token),
+    ]);
+    const row: TokenBalance = { ...info, token: num.toHex(item.token), balance: item.balance ?? "0", watched: item.watched };
+    if (market.logo) row.logo = market.logo;
+    if (market.usd) row.usd = market.usd;
+    return row;
   }));
-  const out = rows.filter((r): r is TokenBalance => !!r);
+  const out = rows;
   await store.putTokens(acc.id, { address: acc.address, rows: out, at: Date.now() }, startedAt).catch(() => {});
   return out;
 }
 
 export function dropPrepared(prepId: string) {
   prepared.delete(prepId);
+}
+
+// ---------------------------------------------------------------- swaps (AVNU quotes; signed here with the hybrid signer)
+
+interface HeldSwap {
+  accountId: string;
+  slippage: number;
+  quote: AvnuQuote;
+  sellInfo: TokenInfo;
+  buyInfo: TokenInfo;
+  at: number;
+}
+const heldSwaps = new Map<string, HeldSwap>();
+const SWAP_QUOTE_MS = 45_000;
+
+async function tokenForSwap(address: string): Promise<TokenInfo> {
+  const key = tokenAddress(address);
+  return readErc20(key);
+}
+
+export interface SwapQuoteView {
+  quoteId: string;
+  sellToken: string;
+  buyToken: string;
+  sellSymbol: string;
+  buySymbol: string;
+  sellName?: string;
+  buyName?: string;
+  sellDecimals: number;
+  buyDecimals: number;
+  sellAmount: string;
+  buyAmount: string;
+  minReceived: string;
+  slippage: number;
+  /** Basis points; null when the quote omitted it. Negative means a loss of value. */
+  priceImpactBps: number | null;
+  avnuFeeBps: number;
+  routes: { name: string; percent: number }[];
+  /** AVNU's gas estimate, in fri. The review step replaces this with the simulated fee. */
+  gasFees: string;
+  sellUsd?: number;
+  buyUsd?: number;
+}
+
+/**
+ * Ask AVNU for a route. Nothing is signed. The quote is kept for a short time so the review
+ * step can build the same trade.
+ */
+export async function quoteSwap(accountId: string, sellToken: string, buyToken: string, sellAmountWei: string, slippage: number): Promise<SwapQuoteView> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") throw new Error("Upgrade this account to hybrid before swapping. A swap is signed with ECDSA and Falcon.");
+  const sell = await tokenForSwap(sellToken);
+  const buy = await tokenForSwap(buyToken);
+  if (same(sell.token, buy.token)) throw new Error("Choose two different tokens.");
+  let amount: bigint;
+  try { amount = BigInt(sellAmountWei); } catch { throw new Error("Enter an amount."); }
+  if (amount <= 0n) throw new Error("Enter an amount.");
+  const bal = BigInt(await withProvider((p) => balanceOf(p, sell.token, acc.address)));
+  if (amount > bal) throw new Error("Amount is more than the balance.");
+  const quote = await fetchAvnuQuotes({
+    network: IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA",
+    chainId: CHAIN_ID,
+    sellToken: sell.token,
+    buyToken: buy.token,
+    sellAmount: amount,
+    taker: num.toHex(acc.address),
+  });
+  const minOut = minReceived(quote.buyAmount, slippage);
+  heldSwaps.set(quote.quoteId, { accountId, slippage, quote, sellInfo: sell, buyInfo: buy, at: Date.now() });
+  return {
+    quoteId: quote.quoteId,
+    sellToken: sell.token,
+    buyToken: buy.token,
+    sellSymbol: sell.symbol,
+    buySymbol: buy.symbol,
+    sellName: sell.name,
+    buyName: buy.name,
+    sellDecimals: sell.decimals,
+    buyDecimals: buy.decimals,
+    sellAmount: quote.sellAmount.toString(),
+    buyAmount: quote.buyAmount.toString(),
+    minReceived: minOut.toString(),
+    slippage,
+    priceImpactBps: quote.priceImpactBps,
+    avnuFeeBps: quote.avnuFeeBps,
+    routes: quote.routes,
+    gasFees: quote.gasFees.toString(),
+    sellUsd: quote.sellUsd,
+    buyUsd: quote.buyUsd,
+  };
+}
+
+/**
+ * Build AVNU's calls (approve, when needed, and the swap) and simulate them with the hybrid
+ * signer. Refuses the quote unless the simulation matches it. The returned prep is sent with
+ * the ordinary send path.
+ */
+export async function prepareSwap(accountId: string, quoteId: string, slippage: number): Promise<FeeQuote & { minReceived: string; historyLabel: string; sellAmount: string; buyToken: string }> {
+  const held = heldSwaps.get(quoteId);
+  if (!held || held.accountId !== accountId || held.at + SWAP_QUOTE_MS < Date.now()) {
+    heldSwaps.delete(quoteId);
+    throw new Error("This quote expired. Get a new one.");
+  }
+  if (held.slippage !== slippage) throw new Error("Slippage changed. Get a new quote.");
+  const acc = await getAccount(accountId);
+  const built = await fetchAvnuBuild({
+    network: IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA",
+    chainId: CHAIN_ID,
+    quoteId,
+    taker: num.toHex(acc.address),
+    slippage,
+    sellToken: held.quote.sellToken,
+    account: acc.address,
+    guard: GUARD_INSTANCE,
+  });
+  const minOut = minReceived(held.quote.buyAmount, slippage);
+  const fee = await prepareInvoke(accountId, built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata })), "hybrid");
+  try {
+    assertSwapFills(fee.changes, { sellToken: held.quote.sellToken, buyToken: held.quote.buyToken, sellAmount: held.quote.sellAmount, minOut });
+  } catch (e) {
+    dropPrepared(fee.prepId);
+    throw e;
+  }
+  heldSwaps.delete(quoteId);
+  return {
+    ...fee,
+    minReceived: minOut.toString(),
+    sellAmount: held.quote.sellAmount.toString(),
+    buyToken: held.quote.buyToken,
+    historyLabel: `Swapped ${formatUnits(held.quote.sellAmount, held.sellInfo.decimals, 4)} ${held.sellInfo.symbol} for ${held.buyInfo.symbol}`,
+  };
 }
 
 export function transferCall(token: "STRK" | "ETH" | string, to: string, amountWei: bigint): Call {

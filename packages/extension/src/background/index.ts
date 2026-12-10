@@ -73,6 +73,17 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   balancesOf: ({ address }) => wallet.balancesOf(String(address)),
   usdPrices: () => wallet.usdPrices(),
   otherTokens: ({ id, cached }) => (cached ? wallet.cachedOtherTokens(String(id)) : wallet.otherTokens(String(id))),
+  lookupToken: ({ id, address }) => wallet.lookupToken(String(id), String(address)),
+  addToken: ({ id, address }) => wallet.addCustomToken(String(id), String(address)),
+  removeToken: ({ id, token }) => wallet.removeCustomToken(String(id), String(token)),
+  customTokens: ({ id }) => wallet.listCustomTokens(String(id)),
+  quoteSwap: ({ id, sellToken, buyToken, sellAmountWei, slippage }) =>
+    wallet.quoteSwap(String(id), String(sellToken), String(buyToken), String(sellAmountWei), Number(slippage)),
+  prepareSwap: async ({ id, quoteId, slippage }) => {
+    const q = await wallet.prepareSwap(String(id), String(quoteId), Number(slippage));
+    pendingSends.set(q.prepId, { accountId: String(id), amount: q.sellAmount, to: q.buyToken, label: q.historyLabel });
+    return q;
+  },
   prepareMigration: ({ id, acceptDroppedProtections }) => wallet.prepareMigration(id, !!acceptDroppedProtections),
   runMigration: async ({ id, prepId }) => {
     const r = await wallet.runMigration(id, prepId);

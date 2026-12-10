@@ -31,7 +31,11 @@ await esbuild.build({
   minify: true,
   legalComments: "none",
   logLevel: "info",
-  define: { "process.env.NODE_ENV": '"production"', __PQ_NETWORK__: JSON.stringify(network) },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    __PQ_NETWORK__: JSON.stringify(network),
+    __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
+  },
 });
 writeFileSync(resolve(out, "index.html"), page(network));
 copyFileSync(resolve(here, "../static/styles.css"), resolve(out, "styles.css"));
