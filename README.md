@@ -136,6 +136,18 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
   consent → one transaction → verify stored keys = derived keys → hybrid test transfer.
 - **Fees** estimated by simulation **with validation on**, so the Falcon check is counted. The
   confirmed send reuses those resource bounds. Tip is estimated once a minute, with a non-zero floor.
+- **Any token**: STRK and ETH are always listed. Other tokens the account has received are found
+  from transfer events, and any other token can be added by contract address (name, symbol and
+  decimals are read on chain). A token you add stays visible at a zero balance. Send uses the
+  same hybrid signer as STRK.
+- **Swaps**: token-to-token through [AVNU's public Swap API](https://docs.avnu.fi/api/swap/get-quotes)
+  (v3, mainnet `starknet.api.avnu.fi`, Sepolia `sepolia.api.avnu.fi`). No API key: the public
+  tier is 300 requests per 5 minutes, and this wallet does not send `x-api-key`. AVNU's own fee
+  is in the quote (`avnuFeesBps`, already taken out of the amount you receive); this wallet adds
+  no integrator fee. You set slippage; the review shows price impact, the minimum received, and
+  the route. Approve (only if one is needed) and the swap are one hybrid-signed transaction.
+  The wallet refuses the quote unless a simulation spends only the token you are selling and
+  receives at least that minimum. Nothing in a quote or a build is a transaction by itself.
 - **New accounts**: OZ account deployed with the ECDSA key, then migrated in place (the upstream-tested
   path; `HybridMigratableAccount` has no `__validate_deploy__`).
 - **Restore**: from the words alone, *Find accounts created by this wallet* rediscovers vault

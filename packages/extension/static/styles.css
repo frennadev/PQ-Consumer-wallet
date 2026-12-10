@@ -308,6 +308,9 @@ main > *:nth-child(n + 5) { animation-delay: 100ms; }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .tiles--2 { grid-template-columns: 1fr 1fr; }
 .tiles--1 { grid-template-columns: 1fr; }
+.tiles--4 { grid-template-columns: 1fr 1fr; }
+.tiles--4 .tile { flex-direction: row; justify-content: flex-start; min-height: 56px; padding: 10px 12px; gap: 10px; }
+.tiles--4 .tile__text { align-items: flex-start; text-align: left; }
 .tile {
   display: flex;
   flex-direction: column;

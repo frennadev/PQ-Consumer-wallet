@@ -2,13 +2,15 @@
 // the page's origin and cannot open it, whereas they CAN read chrome.storage.local (threat model
 // K5). chrome.storage.local = public account data and settings; chrome.storage.session = memory
 // only, cleared on browser restart, trusted contexts only (the unlocked words).
-import type { StoredAccount, Settings, MigrationProgress, TxNote } from "../shared/types.js";
+import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } from "../shared/types.js";
 import { DEFAULT_SETTINGS } from "../shared/types.js";
 import type { VaultBlob } from "./vault.js";
 
 interface LocalShape {
-  /** Symbol and decimals of tokens seen in transactions (token address -> info). */
-  tokenMeta?: Record<string, { symbol: string; decimals: number }>;
+  /** Symbol, name and decimals of tokens seen or added (token address -> info). */
+  tokenMeta?: Record<string, { symbol: string; decimals: number; name?: string }>;
+  /** Tokens the user added by contract address, per account. Shown even at a zero balance. */
+  customTokens?: Record<string, { address: string; tokens: TokenInfo[] }>;
   /** Per account: tokens other than STRK/ETH it has received, and the newest block searched for them. */
   tokens?: Record<string, { address: string; list: string[]; scanned: number; v?: number }>;
   /** Legacy location of the vault, moved to IndexedDB on first read (see getVault). */

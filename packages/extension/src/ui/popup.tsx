@@ -7,9 +7,10 @@ import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
 import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
+import { AddToken, Swap } from "./tokens.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "migrate" } | { name: "send" } | { name: "receive" } | { name: "settings" } | { name: "history" };
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "receive" } | { name: "settings" } | { name: "history" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -63,7 +64,9 @@ function App() {
 
   switch (screen.name) {
     case "add": return <AddAccount onBack={back} />;
+    case "add-token": return selected ? <AddToken account={selected} onBack={back} /> : null;
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
+    case "swap": return selected ? <Swap account={selected} onBack={back} /> : null;
     case "send": return selected ? <Send account={selected} onBack={back} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
@@ -362,6 +365,9 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
           <OtherTokens rows={others} />
         </ul>
       )}
+      {selected && selected.status !== "undeployed" && (
+        <Btn kind="ghost" onClick={() => go("add-token")}>Add a token</Btn>
+      )}
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
     </main>
   );
@@ -445,7 +451,7 @@ function OtherTokens({ rows }: { rows: TokenBalance[] | null }) {
         return (
           <li class="asset" key={t.token}>
             <TokenLogo t={t} />
-            <span class="asset__name">{t.symbol}<small><a href={EXPLORER_CONTRACT + t.token} target="_blank" rel="noreferrer">{shortAddr(t.token)}</a></small></span>
+            <span class="asset__name">{t.symbol}<small>{t.watched && BigInt(t.balance) === 0n ? "Added · no balance yet" : t.name && t.name !== t.symbol ? t.name : <a href={EXPLORER_CONTRACT + t.token} target="_blank" rel="noreferrer">{shortAddr(t.token)}</a>}</small></span>
             <span class="asset__value"><b class="num">{formatUnits(t.balance, t.decimals, 4)}</b>{usd && <small>{usd}</small>}</span>
           </li>
         );
@@ -520,7 +526,10 @@ function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n
   } else {
     if (a.emergency) tiles.push(<Tile key="register" icon="shield" label="Register keys" primary onClick={() => go("migrate")} />);
     else if (a.status === "classical") tiles.push(<Tile key="upgrade" icon="shield" label="Upgrade" primary onClick={() => go("migrate")} />);
-    else tiles.push(<Tile key="send" icon="send" label="Send" primary onClick={() => go("send")} />);
+    else {
+      tiles.push(<Tile key="send" icon="send" label="Send" primary onClick={() => go("send")} />);
+      tiles.push(<Tile key="swap" icon="swap" label="Swap" onClick={() => go("swap")} />);
+    }
     tiles.push(<Tile key="receive" icon="receive" label="Receive" onClick={() => go("receive")} />);
     tiles.push(<Tile key="history" icon="history" label="History" onClick={() => go("history")} />);
   }
@@ -842,6 +851,24 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
 
 // ---------------------------------------------------------------- send / receive
 
+function OtherToken({ accountId, onAdded, onErr }: { accountId: string; onAdded: (row: TokenBalance) => void; onErr: (e: string | null) => void }) {
+  const [address, setAddress] = useState("");
+  const add = async () => {
+    onErr(null);
+    if (!isAddress(address)) return onErr("Enter a Starknet token contract address.");
+    try { onAdded(await rpc<TokenBalance>("addToken", { id: accountId, address: address.trim() })); setAddress(""); }
+    catch (e) { onErr(errMsg(e)); }
+  };
+  return (
+    <div class="stack">
+      <Field label="Token contract" hint="The wallet reads the symbol and decimals from the contract, then you can send it.">
+        <input class="input--mono" spellcheck={false} placeholder="0x…" value={address} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} />
+      </Field>
+      <Btn kind="ghost" disabled={!isAddress(address)} onClick={add}>Add and select</Btn>
+    </div>
+  );
+}
+
 function Send({ account, onBack }: { account: AccountView; onBack: () => void }) {
   // "STRK", "ETH", or the address of another token this account holds (fresh read below).
   const [token, setToken] = useState<string>("STRK");
@@ -915,13 +942,16 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
             {(["STRK", "ETH"] as const).map((t) => (
               <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => { setToken(t); setErr(null); }} /><TokenIcon sym={t} size={20} />{t}</label>
             ))}
-            {others.map((t) => (
+            {others.filter((t) => { try { return BigInt(t.balance) > 0n || t.token === token; } catch { return false; } }).map((t) => (
               <label key={t.token}><input type="radio" name="token" value={t.token} checked={token === t.token} onChange={() => { setToken(t.token); setErr(null); }} /><TokenLogo t={t} size={20} />{t.symbol}</label>
             ))}
           </div>
           <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal, decimals)} ${symbol}` : undefined}>
             <input class="amount-input num" inputMode="decimal" placeholder="0.0" autoFocus value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
           </Field>
+          <More summary="Send a different token">
+            <OtherToken accountId={account.id} onAdded={(row) => { setOthers((list) => list.some((t) => t.token === row.token) ? list : [...list, row]); setToken(row.token); setErr(null); }} onErr={setErr} />
+          </More>
           <Err msg={err} />
           <Btn type="submit" onClick={next}>Next</Btn>
         </form>

@@ -77,12 +77,16 @@ export interface FeeQuote {
   allowances?: TokenAllowance[];
 }
 
-export interface TokenInfo { token: string; symbol: string; decimals: number }
+export interface TokenInfo { token: string; symbol: string; decimals: number; name?: string }
 export interface TokenBalance extends TokenInfo {
   balance: string;
   /** https logo URL and USD price per whole token, from AVNU's public token API (mainnet only). */
   logo?: string;
   usd?: number;
+  /** The user added this contract by address. Shown even when the balance is zero. */
+  watched?: boolean;
+  /** STRK or ETH, which the wallet always lists. */
+  builtin?: boolean;
 }
 export interface TokenChange extends TokenInfo { amount: string; logo?: string; usd?: number }
 export interface TokenAllowance extends TokenInfo { spender: string; amount: string; unlimited: boolean }
