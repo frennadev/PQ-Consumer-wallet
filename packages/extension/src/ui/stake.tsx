@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren } from "preact";
 import { rpc } from "./rpc.js";
-import { Btn, Err, FeeBox, Header, SkyDot, TokenEffects, TokenIcon } from "./components.js";
+import { Btn, Err, FeeBox, Header, SkyDot, TokenEffects, TokenIcon, fmtUsd } from "./components.js";
 import { Icon } from "./icons.js";
 import {
   ENDUR_VAULTS, STAKING_TOKEN_ORDER, aprAfterCommission, commissionText, rateText, tokenById, vaultById, waitText,
@@ -28,7 +28,6 @@ const big = (v: string | undefined) => { try { return BigInt(v ?? "0"); } catch 
 const same = (a: string | undefined, b: string | undefined) => { try { return !!a && !!b && BigInt(a) === BigInt(b); } catch { return false; } };
 const decOf = (id: StakeTokenId | VaultId) => (STAKING_TOKEN_ORDER.find((t) => t.id === id)?.decimals ?? vaultById(id)?.decimals ?? 18);
 const symOf = (id: StakeTokenId | VaultId) => (STAKING_TOKEN_ORDER.find((t) => t.id === id)?.symbol ?? vaultById(id)?.symbol ?? id);
-const fmtUsd = (v: number) => (v > 0 && v < 0.01 ? "<$0.01" : "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const dateText = (t: number) => new Date(t * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 /** "just now", "40 s ago", "3 min ago", "2 h ago". */
@@ -247,7 +246,7 @@ export function Stake({ account, onBack }: { account: AccountView; onBack: () =>
           </div>
           <TokenEffects quote={view.quote} />
           {view.note && <p class="stk-wait"><Icon name="history" size={16} /><span>{view.note}</span></p>}
-          <FeeBox quote={view.quote} />
+          <FeeBox quote={view.quote} strkUsd={ov?.prices.STRK} />
           <Btn onClick={async () => {
             setErr(null);
             try {

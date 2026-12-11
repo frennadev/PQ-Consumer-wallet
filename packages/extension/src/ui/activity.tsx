@@ -85,7 +85,7 @@ function Amount({ i }: { i: HistoryItem }) {
     );
   }
   const sign = i.kind === "send" ? "−" : i.kind === "receive" ? "+" : "";
-  const usd = usdText(i.amount, i.decimals ?? 18, i.usd);
+  const usd = i.unverified ? null : usdText(i.amount, i.decimals ?? 18, i.usd);
   return (
     <span class="tx__value">
       <b class={`num tx__amount tx__amount--${i.kind}`}>{sign}{amt(i)} <span>{sym(i)}</span></b>
@@ -109,8 +109,9 @@ function AddrCell({ address, what }: { address: string; what: string }) {
 
 /** Everything about one line, shown when it is opened. */
 function Detail({ i }: { i: HistoryItem }) {
-  const usd = i.amount ? usdText(i.amount, i.decimals ?? 18, i.usd) : null;
-  const inUsd = i.in?.amount ? usdText(i.in.amount, i.in.decimals ?? 18, i.in.usd) : null;
+  // No dollar value for an unverified token: its price, if any, is the spammer's.
+  const usd = i.amount && !i.unverified ? usdText(i.amount, i.decimals ?? 18, i.usd) : null;
+  const inUsd = i.in?.amount && !i.in.unverified ? usdText(i.in.amount, i.in.decimals ?? 18, i.in.usd) : null;
   const status = i.status === "pending" ? "Pending: sent, not on chain yet" : i.status === "reverted" ? "Reverted: it ran but undid itself; only the fee was paid" : i.status === "failed" ? "Failed: not included, nothing was paid" : "Confirmed";
   const site = siteOf(i.label);
   return (

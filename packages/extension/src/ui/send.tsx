@@ -84,7 +84,7 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
   const decState = other?.raw ? contractDec[other.token] : undefined;
   const decimals = other ? other.decimals : 18;
   const symbol = other ? other.symbol : token;
-  const price = other ? other.usd : token === "STRK" || token === "ETH" ? prices?.[token] : undefined;
+  const price = other ? (other.verified === false ? undefined : other.usd) : token === "STRK" || token === "ETH" ? prices?.[token] : undefined;
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [maxNote, setMaxNote] = useState<string | null>(null);
@@ -234,7 +234,7 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
               <dt>To</dt><dd><span class={`badge${known ? "" : " badge--warn"}`}>{known ? "Sent before" : "New address"}</span></dd>
               <dt>From</dt><dd>{account.label} · <code>{shortAddr(padAddress(account.address))}</code></dd>
               <dt>Network</dt><dd>Starknet {NETWORK_LABEL}</dd>
-              {total !== null && <><dt>Total with fee</dt><dd class="num">about {formatUnits(total, 18, 6)} STRK</dd></>}
+              {total !== null && <><dt>Total with fee</dt><dd class="num">about {formatUnits(total, 18, 6)} STRK{prices?.STRK ? <small class="summary__sub"> ≈ {usdText(total, 18, prices.STRK)}</small> : null}</dd></>}
             </dl>
           </div>
           <div class="review-to">
@@ -243,7 +243,7 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
           </div>
           {verdict.level === "warn" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{verdict.text}</span></p>}
           {check && check !== "loading" && (check.kind === "undeployed" || check.kind === "contract") && <RecipientNote check={check} />}
-          <FeeBox quote={quote} />
+          <FeeBox quote={quote} strkUsd={prices?.STRK} />
           <Err msg={err} />
           {stale
             ? <Btn onClick={review}>Review again</Btn>

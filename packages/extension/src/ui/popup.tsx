@@ -1,7 +1,9 @@
 import { render, type ComponentChildren } from "preact";
+import { validateMnemonic } from "@scure/bip39";
+import { wordlist as english } from "@scure/bip39/wordlists/english";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { LOCKED_EVENT, rpc } from "./rpc.js";
-import { Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, Steps, TokenIcon, TokenLogo, lightsOf, statusText } from "./components.js";
+import { Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, Steps, TokenIcon, TokenMark, fmtUsd, lightsOf, statusText, usdText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
@@ -105,7 +107,8 @@ function App() {
   if (!state) return null;
   switch (screen.name) {
     case "add": return <AddAccount onBack={back} />;
-    case "add-token": return selected ? <AddToken account={selected} onBack={back} /> : null;
+    // Reached from Manage tokens, so Back returns there.
+    case "add-token": return selected ? <AddToken account={selected} onBack={() => { document.body.dataset.dir = "back"; setScreen({ name: "tokens" }); }} /> : null;
     case "tokens": return selected ? <TokenList account={selected} onBack={back} onAdd={() => go("add-token")} /> : null;
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
     case "swap": return selected ? <Swap account={selected} onBack={back} /> : null;
@@ -120,6 +123,28 @@ function App() {
 }
 
 // ---------------------------------------------------------------- onboarding
+
+const WORD_COUNTS = [12, 15, 18, 21, 24];
+const WORDS = new Set(english);
+
+/**
+ * Live feedback on typed recovery words, checked here against the BIP-39 list and checksum:
+ * nothing is logged, stored or sent. Names a wrong word by its position, never by its text.
+ */
+function wordsCheck(text: string): { count: string; problem: string | null; ok: boolean } {
+  const list = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const n = list.length;
+  const target = n <= 12 ? 12 : 24;
+  const count = n === 0 ? "0 of 12 or 24 words" : WORD_COUNTS.includes(n) ? `${n} words` : `${n} of ${target} words`;
+  // The last word may still be being typed: only call it wrong once no list word starts with it.
+  const typing = !/\s$/.test(text);
+  const bad = list.findIndex((w, i) => !WORDS.has(w) && !(typing && i === n - 1 && english.some((x) => x.startsWith(w))));
+  if (bad >= 0) return { count, problem: `Word ${bad + 1} is not a recovery word. Check its spelling.`, ok: false };
+  if (n > 24) return { count, problem: `${n} words: a recovery phrase has 12 or 24.`, ok: false };
+  if (!WORD_COUNTS.includes(n) || list.some((w) => !WORDS.has(w))) return { count, problem: null, ok: false };
+  if (!validateMnemonic(list.join(" "), english)) return { count, problem: `${n} words, but they do not fit together. Check the order and spelling.`, ok: false };
+  return { count, problem: null, ok: true };
+}
 
 function Onboarding({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<"welcome" | "create" | "quiz" | "restore" | "password">("welcome");
@@ -196,18 +221,24 @@ function Onboarding({ onDone }: { onDone: () => void }) {
             </Field>
           ))}
           <Err msg={err} />
-          <Btn onClick={checkQuiz}>Check</Btn>
+          <Btn onClick={checkQuiz} disabled={quiz.some((q) => !q.v.trim())}>Check</Btn>
         </section>
       )}
-      {mode === "restore" && (
-        <section class="stack">
-          <Field label="Recovery words" hint="12 or 24 words from your existing wallet. They never leave this extension.">
-            <textarea rows={4} autocomplete="off" spellcheck={false} value={words} onInput={(e) => setWords((e.target as HTMLTextAreaElement).value)} />
-          </Field>
-          <Err msg={err} />
-          <Btn onClick={() => { setErr(null); setCreate(false); setMode("password"); }} disabled={words.trim().split(/\s+/).length < 12}>Continue</Btn>
-        </section>
-      )}
+      {mode === "restore" && (() => {
+        const w = wordsCheck(words);
+        return (
+          <section class="stack">
+            <Field label="Recovery words" hint="12 or 24 words from your existing wallet. They never leave this extension.">
+              <textarea rows={4} autocomplete="off" spellcheck={false} value={words} aria-describedby="words-count" onInput={(e) => setWords((e.target as HTMLTextAreaElement).value)} />
+            </Field>
+            <p id="words-count" class={`words-count${w.problem ? " words-count--bad" : w.ok ? " words-count--ok" : ""}`} role="status">
+              {w.ok && <Icon name="check" size={13} />}{w.problem ?? w.count}
+            </p>
+            <Err msg={err} />
+            <Btn onClick={() => { setErr(null); setCreate(false); setMode("password"); }} disabled={!w.ok}>Continue</Btn>
+          </section>
+        );
+      })()}
       {mode === "password" && (
         <section class="stack">
           <p class="muted">Set a password to lock this extension. It encrypts your words on this device only.</p>
@@ -268,7 +299,6 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
   const [err, setErr] = useState<string | null>(null);
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
   const [tray, setTray] = useState(false);
-  const [deployAsk, setDeployAsk] = useState(0);
   useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, []);
   // With no accounts listed (right after restoring from words, typically), look for the vault
   // accounts these words created without being asked. Add/Create stay hidden while it runs:
@@ -347,14 +377,18 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         <Sky seed={selected.address} lights={lightsOf(selected)}>
           <StatusChip a={selected} />
           <div class="sky__balance">
-            {prices === null || selected.status === "undeployed" ? (
-              <>
-                <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : selected.balancesError ? "—" : <Skeleton w="5ch" />}</b>
-                <span>STRK</span>
-              </>
-            ) : (
-              <b class="num" key={total ?? "-"} title="Total value of this account's tokens that have a price">{total !== null ? fmtUsd(total) : selected.balancesError && !selected.balances ? "—" : <Skeleton w="5ch" />}</b>
-            )}
+            {prices === null || selected.status === "undeployed" ? (() => {
+              const strk = selected.balances ? bigUnits(selected.balances.STRK, 18, 4) : null;
+              return (
+                <>
+                  <b class={`num${headSize(strk?.text)}`} key={selected.balances?.STRK} title={strk?.full}>{strk ? strk.text : selected.balancesError ? "—" : <Skeleton w="5ch" />}</b>
+                  <span>STRK</span>
+                </>
+              );
+            })() : (() => {
+              const t = total !== null ? headUsd(total) : null;
+              return <b class={`num${headSize(t ?? undefined)}`} key={total ?? "-"} title={total !== null ? `${fmtUsd(total)}: total value of this account's verified tokens that have a price` : undefined}>{t ?? (selected.balancesError && !selected.balances ? "—" : <Skeleton w="5ch" />)}</b>;
+            })()}
           </div>
           {selected.balancesError
             ? <span class="updating updating--stale" role="status"><Icon name="alert" size={12} />{selected.balances ? `As of ${agoText(selected.balancesCachedAt)}` : "Not checked"}</span>
@@ -366,7 +400,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </Sky>
       )}
       {selected && (
-        <Tiles account={selected} go={go} onErr={setErr} onDeploy={() => setDeployAsk((n) => n + 1)} />
+        <Tiles account={selected} go={go} />
       )}
       {selected?.balancesError && (
         <section class="notice notice--warn small offline" role="status">
@@ -388,7 +422,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && selected.status === "undeployed" && (
         <section class="next">
           <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p>Fund it and deploy it. Then use it right away; the quantum upgrade is optional.</p></div></div>
-          <Activate account={selected} ask={deployAsk} onDone={() => reload()} />
+          <Activate account={selected} onDone={() => reload()} />
         </section>
       )}
       {selected?.cannotSign && !selected.emergency && <div class="warn small" role="status">{selected.cannotSign}</div>}
@@ -398,7 +432,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
           <Btn kind="ghost" onClick={() => go("migrate")}>Upgrade to hybrid</Btn>
         </section>
       )}
-      {selected && selected.status === "hybrid" && !selected.verified && (
+      {selected && selected.status === "hybrid" && !selected.verified && !selected.emergency && (
         <section class="next">
           <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. To prove both keys sign, send a tiny test transfer to yourself: 1 fri of STRK plus the network fee. You review it first.</p></div></div>
           <TestTransfer key={selected.id} account={selected} onDone={() => reload()} />
@@ -407,16 +441,11 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && <Err msg={err} />}
       {selected && selected.status !== "undeployed" && (
         <ul class={`assets${selected.balancesError ? " assets--stale" : ""}`} aria-label="Assets">
-          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : selected.balancesError ? "—" : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.STRK, 18, prices?.STRK) && <small>{usdOf(selected.balances.STRK, 18, prices?.STRK)}</small>}</span></li>
-          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : selected.balancesError ? "—" : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.ETH, 18, prices?.ETH) && <small>{usdOf(selected.balances.ETH, 18, prices?.ETH)}</small>}</span></li>
+          <CoreRow sym="STRK" name="Starknet Token" note="Pays network fees" balance={selected.balances?.STRK} frac={4} price={prices?.STRK} failed={!!selected.balancesError} />
+          <CoreRow sym="ETH" name="Ether" note="Ether on Starknet" balance={selected.balances?.ETH} frac={6} price={prices?.ETH} failed={!!selected.balancesError} />
           <OtherTokens rows={others} />
+          <li class="assets__foot"><button type="button" class="assets__manage" onClick={() => go("tokens")}>Manage tokens<Icon name="chevron" size={14} /></button></li>
         </ul>
-      )}
-      {selected && selected.status !== "undeployed" && (
-        <Btn kind="ghost" onClick={() => go("tokens")}>Token list</Btn>
-      )}
-      {selected && selected.status !== "undeployed" && (
-        <Btn kind="ghost" onClick={() => go("add-token")}>Add a token</Btn>
       )}
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
     </main>
@@ -440,13 +469,39 @@ function problemText(p: string): { text: string; details: string | null } {
   return friendlyError(p);
 }
 
-/** "≈ $1,234.56" for a token amount, or null without a price. */
-function usdOf(amount: string, decimals: number, price?: number): string | null {
-  if (!price) return null;
-  const v = (Number(BigInt(amount)) / 10 ** decimals) * price;
-  if (!Number.isFinite(v)) return null;
-  if (v > 0 && v < 0.01) return "< $0.01";
-  return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const COMPACT = { notation: "compact", maximumFractionDigits: 2 } as const;
+
+/** A token amount for a narrow column: from a billion up in short form ("123.46T"), with the full figure for a title. */
+function bigUnits(amount: string, decimals: number, frac: number): { text: string; full: string } {
+  const full = formatUnits(amount, decimals, frac);
+  let whole = 0n;
+  try { whole = BigInt(amount) / 10n ** BigInt(decimals); } catch { /* shown as formatted */ }
+  if (whole < 1_000_000_000n) return { text: full, full };
+  return { text: Number(full.replace(/,/g, "")).toLocaleString("en-US", COMPACT), full };
+}
+
+/** The headline total: two decimals, short form from a billion up. */
+function headUsd(v: number): string {
+  return v >= 1e9 ? "$" + v.toLocaleString("en-US", COMPACT) : fmtUsd(v);
+}
+
+/** The headline steps down as the number grows, so it always fits the sky. */
+function headSize(text?: string): string {
+  const n = text?.length ?? 0;
+  return n > 13 ? " is-xs" : n > 10 ? " is-sm" : "";
+}
+
+/** The STRK or ETH line on home. */
+function CoreRow({ sym, name, note, balance, frac, price, failed }: { sym: "STRK" | "ETH"; name: string; note: string; balance?: string; frac: number; price?: number; failed: boolean }) {
+  const v = balance ? bigUnits(balance, 18, frac) : null;
+  const usd = balance ? usdText(balance, 18, price) : null;
+  return (
+    <li class="asset">
+      <TokenIcon sym={sym} />
+      <span class="asset__name"><span>{name}</span><small>{note}</small></span>
+      <span class="asset__value"><b class="num" title={v?.full}>{v ? v.text : failed ? "—" : <Skeleton />}</b>{usd && <small class="num">{usd}</small>}</span>
+    </li>
+  );
 }
 
 /** USD price per whole STRK / ETH from the on-chain oracle (mainnet). undefined = loading, null = unavailable. */
@@ -490,16 +545,18 @@ function useOtherTokens(account: AccountView | null) {
   return { rows: mine?.rows ?? null, cached: !!mine?.cached };
 }
 
-/** Sum of everything the account holds that has a price, in USD; null while any part is loading. */
+/** A price shown for this token: never for one the index marks unverified (spam sets its own). */
+const priceOf = (t: TokenBalance) => (t.raw || t.verified === false ? undefined : t.usd);
+
+/** Sum of everything the account holds that has a price, in USD; null while any part is loading.
+ *  Unverified tokens are left out: their "price" is whatever the spammer made it. */
 function totalUsd(a: AccountView, prices: { STRK: number; ETH: number } | null | undefined, others: TokenBalance[] | null): number | null {
   if (!prices || !a.balances || !others) return null;
   const units = (v: string, d: number) => Number(BigInt(v)) / 10 ** d;
   let t = units(a.balances.STRK, 18) * prices.STRK + units(a.balances.ETH, 18) * prices.ETH;
-  for (const o of others) if (o.usd) t += units(o.balance, o.decimals) * o.usd;
+  for (const o of others) { const p = priceOf(o); if (p) t += units(o.balance, o.decimals) * p; }
   return Number.isFinite(t) ? t : null;
 }
-
-const fmtUsd = (v: number) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 
 /** Second line under a token's symbol. */
@@ -519,30 +576,49 @@ function tokenNote(t: TokenBalance, detail: boolean): ComponentChildren {
 }
 
 function AssetRow({ t, detail = false }: { t: TokenBalance; detail?: boolean }) {
-  const usd = t.raw ? null : usdOf(t.balance, t.decimals, t.usd);
-  const amount = t.raw ? formatUnits(t.balance, 0, 0) : formatUnits(t.balance, t.decimals, 4);
+  const usd = usdText(t.balance, t.decimals, priceOf(t));
+  const amount = t.raw ? { text: formatUnits(t.balance, 0, 0), full: formatUnits(t.balance, 0, 0) } : bigUnits(t.balance, t.decimals, 4);
   return (
     <li class="asset">
-      <TokenLogo t={t} />
-      <span class="asset__name">{t.symbol}<small>{tokenNote(t, detail)}</small></span>
-      <span class="asset__value"><b class="num">{amount}</b>{usd && <small>{usd}</small>}</span>
+      <TokenMark token={t.token} symbol={t.symbol} logo={t.logo} />
+      <span class="asset__name"><span title={t.symbol}>{t.symbol}</span><small>{tokenNote(t, detail)}</small></span>
+      <span class="asset__value"><b class="num" title={amount.full}>{amount.text}</b>{usd && <small class="num">{usd}</small>}</span>
     </li>
   );
 }
 
-/** Rows for tokens besides STRK and ETH. */
+/** Rows for tokens besides STRK and ETH. Tokens the index calls unverified (mostly airdropped spam)
+ *  fold into one row; a token you added yourself always shows. */
 function OtherTokens({ rows }: { rows: TokenBalance[] | null }) {
-  return <>{(rows ?? []).map((t) => <AssetRow key={t.token} t={t} />)}</>;
+  const [open, setOpen] = useState(false);
+  const all = rows ?? [];
+  const hidden = all.filter((t) => t.verified === false && !t.watched);
+  const shown = all.filter((t) => !hidden.includes(t));
+  return (
+    <>
+      {shown.map((t) => <AssetRow key={t.token} t={t} />)}
+      {hidden.length > 0 && (
+        <li class="assets__fold">
+          <button type="button" class="assets__fold-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <span>Hidden · unverified ({hidden.length})<small>Often spam. Not counted in the total.</small></span>
+            <Icon name="chevron" size={14} />
+          </button>
+        </li>
+      )}
+      {open && hidden.map((t) => <AssetRow key={t.token} t={t} />)}
+    </>
+  );
 }
 
 /** Every token the account holds, with the contract address. STRK and ETH are included. */
 function TokenList({ account, onBack, onAdd }: { account: AccountView; onBack: () => void; onAdd: () => void }) {
   const { rows } = useOtherTokens(account);
-  const strk: TokenBalance | null = account.balances ? { token: "STRK", symbol: "STRK", name: "Starknet Token", decimals: 18, balance: account.balances.STRK } : null;
-  const eth: TokenBalance | null = account.balances ? { token: "ETH", symbol: "ETH", name: "Ether", decimals: 18, balance: account.balances.ETH } : null;
+  const prices = useCorePrices(account.balancesCachedAt ? null : account);
+  const strk: TokenBalance | null = account.balances ? { token: "STRK", symbol: "STRK", name: "Starknet Token", decimals: 18, balance: account.balances.STRK, usd: prices?.STRK } : null;
+  const eth: TokenBalance | null = account.balances ? { token: "ETH", symbol: "ETH", name: "Ether", decimals: 18, balance: account.balances.ETH, usd: prices?.ETH } : null;
   return (
     <main>
-      <Header title="Tokens" onBack={onBack} />
+      <Header title="Manage tokens" onBack={onBack} />
       <p class="token-list__lead">Every token this account holds. A zero balance stays only for a token you added. Unverified tokens can be spam.</p>
       <ul class="assets" aria-label="All tokens">
         {strk && <AssetRow t={strk} detail />}
@@ -550,8 +626,8 @@ function TokenList({ account, onBack, onAdd }: { account: AccountView; onBack: (
         {rows === null && <li class="asset"><span class="asset__name">Loading<small>Reading holdings</small></span></li>}
         {(rows ?? []).map((t) => <AssetRow key={t.token} t={t} detail />)}
       </ul>
-      {!rows?.length && rows !== null && <p class="small">No other tokens yet. STRK and ETH are listed above.</p>}
-      <Btn kind="ghost" onClick={onAdd}>Add a token</Btn>
+      {!rows?.length && rows !== null && <p class="token-list__lead">No other tokens yet. STRK and ETH are listed above.</p>}
+      <Btn kind="ghost" icon="plus" onClick={onAdd}>Add a token</Btn>
     </main>
   );
 }
@@ -611,14 +687,12 @@ function Tile(props: { icon: IconName; label: string; hint?: string; primary?: b
 }
 
 /** The actions for this account, its next step first: deploy, upgrade or register keys, then the everyday ones. */
-function Tiles({ account: a, go, onErr, onDeploy }: { account: AccountView; go: (n: Screen["name"]) => void; onErr: (e: string | null) => void; onDeploy: () => void }) {
+function Tiles({ account: a, go }: { account: AccountView; go: (n: Screen["name"]) => void }) {
   const tiles: preact.JSX.Element[] = [];
   if (a.status === "undeployed") {
     const funded = !!a.balances && !a.balancesCachedAt && BigInt(a.balances.STRK) > 0n;
-    // Opens the deploy review below (fee first); nothing is signed from the tile itself.
-    tiles.push(<Tile key="deploy" icon="key" label="Deploy" hint={funded ? "Review and activate" : "Add STRK first"} primary={funded} disabled={!funded}
-      onClick={() => { onErr(null); onDeploy(); }} />);
-    tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Add funds"} primary={!funded} onClick={() => go("receive")} />);
+    // Deploying has one place: the "Activate this account" card below, which shows the fee first.
+    tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Add STRK to deploy"} primary={!funded} onClick={() => go("receive")} />);
     if (FAUCET_URL && !funded) tiles.push(<Tile key="faucet" icon="external" label="Faucet" hint="Free test STRK" href={FAUCET_URL} />);
   } else {
     // Classic and hybrid accounts both send and swap; the upgrade is an optional card below.
@@ -667,7 +741,7 @@ function AccountTray({ state, selected, onClose, onPick, onAdd }: { state: Publi
   );
 }
 
-function Activate({ account, ask, onDone }: { account: AccountView; ask: number; onDone: () => void }) {
+function Activate({ account, onDone }: { account: AccountView; onDone: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   // Deploying spends STRK: show the fee and ask first.
   const [quote, setQuote] = useState<{ likely: string; max: string; balance: string } | null>(null);
@@ -675,7 +749,6 @@ function Activate({ account, ask, onDone }: { account: AccountView; ask: number;
   const funded = account.balances && !account.balancesCachedAt && BigInt(account.balances.STRK) > 0n;
   const estimate = async () => { setBusy(true); try { setErr(null); setQuote(await rpc("estimateDeploy", { id: account.id })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } };
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (ask > 0 && !quote && !busy) { estimate(); box.current?.scrollIntoView({ behavior: "smooth", block: "center" }); } }, [ask]);
   if (quote) {
     const short = BigInt(quote.balance) < BigInt(quote.max);
     return (
