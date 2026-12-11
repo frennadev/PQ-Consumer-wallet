@@ -125,7 +125,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   stakingValidators: () => staking.validators(),
   stakingWithdrawals: ({ id }) => staking.withdrawals(String(id)),
   prepareStaking: async ({ id, action }) => {
-    const q = await staking.prepare(String(id), action, (calls) => wallet.prepareInvoke(String(id), calls, "hybrid"));
+    const q = await staking.prepare(String(id), action, (calls) => wallet.prepareInvoke(String(id), calls));
     pendingSends.set(q.prepId, { accountId: String(id), amount: "0", to: q.target, label: q.historyLabel });
     return q;
   },
