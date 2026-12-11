@@ -2,9 +2,9 @@
 // Every line says what happened, with what token and how much, to or from whom, when, and where it
 // stands; open it for the full counterparty, fee, reason and transaction hash.
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Copy, Err, Header, Skeleton, TokenMark, usdText } from "./components.js";
+import { Btn, Copy, Err, Header, Skeleton, TokenMark, usdText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { formatUnits, shortAddr } from "../shared/format.js";
 import type { AccountView, HistoryItem, HistoryPage } from "../shared/types.js";
@@ -155,8 +155,8 @@ export function HistoryRow({ i }: { i: HistoryItem }) {
             : <Icon name={itemIcon(i)} size={18} />}
         </span>
         <span class="tx__main">
-          <span class="tx__title">{itemTitle(i)}<StatusBadge i={i} />{(i.unverified || i.in?.unverified) && !failed(i) && <span class="badge badge--warn">Unverified</span>}</span>
-          <small>{itemSub(i)}</small>
+          <span class="tx__title">{itemTitle(i)}<StatusBadge i={i} /></span>
+          <small class="tx__sub">{(i.unverified || i.in?.unverified) && !failed(i) && <span class="badge badge--warn badge--tiny">Unverified</span>}<span>{itemSub(i)}</span></small>
         </span>
         <Amount i={i} />
       </button>
@@ -179,9 +179,13 @@ function useHistory(account: AccountView, count: number) {
   const [loading, setLoading] = useState(true);
   const [n, setN] = useState(count);
   const [tick, setTick] = useState(0);
+  const [retry, setRetry] = useState(0);
+  // The account shown now: an answer for another one (asked before switching) is dropped.
+  const current = useRef(account.id);
+  current.current = account.id;
   useEffect(() => {
     let live = true;
-    setPage(null); setFailed(null); setN(count);
+    setPage(null); setFailed(null); setN(count); setTick(0);
     rpc<HistoryPage>("history", { id: account.id, count, cached: true }).then((p) => { if (live && p.items.length) setPage((cur) => cur ?? p); }).catch(() => {});
     setLoading(true);
     rpc<HistoryPage>("history", { id: account.id, count })
@@ -189,22 +193,29 @@ function useHistory(account: AccountView, count: number) {
       .catch((e) => { if (live) setFailed(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [account.id]);
+  }, [account.id, retry]);
   const pending = !!page?.items.some((i) => i.status === "pending");
   useEffect(() => {
     if (!pending || tick > 60) return; // about five minutes of follow-up
+    let live = true;
+    const id = account.id;
     const t = setTimeout(() => {
-      rpc<HistoryPage>("history", { id: account.id, count: n }).then((p) => setPage(p)).catch(() => {}).finally(() => setTick((x) => x + 1));
+      rpc<HistoryPage>("history", { id, count: n }).then((p) => { if (live && current.current === id) setPage(p); }).catch(() => {}).finally(() => { if (live) setTick((x) => x + 1); });
     }, 5_000);
-    return () => clearTimeout(t);
+    return () => { live = false; clearTimeout(t); };
   }, [pending, tick, account.id, n]);
   const older = async () => {
+    const id = account.id;
     setLoading(true); setFailed(null);
-    try { setPage(await rpc<HistoryPage>("history", { id: account.id, count: n + 25, older: true })); setN(n + 25); }
-    catch (e) { setFailed(e instanceof Error ? e.message : String(e)); }
-    finally { setLoading(false); }
+    try {
+      const p = await rpc<HistoryPage>("history", { id, count: n + 25, older: true });
+      if (current.current !== id) return;
+      setPage(p); setN(n + 25);
+    }
+    catch (e) { if (current.current === id) setFailed(e instanceof Error ? e.message : String(e)); }
+    finally { if (current.current === id) setLoading(false); }
   };
-  return { page, failed: failedLoad, loading, older };
+  return { page, failed: failedLoad, loading, older, reload: () => setRetry((x) => x + 1) };
 }
 
 /** The last few lines on the home screen. */
@@ -222,7 +233,7 @@ export function RecentActivity({ account, onAll }: { account: AccountView; onAll
 }
 
 export function History({ account, onBack }: { account: AccountView; onBack: () => void }) {
-  const { page, failed: err, loading, older } = useHistory(account, 25);
+  const { page, failed: err, loading, older, reload } = useHistory(account, 25);
   const groups: { day: string; items: HistoryItem[] }[] = [];
   for (const i of page?.items ?? []) {
     const day = i.status === "pending" ? "Pending" : i.time ? dayLabel(i.time) : "Earlier";
@@ -247,13 +258,14 @@ export function History({ account, onBack }: { account: AccountView; onBack: () 
         </section>
       ))}
       <Err msg={err} />
-      {page?.more && (
+      {err && !loading && <Btn kind="ghost" onClick={() => (page ? older() : reload())}>Try again</Btn>}
+      {page?.more && !err && (
         <button class="btn ghost" disabled={loading} onClick={older}>
           {loading ? <><span class="spinner" aria-label="working" />Looking further back…</> : "Load older"}
         </button>
       )}
       {page && <a class="history__all" href={EXPLORER_CONTRACT + account.address} target="_blank" rel="noreferrer">Full history on Voyager<Icon name="external" size={12} /></a>}
-      <p class="hint center-text">Tap a line for its details. Shows every token received, STRK and ETH sent, and every transaction this account signed.</p>
+      {!!page?.items.length && <p class="hint center-text">Tap a line for its details. Shows every token received, STRK and ETH sent, and every transaction this account signed.</p>}
     </main>
   );
 }

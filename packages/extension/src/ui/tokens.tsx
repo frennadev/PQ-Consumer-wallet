@@ -39,6 +39,7 @@ export function AddToken({ account, onBack }: { account: AccountView; onBack: ()
         <Field label="Token contract address">
           <input class="input--mono" spellcheck={false} placeholder="0x…" value={address} onInput={(e) => { setAddress((e.target as HTMLInputElement).value); setFound(null); setNote(null); }} />
         </Field>
+        {!found && <Err msg={err} />}
         <Btn disabled={!isAddress(address)} onClick={lookup}>Look up</Btn>
         {found && (
           <div class="summary">
@@ -50,9 +51,9 @@ export function AddToken({ account, onBack }: { account: AccountView; onBack: ()
           </div>
         )}
         {found?.builtin && <p class="notice">{found.symbol} is already listed on the home screen.</p>}
+        {found && <Err msg={err} />}
         {found && !found.builtin && <Btn onClick={add}>Add {found.symbol}</Btn>}
         {note && <div class="set-note" role="status">{note}</div>}
-        <Err msg={err} />
       </section>
       {saved.length > 0 && (
         <section class="stack">

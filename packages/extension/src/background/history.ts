@@ -16,6 +16,10 @@ export interface RawEvent {
   value: bigint;
   hash: string;
   block: number;
+  /** Position of the event in its transaction, when the node says (RPC 0.10 `event_index`). */
+  idx?: number;
+  /** Which scan filter found it (wallet.ts scanTransfers): the same event can come from two. */
+  src?: number;
 }
 
 /** What a transaction's receipt said, kept per hash: receipts never change once accepted. */
@@ -36,14 +40,16 @@ export const normHash = (h: string) => "0x" + BigInt(h).toString(16);
  * Parses one emitted event. Current tokens emit keys [Transfer, from, to] and data [low, high];
  * events from the pre-Cairo-1 ETH contract carry everything in data.
  */
-export function parseTransfer(token: string, e: { keys: string[]; data: string[]; transaction_hash: string; block_number?: number }): RawEvent | null {
+export function parseTransfer(token: string, e: { keys: string[]; data: string[]; transaction_hash: string; block_number?: number; event_index?: number }): RawEvent | null {
   if (e.block_number == null || !e.keys?.length || !eq(e.keys[0], TRANSFER_KEY)) return null;
   let from: string, to: string, low: string, high: string;
   if (e.keys.length >= 3 && e.data.length >= 2) [from, to, low, high] = [e.keys[1], e.keys[2], e.data[0], e.data[1]];
   else if (e.keys.length === 1 && e.data.length >= 4) [from, to, low, high] = [e.data[0], e.data[1], e.data[2], e.data[3]];
   else return null;
   try {
-    return { token, from, to, value: BigInt(low) + (BigInt(high) << 128n), hash: normHash(e.transaction_hash), block: e.block_number };
+    const t: RawEvent = { token, from, to, value: BigInt(low) + (BigInt(high) << 128n), hash: normHash(e.transaction_hash), block: e.block_number };
+    if (typeof e.event_index === "number") t.idx = e.event_index;
+    return t;
   } catch { return null; }
 }
 
@@ -92,12 +98,32 @@ function sides(list: RawEvent[], account: string, dir: "out" | "in"): Side[] {
  */
 export function summarize(events: RawEvent[], account: string, notes: TxNote[] = [], receipts: Record<string, ReceiptInfo> = {}): HistoryItem[] {
   const byTx = new Map<string, RawEvent[]>();
-  const seen = new Set<string>();
+  // The same event can come back from more than one filter (a self-transfer, STRK in the any-token
+  // scan), but two identical transfers in one transaction are two events. With the node's event
+  // index that is exact; without it, keep as many copies as the one filter that saw the most.
+  const base = (e: RawEvent) => `${normHash(e.hash)}|${e.token}|${BigInt(e.from)}|${BigInt(e.to)}|${e.value}`;
+  const most = new Map<string, number>();
+  const perSrc = new Map<string, number>();
   for (const e of events) {
-    // The same event can come back from more than one filter (a self-transfer, STRK in the any-token scan).
-    const k = `${normHash(e.hash)}|${e.token}|${BigInt(e.from)}|${BigInt(e.to)}|${e.value}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
+    if (e.idx != null || e.src == null) continue; // no source known: one copy, as before
+    const k = `${base(e)}|${e.src}`;
+    const n = (perSrc.get(k) ?? 0) + 1;
+    perSrc.set(k, n);
+    most.set(base(e), Math.max(most.get(base(e)) ?? 0, n));
+  }
+  const seen = new Set<string>();
+  const kept = new Map<string, number>();
+  for (const e of events) {
+    const b = base(e);
+    if (e.idx != null) {
+      const k = `${b}|#${e.idx}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+    } else {
+      const n = kept.get(b) ?? 0;
+      if (n >= (most.get(b) ?? 1)) continue;
+      kept.set(b, n + 1);
+    }
     const h = normHash(e.hash);
     const list = byTx.get(h) ?? [];
     list.push(e);
@@ -148,6 +174,8 @@ export function summarize(events: RawEvent[], account: string, notes: TxNote[] =
 /** How long a sent transaction the chain has not returned stays listed (failed ones stay too). */
 export const NOTE_PENDING_MS = 30 * 60_000;
 export const NOTE_FAILED_MS = 24 * 60 * 60_000;
+/** A sent transaction no node knows this long after sending was dropped (nothing was sent). */
+export const DROPPED_AFTER_MS = 3 * 60_000;
 
 /**
  * Lines for transactions this wallet sent that the chain scan has not returned yet. `status`
@@ -166,7 +194,7 @@ export function pendingFromNotes(
     if (known.has(hash) || shown.has(hash)) continue;
     const s = status[hash];
     const age = now - n.at;
-    const dropped = s?.state === "unknown" && age > 3 * 60_000;
+    const dropped = s?.state === "unknown" && age > DROPPED_AFTER_MS;
     const failed = s?.state === "reverted" || s?.state === "rejected" || dropped;
     const landed = s?.state === "succeeded";
     if (age > (failed || landed ? NOTE_FAILED_MS : NOTE_PENDING_MS)) continue;

@@ -61,6 +61,8 @@ export interface AccountView extends StoredAccount {
   balances?: Balances;
   /** Set when `balances` came from the short-lived cache (shown while fresh ones load; never used for decisions). */
   balancesCachedAt?: number;
+  /** The last refresh could not reach the network (raw message, for Details). Balances, if any, are older ones. */
+  balancesError?: string;
   problems?: string[];
   /** Set when the account can be taken with an ECDSA signature alone (threat model C3). */
   emergency?: string;

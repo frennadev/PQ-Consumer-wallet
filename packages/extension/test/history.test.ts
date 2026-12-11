@@ -39,6 +39,13 @@ describe("history: one line per transaction", () => {
     const items = summarize([ev({ value: 5n }), ev({ token: "ETH", from: BOB, to: ME, value: 1n })], ME);
     expect(items[0]).toMatchObject({ kind: "swap", token: "STRK", amount: "5", in: { token: "ETH", amount: "1" } });
   });
+  it("two identical transfers in one transaction are both counted (event index or per-filter count)", () => {
+    const a = ev({ value: 5n, to: BOB });
+    expect(summarize([{ ...a, idx: 1 }, { ...a, idx: 2 }, { ...a, idx: 1 }], ME)[0]!.amount).toBe("10");
+    // Without an index: the STRK filter saw it twice, the any-token filter once -> two transfers.
+    expect(summarize([{ ...a, src: 0 }, { ...a, src: 0 }, { ...a, src: 2 }], ME)[0]!.amount).toBe("10");
+  });
+
   it("the same event from the from-scan and the to-scan counts once", () => {
     const self = ev({ to: ME, value: 7n });
     expect(summarize([self, { ...self }], ME)).toHaveLength(1);

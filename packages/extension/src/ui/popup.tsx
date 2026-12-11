@@ -1,12 +1,13 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { rpc } from "./rpc.js";
+import { LOCKED_EVENT, rpc } from "./rpc.js";
 import { Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, Steps, TokenIcon, TokenLogo, lightsOf, statusText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
+import { padAddress } from "../shared/input.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
-import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
+import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 import { distinctProviders } from "../shared/network.js";
 import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
@@ -23,6 +24,14 @@ function App() {
   const [state, setState] = useState<PublicState | null>(null);
   const [screen, setScreen] = useState<Screen>({ name: "home" });
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  // Auto-lock while a screen was open: Unlock goes over it, and the screen (with what was typed)
+  // stays mounted underneath until the password is back.
+  const [relocked, setRelocked] = useState(false);
+  useEffect(() => {
+    const on = () => setRelocked(true);
+    window.addEventListener(LOCKED_EVENT, on);
+    return () => window.removeEventListener(LOCKED_EVENT, on);
+  }, []);
 
   // Every state request takes a ticket; a reply is used only if no newer request started since.
   // Without this, a balance fetch still in flight when you press Lock lands afterwards and
@@ -36,9 +45,18 @@ function App() {
       setState(s);
       if (balances && s.unlocked && s.accounts.length) {
         const full = await rpc<PublicState>("state", { balances: true });
-        if (ticket === seq.current) setState(full);
+        if (ticket === seq.current) setState((prev) => keepBalances(full, prev ?? s));
       }
     } catch (e) { if (ticket === seq.current) setLoadErr(errMsg(e)); }
+  };
+  // The previous state, to keep the last balances on screen when a refresh cannot reach the network.
+  const keepBalances = (next: PublicState, prev: PublicState | null): PublicState => {
+    if (!prev) return next;
+    return { ...next, accounts: next.accounts.map((a) => {
+      if (a.balances || !a.balancesError) return a;
+      const old = prev.accounts.find((o) => o.id === a.id && o.address === a.address);
+      return old?.balances ? { ...a, balances: old.balances, balancesCachedAt: old.balancesCachedAt ?? Date.now() } : a;
+    }) };
   };
   useEffect(() => { reload(); }, []);
   // Keep balances current while the home screen is open (the web preview page stays open for
@@ -50,7 +68,7 @@ function App() {
     const tick = () => {
       if (document.visibilityState !== "visible") return;
       const ticket = ++seq.current;
-      rpc<PublicState>("state", { balances: true }).then((s) => { if (ticket === seq.current) setState(s); }).catch(() => {});
+      rpc<PublicState>("state", { balances: true }).then((s) => { if (ticket === seq.current) setState((prev) => keepBalances(s, prev)); }).catch(() => {});
     };
     const t = setInterval(tick, 15_000);
     document.addEventListener("visibilitychange", tick);
@@ -58,15 +76,33 @@ function App() {
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", tick); window.removeEventListener("focus", tick); };
   }, [onHome]);
 
-  if (loadErr) return <main><Err msg={loadErr} /></main>;
+  if (loadErr && !state) {
+    return (
+      <main>
+        <Header title={WALLET_NAME} />
+        <Err msg={loadErr} />
+        <Btn onClick={() => { setLoadErr(null); return reload(); }}>Try again</Btn>
+        <Btn kind="ghost" onClick={async () => { await rpc("lock").catch(() => {}); setLoadErr(null); await reload(false); }}>Lock the wallet</Btn>
+      </main>
+    );
+  }
   if (!state) return <main class="center"><span class="spinner" /></main>;
   if (!state.initialized) return <Onboarding onDone={() => reload()} />;
-  if (!state.unlocked) return <Unlock onDone={() => reload()} />;
+  if (!state.unlocked && !relocked) return <Unlock onDone={() => reload()} />;
 
   const selected = state.accounts.find((a) => a.id === state.selectedId) ?? state.accounts[0] ?? null;
   const go = (name: Screen["name"]) => { document.body.dataset.dir = "fwd"; setScreen({ name } as Screen); };
   const back = () => { document.body.dataset.dir = "back"; setScreen({ name: "home" }); reload(); };
+  const body = screenFor();
+  return (
+    <>
+      <div style={{ display: relocked ? "none" : "contents" }} aria-hidden={relocked || undefined}>{body}</div>
+      {relocked && <Unlock kept onDone={() => { setRelocked(false); reload(false); }} />}
+    </>
+  );
 
+  function screenFor() {
+  if (!state) return null;
   switch (screen.name) {
     case "add": return <AddAccount onBack={back} />;
     case "add-token": return selected ? <AddToken account={selected} onBack={back} /> : null;
@@ -79,6 +115,7 @@ function App() {
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;
     default: return <Home state={state} selected={selected} go={go} reload={reload} />;
+  }
   }
 }
 
@@ -184,7 +221,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
   );
 }
 
-function Unlock({ onDone }: { onDone: () => void }) {
+function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -198,8 +235,8 @@ function Unlock({ onDone }: { onDone: () => void }) {
       <div class="night__sky" aria-hidden="true"><Sky seed="aetherbase" lights="two" /></div>
       <header class="night__head">
         <Brand word={false} size={56} />
-        <h1 class="night__title">Welcome back</h1>
-        <p class="night__tag">Enter your password to unlock AetherBase.</p>
+        <h1 class="night__title">{kept ? "Locked" : "Welcome back"}</h1>
+        <p class="night__tag">{kept ? "The wallet locked itself after a while without use. Unlock to carry on where you were; what you entered is kept." : "Enter your password to unlock AetherBase."}</p>
       </header>
       <form class="lock__form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <label class="lock__pw">
@@ -312,24 +349,35 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
           <div class="sky__balance">
             {prices === null || selected.status === "undeployed" ? (
               <>
-                <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton w="5ch" />}</b>
+                <b class="num" key={selected.balances?.STRK}>{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : selected.balancesError ? "—" : <Skeleton w="5ch" />}</b>
                 <span>STRK</span>
               </>
             ) : (
-              <b class="num" key={total ?? "-"} title="Total value of this account's tokens that have a price">{total !== null ? fmtUsd(total) : <Skeleton w="5ch" />}</b>
+              <b class="num" key={total ?? "-"} title="Total value of this account's tokens that have a price">{total !== null ? fmtUsd(total) : selected.balancesError && !selected.balances ? "—" : <Skeleton w="5ch" />}</b>
             )}
           </div>
-          {(selected.balancesCachedAt || othersCached) && <span class="updating" role="status"><span class="spinner spinner--xs" aria-hidden="true" />Updating</span>}
+          {selected.balancesError
+            ? <span class="updating updating--stale" role="status"><Icon name="alert" size={12} />{selected.balances ? `As of ${agoText(selected.balancesCachedAt)}` : "Not checked"}</span>
+            : (selected.balancesCachedAt || othersCached) && <span class="updating" role="status"><span class="spinner spinner--xs" aria-hidden="true" />Updating</span>}
           <span class="sky__addr">
-            <a href={EXPLORER_CONTRACT + selected.address} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(selected.address)}</code></a>
-            <Copy text={selected.address} bare />
+            <a href={EXPLORER_CONTRACT + padAddress(selected.address)} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(padAddress(selected.address))}</code></a>
+            <Copy text={padAddress(selected.address)} bare />
           </span>
         </Sky>
       )}
       {selected && (
         <Tiles account={selected} go={go} onErr={setErr} onDeploy={() => setDeployAsk((n) => n + 1)} />
       )}
-      {selected?.problems?.map((p, i) => <div key={i} class="warn small">{p}</div>)}
+      {selected?.balancesError && (
+        <section class="notice notice--warn small offline" role="status">
+          <Icon name="alert" size={14} />
+          <span class="offline__body">
+            <span>{selected.balances ? "Couldn't reach Starknet. Showing the last balances this wallet read; they may be out of date." : "Couldn't reach Starknet, so balances and account checks are not shown yet."}</span>
+            <span class="offline__actions"><button type="button" class="link-btn" onClick={() => reload()}>Retry</button><ErrDetails raw={selected.balancesError} /></span>
+          </span>
+        </section>
+      )}
+      {selected?.problems?.map((p, i) => { const t = problemText(p); return <div key={i} class="warn small">{t.text}{t.details && <ErrDetails raw={t.details} />}</div>; })}
       {selected && migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length - 1) && (
         <div class="warn small">
           Last upgrade stopped at “{MIGRATION_STEPS[Math.min(migration.step, MIGRATION_STEPS.length - 1)]}”{migration.error ? `: ${friendlyError(migration.error).text}` : "."}
@@ -358,9 +406,9 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       )}
       {selected && <Err msg={err} />}
       {selected && selected.status !== "undeployed" && (
-        <ul class="assets" aria-label="Assets">
-          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.STRK, 18, prices?.STRK) && <small>{usdOf(selected.balances.STRK, 18, prices?.STRK)}</small>}</span></li>
-          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.ETH, 18, prices?.ETH) && <small>{usdOf(selected.balances.ETH, 18, prices?.ETH)}</small>}</span></li>
+        <ul class={`assets${selected.balancesError ? " assets--stale" : ""}`} aria-label="Assets">
+          <li class="asset"><TokenIcon sym="STRK" /><span class="asset__name">Starknet Token<small>Pays network fees</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.STRK, 18, 4) : selected.balancesError ? "—" : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.STRK, 18, prices?.STRK) && <small>{usdOf(selected.balances.STRK, 18, prices?.STRK)}</small>}</span></li>
+          <li class="asset"><TokenIcon sym="ETH" /><span class="asset__name">Ether<small>Ether on Starknet</small></span><span class="asset__value"><b class="num">{selected.balances ? formatUnits(selected.balances.ETH, 18, 6) : selected.balancesError ? "—" : <Skeleton />}</b>{selected.balances && usdOf(selected.balances.ETH, 18, prices?.ETH) && <small>{usdOf(selected.balances.ETH, 18, prices?.ETH)}</small>}</span></li>
           <OtherTokens rows={others} />
         </ul>
       )}
@@ -373,6 +421,23 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
     </main>
   );
+}
+
+/** "5 min ago" for a cached balance's time. */
+function agoText(at?: number): string {
+  if (!at) return "earlier";
+  const m = Math.round((Date.now() - at) / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 36 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+/** An account problem from the background in plain words; the technical text behind Details. */
+function problemText(p: string): { text: string; details: string | null } {
+  if (/unpinned class|is not a pinned class/i.test(p)) return { text: "This account runs contract code this wallet does not recognize, so it will not sign for it. Your funds are not moved.", details: p };
+  if (/differs from the key derived from the words|not registered/i.test(p)) return { text: "The keys stored on this account are not the keys from your recovery words, so this wallet will not sign for it.", details: p };
+  return friendlyError(p);
 }
 
 /** "≈ $1,234.56" for a token amount, or null without a price. */

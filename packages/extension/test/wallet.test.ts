@@ -47,6 +47,9 @@ const chain = {
   executeDelayMs: 0,
   simOpts: null as any, // options of the last simulateTransaction
   callContractFails: false, // token reads (symbol/decimals) fail: not an ERC-20
+  executeError: null as any, // execute throws this (after signing)
+  recipient: "account" as "account" | "token" | "contract",
+  nonceBlocks: [] as string[],
 };
 const RPC_A = "https://rpc-a.test";
 const RPC_B = "https://rpc-b.test";
@@ -73,12 +76,18 @@ vi.mock("starknet", async (orig) => {
     async getTransactionStatus(h: string) {
       const s = chain.txStatus[BigInt(h).toString()];
       if (!s) throw new Error("29: Transaction hash not found");
+      if (s === "429") throw new Error("429 Too Many Requests");
       return s;
     }
     async callContract(c: any) {
-      if (chain.callContractFails && c?.entrypoint !== "balance_of" && c?.entrypoint !== "balanceOf") throw new Error("Entry point not found");
+      const entrypoint = c?.entrypoint;
+      if (chain.callContractFails && entrypoint !== "balance_of" && entrypoint !== "balanceOf") throw new Error("Entry point not found");
+      if (entrypoint === "supports_interface") return [chain.recipient === "account" ? "0x1" : "0x0"];
+      if (entrypoint === "decimals") return chain.recipient === "token" ? ["0x12"] : (() => { throw new Error("Requested entrypoint does not exist"); })();
+      if (entrypoint === "symbol") return ["0x" + Buffer.from("USDC").toString("hex")];
       return ["0x" + chain.fees.balance.toString(16), "0x0"];
     }
+    async getNonceForAddress(_a: string, block: string) { chain.nonceBlocks.push(block); return "0x7"; }
   }
   class Account {
     constructor(public opts: any) {}
@@ -88,6 +97,11 @@ vi.mock("starknet", async (orig) => {
     }
     async execute(calls: any, details?: any) {
       chain.lastSigner = this.opts.signer;
+      if (chain.executeError) {
+        // Like starknet.js: sign the transaction first, then the submission fails.
+        if (typeof this.opts.signer === "object") await this.opts.signer.signRaw("0xbeef");
+        throw chain.executeError;
+      }
       if (chain.executeDelayMs) await new Promise((r) => setTimeout(r, chain.executeDelayMs));
       chain.fees.sentDetails = details;
       chain.executed.push(calls);
@@ -96,7 +110,7 @@ vi.mock("starknet", async (orig) => {
     }
     // Like starknet.js: a custom signer's array as it is, a plain key's signature as { r, s }.
     async signMessage() { chain.lastSigner = this.opts.signer; return typeof this.opts.signer === "string" ? { r: 1n, s: 2n, recovery: 0 } : ["0x1"]; }
-    async getNonce() { return "0x7"; }
+    async getNonce(block?: string) { chain.nonceBlocks.push(String(block)); return "0x7"; }
   }
   return { ...real, RpcProvider, Account };
 });
@@ -176,6 +190,9 @@ beforeEach(async () => {
   chain.executeDelayMs = 0;
   chain.simOpts = null;
   chain.callContractFails = false;
+  chain.executeError = null;
+  chain.recipient = "account";
+  chain.nonceBlocks = [];
   wallet.AGREE_GRACE_MS.ms = 50;
   local.accounts = [account()];
   local.settings = { autoLockMinutes: 15, rpcUrls: [RPC_A, RPC_B] };
@@ -244,7 +261,9 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
   it("a classic OpenZeppelin account sends with its ECDSA key, checked and simulated first", async () => {
     const q = await transfer();
     expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
-    expect(chain.lastSigner).toBe(keys.ecdsaPrivateKey); // the plain key: [r, s], no Falcon
+    // The plain key ([r, s], no Falcon), wrapped only to learn the transaction hash before submitting.
+    expect(chain.lastSigner).not.toBeInstanceOf(kit.HybridSigner);
+    expect((chain.lastSigner as any).pk).toBe(keys.ecdsaPrivateKey);
   });
 
   it.each([["Argent 0.4.0", ARGENT_040], ["Argent 0.5.0", ARGENT_050], ["Braavos 1.2.0", BRAAVOS_120]])("%s without extra signers is signed too", async (_, cls) => {
@@ -641,6 +660,44 @@ describe("a prepared transaction is sent once", () => {
     expect(chain.executed).toHaveLength(1);
   });
 
+  it("a failure before submitting is not kept: the same prepId then asks for a new review", async () => {
+    const q = await send();
+    chain.state.ecdsaPublicKey = "0x123";
+    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/refusing to sign/);
+    chain.state = goodState();
+    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/review the transaction again/);
+    const q2 = await send();
+    expect(await wallet.sendPrepared(q2.prepId)).toBe("0xfeed");
+  });
+
+  it("a refusal by the node (an RPC error code) is passed on and not kept", async () => {
+    const q = await send();
+    chain.executeError = Object.assign(new Error("RPC: starknet_addInvokeTransaction 52: Invalid transaction nonce"), { baseError: { code: 52, message: "Invalid transaction nonce" } });
+    const signed: string[] = [];
+    await expect(wallet.sendPrepared(q.prepId, async (h) => { signed.push(h); })).rejects.toThrow(/nonce/);
+    expect(signed).toEqual(["0xbeef"]); // the caller saw the hash and takes its note back
+    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/review the transaction again/);
+  });
+
+  it("no answer after signing: returns the signed hash to follow, never an error that invites paying twice", async () => {
+    const q = await send();
+    chain.executeError = new Error("fetch failed");
+    const signed: string[] = [];
+    expect(await wallet.sendPrepared(q.prepId, async (h) => { signed.push(h); })).toBe("0xbeef");
+    expect(signed).toEqual(["0xbeef"]);
+    expect(wallet.wasUnconfirmed("0xbeef")).toBe(true);
+    // A repeat gets the same hash; nothing is signed again.
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xbeef");
+    const [st] = await wallet.pendingStatus("a1", "0xbeef");
+    expect(st).toMatchObject({ hash: "0xbeef", state: "unknown", unconfirmed: true });
+  });
+
+  it("the nonce is read at the block being built, so a quick second send gets the next one", async () => {
+    const q = await send();
+    await wallet.sendPrepared(q.prepId);
+    expect(chain.nonceBlocks[0]).toBe("pre_confirmed");
+  });
+
   it("an unknown prepId is refused", async () => {
     await expect(wallet.sendPrepared("nope")).rejects.toThrow(/expired/);
   });
@@ -759,6 +816,25 @@ describe("send: obviously wrong recipients and Max", () => {
     expect(ok.prepId).toBeTruthy();
     const m = await wallet.maxSendable("a1", "STRK");
     expect(BigInt(m.max)).toBe(10n ** 18n - (fee * 11n) / 10n);
+  });
+
+  it("refuses a token contract only the chain can recognise (not STRK/ETH, not the token sent)", async () => {
+    chain.recipient = "token";
+    chain.fees.balance = 10n ** 20n;
+    await expect(wallet.prepareTransfer("a1", "STRK", "0x" + "12".repeat(31), 1n)).rejects.toThrow(/USDC token contract, not a wallet/);
+    chain.recipient = "account";
+    expect((await wallet.prepareTransfer("a1", "STRK", "0x" + "12".repeat(31), 1n)).prepId).toBeTruthy();
+  });
+
+  it("an amount above the balance says so with the balance, not as a contract error", async () => {
+    chain.fees.balance = 5n * 10n ** 17n;
+    await expect(wallet.prepareTransfer("a1", "ETH", "0x" + "12".repeat(31), 10n ** 18n, 18, "ETH")).rejects.toThrow("Amount is more than your balance (0.5 ETH).");
+  });
+
+  it("node error codes are read as numbers: a 429 is not 'transaction not found', a 520 not 'no contract'", async () => {
+    expect(await wallet.txStatus("0xabc")).toEqual({ state: "unknown" }); // the mock's "29: Transaction hash not found"
+    chain.txStatus[BigInt("0x1abc").toString()] = "429";
+    expect((await wallet.txStatus("0x1abc")).state).toBe("pending");
   });
 
   it("recent recipients come from this wallet's own sends only", async () => {

@@ -1,7 +1,7 @@
 // Approval window for dapp requests: connect, invoke, sign typed data.
 import { Fragment, render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { rpc } from "./rpc.js";
+import { LOCKED_EVENT, rpc } from "./rpc.js";
 import { Addr, Btn, CallsList, Err, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, SkyDot, TokenEffects, lightsOf, statusText } from "./components.js";
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
@@ -30,6 +30,12 @@ function App() {
     }
   };
   useEffect(() => { load().catch((e) => setErr(errMsg(e))); }, []);
+  // Auto-lock while the window is open: show the unlock form again; unlocking reloads the request.
+  useEffect(() => {
+    const on = () => setState((s) => (s ? { ...s, unlocked: false } : s));
+    window.addEventListener(LOCKED_EVENT, on);
+    return () => window.removeEventListener(LOCKED_EVENT, on);
+  }, []);
   // Keep the service worker, and this request waiting in it, alive while the window is open.
   useEffect(() => { const t = setInterval(() => { rpc("ping").catch(() => {}); }, 20_000); return () => clearInterval(t); }, []);
 
@@ -39,7 +45,16 @@ function App() {
   const reject = () => rpc("approvalReject", { id, prepId: quote?.prepId }).finally(() => window.close());
   // `extra`: a connect names the account the window showed (the wallet refuses if that changed).
   const approve = async (extra: Record<string, unknown> = {}) => {
-    try { await rpc("approvalConfirm", { id, prepId: quote?.prepId, ...extra }); window.close(); } catch (e) { setErr(errMsg(e)); }
+    try { await rpc("approvalConfirm", { id, prepId: quote?.prepId, ...extra }); window.close(); }
+    catch (e) {
+      setErr(errMsg(e));
+      // That quote is used up (the background forgot it): the request stays open with a fresh
+      // review, so pressing the button again never resends an old one.
+      if (req.kind === "invoke" && errMsg(e) !== "locked") {
+        setQuote(null);
+        rpc<FeeQuote>("approvalQuote", { id }).then(setQuote).catch((e2) => setErr(errMsg(e2)));
+      }
+    }
   };
 
   if (!state.unlocked) {

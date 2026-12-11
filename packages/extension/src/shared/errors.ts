@@ -1,5 +1,6 @@
 // Turns raw RPC / starknet.js / contract errors into one plain sentence for the user. The raw
 // text stays available behind "Details" (see ui/components.tsx Err).
+import { NETWORK_LABEL } from "./network.js";
 
 export interface FriendlyError {
   /** What happened and what to do, in plain words. */
@@ -13,22 +14,38 @@ const fmtStrk = (fri: string) => (Number(BigInt(fri)) / 1e18).toFixed(4);
 /** A transaction the network refused at submission was never included: no fee was taken. */
 const NOT_SENT = "Nothing was sent and no fee was charged.";
 
+/** Network fees moved above the limits signed at review time: a fresh review fixes it. */
+const FEES_ROSE = `Network fees rose since your review. Review again to get a new fee. ${NOT_SENT}`;
+
 const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
+  // The background answers "locked" to every call after auto-lock (index.ts); the popup routes to
+  // Unlock and keeps what was typed (ui/rpc.ts).
+  [/^locked$/, () => "The wallet locked itself after a while without use. Unlock to continue; what you entered is kept."],
+  [/^wrong password$/i, () => "Incorrect password. Try again."],
+  [/^no response from the wallet background$/, () => "The wallet did not answer. Try again; if it keeps happening, close the wallet and open it again."],
+  // Before the balance rules: these are the transfer itself, not the fee.
+  [/ERC20: insufficient balance|u256_sub Overflow/i, () =>
+    `You don't have enough of this token for this. ${NOT_SENT}`],
   [/exceed balance \((\d+)\)/i, (m) =>
     `Not enough STRK to cover this transaction's fee limit (your balance was ${fmtStrk(m[1]!)} STRK at the time). Add STRK and try again. ${NOT_SENT}`],
-  [/Resources bounds.*exceed balance|exceed(s)? (the )?balance|insufficient (account )?balance|Insufficient max fee/i, () =>
+  // RPC 0.8+ error 53 (resources don't cover the minimal fee) and the sequencer's price-bound
+  // messages: the bounds from the review are too low now, the balance is not the problem.
+  [/\b53: |resources don'?t cover|minimal transaction (fee|cost)|Max fee is smaller than the minimal|gas price .{0,80}(lower|smaller|less) than|Insufficient max (L1 |L2 |L1 data |L1Data|L1|L2)?\s*gas price|Insufficient max fee|FEE_BELOW_MINIMUM|fee below minimum|REPLACEMENT_TRANSACTION_UNDERPRICED|replacement transaction underpriced/i, () => FEES_ROSE],
+  [/Resources bounds.*exceed balance|exceed(s)? (the )?balance|insufficient account balance|\b54: |Account balance is smaller than/i, () =>
     `Not enough STRK to cover this transaction's fee. Add STRK and try again. ${NOT_SENT}`],
   [/invalid transaction nonce|nonce.*(too (low|high)|invalid)|InvalidTransactionNonce/i, () =>
-    "Another transaction from this account is still being processed. Wait a minute and try again."],
+    "Your previous transaction from this account is still being processed. Wait until it is confirmed, then review again. Nothing was sent."],
   [/Account: invalid signature|invalid signature|signature rejected|is_valid_signature/i, (_m, raw) =>
     /addInvokeTransaction|validation failed/i.test(raw)
       ? `The network rejected this account's signature. Check that the account is set up for these words, then try again. ${NOT_SENT}`
       : "The signature was rejected."],
   [/Transaction TTL|evicted from the mempool/i, () =>
     "The network dropped the transaction before including it, usually when it is busy. Check the account's history on Voyager before trying again."],
-  [/429|too many requests|rate limit|cu limit|too fast/i, () =>
+  [/Contract not found/i, () => `No account is deployed at this address on Starknet ${NETWORK_LABEL}.`],
+  [/Requested entrypoint does not exist|ENTRYPOINT_NOT_FOUND|Entry ?point .{0,80} not found/i, () => "This address isn't a token contract."],
+  [/\b429\b|too many requests|rate limit|cu limit|too fast/i, () =>
     "The network service is busy (rate limited). Wait a few seconds and try again, or add your own RPC URL in Settings."],
-  [/fetch failed|Failed to fetch|NetworkError|ECONN|ETIMEDOUT|timeout|50[234]/i, () =>
+  [/fetch failed|Failed to fetch|NetworkError|ECONN|ETIMEDOUT|timeout|\b50[234]\b/i, () =>
     "Could not reach the Starknet network. Check your connection and try again."],
   [/Class hash .* not (found|declared)|ClassHashNotFound|is not declared/i, () =>
     "A contract this step needs is not available on this network yet."],
@@ -45,7 +62,7 @@ export function friendlyError(raw: string): FriendlyError {
   if (!msg) return { text: "Something went wrong.", details: null };
   for (const [re, say] of RULES) {
     const m = msg.match(re);
-    if (m) return { text: say(m, msg), details: msg };
+    if (m) return { text: say(m, msg), details: /^(locked|wrong password|no response from the wallet background)$/i.test(msg) ? null : msg };
   }
   // Already a sentence written by this wallet (no RPC dump): show as is.
   const technical = /RPC:|starknet_|\{|0x[0-9a-f]{20,}|Error in the called contract|execution failed/i.test(msg);
