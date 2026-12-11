@@ -679,6 +679,13 @@ describe("a prepared transaction is sent once", () => {
     await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/review the transaction again/);
   });
 
+  it("a local error after signing (not a transport failure) is passed on, not shown as maybe sent", async () => {
+    const q = await send();
+    chain.executeError = new Error("Cannot convert undefined to a BigInt");
+    await expect(wallet.sendPrepared(q.prepId, async () => {})).rejects.toThrow(/BigInt/);
+    expect(wallet.wasUnconfirmed("0xbeef")).toBe(false);
+  });
+
   it("no answer after signing: returns the signed hash to follow, never an error that invites paying twice", async () => {
     const q = await send();
     chain.executeError = new Error("fetch failed");

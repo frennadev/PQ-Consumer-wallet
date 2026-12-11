@@ -24,6 +24,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 // PQ_NETWORK=SN_MAIN (with PQ_DEVNET pointing at a mainnet fork) tests the mainnet build.
 const MAINNET = process.env.PQ_NETWORK === "SN_MAIN";
+// The id dapps see: the mainnet build keeps "pqvault"; the Sepolia build is apart so both can be installed.
+const WALLET_ID = MAINNET ? "pqvault" : "pqvault_sepolia";
 if (MAINNET && !process.env.PQ_DEVNET) throw new Error("the mainnet build is tested on a devnet fork only (set PQ_DEVNET)");
 const CHAIN_ID = MAINNET ? "0x534e5f4d41494e" : "0x534e5f5345504f4c4941";
 const DIST = resolve(ROOT, MAINNET ? "packages/extension/dist-mainnet" : "packages/extension/dist");
@@ -351,7 +353,6 @@ async function classicFlow(ctx, popup, s, keys) {
 async function dappFlow(ctx, s, keys, { classic = false } = {}) {
   const tag = classic ? "classic dapp" : "dapp";
   // Local dapp: get-starknet style discovery of window.starknet_pqvault (Sepolia build: starknet_pqvault_sepolia).
-  const WALLET_ID = MAINNET ? "pqvault" : "pqvault_sepolia";
   const html = `<!doctype html><meta charset=utf-8><title>e2e dapp</title><body><script>
     window.run = async (type, params) => { const w = window["starknet_${WALLET_ID}"]; if (!w) throw new Error("wallet not injected"); return w.request({ type, params }); };
   </script>`;
@@ -448,7 +449,7 @@ async function dappLibsFlow(ctx, s) {
     await page.goto(`http://localhost:${server.address().port}/`);
     await page.waitForFunction(() => !!window.dappLibs);
     const found = await page.evaluate(() => dappLibs.discover());
-    const me = found.find((w) => w.id === "pqvault");
+    const me = found.find((w) => w.id === WALLET_ID);
     check("dapp libs: get-starknet lists the wallet", !!me, JSON.stringify(found));
     check("dapp libs: listed with its name and icon", !!me && me.hasIcon && /AetherBase|PQ Vault/.test(me.name), me?.name);
 
@@ -463,7 +464,7 @@ async function dappLibsFlow(ctx, s) {
       return resultP;
     };
     // This origin is new to the wallet, so connecting asks for approval again.
-    const address = await approve("Connect", () => dappLibs.connect("pqvault"));
+    const address = await approve("Connect", () => dappLibs.connect(WALLET_ID));
     check("dapp libs: WalletAccount.connect returns the hybrid account", BigInt(address) === BigInt(s.address), address);
 
     const td = {

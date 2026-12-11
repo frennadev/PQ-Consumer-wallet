@@ -1191,7 +1191,9 @@ async function signAndSend(p: Prepared, onSigned?: OnSigned): Promise<string> {
   try {
     ({ transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any));
   } catch (e) {
-    if (!signed || refusedByNode(e)) throw e;
+    // Only a transport failure (no answer, timeout, gateway error) can hide a submitted
+    // transaction. Anything else (a node refusal, a local error before sending) is a plain failure.
+    if (!signed || refusedByNode(e) || (rpcCode(e) === undefined && !isTransient(e))) throw e;
     // Signed and possibly submitted, but no answer: follow the hash instead of failing.
     unconfirmed.add(normHash(signed));
     return signed;
