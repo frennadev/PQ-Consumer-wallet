@@ -787,7 +787,7 @@ export const AGREE_GRACE_MS = { ms: 600 };
 async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): Promise<T> {
   // One URL per origin: two URLs of the same provider are one opinion, not two.
   const rpcUrls = store.normalizeRpcUrls((await store.getSettings()).rpcUrls);
-  if (!rpcUrls.length) throw new Error("no https RPC provider configured");
+  if (!rpcUrls.length) throw new Error("No usable RPC provider is set. Add one starting with https:// in Settings.");
   const need = rpcUrls.length >= 2 ? 2 : 1;
   // Each provider gets its own retries on rate limits and timeouts before it counts as down.
   // Settles as soon as `need` answers agree and no answer so far disagrees; a provider still busy

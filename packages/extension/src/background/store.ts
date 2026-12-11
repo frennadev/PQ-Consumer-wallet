@@ -93,7 +93,7 @@ export const getSettings = async () => {
   return s;
 };
 /**
- * RPC URLs as saved: trimmed, https only, one per origin (the first wins). Two URLs on one origin
+ * RPC URLs as saved: trimmed, https only (http only to this computer), one per origin (the first wins). Two URLs on one origin
  * are one provider: they must not count as the two agreeing providers the checks before signing need.
  */
 export function normalizeRpcUrls(urls: unknown): string[] {
@@ -101,9 +101,13 @@ export function normalizeRpcUrls(urls: unknown): string[] {
   const seen = new Set<string>();
   for (const raw of Array.isArray(urls) ? urls : []) {
     const u = String(raw ?? "").trim();
-    if (!/^https:\/\//i.test(u)) continue;
-    let origin: string;
-    try { origin = new URL(u).origin; } catch { continue; }
+    let url: URL;
+    try { url = new URL(u); } catch { continue; }
+    // https, or plain http to a node on this computer (a local Pathfinder/Juno node, a devnet):
+    // that traffic never leaves the machine.
+    const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) continue;
+    const origin = url.origin;
     if (seen.has(origin)) continue;
     seen.add(origin);
     out.push(u);
@@ -116,7 +120,7 @@ export async function saveSettings(patch: Partial<Settings>): Promise<Settings> 
   const s = { ...(await getSettings()), ...patch };
   s.autoLockMinutes = Math.min(240, Math.max(1, Number(s.autoLockMinutes) || 15));
   s.rpcUrls = normalizeRpcUrls(s.rpcUrls);
-  if (!s.rpcUrls.length) throw new Error("at least one https RPC URL is required");
+  if (!s.rpcUrls.length) throw new Error("Add at least one RPC URL that starts with https://");
   await setLocal("settings", s);
   return s;
 }

@@ -53,6 +53,11 @@ describe("vault storage", () => {
 });
 
 describe("RPC providers on save (finding 7)", () => {
+  it("accepts plain http only for a node on this computer", () => {
+    expect(store.normalizeRpcUrls(["http://127.0.0.1:5050/rpc", "http://localhost:9545", "http://[::1]:6060", "http://192.168.1.5:9545", "http://localhost.evil.test"]))
+      .toEqual(["http://127.0.0.1:5050/rpc", "http://localhost:9545", "http://[::1]:6060"]);
+  });
+
   it("keeps one https URL per origin, so one provider cannot count as two", () => {
     expect(store.normalizeRpcUrls([" https://a.test/rpc ", "https://a.test/v2?key=1", "http://b.test", "https://B.test/x", "junk", "https://b.test/y"]))
       .toEqual(["https://a.test/rpc", "https://B.test/x"]);
@@ -63,7 +68,7 @@ describe("RPC providers on save (finding 7)", () => {
     expect(s.rpcUrls).toEqual(["https://a.test"]);
     expect(s.autoLockMinutes).toBe(240);
     expect(local.settings.rpcUrls).toEqual(["https://a.test"]);
-    await expect(store.saveSettings({ rpcUrls: ["http://x.test"] })).rejects.toThrow(/at least one https/);
+    await expect(store.saveSettings({ rpcUrls: ["http://x.test"] })).rejects.toThrow(/at least one RPC URL that starts with https/);
   });
 });
 
