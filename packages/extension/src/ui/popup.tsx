@@ -7,6 +7,7 @@ import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
+import { distinctProviders } from "../shared/network.js";
 import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
@@ -906,7 +907,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
         <section class="set-section">
           <h2>{hybrid.label}</h2>
           <div class="set-list">
-            <SetRow icon="rotate" title="Rotate keys" sub={`New ECDSA + Falcon pair · key ${hybrid.keyIndex} → ${hybrid.keyIndex + 1}`} label={`Review rotation for ${hybrid.label}`} open={open === "rotate"}
+            <SetRow icon="rotate" title="Rotate keys" sub={`New ECDSA + Falcon pair · key ${hybrid.keyIndex}${rot ? ` → ${rot.nextIndex}` : ""}`} label={`Review rotation for ${hybrid.label}`} open={open === "rotate"}
               onClick={async () => {
                 if (open === "rotate") { if (rot) rpc("drop", { prepId: rot.prepId }); setRot(null); return toggle("rotate"); }
                 toggle("rotate");
@@ -955,7 +956,14 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
               <label class="sr-only" for="set-rpc">{NETWORK_LABEL} RPC URLs, one per line</label>
               <textarea id="set-rpc" rows={4} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} />
               <span class="hint">One https URL per line. The first that answers is used.</span>
-              <Btn onClick={async () => { const urls = rpcs.split("\n"); if (await save({ rpcUrls: urls }, "RPC endpoints saved.")) setSaved(urls.map((u) => u.trim()).filter((u) => /^https:\/\//.test(u))); }}>Save endpoints</Btn>
+              {distinctProviders(saved) < 2 && <div class="warn small">Add a second provider (another company's RPC URL). With only one, the checks before every signature trust that single provider.</div>}
+              <Btn onClick={async () => {
+                try {
+                  const s = await rpc<{ rpcUrls: string[] }>("setSettings", { settings: { rpcUrls: rpcs.split("\n") } });
+                  setErr(null); setSaved(s.rpcUrls); setRpcs(s.rpcUrls.join("\n"));
+                  setMsg(s.rpcUrls.length < rpcs.split("\n").filter((u) => u.trim()).length ? "RPC endpoints saved. Duplicates of one provider and non-https lines were left out." : "RPC endpoints saved.");
+                } catch (e) { setErr(errMsg(e)); }
+              }}>Save endpoints</Btn>
             </div>
           )}
         </div>

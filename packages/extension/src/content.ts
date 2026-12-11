@@ -1,8 +1,11 @@
 // Isolated-world content script: relays wallet API requests between the page (inpage.ts, MAIN
 // world) and the service worker. It holds no secrets and adds nothing to the request; the
 // service worker takes the origin from chrome's port sender.
-const IN = "pqvault-inpage";
-const OUT = "pqvault-content";
+import { CHANNEL_IN, CHANNEL_OUT } from "./shared/network.js";
+
+// Per build, so a mainnet and a Sepolia build installed together never relay each other's requests.
+const IN = CHANNEL_IN;
+const OUT = CHANNEL_OUT;
 
 // Whether this page is linked to the wallet right now: it received accounts (wallet_requestAccounts
 // answered with one) and has not been told since that there are none. Per page load, so a reload

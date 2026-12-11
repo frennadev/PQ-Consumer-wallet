@@ -1,20 +1,21 @@
 // MAIN-world provider. Dapps find AetherBase two ways, both backed by the same request channel:
-//  1. window.starknet_pqvault: the injected StarknetWindowObject (SNIP wallet API) that get-starknet
+//  1. window.starknet_pqvault (Sepolia build: starknet_pqvault_sepolia): the injected StarknetWindowObject (SNIP wallet API) that get-starknet
 //     v4, starknetkit, starknet-react and starknet.js WalletAccount scan for. It also carries the
 //     legacy members (enable, isConnected, isPreauthorized, selectedAddress, chainId, provider,
 //     account) because starknet-react's useInjectedConnectors only lists objects that have them all.
 //  2. The Wallet Standard (wallet-standard:register-wallet / app-ready), which get-starknet v5+
 //     and starknet.js WalletAccountV5 use. Same name as (1), so get-starknet shows one entry.
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
-import { CHAIN_ID, WALLET_NAME } from "./shared/network.js";
+import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
 declare const __PQ_VERSION__: string | undefined;
 const VERSION = typeof __PQ_VERSION__ !== "undefined" ? __PQ_VERSION__ : "0.0.0";
-const IN = "pqvault-inpage";
-const OUT = "pqvault-content";
-const ID = "pqvault";
+// Per build: a mainnet and a Sepolia build installed together each answer only their own dapps.
+const IN = CHANNEL_IN;
+const OUT = CHANNEL_OUT;
+const ID = WALLET_ID;
 const CHAIN = `starknet:${CHAIN_ID}` as const;
 
 type Handler = (...args: any[]) => void;

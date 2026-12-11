@@ -88,6 +88,10 @@ export interface FeeQuote {
   changes?: TokenChange[];
   /** ERC-20 allowances the calls grant. */
   allowances?: TokenAllowance[];
+  /** True when the simulation ran but what it does to the account's tokens could not be worked out. */
+  effectsUnknown?: boolean;
+  /** Token details of the contracts the calls transfer or approve on (null = not an ERC-20). See shared/calls.ts. */
+  tokens?: Record<string, { symbol: string; decimals: number } | null>;
 }
 
 export interface TokenInfo { token: string; symbol: string; decimals: number; name?: string }

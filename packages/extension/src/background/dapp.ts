@@ -79,6 +79,20 @@ chrome.windows.onRemoved.addListener((windowId) => {
   for (const [id, p] of pending) if (p.windowId === windowId) settleApproval(id, false, undefined, true);
 });
 
+/**
+ * The user approved a connect for the account the approval window showed (`accountId`). Refused
+ * when that is no longer the selected account: the site must get exactly what the user saw.
+ */
+export async function confirmConnect(id: string, accountId: unknown) {
+  const req = pending.get(id)?.req;
+  if (!req || req.kind !== "connect") throw new Error("no such request");
+  const acc = await selectedSigningAccount();
+  if (!acc || typeof accountId !== "string" || acc.id !== accountId) {
+    throw new Error("The selected account changed while this window was open. Close it and connect again.");
+  }
+  settleApproval(id, true, accountId);
+}
+
 const refused = (closed: boolean) => Object.assign(new WalletApiError(ERR.USER_REFUSED_OP, closed ? "the request window was closed" : "User refused the operation"), { closed });
 
 // ---------------------------------------------------------------- connections and events
@@ -250,17 +264,20 @@ export async function handleRequest(origin: string, type: string, params: any): 
       const accounts = await connectedAccounts(origin);
       if (accounts.length) return accounts;
       if (params?.silent_mode) return [];
+      let shown: unknown;
       try {
-        await askUser<void>({ id: newId(), origin, kind: "connect" });
+        // Resolves with the id of the account the approval window showed (confirmConnect).
+        shown = await askUser<string>({ id: newId(), origin, kind: "connect" });
       } catch (e: any) {
         // An explicit Reject also withdraws any earlier permission: the wallet must not keep showing
         // the site as connected after the user said no. Closing the window keeps it.
         if (!e?.closed && (await hasGrant(origin))) await disconnect(origin);
         throw e;
       }
-      // Granted: the account selected when the user approved (the approval window shows it).
+      // Granted: the account the approval window showed, and only while it is still the selected one.
       const acc = await selectedSigningAccount();
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no deployed account selected in the wallet");
+      if (typeof shown !== "string" || shown !== acc.id) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet changed while the request was open: connect again");
       await grant(origin, acc.address);
       return connectedAccounts(origin);
     }

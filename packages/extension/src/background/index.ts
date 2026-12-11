@@ -162,12 +162,9 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   runRollback: async ({ id, prepId }) => { const h = await wallet.runRollback(id, prepId); note(id, h, "Returned to classical"); return h; },
   revealWords: ({ password }) => wallet.revealWords(password),
   setSettings: async ({ settings }) => {
-    const s = { ...(await store.getSettings()), ...settings };
-    s.autoLockMinutes = Math.min(240, Math.max(1, Number(s.autoLockMinutes) || 15));
-    s.rpcUrls = (s.rpcUrls as string[]).map((u) => u.trim()).filter((u) => /^https:\/\//.test(u));
-    if (!s.rpcUrls.length) throw new Error("at least one https RPC URL is required");
-    await store.setLocal("settings", s);
+    const s = await store.saveSettings(settings ?? {});
     await wallet.touchAutoLock();
+    return s;
   },
   disconnect: ({ origin }) => dapp.disconnect(origin),
 
@@ -185,10 +182,10 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     approvalQuotes.set(id, q.prepId);
     return q;
   },
-  approvalConfirm: async ({ id, prepId }) => {
+  approvalConfirm: async ({ id, prepId, accountId }) => {
     const req = dapp.getApproval(id);
     if (!req) throw new Error("no such request");
-    if (req.kind === "connect") dapp.settleApproval(id, true);
+    if (req.kind === "connect") await dapp.confirmConnect(id, accountId);
     else if (req.kind === "invoke") {
       // Only the quote made for this request (same account, same calls) can be sent for it.
       if (!prepId || approvalQuotes.get(id) !== prepId) throw new Error("this quote does not belong to this request: review it again");

@@ -131,7 +131,8 @@ was observed live, because nothing was signed.
   starknet-react `useInjectedConnectors`. With starknetkit, or with a fixed connector list, add
   `new InjectedConnector({ options: { id: "pqvault" } })` (starknetkit) or `injected({ id: "pqvault" })`
   (starknet-react). The injected object is `window.starknet_pqvault`. The Wallet Standard name is
-  `AetherBase`. Applies to: **Paradex** (Starknet wallet list), and **Endur** private mode, which
+  `AetherBase`. The Sepolia test build uses id `pqvault_sepolia` (`window.starknet_pqvault_sepolia`,
+  name `AetherBase (Sepolia)`), so it can be installed next to the mainnet build. Applies to: **Paradex** (Starknet wallet list), and **Endur** private mode, which
   allowlists wallets by id (AetherBase does not implement `wallet_strk20*` yet, so it is
   correctly excluded there today).
 - **Verify signatures with `is_valid_signature`** on the account, never by reading

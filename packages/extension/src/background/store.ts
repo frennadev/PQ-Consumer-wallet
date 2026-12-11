@@ -25,12 +25,35 @@ interface LocalShape {
   notifiedEmergencies?: string[];
   /** A hand-over waiting for the other wallet to send it: its key index stays reserved. */
   handover?: { address: string; keyIndex: number } | null;
+  /** Wrong passwords in a row and when the last one was entered (unlock/revealWords throttle). */
+  pwFailures?: { count: number; at: number } | null;
+  /**
+   * Per ECDSA profile, every key index this wallet ever gave to an account, a rotation or a
+   * hand-over. Never handed out again: a retired key (rotated away from, maybe because it leaked)
+   * must not come back as a new account's or a later rotation's key.
+   */
+  usedKeyIndices?: Record<string, number[]>;
+  /** Key rotations and rollbacks sent but not yet confirmed from chain, per account (resumed on unlock). */
+  pendingKeyChanges?: Record<string, PendingKeyChange>;
   /** Per-account transaction history scan: raw transfers seen and the block range covered. */
   history?: Record<string, HistoryCache>;
   /** Transactions this wallet sent, with what it did (labels the history). Newest last, capped. */
   txNotes?: TxNote[];
   /** The post-upgrade test transfer each account sent, so a retry follows it instead of sending another. */
   testTransfers?: Record<string, { hash: string; at: number; address: string }>;
+}
+
+export interface PendingKeyChange {
+  kind: "rotate" | "rollback";
+  accountId: string;
+  address: string;
+  /** Key index the account held before. */
+  fromIndex: number;
+  /** Rotation: the index it moves to. */
+  nextIndex?: number;
+  /** Set as soon as the network returned it. */
+  txHash?: string;
+  at: number;
 }
 
 export interface HistoryCache {
@@ -69,6 +92,35 @@ export const getSettings = async () => {
   if (saved.rpcUrls && (same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) || same(saved.rpcUrls, DEFAULT_SETTINGS.rpcUrls))) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
   return s;
 };
+/**
+ * RPC URLs as saved: trimmed, https only, one per origin (the first wins). Two URLs on one origin
+ * are one provider: they must not count as the two agreeing providers the checks before signing need.
+ */
+export function normalizeRpcUrls(urls: unknown): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of Array.isArray(urls) ? urls : []) {
+    const u = String(raw ?? "").trim();
+    if (!/^https:\/\//i.test(u)) continue;
+    let origin: string;
+    try { origin = new URL(u).origin; } catch { continue; }
+    if (seen.has(origin)) continue;
+    seen.add(origin);
+    out.push(u);
+  }
+  return out;
+}
+
+/** Settings checked before they are saved (the Settings screen sends a partial object). */
+export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
+  const s = { ...(await getSettings()), ...patch };
+  s.autoLockMinutes = Math.min(240, Math.max(1, Number(s.autoLockMinutes) || 15));
+  s.rpcUrls = normalizeRpcUrls(s.rpcUrls);
+  if (!s.rpcUrls.length) throw new Error("at least one https RPC URL is required");
+  await setLocal("settings", s);
+  return s;
+}
+
 // Notes are read-modify-write: queue them so two at once (an upgrade and its test transfer) both stay.
 let noteQueue: Promise<unknown> = Promise.resolve();
 export function addTxNote(n: TxNote) {

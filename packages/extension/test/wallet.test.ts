@@ -45,6 +45,8 @@ const chain = {
   txStatus: {} as Record<string, any>, // getTransactionStatus answers by hash; missing = not found
   waitFails: false, // waitForTransaction throws (a node hiccup while waiting)
   executeDelayMs: 0,
+  simOpts: null as any, // options of the last simulateTransaction
+  callContractFails: false, // token reads (symbol/decimals) fail: not an ERC-20
 };
 const RPC_A = "https://rpc-a.test";
 const RPC_B = "https://rpc-b.test";
@@ -73,11 +75,15 @@ vi.mock("starknet", async (orig) => {
       if (!s) throw new Error("29: Transaction hash not found");
       return s;
     }
-    async callContract() { return ["0x" + chain.fees.balance.toString(16), "0x0"]; }
+    async callContract(c: any) {
+      if (chain.callContractFails && c?.entrypoint !== "balance_of" && c?.entrypoint !== "balanceOf") throw new Error("Entry point not found");
+      return ["0x" + chain.fees.balance.toString(16), "0x0"];
+    }
   }
   class Account {
     constructor(public opts: any) {}
-    async simulateTransaction() {
+    async simulateTransaction(_tx: any, opts: any) {
+      chain.simOpts = opts;
       return { simulated_transactions: [{ transaction_trace: {}, resourceBounds: chain.fees.bounds, overall_fee: 1n, unit: "FRI" }] };
     }
     async execute(calls: any, details?: any) {
@@ -168,6 +174,8 @@ beforeEach(async () => {
   chain.txStatus = {};
   chain.waitFails = false;
   chain.executeDelayMs = 0;
+  chain.simOpts = null;
+  chain.callContractFails = false;
   wallet.AGREE_GRACE_MS.ms = 50;
   local.accounts = [account()];
   local.settings = { autoLockMinutes: 15, rpcUrls: [RPC_A, RPC_B] };
@@ -764,5 +772,154 @@ describe("send: obviously wrong recipients and Max", () => {
     const r = await wallet.recentRecipients("a1");
     expect(r.map((x) => x.address)).toEqual(["0xca7", "0xb0b"]);
     expect(r[1]!.count).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------- security review fixes
+
+describe("lock races and key wiping (finding 9)", () => {
+  it("a derivation running when the wallet locks does not put keys back", async () => {
+    await wallet.keysFor("pq", 0); // seed cached: the derivation below resumes right after lock() starts
+    const p = wallet.keysFor("pq", 5);
+    const l = wallet.lock();
+    await expect(p).rejects.toThrow(/locked/);
+    await l;
+    await expect(wallet.keysFor("pq", 5)).rejects.toThrow(/locked/);
+    await expect(wallet.keysFor("pq", 0)).rejects.toThrow(/locked/);
+  });
+
+  it("zeroes cached Falcon secret keys on lock", async () => {
+    const k = await wallet.keysFor("pq", 3);
+    expect(k.falconSecretKey.some((b) => b !== 0)).toBe(true);
+    await wallet.lock();
+    expect(k.falconSecretKey.every((b) => b === 0)).toBe(true);
+  });
+});
+
+describe("wrong-password throttle (finding 11a)", () => {
+  const PW = "correct horse battery";
+  beforeEach(async () => {
+    await store.setVault(await encryptVault(PW, { mnemonic: WORDS }, { N: 2 ** 10, r: 8, p: 1 }));
+    Object.assign(wallet.PW_THROTTLE, { free: 2, baseMs: 60_000, capMs: 30_000 });
+  });
+
+  it("the delay grows and is capped", () => {
+    Object.assign(wallet.PW_THROTTLE, { free: 3, baseMs: 1_000, capMs: 30_000 });
+    expect([0, 1, 2, 3, 4, 5, 8, 20].map(wallet.passwordDelayMs)).toEqual([0, 0, 0, 1_000, 2_000, 4_000, 30_000, 30_000]);
+  });
+
+  it("refuses attempts while waiting, even the right password; the count survives a popup reopen", async () => {
+    await expect(wallet.unlock("wrong 1")).rejects.toThrow(/wrong password/);
+    await expect(wallet.revealWords("wrong 2")).rejects.toThrow(/wrong password/);
+    expect(local.pwFailures.count).toBe(2); // in chrome.storage.local, not popup memory
+    await expect(wallet.unlock(PW)).rejects.toThrow(/Too many wrong passwords/);
+    local.pwFailures.at -= 60_000; // the wait is over
+    await wallet.unlock(PW);
+    expect(local.pwFailures).toBeNull();
+  });
+
+  it("parallel guesses are counted one by one", async () => {
+    const r = await Promise.allSettled(["a1234567", "b1234567", "c1234567", "d1234567"].map((p) => wallet.unlock(p)));
+    expect(r.map((x) => (x as any).reason?.message)).toEqual(["wrong password", "wrong password", expect.stringMatching(/Too many/), expect.stringMatching(/Too many/)]);
+  });
+});
+
+describe("setup runs once (finding 11b)", () => {
+  it("two setups at once: the second sees the first's vault", async () => {
+    await store.clearVault();
+    const r = await Promise.allSettled([wallet.initVault(WORDS, "password one", false), wallet.initVault(WORDS, "password two", false)]);
+    expect(r[0].status).toBe("fulfilled");
+    expect((r[1] as any).reason?.message).toMatch(/vault already exists/);
+  });
+});
+
+describe("simulation (finding 11c)", () => {
+  it("simulates with the query version, so the signature it carries is not a valid transaction", async () => {
+    await send();
+    expect(chain.simOpts).toMatchObject({ skipValidate: false, version: "0x100000000000000000000000000000003" });
+    expect(BigInt(wallet.SIMULATION_VERSION)).toBe((1n << 128n) + 3n);
+  });
+});
+
+describe("approval details (finding 2)", () => {
+  const NFT = "0x7777";
+  it("an approve on a contract that is not an ERC-20 (an NFT's approve(to, id)) is no token allowance", async () => {
+    chain.callContractFails = true;
+    const q = await send([{ contractAddress: NFT, entrypoint: "approve", calldata: ["0x99", "0x5", "0x0"] }]);
+    expect(q.allowances).toEqual([]);
+    expect(q.tokens).toEqual({ [NFT]: null });
+  });
+
+  it("an ERC-20 approve is an allowance with the token's decimals", async () => {
+    const q = await send([{ contractAddress: kit.TOKENS.STRK.address, entrypoint: "approve", calldata: ["0x99", "0x5", "0x0"] }]);
+    expect(q.allowances).toMatchObject([{ symbol: "STRK", decimals: 18, amount: "5", unlimited: false }]);
+    expect(Object.values(q.tokens!)).toEqual([{ symbol: "STRK", decimals: 18 }]);
+    expect(q.effectsUnknown).toBeUndefined();
+  });
+});
+
+describe("key indices: rotation, retired keys, resume (finding 4)", () => {
+  const OZ_ADDR = (k: { ecdsaPublicKey: string }) => "0x" + BigInt(hash.calculateContractAddressFromHash(k.ecdsaPublicKey, kit.OZ_ACCOUNT_CLASS, [k.ecdsaPublicKey], 0)).toString(16);
+  const stateFor = (k: Awaited<ReturnType<typeof wallet.keysFor>>) => ({ ...goodState(), ecdsaPublicKey: k.ecdsaPublicKey, falconFelts: [...k.falconFelts] });
+
+  it("rotates to the lowest index never used, not keyIndex + 1, and remembers both", async () => {
+    local.usedKeyIndices = { pq: [0, 1] }; // 1 was retired by an earlier rotation
+    const q = await wallet.prepareRotation("a1");
+    expect(q.nextIndex).toBe(2);
+    const next = await wallet.keysFor("pq", 2);
+    chain.onExecute = () => { chain.state = stateFor(next); };
+    expect(await wallet.runRotation("a1", q.prepId, 2)).toBe("0xfeed");
+    expect(local.accounts[0].keyIndex).toBe(2);
+    expect(local.usedKeyIndices.pq).toEqual([0, 1, 2]);
+    expect(local.pendingKeyChanges).toEqual({});
+  });
+
+  it("refuses a rotation index the page made up, and stops when no index below the restore limit is left", async () => {
+    const q = await wallet.prepareRotation("a1");
+    await expect(wallet.runRotation("a1", q.prepId, 7)).rejects.toThrow(/not reviewed here/);
+    expect(chain.executed).toHaveLength(0);
+    local.usedKeyIndices = { pq: Array.from({ length: wallet.KEY_INDEX_LIMIT }, (_, i) => i) };
+    await expect(wallet.prepareRotation("a1")).rejects.toThrow(/already used/);
+  });
+
+  it("persists the rotation before sending; a later unlock finishes it from the chain", async () => {
+    const q = await wallet.prepareRotation("a1");
+    const next = await wallet.keysFor("pq", q.nextIndex);
+    chain.onExecute = () => { chain.state = stateFor(next); };
+    chain.waitFails = true; // the popup closed / node hiccup while waiting
+    await expect(wallet.runRotation("a1", q.prepId, q.nextIndex)).rejects.toThrow(/fetch failed/);
+    expect(local.accounts[0].keyIndex).toBe(0);
+    expect(local.pendingKeyChanges.a1).toMatchObject({ kind: "rotate", fromIndex: 0, nextIndex: q.nextIndex, txHash: "0xfeed" });
+    // Another rotation must wait for it.
+    chain.waitFails = false;
+    await wallet.resumeKeyChanges();
+    expect(local.accounts[0].keyIndex).toBe(q.nextIndex);
+    expect(local.pendingKeyChanges).toEqual({});
+  });
+
+  it("drops a pending rotation that reverted, keeping the old index", async () => {
+    local.pendingKeyChanges = { a1: { kind: "rotate", accountId: "a1", address: "0xabc", fromIndex: 0, nextIndex: 4, txHash: "0x55", at: Date.now() } };
+    chain.txStatus[BigInt("0x55").toString()] = { finality_status: "ACCEPTED_ON_L2", execution_status: "REVERTED" };
+    await wallet.resumeKeyChanges();
+    expect(local.accounts[0].keyIndex).toBe(0);
+    expect(local.pendingKeyChanges).toEqual({});
+  });
+
+  it("a pending rotation blocks a new one while the chain has not decided", async () => {
+    local.pendingKeyChanges = { a1: { kind: "rotate", accountId: "a1", address: "0xabc", fromIndex: 0, nextIndex: 4, txHash: "0x56", at: Date.now() } };
+    chain.txStatus[BigInt("0x56").toString()] = { finality_status: "RECEIVED" };
+    await expect(wallet.prepareRotation("a1")).rejects.toThrow(/still waiting for the network/);
+  });
+
+  it("a new account never reuses a retired index or an address already listed", async () => {
+    const k0 = await wallet.keysFor("pq", 0);
+    // Vault account created at index 0 and rotated to 1: its address is still index 0's.
+    local.accounts = [account({ address: OZ_ADDR(k0), keyIndex: 1 })];
+    const a = await wallet.createNewAccount();
+    expect(a.keyIndex).toBe(2);
+    expect(local.accounts).toHaveLength(2);
+    expect(local.usedKeyIndices.pq).toEqual([0, 2]);
+    local.usedKeyIndices.pq.push(3); // retired by a rotation
+    expect((await wallet.createNewAccount()).keyIndex).toBe(4);
   });
 });

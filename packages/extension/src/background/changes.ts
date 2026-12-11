@@ -46,7 +46,9 @@ export function allowancesInCalls(calls: { contractAddress: string; entrypoint: 
   const out: Allowance[] = [];
   for (const c of calls) {
     const ep = c.entrypoint;
-    if (!["approve", "increase_allowance", "increaseAllowance"].includes(ep) || c.calldata.length < 3) continue;
+    // ERC-20 approve(spender, u256) is exactly 3 felts. ERC-721 approve(to, token_id) looks the
+    // same: the caller (wallet.ts tokenEffects) keeps only contracts that answer as ERC-20 tokens.
+    if (!["approve", "increase_allowance", "increaseAllowance"].includes(ep) || c.calldata.length !== 3) continue;
     const low = BigInt(c.calldata[1]);
     const high = BigInt(c.calldata[2]);
     const amount = low + (high << 128n);
