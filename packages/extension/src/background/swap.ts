@@ -21,6 +21,8 @@
  * refuses them unless the account spends only the sold token and receives at least the minimum
  * (buy amount after the user's slippage). Docs: https://docs.avnu.fi/api/swap/get-quotes
  */
+import { formatUnits } from "../shared/format.js";
+
 export type AvnuNetwork = "SN_MAIN" | "SN_SEPOLIA";
 
 export const AVNU_API: Record<AvnuNetwork, string> = {
@@ -39,12 +41,18 @@ export const SLIPPAGE_MAX = 0.5; // 50%
 export const IMPACT_WARN_BPS = -500;
 
 const FIELD = 2n ** 251n + 17n * 2n ** 192n + 1n;
-const BANNED = new Set([
-  "upgrade", "migrate", "finish_rollback", "rotate_falcon_public_key", "set_public_key",
-  "change_owner", "set_owner", "__validate__", "__execute__", "execute_from_outside",
-  "register_external", "change_guardian", "set_guardian", "escape", "trigger_escape",
-  "upgrade_account", "set_implementation",
-]);
+
+/**
+ * AVNU's exchange contract, the only contract a built swap may call besides the sold token's
+ * approve. Mainnet: listed in AVNU's docs (docs.avnu.fi, "Contracts") and the spender/target of a
+ * real /swap/v3/build; class 0x210cb66…fb1b. Sepolia: class 0x7f33313…2679, whose ABI has the same
+ * `multi_route_swap`. Both checked read-only with starknet_getClassHashAt / starknet_getClassAt.
+ */
+export const AVNU_EXCHANGE: Record<AvnuNetwork, string> = {
+  SN_MAIN: "0x4270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f",
+  SN_SEPOLIA: "0x2c56e8b00dbe2a71e57472685378fc8988bba947e9a99b26a00fade2b4fe7c2",
+};
+const APPROVE_ENTRYPOINTS = new Set(["approve", "increase_allowance", "increaseAllowance"]);
 
 export function assertSlippage(slippage: number) {
   if (typeof slippage !== "number" || !Number.isFinite(slippage) || slippage < SLIPPAGE_MIN || slippage > SLIPPAGE_MAX) {
@@ -154,56 +162,102 @@ function parseFelt(v: unknown): string {
   return "0x" + n.toString(16);
 }
 
+const U128 = 2n ** 128n;
+function u256At(calldata: string[], i: number, label: string): bigint {
+  const low = BigInt(calldata[i]!), high = BigInt(calldata[i + 1]!);
+  if (low >= U128 || high >= U128) throw new Error(`The swap call has a bad ${label}.`);
+  return low + (high << 128n);
+}
+
 /**
- * Calls AVNU says to execute. An approval may only target the sold token. Nothing may call the
- * account or the verifier-switch guard, and key-changing entry points are refused outright.
- * The simulation check (`assertSwapFills`) is what proves the calls do the quoted trade.
+ * `multi_route_swap` arguments, from the exchange class ABI (and a real build):
+ *   0 sell_token_address, 1-2 sell_token_amount (u256), 3 buy_token_address,
+ *   4-5 buy_token_amount (u256), 6-7 buy_token_min_amount (u256), 8 beneficiary,
+ *   9 integrator_fee_amount_bps (u128), 10 integrator_fee_recipient, 11 routes length, then routes.
+ */
+export function decodeMultiRouteSwap(calldata: string[]) {
+  if (calldata.length < 12) throw new Error("The swap call was incomplete.");
+  return {
+    sellToken: calldata[0]!,
+    sellAmount: u256At(calldata, 1, "sell amount"),
+    buyToken: calldata[3]!,
+    buyAmount: u256At(calldata, 4, "buy amount"),
+    minAmount: u256At(calldata, 6, "minimum amount"),
+    beneficiary: calldata[8]!,
+    integratorFeeBps: BigInt(calldata[9]!),
+    routes: BigInt(calldata[11]!),
+  };
+}
+
+/**
+ * The calls AVNU says to execute must be exactly this trade, or nothing is signed. Allowlist:
+ *  - at most one approve / increase_allowance, first, on the sold token, for the AVNU exchange,
+ *    and no larger than the amount sold;
+ *  - exactly one `multi_route_swap` on the AVNU exchange for this network, selling exactly the
+ *    quoted amount of the sold token for the bought token, to this account, with a minimum no
+ *    lower than the one this wallet computed from the user's slippage, and no integrator fee.
+ * Anything else (another contract, another entry point, a second swap) is refused. The simulation
+ * check (`assertSwapFills`) then proves the balances move as quoted.
  */
 export function assertSwapCalls(
   raw: unknown,
-  expected: { chainId: string; sellToken: string; account: string; guard: string; sellAmount?: bigint },
+  expected: { chainId: string; network: AvnuNetwork; sellToken: string; buyToken: string; account: string; sellAmount: bigint; minOut: bigint },
 ): SwapCall[] {
   if (!raw || typeof raw !== "object") throw new Error("The swap could not be built.");
   const body = raw as Record<string, unknown>;
   if (typeof body.chainId !== "string" || !sameAddr(body.chainId, expected.chainId)) {
     throw new Error("The swap was built for a different Starknet network.");
   }
-  if (!Array.isArray(body.calls) || body.calls.length < 1 || body.calls.length > 6) {
+  if (!Array.isArray(body.calls) || body.calls.length < 1 || body.calls.length > 2) {
     throw new Error("The swap returned an unexpected number of calls.");
   }
-  let approvals = 0;
+  const exchange = AVNU_EXCHANGE[expected.network];
   const calls: SwapCall[] = [];
+  let swaps = 0;
   for (const c of body.calls) {
     if (!c || typeof c !== "object") throw new Error("A swap call was empty.");
     const o = c as Record<string, unknown>;
     const contractAddress = parseFelt(o.contractAddress);
-    if (BigInt(contractAddress) === 0n) throw new Error("A swap call had an empty address.");
-    if (sameAddr(contractAddress, expected.account)) throw new Error("Refusing a swap that calls the account itself.");
-    if (sameAddr(contractAddress, expected.guard)) throw new Error("Refusing a swap that calls the verifier switch guard.");
     const entrypoint = typeof o.entrypoint === "string" ? o.entrypoint : "";
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(entrypoint) || BANNED.has(entrypoint)) {
-      throw new Error("The swap uses a call this wallet will not sign.");
-    }
     if (!Array.isArray(o.calldata) || o.calldata.length > 4000) throw new Error("A swap call had bad data.");
     const calldata = o.calldata.map(parseFelt);
-    if (entrypoint === "approve" || entrypoint === "increase_allowance" || entrypoint === "increaseAllowance") {
-      approvals += 1;
-      if (approvals > 1) throw new Error("The swap asks for more than one approval.");
+    if (APPROVE_ENTRYPOINTS.has(entrypoint)) {
+      if (calls.length > 0) throw new Error("The swap asks for an approval in an unexpected place.");
       if (!sameAddr(contractAddress, expected.sellToken)) throw new Error("The swap asks to approve a different token than the one you are selling.");
-      if (calldata.length < 3) throw new Error("The approval call was incomplete.");
-      if (sameAddr(calldata[0]!, expected.account) || BigInt(calldata[0]!) === 0n) throw new Error("The approval spender is not usable.");
-      // u256 (low, high). Never leave the router a bigger allowance than this one trade needs.
-      const approved = BigInt(calldata[1]!) + (BigInt(calldata[2]!) << 128n);
-      if (expected.sellAmount !== undefined && approved > expected.sellAmount) throw new Error("The swap asks to approve more than you are selling.");
-    } else if (entrypoint === "transferFrom") {
-      throw new Error("The swap asks to pull tokens with transferFrom.");
-    } else if (entrypoint === "transfer" && !sameAddr(contractAddress, expected.sellToken)) {
-      throw new Error("The swap moves a token you did not choose to sell.");
+      if (calldata.length !== 3) throw new Error("The approval call was incomplete.");
+      if (!sameAddr(calldata[0]!, exchange)) throw new Error("The swap asks to approve a spender other than the AVNU exchange.");
+      // Never leave the exchange a bigger allowance than this one trade needs.
+      if (u256At(calldata, 1, "approval amount") > expected.sellAmount) throw new Error("The swap asks to approve more than you are selling.");
+    } else if (entrypoint === "multi_route_swap") {
+      swaps += 1;
+      if (swaps > 1) throw new Error("The swap returned more than one trade.");
+      if (!sameAddr(contractAddress, exchange)) throw new Error("The swap calls a contract that is not the AVNU exchange.");
+      const d = decodeMultiRouteSwap(calldata);
+      if (!sameAddr(d.sellToken, expected.sellToken) || !sameAddr(d.buyToken, expected.buyToken)) throw new Error("The swap trades a different pair than the one quoted.");
+      if (d.sellAmount !== expected.sellAmount) throw new Error("The swap sells a different amount than the one quoted.");
+      // A part per million below ours is rounding on AVNU's side, never a real loss.
+      if (d.minAmount * 1_000_000n < expected.minOut * 999_999n || d.minAmount === 0n) throw new Error("The swap's minimum is lower than your slippage allows.");
+      if (!sameAddr(d.beneficiary, expected.account)) throw new Error("The swap sends the tokens to an address that is not this account.");
+      if (d.integratorFeeBps !== 0n) throw new Error("The swap adds an integrator fee this wallet did not ask for.");
+      if (d.routes < 1n) throw new Error("The swap has no route.");
+    } else {
+      throw new Error("The swap uses a call this wallet will not sign.");
     }
     calls.push({ contractAddress, entrypoint, calldata });
   }
+  if (swaps !== 1) throw new Error("The swap did not include the trade.");
   return calls;
 }
+
+/** Selling STRK: the amount plus the fee limit must fit in the balance. */
+export function assertStrkLeftForFee(sellAmount: bigint, maxFeeFri: bigint, balance: bigint) {
+  if (sellAmount + maxFeeFri <= balance) return;
+  const most = balance - (maxFeeFri * 11n) / 10n;
+  throw new Error(most > 0n
+    ? `Not enough STRK left for the network fee. You can swap at most ${formatUnits(most, 18, 4)} STRK. Nothing was sent.`
+    : `Not enough STRK for the network fee: it needs up to ${formatUnits(maxFeeFri, 18, 4)} STRK. Nothing was sent.`);
+}
+
 
 /** The simulated transfers must be the quoted trade: only the sold token leaves, and enough of the bought token arrives. */
 export function assertSwapFills(
@@ -238,6 +292,9 @@ async function readError(r: Response): Promise<string> {
   return `The swap service returned ${r.status}.`;
 }
 
+/** AVNU's public tier allows 300 requests per 5 minutes per IP. errors.ts words this for the user. */
+export const AVNU_BUSY = "The swap service is rate limited (AVNU 429).";
+
 async function avnu(fetchImpl: typeof fetch, url: string, init: RequestInit): Promise<unknown> {
   let r: Response;
   try {
@@ -251,6 +308,7 @@ async function avnu(fetchImpl: typeof fetch, url: string, init: RequestInit): Pr
   } catch {
     throw new Error("The swap service did not answer. Try again.");
   }
+  if (r.status === 429) throw new Error(AVNU_BUSY);
   if (!r.ok) throw new Error(await readError(r));
   return r.json();
 }
@@ -283,7 +341,7 @@ export async function fetchAvnuQuotes(
  * list. The caller submits that list as a single transaction.
  */
 export async function fetchAvnuBuild(
-  args: { network: AvnuNetwork; chainId: string; quoteId: string; taker: string; slippage: number; sellToken: string; account: string; guard: string; sellAmount?: bigint },
+  args: { network: AvnuNetwork; chainId: string; quoteId: string; taker: string; slippage: number; sellToken: string; buyToken: string; account: string; sellAmount: bigint; minOut: bigint },
   fetchImpl: typeof fetch = fetch,
 ): Promise<SwapCall[]> {
   assertSlippage(args.slippage);
@@ -297,5 +355,8 @@ export async function fetchAvnuBuild(
       includeApprove: true,
     }),
   });
-  return assertSwapCalls(body, { chainId: args.chainId, sellToken: args.sellToken, account: args.account, guard: args.guard, ...(args.sellAmount !== undefined ? { sellAmount: args.sellAmount } : {}) });
+  return assertSwapCalls(body, {
+    chainId: args.chainId, network: args.network, sellToken: args.sellToken, buyToken: args.buyToken,
+    account: args.account, sellAmount: args.sellAmount, minOut: args.minOut,
+  });
 }

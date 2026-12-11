@@ -11,7 +11,7 @@ import {
   fetchBalanceOfBatch, fetchVoyagerHoldings, holdingsToRefresh, rankHoldings, type IndexedToken, type RankedHolding,
 } from "./holdings.js";
 import {
-  assertSwapFills, fetchAvnuBuild, fetchAvnuQuotes, minReceived, type AvnuQuote,
+  assertStrkLeftForFee, assertSwapFills, fetchAvnuBuild, fetchAvnuQuotes, minReceived, type AvnuQuote,
 } from "./swap.js";
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
@@ -1242,6 +1242,45 @@ interface HeldSwap {
 }
 const heldSwaps = new Map<string, HeldSwap>();
 const SWAP_QUOTE_MS = 45_000;
+/** Keeps a quote for the review step, dropping expired ones (a screen left open quotes every 15 s). */
+function holdSwap(quoteId: string, h: HeldSwap) {
+  const now = Date.now();
+  for (const [k, v] of heldSwaps) if (v.at + SWAP_QUOTE_MS < now) heldSwaps.delete(k);
+  heldSwaps.set(quoteId, h);
+}
+/** The fee limit of this account's last prepared swap: what Max keeps back the next time. */
+const lastSwapFee = new Map<string, bigint>();
+const feeReserveCache = new Map<string, { at: number; v: { reserve: string; min: string; short: boolean } }>();
+
+/**
+ * STRK to keep back for a swap's network fee. `min` is the fee limit of a plain transfer (no swap
+ * can cost less), `reserve` the fee limit of this account's last swap or, before the first one,
+ * three transfers' worth, plus 10%. `short` when the balance does not even cover a transfer.
+ * prepareSwap checks the real number before anything is signed; this is only for Max and hints.
+ */
+export async function swapFeeReserve(accountId: string): Promise<{ reserve: string; min: string; short: boolean }> {
+  const hit = feeReserveCache.get(accountId);
+  const last = lastSwapFee.get(accountId);
+  const pad = (v: bigint) => (v * 11n) / 10n;
+  if (hit && Date.now() - hit.at < 120_000) {
+    return last ? { ...hit.v, reserve: (last > BigInt(hit.v.reserve) ? pad(last) : BigInt(hit.v.reserve)).toString() } : hit.v;
+  }
+  const acc = await getAccount(accountId);
+  let v: { reserve: string; min: string; short: boolean };
+  try {
+    const q = await prepareInvoke(accountId, [transferCall("STRK", acc.address, 1n)]);
+    dropPrepared(q.prepId);
+    const min = BigInt(q.maxFee);
+    const guess = min * 3n;
+    v = { reserve: pad(last && last > guess ? last : guess).toString(), min: min.toString(), short: false };
+  } catch (e) {
+    if (!/Not enough STRK for this transaction's fee limit/.test(String((e as Error)?.message))) throw e;
+    v = { reserve: "0", min: "0", short: true };
+  }
+  if (feeReserveCache.size > 20) feeReserveCache.clear();
+  feeReserveCache.set(accountId, { at: Date.now(), v });
+  return v;
+}
 
 /** Contract metadata never changes: live quotes re-read it every few seconds, so keep it. */
 const swapTokenCache = new Map<string, TokenInfo>();
@@ -1289,6 +1328,9 @@ export async function quoteSwap(accountId: string, sellToken: string, buyToken: 
   const sell = await tokenForSwap(sellToken);
   const buy = await tokenForSwap(buyToken);
   if (same(sell.token, buy.token)) throw new Error("Choose two different tokens.");
+  for (const t of [sell.token, buy.token]) {
+    if (same(t, acc.address) || same(t, GUARD_INSTANCE)) throw new Error("That address is not a token this wallet will swap.");
+  }
   let amount: bigint;
   try { amount = BigInt(sellAmountWei); } catch { throw new Error("Enter an amount."); }
   if (amount <= 0n) throw new Error("Enter an amount.");
@@ -1303,7 +1345,7 @@ export async function quoteSwap(accountId: string, sellToken: string, buyToken: 
     taker: num.toHex(acc.address),
   });
   const minOut = minReceived(quote.buyAmount, slippage);
-  heldSwaps.set(quote.quoteId, { accountId, slippage, quote, sellInfo: sell, buyInfo: buy, at: Date.now() });
+  holdSwap(quote.quoteId, { accountId, slippage, quote, sellInfo: sell, buyInfo: buy, at: Date.now() });
   return {
     quoteId: quote.quoteId,
     sellToken: sell.token,
@@ -1340,6 +1382,7 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
   }
   if (held.slippage !== slippage) throw new Error("Slippage changed. Get a new quote.");
   const acc = await getAccount(accountId);
+  const minOut = minReceived(held.quote.buyAmount, slippage);
   const built = await fetchAvnuBuild({
     network: IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA",
     chainId: CHAIN_ID,
@@ -1347,14 +1390,18 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
     taker: num.toHex(acc.address),
     slippage,
     sellToken: held.quote.sellToken,
+    buyToken: held.quote.buyToken,
     sellAmount: held.quote.sellAmount,
+    minOut,
     account: acc.address,
-    guard: GUARD_INSTANCE,
   });
-  const minOut = minReceived(held.quote.buyAmount, slippage);
   const fee = await prepareInvoke(accountId, built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata })));
   try {
     assertSwapFills(fee.changes, { sellToken: held.quote.sellToken, buyToken: held.quote.buyToken, sellAmount: held.quote.sellAmount, minOut });
+    lastSwapFee.set(accountId, BigInt(fee.maxFee));
+    // prepareInvoke compares the fee limit with the STRK balance before the swap. Selling STRK
+    // spends from that same balance, so both must fit, or the swap reverts and still costs the fee.
+    if (same(held.quote.sellToken, TOKENS.STRK.address)) assertStrkLeftForFee(held.quote.sellAmount, BigInt(fee.maxFee), BigInt(fee.balance));
   } catch (e) {
     dropPrepared(fee.prepId);
     throw e;

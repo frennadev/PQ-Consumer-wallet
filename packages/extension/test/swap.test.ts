@@ -1,7 +1,8 @@
 // AVNU quote parsing and the checks before a swap is signed. Fetch is mocked; nothing is sent.
 import { describe, expect, it } from "vitest";
+import { friendlyError } from "../src/shared/errors.js";
 import {
-  AVNU_API, assertSwapCalls, assertSwapFills, fetchAvnuBuild, fetchAvnuQuotes, minReceived, parseAvnuQuote, parseBps,
+  AVNU_API, AVNU_BUSY, AVNU_EXCHANGE, assertStrkLeftForFee, assertSwapCalls, decodeMultiRouteSwap, assertSwapFills, fetchAvnuBuild, fetchAvnuQuotes, minReceived, parseAvnuQuote, parseBps,
 } from "../src/background/swap.js";
 
 const CHAIN = "0x534e5f4d41494e";
@@ -58,53 +59,106 @@ describe("quote parsing", () => {
   });
 });
 
-const okBuild = {
-  chainId: CHAIN,
-  calls: [
-    { contractAddress: SELL, entrypoint: "approve", calldata: [ROUTER, "0xde0b6b3a7640000", "0x0"] },
-    { contractAddress: ROUTER, entrypoint: "multi_route_swap", calldata: [SELL, "0xde0b6b3a7640000"] },
-  ],
-};
-const expectCalls = { chainId: CHAIN, sellToken: SELL, account: TAKER, guard: GUARD };
+// A real mainnet /swap/v3/build (1 STRK -> AETHER, 1% slippage; ROUTER is AVNU's exchange),
+// re-pointed at this file's pair. Layout from the exchange class ABI (multi_route_swap).
+const SELL_AMT = 10n ** 18n;
+const BUY_AMT = BigInt("0x150448d368e2f300000");
+const MIN_OUT = minReceived(BUY_AMT, 0.01);
+const hx = (n: bigint) => "0x" + n.toString(16);
+const swapCalldata = (o: Partial<Record<"sell" | "sellAmt" | "buy" | "min" | "to" | "fee", string>> = {}) => [
+  o.sell ?? SELL, o.sellAmt ?? hx(SELL_AMT), "0x0", o.buy ?? BUY, hx(BUY_AMT), "0x0", o.min ?? hx(MIN_OUT), "0x0",
+  o.to ?? TAKER, o.fee ?? "0x0", "0x0", "0x1",
+  SELL, BUY, "0x5dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b", "0xe8d4a51000", "0x6",
+  BUY, SELL, "0x28f5c28f5c28f5c28f5c28f5c28f5c2", "0x4e20", "0x6c90ced674399bf62eb83b6288e16c62c5e5a33819ce903452d8b278e739d52", "0x35e3e64d1c00000000000000000",
+];
+const approveCall = (o: { token?: string; spender?: string; amount?: bigint; entrypoint?: string } = {}) =>
+  ({ contractAddress: o.token ?? SELL, entrypoint: o.entrypoint ?? "approve", calldata: [o.spender ?? ROUTER, hx(o.amount ?? SELL_AMT), "0x0"] });
+const swapCall = (o: Parameters<typeof swapCalldata>[0] = {}, at = ROUTER, entrypoint = "multi_route_swap") =>
+  ({ contractAddress: at, entrypoint, calldata: swapCalldata(o) });
+const okBuild = { chainId: CHAIN, calls: [approveCall(), swapCall()] };
+const expectCalls = { chainId: CHAIN, network: "SN_MAIN" as const, sellToken: SELL, buyToken: BUY, account: TAKER, sellAmount: SELL_AMT, minOut: MIN_OUT };
+const build = (...calls: unknown[]) => ({ chainId: CHAIN, calls });
 
-describe("swap calls before they can be signed", () => {
-  it("keeps an approve of the sold token plus the swap", () => {
-    const calls = assertSwapCalls(okBuild, expectCalls);
-    expect(calls.map((c) => c.entrypoint)).toEqual(["approve", "multi_route_swap"]);
+describe("swap calls before they can be signed (allowlist)", () => {
+  it("pins the AVNU exchange per network", () => {
+    expect(BigInt(AVNU_EXCHANGE.SN_MAIN)).toBe(BigInt(ROUTER));
+    expect(BigInt(AVNU_EXCHANGE.SN_SEPOLIA)).toBe(BigInt("0x02c56e8b00dbe2a71e57472685378fc8988bba947e9a99b26a00fade2b4fe7c2"));
   });
 
-  it("refuses an approval larger than the amount sold", () => {
-    const capped = { ...expectCalls, sellAmount: 10n ** 18n };
-    expect(assertSwapCalls(okBuild, capped)).toHaveLength(2);
-    const big = { contractAddress: SELL, entrypoint: "approve", calldata: [ROUTER, "0xffffffffffffffffffffffffffffffff", "0xffffffffffffffffffffffffffffffff"] };
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [big, okBuild.calls[1]] }, capped)).toThrow(/more than you are selling/);
+  it("keeps approve(exchange) + multi_route_swap, and a swap with no approve", () => {
+    expect(assertSwapCalls(okBuild, expectCalls).map((c) => c.entrypoint)).toEqual(["approve", "multi_route_swap"]);
+    expect(assertSwapCalls(build(swapCall()), expectCalls)).toHaveLength(1);
+    expect(assertSwapCalls(build(approveCall({ entrypoint: "increase_allowance" }), swapCall()), expectCalls)).toHaveLength(2);
   });
 
-  it("allows a swap with no approve", () => {
-    expect(assertSwapCalls({ chainId: CHAIN, calls: [okBuild.calls[1]] }, expectCalls)).toHaveLength(1);
+  it("decodes the swap arguments", () => {
+    const d = decodeMultiRouteSwap(swapCalldata());
+    expect(d.sellAmount).toBe(SELL_AMT);
+    expect(d.buyAmount).toBe(BUY_AMT);
+    expect(d.minAmount).toBe(MIN_OUT);
+    expect(BigInt(d.beneficiary)).toBe(BigInt(TAKER));
+    expect(d.routes).toBe(1n);
   });
 
-  it("refuses a call to the account, the guard, a second approval, and a different token", () => {
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [{ contractAddress: TAKER, entrypoint: "upgrade", calldata: ["0x1"] }] }, expectCalls)).toThrow(/account itself/);
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [{ contractAddress: GUARD, entrypoint: "swap", calldata: [] }] }, expectCalls)).toThrow(/guard/);
-    const extra = { contractAddress: SELL, entrypoint: "approve", calldata: [ROUTER, "0x1", "0x0"] };
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [okBuild.calls[0], extra, okBuild.calls[1]] }, expectCalls)).toThrow(/more than one approval/);
-    expect(() => assertSwapCalls({
-      chainId: CHAIN,
-      calls: [{ contractAddress: BUY, entrypoint: "approve", calldata: [ROUTER, "0x1", "0x0"] }],
-    }, expectCalls)).toThrow(/different token/);
+  it("refuses an approval: too large, of another token, for another spender, second, or after the swap", () => {
+    expect(() => assertSwapCalls(build(approveCall({ amount: SELL_AMT + 1n }), swapCall()), expectCalls)).toThrow(/more than you are selling/);
+    expect(() => assertSwapCalls(build(approveCall({ token: BUY }), swapCall()), expectCalls)).toThrow(/different token/);
+    expect(() => assertSwapCalls(build(approveCall({ spender: "0x1234" }), swapCall()), expectCalls)).toThrow(/spender other than the AVNU exchange/);
+    expect(() => assertSwapCalls(build(approveCall({ spender: TAKER }), swapCall()), expectCalls)).toThrow(/spender other than/);
+    expect(() => assertSwapCalls(build(approveCall(), approveCall(), swapCall()), expectCalls)).toThrow(/unexpected number of calls/);
+    expect(() => assertSwapCalls(build(swapCall(), approveCall()), expectCalls)).toThrow(/unexpected place/);
+    const huge = { contractAddress: SELL, entrypoint: "approve", calldata: [ROUTER, "0xffffffffffffffffffffffffffffffff", "0xffffffffffffffffffffffffffffffff"] };
+    expect(() => assertSwapCalls(build(huge, swapCall()), expectCalls)).toThrow(/more than you are selling/);
   });
 
-  it("refuses transferFrom, a transfer of another token, and a key-changing entry point", () => {
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [{ contractAddress: SELL, entrypoint: "transferFrom", calldata: [TAKER, "0x1", "0x0"] }] }, expectCalls)).toThrow(/transferFrom/);
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [{ contractAddress: BUY, entrypoint: "transfer", calldata: [ROUTER, "0x1", "0x0"] }] }, expectCalls)).toThrow(/did not choose/);
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [{ contractAddress: ROUTER, entrypoint: "migrate", calldata: [] }] }, expectCalls)).toThrow(/will not sign/);
+  it("refuses a swap on another contract, a second swap, or none", () => {
+    expect(() => assertSwapCalls(build(swapCall({}, "0x1234")), expectCalls)).toThrow(/not the AVNU exchange/);
+    expect(() => assertSwapCalls(build(swapCall(), swapCall()), expectCalls)).toThrow(/more than one trade/);
+    expect(() => assertSwapCalls(build(approveCall()), expectCalls)).toThrow(/did not include the trade/);
+    // The Sepolia exchange is not accepted on mainnet.
+    expect(() => assertSwapCalls(build(swapCall({}, AVNU_EXCHANGE.SN_SEPOLIA)), expectCalls)).toThrow(/not the AVNU exchange/);
   });
 
-  it("refuses a call value outside the field and the wrong chain", () => {
+  it("refuses a swap with another pair, amount, beneficiary, a lower minimum or an integrator fee", () => {
+    expect(() => assertSwapCalls(build(swapCall({ buy: "0x55" })), expectCalls)).toThrow(/different pair/);
+    expect(() => assertSwapCalls(build(swapCall({ sell: "0x55" })), expectCalls)).toThrow(/different pair/);
+    expect(() => assertSwapCalls(build(swapCall({ sellAmt: hx(SELL_AMT + 1n) })), expectCalls)).toThrow(/different amount/);
+    expect(() => assertSwapCalls(build(swapCall({ to: "0x1234" })), expectCalls)).toThrow(/not this account/);
+    expect(() => assertSwapCalls(build(swapCall({ min: hx(MIN_OUT / 2n) })), expectCalls)).toThrow(/minimum is lower/);
+    expect(() => assertSwapCalls(build(swapCall({ min: "0x0" })), { ...expectCalls, minOut: 0n })).toThrow(/minimum is lower/);
+    expect(() => assertSwapCalls(build(swapCall({ fee: "0x1e" })), expectCalls)).toThrow(/integrator fee/);
+    // A minimum above ours is fine (tighter for the user).
+    expect(assertSwapCalls(build(swapCall({ min: hx(MIN_OUT + 1n) })), expectCalls)).toHaveLength(1);
+  });
+
+  it("refuses every other entry point, including ones the old blocklist allowed", () => {
+    for (const [at, ep] of [
+      [SELL, "transferFrom"], [SELL, "transfer"], [BUY, "transfer"], [SELL, "set_approval_for_all"], [ROUTER, "swap_exact_token_to"],
+      [ROUTER, "migrate"], [ROUTER, "upgrade"], [TAKER, "upgrade"], [GUARD, "swap"], [ROUTER, "set_swap_exact_token_to_fees_bps"],
+    ]) {
+      expect(() => assertSwapCalls(build({ contractAddress: at, entrypoint: ep, calldata: swapCalldata() }), expectCalls)).toThrow(/will not sign|unexpected place/);
+    }
+  });
+
+  it("refuses a call value outside the field, a bad u256, a short call and the wrong chain", () => {
     const huge = "0x" + (2n ** 251n + 17n * 2n ** 192n + 1n).toString(16);
-    expect(() => assertSwapCalls({ chainId: CHAIN, calls: [{ contractAddress: ROUTER, entrypoint: "swap", calldata: [huge] }] }, expectCalls)).toThrow(/field/);
+    expect(() => assertSwapCalls(build(swapCall({ to: huge })), expectCalls)).toThrow(/field/);
+    expect(() => assertSwapCalls(build(swapCall({ sellAmt: hx(2n ** 128n) })), expectCalls)).toThrow(/bad sell amount/);
+    expect(() => assertSwapCalls(build({ contractAddress: ROUTER, entrypoint: "multi_route_swap", calldata: ["0x1"] }), expectCalls)).toThrow(/incomplete/);
     expect(() => assertSwapCalls({ ...okBuild, chainId: "0x1" }, expectCalls)).toThrow(/different Starknet network/);
+  });
+});
+
+describe("selling STRK leaves STRK for the fee", () => {
+  const S = 10n ** 18n;
+  it("passes when amount + fee limit fit", () => {
+    expect(() => assertStrkLeftForFee(8n * S, S, 10n * S)).not.toThrow();
+  });
+  it("refuses 9.8 of 10 STRK with a 1 STRK fee limit and says the most", () => {
+    expect(() => assertStrkLeftForFee(98n * S / 10n, S, 10n * S)).toThrow(/at most 8\.9 STRK/);
+  });
+  it("says the fee when nothing is left", () => {
+    expect(() => assertStrkLeftForFee(S, 2n * S, S)).toThrow(/needs up to 2 STRK/);
   });
 });
 
@@ -171,7 +225,7 @@ describe("AVNU requests", () => {
     };
     const calls = await fetchAvnuBuild({
       network: "SN_MAIN", chainId: CHAIN, quoteId: quoteJson.quoteId, taker: TAKER, slippage: 0.01,
-      sellToken: SELL, account: TAKER, guard: GUARD,
+      sellToken: SELL, buyToken: BUY, account: TAKER, sellAmount: SELL_AMT, minOut: MIN_OUT,
     }, fetchImpl as typeof fetch);
     expect(body).toEqual({ quoteId: quoteJson.quoteId, takerAddress: TAKER, slippage: 0.01, includeApprove: true });
     expect(calls).toHaveLength(2);
@@ -186,5 +240,15 @@ describe("AVNU requests", () => {
     await expect(fetchAvnuQuotes({
       network: "SN_MAIN", chainId: CHAIN, sellToken: SELL, buyToken: BUY, sellAmount: 1n, taker: TAKER,
     }, down as typeof fetch)).rejects.toThrow("The swap service did not answer. Try again.");
+  });
+
+  it("words a 429 for swaps, not as an RPC problem", async () => {
+    const busy = async () => new Response(JSON.stringify({ messages: ["Too many requests"] }), { status: 429 });
+    await expect(fetchAvnuQuotes({
+      network: "SN_MAIN", chainId: CHAIN, sellToken: SELL, buyToken: BUY, sellAmount: 1n, taker: TAKER,
+    }, busy as typeof fetch)).rejects.toThrow(AVNU_BUSY);
+    const f = friendlyError(AVNU_BUSY).text;
+    expect(f).toMatch(/swap price service is busy/);
+    expect(f).not.toMatch(/RPC/);
   });
 });

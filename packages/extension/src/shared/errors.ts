@@ -26,6 +26,8 @@ const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
       : "The signature was rejected."],
   [/Transaction TTL|evicted from the mempool/i, () =>
     "The network dropped the transaction before including it, usually when it is busy. Check the account's history on Voyager before trying again."],
+  [/AVNU 429/, () =>
+    "The swap price service is busy (too many quotes for now). Wait a minute and try again."],
   [/429|too many requests|rate limit|cu limit|too fast/i, () =>
     "The network service is busy (rate limited). Wait a few seconds and try again, or add your own RPC URL in Settings."],
   [/fetch failed|Failed to fetch|NetworkError|ECONN|ETIMEDOUT|timeout|50[234]/i, () =>

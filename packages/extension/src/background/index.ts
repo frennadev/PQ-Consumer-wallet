@@ -85,6 +85,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     if (!IS_MAINNET) throw new Error("Token search is available on mainnet. On Sepolia, paste the token's contract address.");
     return findTokens(String(query ?? ""), kind === "community" ? "community" : "popular");
   },
+  swapFeeReserve: ({ id }) => wallet.swapFeeReserve(String(id)),
   quoteSwap: ({ id, sellToken, buyToken, sellAmountWei, slippage }) =>
     wallet.quoteSwap(String(id), String(sellToken), String(buyToken), String(sellAmountWei), Number(slippage)),
   prepareSwap: async ({ id, quoteId, slippage }) => {
@@ -202,6 +203,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   approvalReject: ({ id, prepId }) => { if (prepId) wallet.dropPrepared(prepId); approvalQuotes.delete(id); dapp.settleApproval(id, false); },
 };
 
+/** Background reads a screen makes on its own (live quotes, token search): they do not count as activity for auto-lock. */
+const NO_TOUCH = new Set(["quoteSwap", "findTokens"]);
 const LOCKED_OK = new Set(["ping", "state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress", "usdPrices", "balancesOf"]);
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -212,7 +215,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!fn) throw new Error(`unknown method ${msg.method}`);
     if (!LOCKED_OK.has(msg.method)) {
       if (!(await wallet.isUnlocked())) throw new Error("locked");
-      await wallet.touchAutoLock();
+      if (!NO_TOUCH.has(msg.method)) await wallet.touchAutoLock();
     }
     return fn(msg.params ?? {});
   })()
