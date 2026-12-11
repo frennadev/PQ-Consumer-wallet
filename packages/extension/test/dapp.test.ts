@@ -67,7 +67,7 @@ describe("wallet API", () => {
     session.mnemonic = "x";
     const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
     await vi.waitFor(() => expect(created).toHaveLength(1));
-    dapp.settleApproval(created[0].split("#")[1], true);
+    await dapp.confirmConnect(created[0].split("#")[1], "a1");
     expect(await p).toEqual(["0xabc"]);
     expect(await dapp.handleRequest("https://a.xyz", "wallet_getPermissions", undefined)).toEqual(["accounts"]);
     // another origin is not connected
@@ -81,7 +81,7 @@ describe("wallet API", () => {
     session.mnemonic = "x";
     const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
     await vi.waitFor(() => expect(created).toHaveLength(1));
-    dapp.settleApproval(created[0].split("#")[1], true);
+    await dapp.confirmConnect(created[0].split("#")[1], "a1");
     expect(await p).toEqual(["0xabc"]);
     // An invoke goes to the approval window, bound to this account (checked on chain before signing).
     const inv = dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x1", entry_point: "x", calldata: [] }] });
@@ -182,12 +182,29 @@ describe("wallet API hardening", () => {
     session.mnemonic = "x";
     const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
     await vi.waitFor(() => expect(created).toHaveLength(1));
-    dapp.settleApproval(created[0].split("#")[1], true);
+    await dapp.confirmConnect(created[0].split("#")[1], "a1");
     expect(await p).toEqual(["0xabc"]);
     local.selectedId = "b1";
     expect(await dapp.connectedAccounts("https://a.xyz")).toEqual([]);
     await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x1", entry_point: "x", calldata: [] }] }))
       .rejects.toMatchObject({ code: 113 });
+  });
+
+  it("connect grants the account the window showed; refused if the selection changed meanwhile (finding 10)", async () => {
+    local.accounts = [HYBRID, B];
+    local.selectedId = "a1";
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    const id = created[0].split("#")[1];
+    local.selectedId = "b1"; // switched in the popup while the window showed A
+    await expect(dapp.confirmConnect(id, "a1")).rejects.toThrow(/selected account changed/);
+    await expect(dapp.confirmConnect(id, undefined)).rejects.toThrow(/selected account changed/);
+    expect(local.connections ?? {}).toEqual({});
+    // A direct settle without the shown id grants nothing either.
+    dapp.settleApproval(id, true);
+    await expect(p).rejects.toMatchObject({ code: 113 });
+    expect(local.connections ?? {}).toEqual({});
   });
 
   it("one open approval per site: a second connect shares it, other requests are refused", async () => {
@@ -198,7 +215,7 @@ describe("wallet API hardening", () => {
     const p2 = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
     await new Promise((r) => setTimeout(r, 20));
     expect(created).toHaveLength(1);
-    dapp.settleApproval(created[0].split("#")[1], true);
+    await dapp.confirmConnect(created[0].split("#")[1], "a1");
     expect(await p1).toEqual(["0xabc"]);
     expect(await p2).toEqual(["0xabc"]);
   });

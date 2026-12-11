@@ -51,3 +51,26 @@ describe("vault storage", () => {
     expect(await store.getVault()).toBeUndefined();
   });
 });
+
+describe("RPC providers on save (finding 7)", () => {
+  it("keeps one https URL per origin, so one provider cannot count as two", () => {
+    expect(store.normalizeRpcUrls([" https://a.test/rpc ", "https://a.test/v2?key=1", "http://b.test", "https://B.test/x", "junk", "https://b.test/y"]))
+      .toEqual(["https://a.test/rpc", "https://B.test/x"]);
+  });
+
+  it("saveSettings stores the deduplicated list and refuses an empty one", async () => {
+    const s = await store.saveSettings({ rpcUrls: ["https://a.test", "https://a.test/"] , autoLockMinutes: 9999 });
+    expect(s.rpcUrls).toEqual(["https://a.test"]);
+    expect(s.autoLockMinutes).toBe(240);
+    expect(local.settings.rpcUrls).toEqual(["https://a.test"]);
+    await expect(store.saveSettings({ rpcUrls: ["http://x.test"] })).rejects.toThrow(/at least one https/);
+  });
+});
+
+describe("distinct providers", () => {
+  it("counts origins", async () => {
+    const { distinctProviders } = await import("../src/shared/network.js");
+    expect(distinctProviders(["https://a.test/1", "https://a.test/2"])).toBe(1);
+    expect(distinctProviders(["https://a.test", "https://b.test"])).toBe(2);
+  });
+});

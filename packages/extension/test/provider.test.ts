@@ -6,10 +6,10 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { isWalletObject, scanObjectForWallets } from "@starknet-io/get-starknet-core";
 import { isStarknetWallet } from "@starknet-io/get-starknet-wallet-standard-v6/features";
 import { WalletAccount, WalletAccountV5, RpcProvider } from "starknet";
-import { CHAIN_ID, WALLET_NAME } from "../src/shared/network.js";
+import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, IS_MAINNET, WALLET_ID, WALLET_NAME } from "../src/shared/network.js";
 
-const IN = "pqvault-inpage";
-const OUT = "pqvault-content";
+const IN = CHANNEL_IN;
+const OUT = CHANNEL_OUT;
 const ADDR = "0x0123";
 
 // ---------------------------------------------------------------- fake page + content script
@@ -39,13 +39,32 @@ const early: any[] = [];
 page.addEventListener("wallet-standard:register-wallet", (e: any) => e.detail({ register: (w: unknown) => early.push(w) }));
 
 beforeAll(async () => { await import("../src/inpage.js"); });
-const injected = () => page.starknet_pqvault;
+const injected = () => page[`starknet_${WALLET_ID}`];
+
+describe("per-build identity (mainnet and Sepolia installed together)", () => {
+  it("mainnet keeps the id live dapps detect; Sepolia gets its own id and channels", async () => {
+    const { vi } = await import("vitest");
+    const load = async (net: string) => {
+      vi.resetModules();
+      const prev = process.env.PQ_NETWORK;
+      process.env.PQ_NETWORK = net;
+      try { return await import("../src/shared/network.js"); } finally { if (prev === undefined) delete process.env.PQ_NETWORK; else process.env.PQ_NETWORK = prev; }
+    };
+    const main = await load("SN_MAIN");
+    const sep = await load("SN_SEPOLIA");
+    expect(main.WALLET_ID).toBe("pqvault");
+    expect(sep.WALLET_ID).toBe("pqvault_sepolia");
+    expect(main.CHANNEL_IN).not.toBe(sep.CHANNEL_IN);
+    expect(main.CHANNEL_OUT).not.toBe(sep.CHANNEL_OUT);
+    expect(WALLET_ID).toBe(IS_MAINNET ? "pqvault" : "pqvault_sepolia");
+  });
+});
 
 describe("injected window object", () => {
   it("is found by get-starknet v4 (starknetkit) and has the SNIP members", () => {
     expect(isWalletObject(injected())).toBe(true);
-    expect(scanObjectForWallets(page, isWalletObject).map((w: any) => w.id)).toEqual(["pqvault"]);
-    expect(injected()).toMatchObject({ id: "pqvault", name: WALLET_NAME, chainId: CHAIN_ID, isHybridPostQuantum: true });
+    expect(scanObjectForWallets(page, isWalletObject).map((w: any) => w.id)).toEqual([WALLET_ID]);
+    expect(injected()).toMatchObject({ id: WALLET_ID, name: WALLET_NAME, chainId: CHAIN_ID, isHybridPostQuantum: true });
     expect(typeof injected().version).toBe("string");
     expect(String(injected().icon)).not.toBe("");
   });
@@ -57,7 +76,7 @@ describe("injected window object", () => {
   });
 
   it("cannot be replaced or changed by the page", () => {
-    expect(() => { "use strict"; (page as any).starknet_pqvault = {}; }).toThrow();
+    expect(() => { "use strict"; (page as any)[`starknet_${WALLET_ID}`] = {}; }).toThrow();
     expect(Object.isFrozen(injected())).toBe(true);
   });
 });
@@ -113,7 +132,7 @@ describe("Wallet Standard (get-starknet v5+)", () => {
     expect(isStarknetWallet(w)).toBe(true);
     expect(w).toMatchObject({ version: "1.0.0", name: WALLET_NAME, chains: [`starknet:${CHAIN_ID}`] });
     expect(w.name).toBe(injected().name);
-    expect(w.features["starknet:walletApi"]).toMatchObject({ version: "1.0.0", id: "pqvault", walletVersion: injected().version });
+    expect(w.features["starknet:walletApi"]).toMatchObject({ version: "1.0.0", id: WALLET_ID, walletVersion: injected().version });
     expect(String(w.icon)).toBe(String(injected().icon));
   });
 

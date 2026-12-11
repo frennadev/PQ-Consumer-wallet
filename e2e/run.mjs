@@ -348,9 +348,10 @@ async function classicFlow(ctx, popup, s, keys) {
 
 async function dappFlow(ctx, s, keys, { classic = false } = {}) {
   const tag = classic ? "classic dapp" : "dapp";
-  // Local dapp: get-starknet style discovery of window.starknet_pqvault.
+  // Local dapp: get-starknet style discovery of window.starknet_pqvault (Sepolia build: starknet_pqvault_sepolia).
+  const WALLET_ID = MAINNET ? "pqvault" : "pqvault_sepolia";
   const html = `<!doctype html><meta charset=utf-8><title>e2e dapp</title><body><script>
-    window.run = async (type, params) => { const w = window.starknet_pqvault; if (!w) throw new Error("wallet not injected"); return w.request({ type, params }); };
+    window.run = async (type, params) => { const w = window["starknet_${WALLET_ID}"]; if (!w) throw new Error("wallet not injected"); return w.request({ type, params }); };
   </script>`;
   const server = createServer((_, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end(html); });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -358,8 +359,8 @@ async function dappFlow(ctx, s, keys, { classic = false } = {}) {
   const page = await ctx.newPage();
   try {
     await page.goto(url);
-    const injected = await page.evaluate(() => ({ id: window.starknet_pqvault?.id, name: window.starknet_pqvault?.name, hybrid: window.starknet_pqvault?.isHybridPostQuantum }));
-    if (!classic) check("dapp: wallet injected as window.starknet_pqvault", injected.id === "pqvault" && injected.hybrid === true, injected.name);
+    const injected = await page.evaluate((id) => { const w = window[`starknet_${id}`]; return { id: w?.id, name: w?.name, hybrid: w?.isHybridPostQuantum }; }, WALLET_ID);
+    if (!classic) check(`dapp: wallet injected as window.starknet_${WALLET_ID}`, injected.id === WALLET_ID && injected.hybrid === true, injected.name);
     if (!classic) check(`dapp: chain id is ${MAINNET ? "SN_MAIN" : "SN_SEPOLIA"}`, (await page.evaluate(() => run("wallet_requestChainId"))) === CHAIN_ID);
     check(`${tag}: silent connect before approval returns []`, (await page.evaluate(() => run("wallet_requestAccounts", { silent_mode: true }))).length === 0);
 

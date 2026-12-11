@@ -2,7 +2,8 @@ import { friendlyError } from "../shared/errors.js";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { AccountView, FeeQuote } from "../shared/types.js";
-import { formatUnits } from "../shared/format.js";
+import { formatUnits, shortAddr } from "../shared/format.js";
+import { addrKey, decodeCall, knownContract, type CallTokens, type DecodedCall } from "../shared/calls.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
@@ -220,15 +221,75 @@ export function FeeBox({ quote }: { quote: FeeQuote }) {
   );
 }
 
-export function CallsList({ calls }: { calls: FeeQuote["calls"] }) {
+/** An address as people check it: a known contract's name, else the short form; the full one on hover. */
+export function Addr({ a }: { a: string }) {
+  const name = knownContract(a);
+  let full = a;
+  let short = a;
+  try { const h = BigInt(a).toString(16); full = "0x" + h.padStart(64, "0"); short = shortAddr("0x" + h); } catch { /* as given */ }
+  return name ? <span class="addr-known" title={full}>{name} <code>{short}</code></span> : <code title={full}>{short}</code>;
+}
+
+const amountText = (v: bigint, t?: { symbol: string; decimals: number } | null) =>
+  t ? `${formatUnits(v, t.decimals, 6)} ${t.symbol}` : `${v.toString()} (raw units: token not recognised)`;
+
+/** One decoded call in words: who gets what, which permission it grants. */
+function CallSummary({ d }: { d: DecodedCall }) {
+  switch (d.kind) {
+    case "transfer":
+      return <p class="calls__what">Sends <b class="num">{amountText(d.amount, d.token)}</b> to <Addr a={d.to} /></p>;
+    case "transferFrom":
+      return d.token
+        ? <p class="calls__what">Moves <b class="num">{amountText(d.value, d.token)}</b> from <Addr a={d.from} /> to <Addr a={d.to} /></p>
+        : <p class="calls__what">Moves item <b class="num">#{d.value.toString()}</b> (or {d.value.toString()} raw units) from <Addr a={d.from} /> to <Addr a={d.to} /></p>;
+    case "approve":
+      return d.unlimited
+        ? <p class="calls__what calls__what--warn"><Icon name="alert" size={14} /> <span>Unlimited approval: <Addr a={d.spender} /> can take all your {d.token.symbol}</span></p>
+        : <p class="calls__what">{d.increase ? "Raises the allowance of" : "Allows"} <Addr a={d.spender} /> to spend <b class="num">{amountText(d.amount, d.token)}</b></p>;
+    case "approveUnknown":
+      return (
+        <div class="calls__danger" role="alert">
+          <b><Icon name="alert" size={14} /> Approval on a contract that is not a known token</b>
+          <span>Lets <Addr a={d.spender} /> take item <b class="num">#{d.value.toString()}</b> if this is an NFT collection{d.checked ? "" : ", or an amount of an unknown token"}. Only continue if you trust this site.</span>
+        </div>
+      );
+    case "danger":
+      return (
+        <div class="calls__danger" role="alert">
+          <b><Icon name="alert" size={14} /> Dangerous permission</b>
+          <span>{d.why}</span>
+          {d.target && <span>To: <Addr a={d.target} /></span>}
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
+/**
+ * The calls of a transaction. `review` (dapp approvals) decodes transfers and approvals, flags
+ * dangerous permissions, and shows each call's raw calldata one tap away. `tokens` comes from the quote.
+ */
+export function CallsList({ calls, tokens, review = false }: { calls: FeeQuote["calls"]; tokens?: CallTokens; review?: boolean }) {
   return (
     <ol class="calls">
-      {calls.map((c, i) => (
-        <li key={i}>
-          <code>{c.entrypoint}</code>
-          <span class="calls__meta">on <code title={c.contractAddress}>{c.contractAddress.slice(0, 10)}…{c.contractAddress.slice(-6)}</code> · {c.calldata.length} args</span>
-        </li>
-      ))}
+      {calls.map((c, i) => {
+        const d = review ? decodeCall(c, tokens ?? {}) : null;
+        const tok = tokens?.[addrKey(c.contractAddress)];
+        return (
+          <li key={i} class={d && (d.kind === "danger" || d.kind === "approveUnknown") ? "calls__item--danger" : undefined}>
+            <code>{c.entrypoint}</code>
+            <span class="calls__meta">on {tok ? <b>{tok.symbol}</b> : null} <Addr a={c.contractAddress} /> · {c.calldata.length} args</span>
+            {d && <CallSummary d={d} />}
+            {review && (
+              <details class="calls__raw">
+                <summary>Raw calldata</summary>
+                {c.calldata.length ? <ol start={0}>{c.calldata.map((x, j) => <li key={j}><code>{x}</code></li>)}</ol> : <p class="muted small">No arguments.</p>}
+              </details>
+            )}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -335,7 +396,8 @@ export function TokenEffects({ quote }: { quote: FeeQuote }) {
     const p = usd?.[symbol];
     if (!p) return null;
     const cents = (amount * BigInt(p.price) * 100n) / 10n ** BigInt(decimals + p.decimals);
-    return `≈ $${formatUnits(cents, 2, 2)}`;
+    if (cents === 0n && amount > 0n) return "≈ < $0.01";
+    return `≈ $${dollarsText(cents)}`;
   };
   // Built-in by address, never by symbol: a token can call itself "STRK" and must not get the real
   // STRK icon or price.
@@ -358,16 +420,28 @@ export function TokenEffects({ quote }: { quote: FeeQuote }) {
           </div>
         );
       })}
-      {allowances.map((a) => (
+      {allowances.map((a) => a.unlimited ? (
+        <div class="effect effect--allow effect--unlimited" key={a.token + a.spender} role="alert">
+          <span class="effect__glyph effect__glyph--warn" aria-hidden="true"><Icon name="alert" size={15} /></span>
+          <span class="effect__label"><b>Unlimited approval:</b> <Addr a={a.spender} /> can take all your {a.symbol}</span>
+          <span class="effect__amount"><b class="num">All {a.symbol}</b></span>
+        </div>
+      ) : (
         <div class="effect effect--allow" key={a.token + a.spender}>
-          <span class="effect__glyph" aria-hidden="true">✓</span>
-          <span class="effect__label">Allows <code title={a.spender}>{a.spender.slice(0, 8)}…{a.spender.slice(-4)}</code> to spend</span>
-          <span class="effect__amount"><b class="num">{a.unlimited ? "Unlimited" : formatUnits(a.amount, a.decimals, 6)} {a.symbol}</b></span>
+          <span class="effect__glyph" aria-hidden="true"><Icon name="key" size={14} /></span>
+          <span class="effect__label">Allows <Addr a={a.spender} /> to spend</span>
+          <span class="effect__amount"><b class="num">{formatUnits(a.amount, a.decimals, 6)} {a.symbol}</b></span>
         </div>
       ))}
       <p class="effects__note">Estimated from a simulation. Final amounts can differ if prices move.</p>
     </section>
   );
+}
+
+/** Whole cents as "1,234.56" (always two decimals). */
+export function dollarsText(cents: bigint): string {
+  const whole = cents / 100n;
+  return `${whole.toLocaleString("en-US")}.${(cents % 100n).toString().padStart(2, "0")}`;
 }
 
 /** Step counter for short flows ("2 of 3"), with a bar that fills as you go. */

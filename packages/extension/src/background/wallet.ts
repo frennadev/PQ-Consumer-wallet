@@ -13,10 +13,11 @@ import {
 import {
   assertSwapFills, fetchAvnuBuild, fetchAvnuQuotes, minReceived, type AvnuQuote,
 } from "./swap.js";
-import { decryptVault, encryptVault } from "./vault.js";
+import { WrongPasswordError, decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
 import type { AccountView, FeeQuote, TokenAllowance, TokenBalance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, RecentRecipient, RecipientCheck, StoredAccount, TxNote } from "../shared/types.js";
 import { formatUnits, isAddress } from "../shared/format.js";
+import { addrKey } from "../shared/calls.js";
 import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 
@@ -24,6 +25,12 @@ import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } fro
 
 const keyCache = new Map<string, PreparedKeys>();
 let seedCache: Uint8Array | null = null;
+/**
+ * Bumped by every lock. seed() and keysFor() note it before they await and give up if it changed:
+ * a derivation that was running when the wallet locked must not put keys back into the caches.
+ */
+let lockEpoch = 0;
+const lockedError = () => new Error("locked");
 
 export async function isUnlocked() {
   return (await store.getSessionMnemonic()) !== null;
@@ -31,8 +38,9 @@ export async function isUnlocked() {
 
 async function seed(): Promise<Uint8Array> {
   if (seedCache) return seedCache;
+  const epoch = lockEpoch;
   const m = await store.getSessionMnemonic();
-  if (!m) throw new Error("locked");
+  if (!m || epoch !== lockEpoch) throw lockedError();
   seedCache = mnemonicToSeed(m);
   return seedCache;
 }
@@ -42,17 +50,31 @@ export async function keysFor(profile: EcdsaProfile, index: number): Promise<Pre
   const k = `${profile}:${index}`;
   let keys = keyCache.get(k);
   if (!keys) {
-    keys = prepareKeys(deriveFromSeed(await seed(), index, profile));
+    const epoch = lockEpoch;
+    const s = await seed();
+    if (epoch !== lockEpoch) throw lockedError();
+    keys = prepareKeys(deriveFromSeed(s, index, profile));
     keyCache.set(k, keys);
   }
   return keys;
 }
 
-export async function lock() {
+/** Forgets every derived secret held in this worker, zeroing the byte arrays. */
+function wipeKeys() {
+  for (const keys of keyCache.values()) keys.falconSecretKey?.fill(0);
   keyCache.clear();
   seedCache?.fill(0);
   seedCache = null;
+}
+
+export async function lock() {
+  // The words go first; the epoch moves on both sides of that await, so a seed()/keysFor() that
+  // read the words before they were cleared cannot cache anything afterwards.
+  lockEpoch++;
+  wipeKeys();
   await store.clearSession();
+  lockEpoch++;
+  wipeKeys();
   await chrome.alarms.clear("autolock");
 }
 
@@ -62,18 +84,48 @@ export async function touchAutoLock() {
   await chrome.alarms.create("autolock", { delayInMinutes: Math.max(1, autoLockMinutes) });
 }
 
-export async function unlock(password: string) {
-  const blob = await store.getVault();
-  if (!blob) throw new Error("no vault");
-  const { mnemonic } = await decryptVault(password, blob);
-  await store.setSessionMnemonic(mnemonic);
-  await touchAutoLock();
+/**
+ * Wrong-password throttle for unlock and revealWords: after a few wrong passwords each attempt
+ * waits longer (doubling, at most `capMs`). Kept in chrome.storage.local so closing and reopening
+ * the popup does not reset it. Attempts run one at a time so parallel guesses cannot skip it.
+ */
+export const PW_THROTTLE = { free: 3, baseMs: 1_000, capMs: 30_000 };
+export function passwordDelayMs(failures: number): number {
+  if (failures < PW_THROTTLE.free) return 0;
+  return Math.min(PW_THROTTLE.capMs, PW_THROTTLE.baseMs * 2 ** (failures - PW_THROTTLE.free));
+}
+let pwQueue: Promise<unknown> = Promise.resolve();
+function withPassword<T>(password: string, fn: (secret: { mnemonic: string }) => Promise<T>): Promise<T> {
+  const run = pwQueue.then(async () => {
+    const blob = await store.getVault();
+    if (!blob) throw new Error("no vault");
+    const f = (await store.getLocal("pwFailures")) ?? { count: 0, at: 0 };
+    const wait = f.at + passwordDelayMs(f.count) - Date.now();
+    if (wait > 0) throw new Error(`Too many wrong passwords. Try again in ${Math.ceil(wait / 1000)} s.`);
+    let secret: { mnemonic: string };
+    try {
+      secret = await decryptVault(password, blob);
+    } catch (e) {
+      if (e instanceof WrongPasswordError) await store.setLocal("pwFailures", { count: f.count + 1, at: Date.now() });
+      throw e;
+    }
+    if (f.count) await store.setLocal("pwFailures", null);
+    return fn(secret);
+  });
+  pwQueue = run.catch(() => {});
+  return run;
 }
 
-async function checkPassword(password: string) {
-  const blob = await store.getVault();
-  if (!blob) throw new Error("no vault");
-  return decryptVault(password, blob);
+export async function unlock(password: string) {
+  await withPassword(password, async ({ mnemonic }) => {
+    await store.setSessionMnemonic(mnemonic);
+  });
+  await touchAutoLock();
+  resumeKeyChanges().catch(() => {});
+}
+
+function checkPassword(password: string) {
+  return withPassword(password, async (s) => s);
 }
 
 export async function revealWords(password: string) {
@@ -233,8 +285,17 @@ export function generateWords() {
   return newMnemonic();
 }
 
+/** Setups run one after another: two at once (two onboarding tabs) cannot both pass the "no vault yet" check. */
+let initQueue: Promise<unknown> = Promise.resolve();
+
 /** First run: store the encrypted words. `createAccount` adds a fresh account for new words. */
-export async function initVault(words: string, password: string, createAccount: boolean) {
+export function initVault(words: string, password: string, createAccount: boolean): Promise<void> {
+  const run = initQueue.then(() => setUpVault(words, password, createAccount));
+  initQueue = run.catch(() => {});
+  return run;
+}
+
+async function setUpVault(words: string, password: string, createAccount: boolean) {
   if (await store.getVault()) throw new Error("vault already exists");
   const mnemonic = normalizeMnemonic(words);
   if (!isValidMnemonic(mnemonic)) throw new Error("invalid recovery words");
@@ -256,17 +317,64 @@ export async function resetWallet() {
  * salt = public key), deployed and migrated in place by `activate` once it holds STRK for gas.
  * This reuses the upstream-tested path instead of deploying a hybrid class directly.
  */
-export async function createNewAccount() {
-  const accounts = await store.getAccounts();
-  const used = new Set(accounts.filter((a) => a.profile === "pq").map((a) => a.keyIndex));
-  let index = 0;
-  while (used.has(index)) index++;
-  const keys = await keysFor("pq", index);
-  const address = num.toHex(hash.calculateContractAddressFromHash(keys.ecdsaPublicKey, OZ_ACCOUNT_CLASS, [keys.ecdsaPublicKey], 0));
-  const acc: StoredAccount = { id: newId(), label: `Vault ${accounts.length + 1}`, address, profile: "pq", keyIndex: index, status: "undeployed", verified: false, createdHere: true };
-  await store.setAccounts([...accounts, acc]);
-  await store.setLocal("selectedId", acc.id);
-  return acc;
+export function createNewAccount() {
+  return once("create-account", async () => {
+    const used = await usedKeyIndices("pq");
+    for (let index = 0; index < KEY_INDEX_LIMIT; index++) {
+      if (used.has(index)) continue;
+      const keys = await keysFor("pq", index);
+      const address = vaultAddress(keys.ecdsaPublicKey);
+      const accounts = await store.getAccounts();
+      // Its address is already listed (an account created here and since rotated to other keys):
+      // never list one account twice.
+      if (accounts.some((a) => same(a.address, address))) { await markKeyIndicesUsed("pq", [index]); continue; }
+      await markKeyIndicesUsed("pq", [index]);
+      const acc: StoredAccount = { id: newId(), label: `Vault ${accounts.length + 1}`, address, profile: "pq", keyIndex: index, status: "undeployed", verified: false, createdHere: true };
+      await store.setAccounts([...accounts, acc]);
+      await store.setLocal("selectedId", acc.id);
+      return acc;
+    }
+    throw new Error(`this wallet already used all ${KEY_INDEX_LIMIT} key indices that restoring from the words finds`);
+  });
+}
+
+/** The OpenZeppelin counterfactual address a vault account gets for its first ECDSA key. */
+const vaultAddress = (ecdsaPublicKey: string) => num.toHex(hash.calculateContractAddressFromHash(ecdsaPublicKey, OZ_ACCOUNT_CLASS, [ecdsaPublicKey], 0));
+
+/**
+ * Key indices below this are the ones restoring from the words looks at (scanCreatedAccounts,
+ * findKeyIndex, findEcdsaIndex). New accounts, hand-overs and rotations stay below it, so every
+ * key this wallet hands out is found again after a restore.
+ */
+export const KEY_INDEX_LIMIT = 10;
+
+/** Indices of `profile` ever handed out here (persisted), plus those listed accounts and a pending hand-over hold now. */
+async function usedKeyIndices(profile: EcdsaProfile): Promise<Set<number>> {
+  const used = new Set<number>(((await store.getLocal("usedKeyIndices")) ?? {})[profile] ?? []);
+  for (const a of await store.getAccounts()) if (a.profile === profile) used.add(a.keyIndex);
+  const handover = await store.getLocal("handover");
+  if (handover && profile === "pq") used.add(handover.keyIndex);
+  return used;
+}
+
+let usedQueue: Promise<unknown> = Promise.resolve();
+/** Records indices as used for good (read-modify-write, queued). */
+function markKeyIndicesUsed(profile: EcdsaProfile, indices: number[]) {
+  const run = usedQueue.then(async () => {
+    const all = (await store.getLocal("usedKeyIndices")) ?? {};
+    const set = new Set(all[profile] ?? []);
+    for (const i of indices) if (Number.isInteger(i) && i >= 0) set.add(i);
+    await store.setLocal("usedKeyIndices", { ...all, [profile]: [...set].sort((a, b) => a - b) });
+  });
+  usedQueue = run.catch(() => {});
+  return run;
+}
+
+/** Lowest index of `profile` never handed out, below KEY_INDEX_LIMIT. */
+async function freeKeyIndex(profile: EcdsaProfile): Promise<number> {
+  const used = await usedKeyIndices(profile);
+  for (let i = 0; i < KEY_INDEX_LIMIT; i++) if (!used.has(i)) return i;
+  throw new Error(`all ${KEY_INDEX_LIMIT} key indices of these words that a restore finds are already used (accounts and earlier rotations)`);
 }
 
 /**
@@ -307,6 +415,7 @@ export async function importAccount(address: string, profile: EcdsaProfile, labe
     if (keyIndex < 0) throw new Error("these words (with this wallet type) do not control this account: no key derived from them (indices 0 to 9) matches the on-chain key");
   }
   const acc: StoredAccount = { id: newId(), label: label || `Account ${accounts.length + 1}`, address: addr, profile, keyIndex, status, kind: info.kind, verified: false };
+  await markKeyIndicesUsed(profile, [keyIndex]);
   await store.setAccounts([...accounts, acc]);
   await store.setLocal("selectedId", acc.id);
   // A classic account works here as it is, unless it needs more than its ECDSA key (say so now).
@@ -333,12 +442,15 @@ export function discoverCreatedAccounts() {
 async function scanCreatedAccounts() {
   const accounts = await store.getAccounts();
   const added: StoredAccount[] = [];
-  for (let i = 0; i < 10; i++) {
+  const seen: number[] = [];
+  for (let i = 0; i < KEY_INDEX_LIMIT; i++) {
     const keys = await keysFor("pq", i);
-    const address = num.toHex(hash.calculateContractAddressFromHash(keys.ecdsaPublicKey, OZ_ACCOUNT_CLASS, [keys.ecdsaPublicKey], 0));
-    if (accounts.some((a) => BigInt(a.address) === BigInt(address))) continue;
+    const address = vaultAddress(keys.ecdsaPublicKey);
+    if (accounts.some((a) => BigInt(a.address) === BigInt(address))) { seen.push(i); continue; }
     const info = await withProvider((p) => inspectAccount(p, address));
     if (info.kind === "not-deployed") continue;
+    // Deployed at this index's address: the index is taken whether or not the account is added.
+    seen.push(i);
     let keyIndex = i;
     let status: StoredAccount["status"] = "classical";
     if (info.kind === "pq-hybrid") {
@@ -352,26 +464,16 @@ async function scanCreatedAccounts() {
         if (keyIndex < 0) continue;
       }
     }
+    if (keyIndex !== i) seen.push(keyIndex);
     added.push({ id: newId(), label: `Vault ${accounts.length + added.length + 1}`, address, profile: "pq", keyIndex, status, kind: info.kind, verified: false, createdHere: true });
   }
+  if (seen.length) await markKeyIndicesUsed("pq", seen);
   if (!added.length) return added;
   // The scan makes network calls; re-read so an account added meanwhile is kept, not overwritten.
   const now = await store.getAccounts();
   const fresh = added.filter((a) => !now.some((b) => BigInt(b.address) === BigInt(a.address)));
   if (fresh.length) await store.setAccounts([...now, ...fresh]);
   return fresh;
-}
-
-/**
- * Free "pq" key index for a new key pair. Below 10, because restoring an account by address scans
- * indices 0..9; a pending hand-over keeps its index reserved.
- */
-async function freePqIndex(accounts: StoredAccount[]) {
-  const pending = await store.getLocal("handover");
-  const used = new Set(accounts.filter((a) => a.profile === "pq").map((a) => a.keyIndex));
-  if (pending) used.add(pending.keyIndex);
-  for (let i = 0; i < 10; i++) if (!used.has(i)) return i;
-  throw new Error("this wallet already holds 10 accounts");
 }
 
 /**
@@ -386,7 +488,7 @@ export async function prepareHandover(address: string) {
   const info = await withProvider((p) => inspectAccount(p, addr));
   if (info.kind === "not-deployed") throw new Error(info.reason);
   if (info.kind === "pq-hybrid") throw new Error("this account is already hybrid");
-  const keyIndex = await freePqIndex(accounts);
+  const keyIndex = await freeKeyIndex("pq");
   const keys = await keysFor("pq", keyIndex);
   const calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], handover: true });
   // A fee estimate without the other wallet's signature; that wallet shows the real fee.
@@ -398,6 +500,7 @@ export async function prepareHandover(address: string) {
   } catch {
     /* unknown until the other wallet quotes it */
   }
+  await markKeyIndicesUsed("pq", [keyIndex]);
   await store.setLocal("handover", { address: addr, keyIndex });
   return { address: addr, keyIndex, info, estimatedFee, calls: toPlainCalls(calls) };
 }
@@ -436,14 +539,14 @@ export async function finishHandover(address: string, keyIndex: number, txHash: 
 }
 
 async function findKeyIndex(profile: EcdsaProfile, state: Awaited<ReturnType<typeof readHybridState>>) {
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < KEY_INDEX_LIMIT; i++) {
     if (verifyStoredKeys(state, await keysFor(profile, i)).length === 0) return i;
   }
   return -1;
 }
 
 async function findEcdsaIndex(profile: EcdsaProfile, ecdsaPublicKey: string) {
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < KEY_INDEX_LIMIT; i++) {
     if (same((await keysFor(profile, i)).ecdsaPublicKey, ecdsaPublicKey)) return i;
   }
   return -1;
@@ -599,9 +702,12 @@ async function withCachedBalances(accounts: StoredAccount[]): Promise<AccountVie
 
 export async function publicState(withBalances: boolean): Promise<PublicState> {
   const accounts = await store.getAccounts();
+  const unlocked = await isUnlocked();
+  // A key change sent before the worker stopped: finish it from the chain (popup reopened).
+  if (unlocked && Object.keys((await store.getLocal("pendingKeyChanges")) ?? {}).length) resumeKeyChanges().catch(() => {});
   return {
     initialized: !!(await store.getVault()),
-    unlocked: await isUnlocked(),
+    unlocked,
     accounts: withBalances ? await refreshAll(accounts) : await withCachedBalances(accounts),
     selectedId: (await store.getLocal("selectedId")) ?? accounts[0]?.id ?? null,
     settings: await store.getSettings(),
@@ -641,7 +747,9 @@ async function classicalAccount(acc: StoredAccount) {
 export const AGREE_GRACE_MS = { ms: 600 };
 
 async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): Promise<T> {
-  const { rpcUrls } = await store.getSettings();
+  // One URL per origin: two URLs of the same provider are one opinion, not two.
+  const rpcUrls = store.normalizeRpcUrls((await store.getSettings()).rpcUrls);
+  if (!rpcUrls.length) throw new Error("no https RPC provider configured");
   const need = rpcUrls.length >= 2 ? 2 : 1;
   // Each provider gets its own retries on rate limits and timeouts before it counts as down.
   // Settles as soon as `need` answers agree and no answer so far disagrees; a provider still busy
@@ -749,6 +857,9 @@ async function checkBeforeSigning(acc: StoredAccount, signer: SignerKind, calls:
   return state.classHash;
 }
 
+/** Transaction version of simulations: v3 with the query bit (starknet.js ETransactionVersion3.F3). */
+export const SIMULATION_VERSION = "0x100000000000000000000000000000003";
+
 interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number }
 const prepared = new Map<string, Prepared>();
 
@@ -757,7 +868,9 @@ const prepared = new Map<string, Prepared>();
  * the Falcon check) and keeps the resource bounds for the confirmed send.
  */
 async function simulate(account: Account, calls: Call[], t: bigint) {
-  const { simulated_transactions: [sim] } = await account.simulateTransaction([{ type: "INVOKE", payload: calls } as any], { skipValidate: false, tip: t } as any);
+  // Query version (2^128 + 3): the signature made for the simulation covers a hash the network
+  // never accepts as a real transaction, so the RPC providers that see it cannot submit it.
+  const { simulated_transactions: [sim] } = await account.simulateTransaction([{ type: "INVOKE", payload: calls } as any], { skipValidate: false, tip: t, version: SIMULATION_VERSION } as any);
   const trace: any = sim.transaction_trace;
   const reason = trace.execute_invocation?.revert_reason ?? trace.validate_invocation?.revert_reason;
   if (reason) throw new Error(`transaction would fail: ${String(reason).slice(0, 400)}`);
@@ -798,12 +911,18 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer?: S
   }
   const prepId = newId();
   prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000 });
-  const { changes, allowances } = await tokenEffects(acc.address, calls, sim).catch(() => ({ changes: undefined, allowances: undefined }));
+  const [effects, tokens] = await Promise.all([
+    tokenEffects(acc.address, calls, sim).catch(() => null),
+    callTokens(calls).catch(() => ({})),
+  ]);
   const prep = prepared.get(prepId);
-  if (prep && changes) prep.receives = changes.filter((c) => BigInt(c.amount) > 0n).map((c) => c.token);
+  if (prep && effects) prep.receives = effects.changes.filter((c) => BigInt(c.amount) > 0n).map((c) => c.token);
   return {
-    changes,
-    allowances,
+    changes: effects?.changes,
+    allowances: effects?.allowances,
+    // The approval window says so and asks for an extra confirmation.
+    effectsUnknown: effects ? undefined : true,
+    tokens,
     prepId,
     overallFee: likelyFee(sim.resourceBounds, t).toString(),
     maxFee: most.toString(),
@@ -948,8 +1067,36 @@ async function tokenEffects(address: string, calls: Call[], sim: any): Promise<{
     return c;
   }));
   changes.sort((a, b) => (BigInt(a.amount) < 0n ? -1 : 1) - (BigInt(b.amount) < 0n ? -1 : 1)); // out first, then in
-  const allowances = await Promise.all(allowancesInCalls(toPlainCalls(calls)).map(async (a) => ({ ...(await tokenInfo(a.token)), spender: a.spender, amount: a.amount.toString(), unlimited: a.unlimited })));
+  // Only ERC-20 tokens grant allowances: approve(to, u256) on anything else (an NFT collection's
+  // approve(to, token_id)) is not an amount and is shown per call instead (CallsList).
+  const allowances: TokenAllowance[] = [];
+  for (const a of allowancesInCalls(toPlainCalls(calls))) {
+    const info = await erc20Info(a.token);
+    if (info) allowances.push({ ...info, spender: a.spender, amount: a.amount.toString(), unlimited: a.unlimited });
+  }
   return { changes, allowances };
+}
+
+/** Symbol and decimals when `token` answers as an ERC-20 (built in, remembered, or read now), else null. */
+async function erc20Info(token: string): Promise<TokenInfo | null> {
+  const key = num.toHex(token);
+  const known = builtinInfo(key);
+  if (known) return known;
+  const cache = (await store.getLocal("tokenMeta")) ?? {};
+  if (cache[key]) return { token: key, ...cache[key] };
+  return readErc20(key).catch(() => null);
+}
+
+/** Token details of the contracts the calls move or approve tokens on, for reading the calls (shared/calls.ts). */
+async function callTokens(calls: Call[]): Promise<Record<string, { symbol: string; decimals: number } | null>> {
+  const TOKEN_CALLS = /^(transfer|transfer_?from|safe_?transfer_?from|approve|increase_?allowance)$/i;
+  const out: Record<string, { symbol: string; decimals: number } | null> = {};
+  const targets = [...new Set(calls.filter((c) => TOKEN_CALLS.test(c.entrypoint)).map((c) => addrKey(num.toHex(c.contractAddress))))];
+  await Promise.all(targets.map(async (t) => {
+    const info = await erc20Info(t);
+    out[t] = info ? { symbol: info.symbol, decimals: info.decimals } : null;
+  }));
+  return out;
 }
 
 /** Prepared transactions already handed to sendPrepared: a second send of the same one gets the first's result. */
@@ -1631,26 +1778,82 @@ async function deployAccount(accountId: string) {
 
 // ---------------------------------------------------------------- key rotation
 
-/** Rotates both keys to the next derivation index (same words). Checked on chain by proofs. */
+/** Rotation reviewed here: the index it moves to is bound to its quote, not taken from the page. */
+const rotationPreps = new Map<string, { accountId: string; nextIndex: number }>();
+
+/**
+ * Rotates both keys to a fresh derivation index (same words): the lowest one never handed out,
+ * below KEY_INDEX_LIMIT so a restore finds it again. Checked on chain by proofs.
+ */
 export async function prepareRotation(accountId: string) {
   const acc = await getAccount(accountId);
   if (acc.status !== "hybrid") throw new Error("only hybrid accounts can rotate keys");
+  await assertNoPendingKeyChange(accountId);
+  const nextIndex = await freeKeyIndex(acc.profile);
   const current = await keysFor(acc.profile, acc.keyIndex);
-  const next = await keysFor(acc.profile, acc.keyIndex + 1);
+  const next = await keysFor(acc.profile, nextIndex);
   const quote = await prepareInvoke(accountId, rotationCalls(acc.address, current, next), "hybrid");
-  return { ...quote, nextIndex: acc.keyIndex + 1 };
+  rotationPreps.set(quote.prepId, { accountId, nextIndex });
+  return { ...quote, nextIndex };
 }
 
 export function runRotation(accountId: string, prepId: string, nextIndex: number) {
-  return once(`rotate:${accountId}`, () => rotate(accountId, prepId, nextIndex));
+  return once(`rotate:${accountId}`, () => rotate(accountId, prepId, Number(nextIndex)));
+}
+
+/** A rotation or rollback sent but not confirmed yet blocks another key change on that account. */
+async function assertNoPendingKeyChange(accountId: string) {
+  if (!((await store.getLocal("pendingKeyChanges")) ?? {})[accountId]) return;
+  await resumeKeyChanges().catch(() => {});
+  if (((await store.getLocal("pendingKeyChanges")) ?? {})[accountId]) {
+    throw new Error("An earlier key change of this account is still waiting for the network. Try again in a few minutes.");
+  }
+}
+
+let pendingQueue: Promise<unknown> = Promise.resolve();
+function setPendingKeyChange(accountId: string, p: store.PendingKeyChange | null) {
+  const run = pendingQueue.then(async () => {
+    const all = { ...((await store.getLocal("pendingKeyChanges")) ?? {}) };
+    if (p) all[accountId] = p;
+    else delete all[accountId];
+    await store.setLocal("pendingKeyChanges", all);
+  });
+  pendingQueue = run.catch(() => {});
+  return run;
+}
+
+/** Errors that come before anything is signed: nothing went to the network. */
+const NOT_SENT = /^(refusing to sign|this quote expired|locked$|Deploy this account first)/;
+
+/**
+ * Sends a key change, recording it first: if the worker stops (popup closed, browser quit) after
+ * the network has it, the next unlock reads the chain and finishes it (resumeKeyChanges).
+ */
+async function sendKeyChange(p: store.PendingKeyChange, prepId: string): Promise<string> {
+  await setPendingKeyChange(p.accountId, p);
+  let txHash: string;
+  try {
+    txHash = await sendPrepared(prepId);
+  } catch (e: any) {
+    if (NOT_SENT.test(String(e?.message ?? e))) await setPendingKeyChange(p.accountId, null);
+    throw e;
+  }
+  p.txHash = txHash;
+  await setPendingKeyChange(p.accountId, p);
+  return txHash;
 }
 
 async function rotate(accountId: string, prepId: string, nextIndex: number) {
+  const r = rotationPreps.get(prepId);
+  if (!r || r.accountId !== accountId || r.nextIndex !== nextIndex) throw new Error("This rotation was not reviewed here: review it again.");
+  rotationPreps.delete(prepId);
   const acc = await getAccount(accountId);
-  const txHash = await sendPrepared(prepId);
-  await waitTx(txHash);
+  await markKeyIndicesUsed(acc.profile, [acc.keyIndex, nextIndex]);
+  const txHash = await sendKeyChange({ kind: "rotate", accountId, address: num.toHex(acc.address), fromIndex: acc.keyIndex, nextIndex, at: Date.now() }, prepId);
+  await waitTx(txHash); // throws: the change stays pending and is resumed later
   const state = await withProvider((p) => readHybridState(p, acc.address));
   const problems = verifyStoredKeys(state, await keysFor(acc.profile, nextIndex));
+  await setPendingKeyChange(accountId, null);
   if (problems.length) throw new Error(`rotation landed but keys do not match: ${problems.join("; ")}`);
   await store.updateAccount(accountId, { keyIndex: nextIndex });
   return txHash;
@@ -1667,6 +1870,7 @@ export async function prepareRollback(accountId: string, password: string): Prom
   await checkPassword(password);
   const acc = await getAccount(accountId);
   if (acc.status !== "hybrid") throw new Error("only hybrid accounts can return to classical");
+  await assertNoPendingKeyChange(accountId);
   const declared = await withProvider((p) => p.getClassByHash(ROLLBACK_CLASS)).then(() => true, () => false);
   if (!declared) throw new Error(`Returning to a classical account is not available on this network yet: the rollback class is not declared on ${NETWORK_LABEL}.`);
   const keys = await keysFor(acc.profile, acc.keyIndex);
@@ -1681,13 +1885,52 @@ export function runRollback(accountId: string, prepId: string) {
 
 async function rollback(accountId: string, prepId: string) {
   const acc = await getAccount(accountId);
-  const txHash = await sendPrepared(prepId);
+  const txHash = await sendKeyChange({ kind: "rollback", accountId, address: num.toHex(acc.address), fromIndex: acc.keyIndex, at: Date.now() }, prepId);
   await waitTx(txHash);
   const keys = await keysFor(acc.profile, acc.keyIndex);
   const problems = await withProvider((p) => verifyRolledBack(p, acc.address, keys));
+  await setPendingKeyChange(accountId, null);
   if (problems.length) throw new Error(`rollback landed but the checks failed: ${problems.join("; ")}`);
   await store.updateAccount(accountId, { status: "classical", kind: "openzeppelin", verified: false });
   return txHash;
+}
+
+/** A pending key change older than this whose keys never showed up on chain is given up. */
+export const KEY_CHANGE_GIVE_UP_MS = { ms: 30 * 60_000 };
+
+/**
+ * Finishes key changes sent before the worker stopped: reads the chain and, when it shows the new
+ * state, updates the account (new key index, or classical after a rollback). A change that
+ * reverted, was rejected, or never showed up within KEY_CHANGE_GIVE_UP_MS is dropped. Sends nothing.
+ */
+export function resumeKeyChanges(): Promise<void> {
+  return once("resume-key-changes", async () => {
+    const all = (await store.getLocal("pendingKeyChanges")) ?? {};
+    for (const p of Object.values(all)) {
+      if (running.has(`rotate:${p.accountId}`) || running.has(`rollback:${p.accountId}`)) continue; // still running here
+      await resumeKeyChange(p).catch(() => {});
+    }
+  });
+}
+
+async function resumeKeyChange(p: store.PendingKeyChange) {
+  const acc = (await store.getAccounts()).find((a) => a.id === p.accountId && same(a.address, p.address));
+  if (!acc) return setPendingKeyChange(p.accountId, null);
+  let done: boolean;
+  if (p.kind === "rotate") {
+    if (p.nextIndex === undefined) return setPendingKeyChange(p.accountId, null);
+    const state = await withProvider((pp) => readHybridState(pp, acc.address));
+    done = verifyStoredKeys(state, await keysFor(acc.profile, p.nextIndex)).length === 0;
+    if (done) await store.updateAccount(acc.id, { keyIndex: p.nextIndex });
+  } else {
+    const keys = await keysFor(acc.profile, p.fromIndex);
+    const problems = await withProvider((pp) => verifyRolledBack(pp, acc.address, keys));
+    done = problems.length === 0;
+    if (done) await store.updateAccount(acc.id, { status: "classical", kind: "openzeppelin", verified: false });
+  }
+  if (done) return setPendingKeyChange(p.accountId, null);
+  const failed = p.txHash ? ["reverted", "rejected"].includes((await txStatus(p.txHash)).state) : false;
+  if (failed || Date.now() - p.at > KEY_CHANGE_GIVE_UP_MS.ms) await setPendingKeyChange(p.accountId, null);
 }
 
 export { CLASSES };
