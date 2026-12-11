@@ -201,3 +201,29 @@ describe("wallet API hardening", () => {
     expect(created).toHaveLength(0);
   });
 });
+
+describe("wallet API compatibility with dapp libraries", () => {
+  it("switchStarknetChain accepts the chain id as hex or short string, refuses others with UNLISTED_NETWORK", async () => {
+    const { CHAIN_ID, IS_MAINNET } = await import("../src/shared/network.js");
+    const name = IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA";
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: name })).toBe(true);
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: BigInt(CHAIN_ID).toString() })).toBe(true);
+    for (const bad of [IS_MAINNET ? "SN_SEPOLIA" : "SN_MAIN", undefined, "", "not a chain at all, far too long"]) {
+      await expect(dapp.handleRequest("https://a.xyz", "wallet_switchStarknetChain", { chainId: bad })).rejects.toMatchObject({ code: 112 });
+    }
+  });
+
+  it("wallet_disconnect (starknetkit) withdraws the site's permission and tells the site", async () => {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": ["0xabc"], "https://b.xyz": ["0xabc"] };
+    session.mnemonic = "x";
+    const events: unknown[] = [];
+    dapp.setEmitter((origin, event, data) => events.push([origin, event, data]));
+    expect(await dapp.handleRequest("https://a.xyz", "wallet_disconnect", undefined)).toBe(true);
+    expect(local.connections).toEqual({ "https://b.xyz": ["0xabc"] });
+    expect(events).toEqual([["https://a.xyz", "accountsChanged", []]]);
+    // a site without permission: nothing to do, still fine
+    expect(await dapp.handleRequest("https://c.xyz", "wallet_disconnect", undefined)).toBe(true);
+    dapp.setEmitter(() => {});
+  });
+});

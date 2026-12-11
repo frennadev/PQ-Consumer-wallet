@@ -45,6 +45,8 @@ const common = {
   define: {
     "process.env.NODE_ENV": '"production"',
     __PQ_NETWORK__: JSON.stringify(NETWORK),
+    // The wallet version dapps see (window.starknet_pqvault.version, Wallet Standard walletVersion).
+    __PQ_VERSION__: JSON.stringify(JSON.parse(readFileSync(resolve(here, "static/manifest.json"), "utf8")).version),
     // Inlined at build time. Empty when unset. Never commit the value.
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
     __PQ_BUILTIN_RPC__: JSON.stringify(MAINNET ? BUILTIN_RPC : ""),
