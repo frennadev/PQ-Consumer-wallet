@@ -9,9 +9,10 @@ import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
 import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
+import { Stake } from "./stake.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "receive" } | { name: "settings" } | { name: "history" };
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -69,6 +70,7 @@ function App() {
     case "tokens": return selected ? <TokenList account={selected} onBack={back} onAdd={() => go("add-token")} /> : null;
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
     case "swap": return selected ? <Swap account={selected} onBack={back} /> : null;
+    case "stake": return selected ? <Stake account={selected} onBack={back} /> : null;
     case "send": return selected ? <Send account={selected} onBack={back} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
@@ -563,6 +565,7 @@ function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n
     else {
       tiles.push(<Tile key="send" icon="send" label="Send" primary onClick={() => go("send")} />);
       tiles.push(<Tile key="swap" icon="swap" label="Swap" onClick={() => go("swap")} />);
+      if (IS_MAINNET) tiles.push(<Tile key="stake" icon="stake" label="Stake" onClick={() => go("stake")} />);
     }
     tiles.push(<Tile key="receive" icon="receive" label="Receive" onClick={() => go("receive")} />);
     tiles.push(<Tile key="history" icon="history" label="History" onClick={() => go("history")} />);
