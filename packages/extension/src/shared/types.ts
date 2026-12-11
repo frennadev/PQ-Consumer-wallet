@@ -38,11 +38,13 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
   // Spec s6: at least two providers with failover. Three, so the agreement check before signing
   // (two must answer, all answers must agree) still passes while one is down or rate-limiting.
-  // Mainnet: our own RPC first, then publicnode; api.zan.top last, as its public endpoint answers
-  // 429 to bursts of about 7 requests (Dec 10, 2026). Without our own RPC (a build without
-  // PQ_RPC_MAINNET) both public providers must answer before signing.
+  // Mainnet reads go to the first that answers: publicnode (fastest, and it scans events in one
+  // request), then our own RPC (reliable, but it pages event scans every ~10k blocks: 21 requests
+  // and 50 s for 200k blocks, against 1 request and 0.8 s on publicnode, Dec 11, 2026), then
+  // api.zan.top, whose public endpoint answers 429 to bursts. Before signing all are asked.
+  // Without our own RPC (a build without PQ_RPC_MAINNET) both public providers must answer.
   rpcUrls: IS_MAINNET
-    ? [...(BUILTIN_RPC ? [BUILTIN_RPC] : []), "https://starknet-rpc.publicnode.com", "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"]
+    ? ["https://starknet-rpc.publicnode.com", ...(BUILTIN_RPC ? [BUILTIN_RPC] : []), "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"]
     : [
         "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
         "https://starknet-sepolia.drpc.org",

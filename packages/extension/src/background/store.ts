@@ -56,10 +56,10 @@ export const setAccounts = (a: StoredAccount[]) => setLocal("accounts", a);
 export const getSettings = async () => {
   const saved: Partial<Settings> = (await getLocal("settings")) ?? {};
   const s = { ...DEFAULT_SETTINGS, ...saved };
-  // Saved before the built-in RPC existed, still the old defaults (in any order): use the new ones.
-  // A list the user edited is kept as it is.
+  // A saved list that is still a set of defaults (the old two, or the current ones in an older
+  // order) follows the current defaults and their order. A list the user edited is kept as it is.
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((u) => b.includes(u));
-  if (saved.rpcUrls && same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) && !same(DEFAULT_SETTINGS.rpcUrls, OLD_MAINNET_DEFAULTS)) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
+  if (saved.rpcUrls && (same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) || same(saved.rpcUrls, DEFAULT_SETTINGS.rpcUrls))) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
   return s;
 };
 // Notes are read-modify-write: queue them so two at once (an upgrade and its test transfer) both stay.

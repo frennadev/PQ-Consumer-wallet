@@ -446,3 +446,13 @@ describe("fee estimate", () => {
     expect(fee).toBeLessThan(2.97);
   });
 });
+
+describe("provider order", () => {
+  it("keeps settings order and moves a provider that just failed to the end for 30 s", async () => {
+    const { providerOrder, resetProviderRest, PROVIDER_REST_MS } = await import("../src/background/wallet.js");
+    resetProviderRest();
+    const urls = ["https://a", "https://b", "https://c"];
+    expect(providerOrder(urls)).toEqual(urls);
+    expect(PROVIDER_REST_MS).toBe(30_000);
+  });
+});

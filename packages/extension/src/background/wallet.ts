@@ -126,23 +126,37 @@ async function rpcFor(nodeUrl: string): Promise<RpcProvider> {
   return new RpcProvider({ nodeUrl, chainId: CHAIN_ID as any });
 }
 
-let providerIdx = 0;
+/** Providers that just failed on transport are tried last for a while, then go back to their place. */
+const resting = new Map<string, number>();
+export const PROVIDER_REST_MS = 30_000;
+/** Settings order, with providers that failed in the last 30 s moved to the end. */
+export function providerOrder(rpcUrls: string[], now = Date.now()): string[] {
+  const ok = (u: string) => (resting.get(u) ?? 0) <= now;
+  return [...rpcUrls.filter(ok), ...rpcUrls.filter((u) => !ok(u))];
+}
+export const resetProviderRest = () => resting.clear();
+
+/**
+ * Reads go to providers in settings order (the first is the fastest), failing over on transport
+ * problems only. A provider that fails rests for 30 s instead of the wallet sticking to whichever
+ * answered last, so one hiccup does not leave every later read on a slower provider.
+ */
 async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
   const { rpcUrls } = await store.getSettings();
   let lastErr: unknown;
   // Two passes over the providers: a rate limit often clears within a second.
   for (let pass = 0; pass < 2; pass++) {
     if (pass) await sleep(retryDelay.ms * 2);
-    for (let i = 0; i < rpcUrls.length; i++) {
-      const idx = (providerIdx + i) % rpcUrls.length;
+    for (const url of providerOrder(rpcUrls)) {
       try {
-        const r = await fn(await rpcFor(rpcUrls[idx]!));
-        providerIdx = idx;
+        const r = await fn(await rpcFor(url));
+        resting.delete(url);
         return r;
       } catch (e: any) {
         lastErr = e;
         // Only fail over on transport problems, not on contract/validation errors.
         if (!isTransient(e)) throw e;
+        resting.set(url, Date.now() + PROVIDER_REST_MS);
       }
     }
   }
