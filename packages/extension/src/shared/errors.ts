@@ -43,6 +43,8 @@ const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
     "The network dropped the transaction before including it, usually when it is busy. Check the account's history on Voyager before trying again."],
   [/Contract not found/i, () => `No account is deployed at this address on Starknet ${NETWORK_LABEL}.`],
   [/Requested entrypoint does not exist|ENTRYPOINT_NOT_FOUND|Entry ?point .{0,80} not found/i, () => "This address isn't a token contract."],
+  [/AVNU 429/, () =>
+    "The swap price service is busy (too many quotes for now). Wait a minute and try again."],
   [/\b429\b|too many requests|rate limit|cu limit|too fast/i, () =>
     "The network service is busy (rate limited). Wait a few seconds and try again, or add your own RPC URL in Settings."],
   [/fetch failed|Failed to fetch|NetworkError|ECONN|ETIMEDOUT|timeout|\b50[234]\b/i, () =>
