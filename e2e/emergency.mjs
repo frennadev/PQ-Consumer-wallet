@@ -122,6 +122,8 @@ try {
   check("account is hybrid and verified in the wallet", st.accounts[0].status === "hybrid" && st.accounts[0].verified && !st.accounts[0].emergency);
   check("badge cleared", (await popup.evaluate(() => chrome.action.getBadgeText({}))) === "");
 } finally {
+  // Every open page as it was at the end, so a failure shows what the user would see.
+  for (const [i, p] of ctx.pages().entries()) await p.screenshot({ path: resolve(SHOTS, `emergency-end-${i}.png`), fullPage: true }).catch(() => {});
   await ctx.close();
   rmSync(profile, { recursive: true, force: true });
 }

@@ -464,7 +464,7 @@ async function dappLibsFlow(ctx, s) {
       return resultP;
     };
     // This origin is new to the wallet, so connecting asks for approval again.
-    const address = await approve("Connect", () => dappLibs.connect(WALLET_ID));
+    const address = await approve("Connect", (id) => dappLibs.connect(id), WALLET_ID);
     check("dapp libs: WalletAccount.connect returns the hybrid account", BigInt(address) === BigInt(s.address), address);
 
     const td = {
