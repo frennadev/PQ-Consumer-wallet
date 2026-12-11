@@ -6,7 +6,7 @@ import {
   ENDUR_VAULTS, STAKING_CONTRACT, STAKING_TOKEN_ORDER, approveCall, assertFelts, assertStakingEffects, cancelExitCall, claimRewardsCall,
   commissionText, delegateCalls, exitActionCall, exitIntentCall, liquidClaimCall, liquidDepositCalls, liquidRedeemCall,
   parsePoolMember, parseStakerInfo, parseStakerPoolInfo, parseStakingParams, parseTokenStates, parseWithdrawRequest,
-  sharesToAssets, tokenById, vaultById, waitText,
+  sharesToAssets, tokenById, vaultById, waitText, parsePoolMemberV0, switchCalls, strkAprFrom, apyFromRates, aprAfterCommission, rateText,
 } from "../src/background/staking.js";
 import { SNAPSHOT_POOLS, SNAPSHOT_STAKERS } from "../src/background/staking-snapshot.js";
 
@@ -155,5 +155,32 @@ describe("constants and helpers", () => {
     expect(waitText(86_400 + 3 * 3600 + 5)).toBe("1 day 3 hours");
     expect(waitText(90)).toBe("2 minutes");
     expect(sharesToAssets(2n * E18, 1_196_281_012_000_000_000n)).toBe(2_392_562_024_000_000_000n);
+  });
+});
+
+describe("legacy pools, moving stake and rates", () => {
+  it("reads a v0 pool member (index field between amount and rewards)", () => {
+    const m = parsePoolMemberV0(["0x0", ME, "0x64", "0x7", "0x9", "0x1f4", "0x0", "0x0", "0x6b0e0f1f"])!;
+    expect(m).toEqual({ rewardAddress: ME, amount: 100n, unclaimed: 9n, commission: 500, unpoolAmount: 0n, unpoolTime: 0x6b0e0f1f });
+    expect(parsePoolMemberV0(["0x1"])).toBeNull();
+  });
+  it("switching is an exit intent then switch_delegation_pool(to_staker, to_pool, amount) on the old pool", () => {
+    const TO = "0x14f4dad63c2c1af66de9a816eb31801f391792d208b1b56e1155c23d7b2ba80";
+    const c = switchCalls(POOL, "0x68b5f8e8eb23a42ad290800f229f09b1bcc8d43537dd27a127769ffa13b59f1", TO, E18);
+    expect(c).toEqual([
+      { contractAddress: POOL, entrypoint: "exit_delegation_pool_intent", calldata: ["0xde0b6b3a7640000"] },
+      { contractAddress: POOL, entrypoint: "switch_delegation_pool", calldata: ["0x68b5f8e8eb23a42ad290800f229f09b1bcc8d43537dd27a127769ffa13b59f1", TO, "0xde0b6b3a7640000"] },
+    ]);
+    expect(() => switchCalls(POOL, ME, POOL, E18)).toThrow(/another/);
+  });
+  it("STRK rate from epoch rewards (mainnet reads of Dec 11, 2026), after commission, and share-price growth", () => {
+    const apr = strkAprFrom(["0x313850d167f4b0f43a5", "0x10681af077fc3afc136"], ["0xe10", "0x859", "0x126d342", "0x3aab", "0x863", "0xe10"], ["0x5b2d85054a078744b50766e"])!;
+    expect(apr).toBeCloseTo(0.0722, 4);
+    expect(aprAfterCommission(apr, 1000)).toBeCloseTo(0.065, 3);
+    expect(rateText(apr)).toBe("7.2%");
+    expect(strkAprFrom(["0x1"], ["0x0"], ["0x1"])).toBeNull();
+    // xSTRK convert_to_assets(1e18) one week apart on mainnet: about 6.4% a year.
+    expect(apyFromRates(0x109affaf0a431c00n, 0x10a03001a0efe0afn, 617_060)).toBeCloseTo(0.064, 2);
+    expect(apyFromRates(0n, 1n, 1e6)).toBeNull();
   });
 });

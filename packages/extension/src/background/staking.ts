@@ -130,7 +130,10 @@ export interface PoolMember {
   unpoolTime: number | null;
 }
 
-/** pool.get_pool_member_info_v1 -> Option<PoolMemberInfoV1>. Null when the address is not a member. */
+/**
+ * pool.get_pool_member_info_v1 -> Option<PoolMemberInfoV1>. Null when the address is not a member.
+ * Old (v0) pools have no _v1 entry point: see parsePoolMemberV0.
+ */
 export function parsePoolMember(r: string[]): PoolMember | null {
   const tag = felt(r, 0, "pool member");
   if (tag === 1n) return null;
@@ -147,12 +150,76 @@ export function parsePoolMember(r: string[]): PoolMember | null {
   return { rewardAddress, amount, unclaimed, commission, unpoolAmount, unpoolTime };
 }
 
+/**
+ * v0 pool get_pool_member_info -> Option<PoolMemberInfo> { reward_address, amount, index,
+ * unclaimed_rewards, commission, unpool_amount, unpool_time: Option<Timestamp> }. Layout from the
+ * class ABI on chain (class 0x72ddc6cc…6516: seven pools of validators that left before v1,
+ * e.g. 0xf22f71…20e9 and 0x53a71a…88d4; they answer ["0x1"] for a non-member).
+ */
+export function parsePoolMemberV0(r: string[]): PoolMember | null {
+  const tag = felt(r, 0, "pool member");
+  if (tag === 1n) return null;
+  if (tag !== 0n) throw new Error("The pool returned an unreadable member.");
+  const rewardAddress = hex(felt(r, 1, "reward address"));
+  const amount = u128At(r, 2, "amount");
+  u128At(r, 3, "index");
+  const unclaimed = u128At(r, 4, "rewards");
+  const commission = Number(felt(r, 5, "commission"));
+  const unpoolAmount = u128At(r, 6, "unstaking amount");
+  const t = felt(r, 7, "unstake time");
+  let unpoolTime: number | null = null;
+  if (t === 0n) unpoolTime = Number(felt(r, 8, "unstake time"));
+  else if (t !== 1n) throw new Error("The pool returned an unreadable unstake time.");
+  return { rewardAddress, amount, unclaimed, commission, unpoolAmount, unpoolTime };
+}
+
 export interface StakingParams { minStake: bigint; token: string; exitWaitS: number }
 
 /** staking.contract_parameters_v1 -> StakingContractInfoV1. */
-export function parseStakingParams(r: string[]): StakingParams {
+export function parseStakingParams(r: string[]): StakingParams & { rewardSupplier: string } {
   if (r.length < 6) throw new Error("The staking contract returned unreadable parameters.");
-  return { minStake: u128At(r, 0, "minimum stake"), token: hex(felt(r, 1, "token")), exitWaitS: Number(felt(r, 5, "exit wait")) };
+  return { minStake: u128At(r, 0, "minimum stake"), token: hex(felt(r, 1, "token")), rewardSupplier: hex(felt(r, 4, "reward supplier")), exitWaitS: Number(felt(r, 5, "exit wait")) };
+}
+
+/** Seconds in a (Julian) year, for annual rates. */
+export const YEAR_S = 31_557_600;
+
+/**
+ * Yearly reward rate of STRK staked (before the validator's commission), from three reads:
+ * reward_supplier.calculate_current_epoch_rewards (STRK part, the first u128), the epoch length in
+ * seconds (staking.get_epoch_info, first field) and the STRK staked in total
+ * (staking.get_total_stake_for_token(STRK)). Checked on Dec 11, 2026: 14,527 STRK per 3,600 s epoch
+ * over 1.764B STRK = 7.22%; Endur's xSTRK rate grew 6.4% a year over the same weeks, which is that
+ * rate after commissions and Endur's 15% fee. Null when a read does not make sense.
+ */
+export function strkAprFrom(epochRewards: string[], epochInfo: string[], totalStake: string[]): number | null {
+  try {
+    const perEpoch = u128At(epochRewards, 0, "epoch rewards");
+    const duration = Number(felt(epochInfo, 0, "epoch duration"));
+    const total = u128At(totalStake, 0, "total stake");
+    if (!duration || total === 0n) return null;
+    const apr = (Number(perEpoch) * (YEAR_S / duration)) / Number(total);
+    return Number.isFinite(apr) && apr > 0 && apr < 1 ? apr : null;
+  } catch { return null; }
+}
+
+/** Yearly rate after the validator's commission (basis points). */
+export function aprAfterCommission(apr: number | null | undefined, commission: number | null): number | null {
+  if (apr == null) return null;
+  return apr * (1 - (commission ?? 0) / COMMISSION_DENOMINATOR);
+}
+
+/** "7.1%" (or null when unknown). */
+export function rateText(r: number | null | undefined): string | null {
+  return r == null ? null : `${(r * 100).toLocaleString("en-US", { maximumFractionDigits: 1, minimumFractionDigits: 1 })}%`;
+}
+
+/** Compounded yearly growth between two share prices `dt` seconds apart. */
+export function apyFromRates(then: bigint, now: bigint, dt: number): number | null {
+  if (then <= 0n || now <= 0n || dt < 86_400) return null;
+  const g = Number((now * 10n ** 12n) / then) / 1e12;
+  const apy = Math.pow(g, YEAR_S / dt) - 1;
+  return Number.isFinite(apy) && apy > -0.5 && apy < 1 ? apy : null;
 }
 
 /** staking.get_tokens -> Span<(ContractAddress, bool)>: which tokens accept new stake. */
@@ -224,6 +291,21 @@ export function claimRewardsCall(pool: string, member: string): PlainCall {
  */
 export function exitIntentCall(pool: string, amount: bigint): PlainCall {
   return { contractAddress: addr(pool, "pool"), entrypoint: "exit_delegation_pool_intent", calldata: [u128Arg(amount, "an amount")] };
+}
+
+/**
+ * Move stake that is on its way out (after an exit intent) straight into another validator's pool
+ * of the same token, without the exit wait. ABI (both pool classes on chain):
+ * switch_delegation_pool(to_staker: ContractAddress, to_pool: ContractAddress, amount: u128) -> u128.
+ */
+export function switchPoolCall(pool: string, toStaker: string, toPool: string, amount: bigint): PlainCall {
+  return { contractAddress: addr(pool, "pool"), entrypoint: "switch_delegation_pool", calldata: [addr(toStaker, "validator"), addr(toPool, "pool"), u128Arg(amount, "an amount")] };
+}
+
+/** Exit intent for `amount`, then switch the same amount: one transaction, no waiting. */
+export function switchCalls(pool: string, toStaker: string, toPool: string, amount: bigint): PlainCall[] {
+  if (sameAddr(pool, toPool)) throw new Error("Choose another validator's pool.");
+  return [exitIntentCall(pool, amount), switchPoolCall(pool, toStaker, toPool, amount)];
 }
 
 export function exitActionCall(pool: string, member: string): PlainCall {
@@ -320,6 +402,8 @@ export interface ValidatorView {
   ownStake: string;
   /** Pools that take new stake: one per token the validator accepts. */
   pools: { pool: string; token: StakeTokenId; amount: string }[];
+  /** Network-wide yearly STRK rate before commission (see strkAprFrom); null when unread. */
+  strkApr?: number | null;
 }
 
 export interface PositionView {
@@ -333,10 +417,14 @@ export interface PositionView {
   unpoolTime: number | null;
   commission: number;
   rewardAddress: string;
-  /** The validator left: the stake earns nothing and can only be withdrawn. */
+  /** The validator left (the chain said so): the stake earns nothing and can only be withdrawn or moved. */
   validatorGone: boolean;
   /** The validator asked to leave: new stake is refused; withdraw is open after its exit. */
   validatorExiting: boolean;
+  /** The validator's status could not be read: neither gone nor fine is known. */
+  validatorUnknown?: boolean;
+  /** When a leaving validator's own exit completes (unix seconds), if known. */
+  validatorExitTime?: number | null;
 }
 
 export interface LiquidView {
@@ -346,7 +434,10 @@ export interface LiquidView {
   assets: string;
   /** Assets per 10^18 shares. */
   rate: string;
-  paused: boolean;
+  /** Null when the vault's state could not be read (not shown as paused). */
+  paused: boolean | null;
+  /** Yearly growth of the share price over the last week, when it could be read. */
+  apy?: number | null;
 }
 
 export interface StakingOverview {
@@ -360,10 +451,20 @@ export interface StakingOverview {
   balances: Partial<Record<StakeTokenId | VaultId, string>>;
   /** USD per whole token; BTC applies to every BTC wrapper (they track BTC, not exactly). */
   prices: { STRK?: number; BTC?: number };
+  /** Yearly STRK staking rate before commission (0.072 = 7.2%), null when it could not be read. */
+  strkApr?: number | null;
+  /** Positions or balances that did not answer: the list may be missing some. */
+  unread?: number;
+  /** Some pools could not be checked for this account yet (they are retried, or Rescan). */
+  scanIncomplete?: boolean;
   at: number;
 }
 
 export interface WithdrawalView { vault: VaultId; id: string; assets: string; claimed: boolean; requestedAt: number; claimableAt: number }
+/** Endur redeem requests and how many could not be read (or the scan did not finish). */
+export interface WithdrawalsView { items: WithdrawalView[]; unread: number; incomplete: boolean }
+/** Most that can go into a stake: STRK keeps back the fee limit (plus 10%). */
+export interface StakingMax { max: string; balance: string; feeReserve: string }
 
 export type StakingAction =
   | { kind: "delegate"; pool: string; amount: string }
@@ -373,7 +474,8 @@ export type StakingAction =
   | { kind: "withdraw"; pool: string }
   | { kind: "liquidDeposit"; vault: VaultId; amount: string }
   | { kind: "liquidRedeem"; vault: VaultId; shares: string }
-  | { kind: "liquidClaim"; vault: VaultId; requestId: string };
+  | { kind: "liquidClaim"; vault: VaultId; requestId: string }
+  | { kind: "switch"; pool: string; toPool: string; amount: string };
 
 /** Stop unstaking: an exit intent for 0 puts everything on its way out back to earning. */
 export function cancelExitCall(pool: string): PlainCall {

@@ -141,6 +141,9 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   stakingOverview: ({ id, fresh }) => staking.overview(String(id), !!fresh),
   stakingValidators: () => staking.validators(),
   stakingWithdrawals: ({ id }) => staking.withdrawals(String(id)),
+  stakingSaved: ({ id }) => staking.savedOverview(String(id)),
+  stakingRescan: ({ id }) => staking.rescan(String(id)),
+  stakingMax: ({ id, target }) => staking.maxStake(String(id), target, (calls) => wallet.prepareInvoke(String(id), calls)),
   prepareStaking: async ({ id, action }) => {
     const q = await staking.prepare(String(id), action, (calls) => wallet.prepareInvoke(String(id), calls));
     pendingSends.set(q.prepId, { accountId: String(id), label: q.historyLabel, extra: { kind: "call" } });
