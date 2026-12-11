@@ -3,7 +3,8 @@
 // TESTNET ONLY: the test words are written in plain text to e2e/.state.json (gitignored).
 //
 //   node e2e/run.mjs setup     create a vault in a fresh profile, print the address to fund
-//   node e2e/run.mjs flow      deploy, gate-3 negative sims, upgrade, verify, send, dapp, rotation
+//   node e2e/run.mjs flow      deploy, classic send + dapp (no upgrade), gate-3 negative sims,
+//                              upgrade, verify, send, dapp, rotation
 //   node e2e/run.mjs restore   fresh profile: restore from the words alone, find the account, sign
 //   node e2e/run.mjs rollback  devnet only: return to classical through the UI, then upgrade again
 //   node e2e/run.mjs status    balances and state from chain
@@ -198,6 +199,10 @@ async function flow() {
     const k0 = kit.prepareKeys(kit.deriveAccountKeys(s.words, 0, "pq"));
     const k1 = kit.prepareKeys(kit.deriveAccountKeys(s.words, 1, "pq"));
     const st0 = await uiRpc(popup, "state");
+    // --- classic account: send, connect and sign without the upgrade (it is optional) --------
+    if (st0.accounts[0].status === "classical") {
+      await classicFlow(ctx, popup, s, k0);
+    }
     if (st0.accounts[0].status === "classical") {
       const info = await kit.inspectAccount(provider, s.address);
       check("inspectAccount: openzeppelin, migratable, key read from chain matches words", info.kind === "openzeppelin" && info.migratable && BigInt(info.currentEcdsaKey) === BigInt(k0.ecdsaPublicKey), info.kind);
@@ -259,7 +264,8 @@ async function flow() {
     await popup.getByLabel("To", { exact: true }).fill(s.address);
     await click(popup, "Review");
     await popup.getByRole("button", { name: /Sign with ECDSA \+ Falcon/ }).waitFor({ timeout: 120_000 });
-    const sendQuote = await popup.locator(".fee strong").textContent();
+    // The fee limit (most the network may charge), from the fee box's details.
+    const sendQuote = await popup.locator(".fee__rows dd").first().textContent();
     await shot(popup, "04-send-review");
     await click(popup, "Sign with ECDSA");
     const link = popup.getByRole("link", { name: "View on Voyager" });
@@ -302,7 +308,41 @@ async function flow() {
   }
 }
 
-async function dappFlow(ctx, s, keys) {
+/** A classic (not upgraded) account does what any Starknet wallet does, signed with ECDSA alone. */
+async function classicFlow(ctx, popup, s, keys) {
+  await popup.reload();
+  await unlockIfNeeded(popup);
+  await popup.getByText("Classic · ECDSA").first().waitFor({ timeout: 60_000 });
+  check("classic: home shows the account as Classic · ECDSA", true);
+  check("classic: the upgrade is an optional card", await popup.getByText("Protect this account against quantum computers").isVisible() && await popup.getByText("Optional", { exact: true }).isVisible());
+  check("classic: Send and Swap are offered without upgrading", await popup.getByRole("button", { name: "Send" }).first().isVisible() && await popup.getByRole("button", { name: "Swap" }).first().isVisible());
+  await shot(popup, "02a-classic-home");
+
+  // Send through the UI, signed with the account's ECDSA key.
+  await click(popup, "Send");
+  await popup.getByLabel(/^Amount/).fill("0.01");
+  await click(popup, "Next");
+  await popup.getByLabel("To", { exact: true }).fill(s.address);
+  await click(popup, "Review");
+  await popup.getByRole("button", { name: "Sign with ECDSA and send" }).waitFor({ timeout: 120_000 });
+  check("classic: review offers an ECDSA signature (no Falcon)", !(await popup.getByRole("button", { name: /Falcon/ }).isVisible().catch(() => false)));
+  await shot(popup, "02b-classic-send-review");
+  await click(popup, "Sign with ECDSA and send");
+  const link = popup.getByRole("link", { name: "View on Voyager" });
+  await link.waitFor({ timeout: 120_000 });
+  const tx = (await link.getAttribute("href")).split("/tx/")[1];
+  await waitTx(tx, "classic: UI send (ECDSA-signed)");
+  const sent = await provider.getTransactionByHash(tx);
+  check("classic: the send carries a 2-felt ECDSA signature", sent.signature?.length === 2, `${sent.signature?.length} felts`);
+  check("classic: account is still the plain OpenZeppelin class", BigInt(await provider.getClassHashAt(s.address, "latest")) === BigInt(kit.OZ_ACCOUNT_CLASS));
+  await click(popup, "Done");
+
+  // Dapp: connect, sign typed data, invoke.
+  await dappFlow(ctx, s, keys, { classic: true });
+}
+
+async function dappFlow(ctx, s, keys, { classic = false } = {}) {
+  const tag = classic ? "classic dapp" : "dapp";
   // Local dapp: get-starknet style discovery of window.starknet_pqvault.
   const html = `<!doctype html><meta charset=utf-8><title>e2e dapp</title><body><script>
     window.run = async (type, params) => { const w = window.starknet_pqvault; if (!w) throw new Error("wallet not injected"); return w.request({ type, params }); };
@@ -314,9 +354,9 @@ async function dappFlow(ctx, s, keys) {
   try {
     await page.goto(url);
     const injected = await page.evaluate(() => ({ id: window.starknet_pqvault?.id, name: window.starknet_pqvault?.name, hybrid: window.starknet_pqvault?.isHybridPostQuantum }));
-    check("dapp: wallet injected as window.starknet_pqvault", injected.id === "pqvault" && injected.hybrid === true, injected.name);
-    check(`dapp: chain id is ${MAINNET ? "SN_MAIN" : "SN_SEPOLIA"}`, (await page.evaluate(() => run("wallet_requestChainId"))) === CHAIN_ID);
-    check("dapp: silent connect before approval returns []", (await page.evaluate(() => run("wallet_requestAccounts", { silent_mode: true }))).length === 0);
+    if (!classic) check("dapp: wallet injected as window.starknet_pqvault", injected.id === "pqvault" && injected.hybrid === true, injected.name);
+    if (!classic) check(`dapp: chain id is ${MAINNET ? "SN_MAIN" : "SN_SEPOLIA"}`, (await page.evaluate(() => run("wallet_requestChainId"))) === CHAIN_ID);
+    check(`${tag}: silent connect before approval returns []`, (await page.evaluate(() => run("wallet_requestAccounts", { silent_mode: true }))).length === 0);
 
     const approve = async (button, action, arg) => {
       const popupP = ctx.waitForEvent("page", { predicate: (p) => p.url().includes("approve.html"), timeout: 30_000 });
@@ -325,37 +365,42 @@ async function dappFlow(ctx, s, keys) {
       await ap.waitForLoadState();
       await ap.getByRole("button", { name: button }).waitFor({ timeout: 120_000 });
       await ap.getByRole("button", { name: button }).and(ap.locator(":not([disabled])")).waitFor({ timeout: 120_000 });
-      await shot(ap, `05-approve-${button.replace(/\W+/g, "-").toLowerCase()}`);
+      await shot(ap, `05-${classic ? "classic-" : ""}approve-${button.replace(/\W+/g, "-").toLowerCase()}`);
       await ap.getByRole("button", { name: button }).click();
       return resultP;
     };
 
     const accounts = await approve("Connect", () => run("wallet_requestAccounts"));
-    check("dapp: approved connect returns the hybrid account", accounts.length === 1 && BigInt(accounts[0]) === BigInt(s.address), accounts[0]);
+    check(`${tag}: approved connect returns the ${classic ? "classic" : "hybrid"} account`, accounts.length === 1 && BigInt(accounts[0]) === BigInt(s.address), accounts[0]);
 
     const td = {
       types: { StarknetDomain: [{ name: "name", type: "shortstring" }, { name: "version", type: "shortstring" }, { name: "chainId", type: "shortstring" }, { name: "revision", type: "shortstring" }], Mail: [{ name: "contents", type: "shortstring" }] },
       primaryType: "Mail",
       domain: { name: "e2e", version: "1", chainId: MAINNET ? "SN_MAIN" : "SN_SEPOLIA", revision: "1" },
-      message: { contents: "hello pq" },
+      message: { contents: classic ? "hello classic" : "hello pq" },
     };
     const sig = await approve("Sign", (t) => run("wallet_signTypedData", t), td);
-    check("dapp: typed-data signature is 62 felts (ECDSA + Falcon)", Array.isArray(sig) && sig.length === 62, `${sig?.length} felts`);
+    if (classic) check("classic dapp: typed-data signature is 2 felts (ECDSA [r, s])", Array.isArray(sig) && sig.length === 2 && sig.every((x) => typeof x === "string"), `${sig?.length} felts`);
+    else check("dapp: typed-data signature is 62 felts (ECDSA + Falcon)", Array.isArray(sig) && sig.length === 62, `${sig?.length} felts`);
     const { typedData } = await import("starknet");
     const msgHash = typedData.getMessageHash(td, s.address);
     const valid = await provider.callContract({ contractAddress: s.address, entrypoint: "is_valid_signature", calldata: [msgHash, num.toHex(sig.length), ...sig] }, "latest");
-    check("dapp: account's is_valid_signature accepts it on chain", BigInt(valid[0]) === 0x56414c4944n, num.toHex(valid[0]));
-    const truncated = sig.slice(0, 2);
-    const bad = await provider
-      .callContract({ contractAddress: s.address, entrypoint: "is_valid_signature", calldata: [msgHash, "0x2", ...truncated] }, "latest")
-      .then((r) => BigInt(r[0]) === 0x56414c4944n)
-      .catch(() => false);
-    check("dapp: a 2-felt (ECDSA-only) signature is NOT valid", bad === false);
+    check(`${tag}: account's is_valid_signature accepts it on chain`, BigInt(valid[0]) === 0x56414c4944n, num.toHex(valid[0]));
+    if (!classic) {
+      const truncated = sig.slice(0, 2);
+      const bad = await provider
+        .callContract({ contractAddress: s.address, entrypoint: "is_valid_signature", calldata: [msgHash, "0x2", ...truncated] }, "latest")
+        .then((r) => BigInt(r[0]) === 0x56414c4944n)
+        .catch(() => false);
+      check("dapp: a 2-felt (ECDSA-only) signature is NOT valid", bad === false);
+    }
 
     const call = transferCall(s.address, 1n);
     const inv = await approve("Sign and send", (c) => run("wallet_addInvokeTransaction", { calls: [{ contract_address: c.contractAddress, entry_point: c.entrypoint, calldata: c.calldata }] }), call);
-    check("dapp: invoke returns a transaction hash", typeof inv?.transaction_hash === "string", inv?.transaction_hash);
-    await waitTx(inv.transaction_hash, "dapp invoke (hybrid-signed)");
+    check(`${tag}: invoke returns a transaction hash`, typeof inv?.transaction_hash === "string", inv?.transaction_hash);
+    await waitTx(inv.transaction_hash, classic ? "classic dapp invoke (ECDSA-signed)" : "dapp invoke (hybrid-signed)");
+    const invTx = await provider.getTransactionByHash(inv.transaction_hash);
+    check(`${tag}: invoke signature is ${classic ? 2 : 62} felts`, invTx.signature?.length === (classic ? 2 : 62), `${invTx.signature?.length} felts`);
 
     const rejected = await (async () => {
       const popupP = ctx.waitForEvent("page", { predicate: (p) => p.url().includes("approve.html"), timeout: 30_000 });
@@ -364,7 +409,7 @@ async function dappFlow(ctx, s, keys) {
       await ap.getByRole("button", { name: "Reject" }).click({ timeout: 60_000 });
       return resultP;
     })();
-    check("dapp: rejecting in the approval window returns USER_REFUSED_OP (113)", rejected === 113, String(rejected));
+    check(`${tag}: rejecting in the approval window returns USER_REFUSED_OP (113)`, rejected === 113, String(rejected));
   } finally {
     await page.close().catch(() => {});
     server.close();

@@ -89,10 +89,10 @@ export function setEmitter(e: Emit) { emit = e; }
 
 const sameAddr = (a: string, b: string) => { try { return BigInt(a) === BigInt(b); } catch { return false; } };
 
-/** Granted addresses per site. A legacy grant (`true`, from before per-account grants) becomes the selected hybrid account. */
+/** Granted addresses per site. A legacy grant (`true`, from before per-account grants) becomes the selected account. */
 async function grants(): Promise<Record<string, string[] | true>> {
   const raw = { ...(await store.getConnections()) } as Record<string, string[] | true>;
-  const sel = await selectedHybridAccount();
+  const sel = await selectedSigningAccount();
   let changed = false;
   if (sel) for (const [o, v] of Object.entries(raw)) if (v === true) { raw[o] = [num.toHex(sel.address)]; changed = true; }
   if (changed) await store.setLocal("connections", raw);
@@ -105,10 +105,10 @@ async function hasGrant(origin: string) {
   return g === true || (Array.isArray(g) && g.length > 0);
 }
 
-/** The site was granted the account selected now (and it is hybrid). */
+/** The site was granted the account selected now (and it is deployed). */
 async function isConnected(origin: string) {
   const g = (await grants())[origin];
-  const sel = await selectedHybridAccount();
+  const sel = await selectedSigningAccount();
   return !!sel && Array.isArray(g) && g.some((a) => sameAddr(a, sel.address));
 }
 
@@ -120,17 +120,21 @@ async function grant(origin: string, address: string) {
   await store.setLocal("connections", all as Record<string, string[]>);
 }
 
-async function selectedHybridAccount() {
+/**
+ * The selected account, when it can sign: hybrid, or classic (ECDSA only; the upgrade is optional).
+ * Not an undeployed one. Every signature is still checked against the chain first (wallet.ts).
+ */
+async function selectedSigningAccount() {
   const accounts = await store.getAccounts();
   const id = (await store.getLocal("selectedId")) ?? accounts[0]?.id;
   const acc = accounts.find((a) => a.id === id);
-  if (!acc || acc.status !== "hybrid") return null;
+  if (!acc || (acc.status !== "hybrid" && acc.status !== "classical")) return null;
   return acc;
 }
 
 export async function connectedAccounts(origin: string) {
   if (!(await isConnected(origin)) || !(await wallet.isUnlocked())) return [];
-  const acc = await selectedHybridAccount();
+  const acc = await selectedSigningAccount();
   return acc ? [acc.address] : [];
 }
 
@@ -165,8 +169,8 @@ function parseCalls(params: any): Call[] {
 
 async function requireAccount(origin: string) {
   if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected: call wallet_requestAccounts first");
-  const acc = await selectedHybridAccount();
-  if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no hybrid account selected in the wallet");
+  const acc = await selectedSigningAccount();
+  if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no deployed account selected in the wallet");
   if (!(await isConnected(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet is not connected to this site: call wallet_requestAccounts");
   return acc;
 }
@@ -218,8 +222,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
         throw e;
       }
       // Granted: the account selected when the user approved (the approval window shows it).
-      const acc = await selectedHybridAccount();
-      if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no hybrid account selected in the wallet");
+      const acc = await selectedSigningAccount();
+      if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no deployed account selected in the wallet");
       await grant(origin, acc.address);
       return connectedAccounts(origin);
     }

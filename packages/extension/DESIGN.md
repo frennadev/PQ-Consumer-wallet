@@ -342,7 +342,7 @@ Solid, weighty and quick to answer a press.
 - **Done state:** after copying, text and border turn success for 1.2 seconds.
 
 ### Action Tiles
-A row of up to three 52px icon squares (rounded.tile) with a 12.5px/700 label beneath. The primary tile (Send, on hybrid accounts) inverts to the primary fill; the rest are surface. Press scales the square to 0.92. External destinations carry a small external-link icon after the label.
+A row of up to three 52px icon squares (rounded.tile) with a 12.5px/700 label beneath. The primary tile (Send, on any deployed account) inverts to the primary fill; the rest are surface. Press scales the square to 0.92. External destinations carry a small external-link icon after the label.
 
 ### Chips and Badges
 - **Status chip:** sits on the sky; dark glass pill with two light bars and the plain status line ("Hybrid · ECDSA + Falcon"). Text tints frost, mint (verified) or blush (broken). Never wraps.

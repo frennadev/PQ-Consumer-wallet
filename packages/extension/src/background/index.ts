@@ -112,7 +112,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   prepareSend: async ({ id, token, to, amountWei }) => {
     const builtin = token === "STRK" || token === "ETH";
     const info = builtin ? null : await wallet.otherTokenForSend(id, String(token));
-    const q = await wallet.prepareInvoke(id, [wallet.transferCall(builtin ? token : info!.token, to, BigInt(amountWei))], "hybrid");
+    // The account's own signer: hybrid once upgraded, its ECDSA key while classic.
+    const q = await wallet.prepareInvoke(id, [wallet.transferCall(builtin ? token : info!.token, to, BigInt(amountWei))]);
     pendingSends.set(q.prepId, builtin
       ? { accountId: id, token, amount: String(amountWei), to }
       : { accountId: id, amount: String(amountWei), to, label: `Sent ${formatUnits(BigInt(amountWei), info!.decimals, 6)} ${info!.symbol}` });
@@ -152,7 +153,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     if (!req || req.kind !== "invoke") throw new Error("no such request");
     // Checked again here, before anything is signed (dapp.ts already refused it at request time).
     assertDappCallsAllowed(req.calls as any, (await wallet.getAccount(req.accountId)).address);
-    const q = await wallet.prepareInvoke(req.accountId, req.calls as any, "hybrid");
+    const q = await wallet.prepareInvoke(req.accountId, req.calls as any);
     approvalQuotes.set(id, q.prepId);
     return q;
   },

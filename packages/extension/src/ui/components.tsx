@@ -103,7 +103,7 @@ export function LightBars({ lights }: { lights: Lights }) {
 export function statusText(a: AccountView): string {
   if (a.status === "hybrid") return a.verified ? "Hybrid · ECDSA + Falcon" : "Hybrid · finish checks";
   if (a.emergency) return "Keys not registered";
-  if (a.status === "classical") return "Classical · ECDSA only";
+  if (a.status === "classical") return "Classic · ECDSA";
   return "Not deployed";
 }
 
@@ -213,7 +213,7 @@ export function FeeBox({ quote }: { quote: FeeQuote }) {
           <dt>of which priority tip, at most</dt><dd class="num">{formatUnits(quote.tipFee)} STRK</dd>
           <dt>Your STRK balance</dt><dd class="num">{formatUnits(quote.balance)} STRK</dd>
         </dl>
-        <p class="fee__note">You pay the actual fee, usually close to the estimate and never above the limit. The network only accepts the transaction if your balance covers the fee limit. Estimated with the Falcon check included; hybrid signature: 62 felts.</p>
+        <p class="fee__note">You pay the actual fee, usually close to the estimate and never above the limit. The network only accepts the transaction if your balance covers the fee limit. Estimated with the signature check included.</p>
       </More>
     </div>
   );

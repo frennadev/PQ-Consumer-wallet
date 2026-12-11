@@ -58,6 +58,7 @@ function App() {
   // The account that will sign: the one the request is bound to (connect: the one selected now).
   const selected = state.accounts.find((a) => a.id === ("accountId" in req && req.accountId ? req.accountId : state.selectedId));
   const hybrid = selected?.status === "hybrid";
+  const canSign = hybrid || selected?.status === "classical";
 
   return (
     <main class="approval">
@@ -72,17 +73,18 @@ function App() {
       )}
       {req.kind === "connect" && (
         <section class="stack">
-          {hybrid ? (
+          {canSign ? (
             <>
               <p class="lede">Share <b>{selected!.label}</b> with this site? It can see your address and ask for signatures. Every transaction still needs your approval here.</p>
-              <div class="muted small">Hybrid signatures are 62 felts (ECDSA + Falcon-512). Sites that expect a 2-felt signature or check the ECDSA key themselves may not work.</div>
+              {hybrid && <div class="muted small">Hybrid signatures are 62 felts (ECDSA + Falcon-512). Sites that expect a 2-felt signature or check the ECDSA key themselves may not work.</div>}
+              {selected!.cannotSign && <div class="warn small">{selected!.cannotSign}</div>}
             </>
           ) : (
-            <div class="error">Select a hybrid account in the wallet first. Only upgraded accounts connect to sites.</div>
+            <div class="error">Deploy this account in the wallet first, or select another one.</div>
           )}
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
-            <Btn disabled={!hybrid} onClick={approve}>Connect</Btn>
+            <Btn disabled={!canSign} onClick={approve}>Connect</Btn>
           </div>
         </section>
       )}

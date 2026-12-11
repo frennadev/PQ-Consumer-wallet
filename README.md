@@ -164,8 +164,16 @@ go to `e2e/.shots/`. `HEADED=1` shows the browser.
 - **Key rotation** to the next derivation index, with on-chain proofs, then read back and verified.
 - **Wallet API** for dapps: `wallet_requestAccounts`, `wallet_getPermissions`,
   `wallet_requestChainId`, `wallet_switchStarknetChain` (Sepolia only),
-  `wallet_addInvokeTransaction`, `wallet_signTypedData` (SNIP-12, 62-felt signature), events
-  `accountsChanged`. Only hybrid accounts are exposed to sites; origins come from Chrome, not the page.
+  `wallet_addInvokeTransaction`, `wallet_signTypedData` (SNIP-12: 62 felts for a hybrid account,
+  [r, s] for a classic one), events `accountsChanged`. Deployed accounts are exposed to sites, hybrid
+  or classic; origins come from Chrome, not the page.
+- **The upgrade is optional**: a classic (not upgraded) account sends, swaps, connects and signs
+  like in its own wallet, with its ECDSA key ([r, s]). Before every classic quote and signature the
+  account is read from every provider: the class must be on the allowlist (OpenZeppelin, Ready /
+  Argent X 0.3.0–0.5.0, Xverse, OKX, Braavos 1.0.0–1.2.0; `packages/kit/src/classic.ts`) and its only
+  signer the key from the words. Argent accounts with a guardian, several owners or a non-STARK
+  owner, Braavos accounts with a hardware/passkey signer or multisig, and unknown classes are
+  refused with a plain reason. OKX accounts get no message signatures (their own check rejects them).
 - **Pinned classes only**: account and verifier class hashes come from `release/testnet-v1.json`
   (test asserts equality). Accounts on unpinned classes are flagged or refused.
 - **Checked right before signing**: every quote and every signature re-reads the account's class,
