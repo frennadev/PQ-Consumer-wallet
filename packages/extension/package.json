@@ -1,6 +1,6 @@
 {
   "name": "@pq-vault/extension",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "description": "Chromium MV3 extension: hybrid ECDSA + Falcon-512 Starknet wallet. Experimental, unaudited, Sepolia only.",

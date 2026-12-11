@@ -7,7 +7,8 @@ import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
 import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
-import { AddToken, Swap } from "./tokens.js";
+import { AddToken } from "./tokens.js";
+import { Swap } from "./swap.js";
 
 type Screen =
   | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "receive" } | { name: "settings" } | { name: "history" };

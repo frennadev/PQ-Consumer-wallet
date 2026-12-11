@@ -1105,9 +1105,16 @@ interface HeldSwap {
 const heldSwaps = new Map<string, HeldSwap>();
 const SWAP_QUOTE_MS = 45_000;
 
+/** Contract metadata never changes: live quotes re-read it every few seconds, so keep it. */
+const swapTokenCache = new Map<string, TokenInfo>();
 async function tokenForSwap(address: string): Promise<TokenInfo> {
   const key = tokenAddress(address);
-  return readErc20(key);
+  const hit = swapTokenCache.get(key);
+  if (hit) return hit;
+  const info = await readErc20(key);
+  if (swapTokenCache.size > 200) swapTokenCache.clear();
+  swapTokenCache.set(key, info);
+  return info;
 }
 
 export interface SwapQuoteView {
