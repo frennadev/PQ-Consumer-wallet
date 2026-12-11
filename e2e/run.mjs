@@ -228,6 +228,11 @@ async function flow() {
       await shot(popup, "02-upgrade-review");
       console.log("  upgrade quote:", feeText);
       await click(popup, "Upgrade now");
+      // The test transfer is its own reviewed transaction: review it, then send it once.
+      await click(popup, "Review test transfer", { timeout: 600_000 });
+      await popup.getByRole("button", { name: "Send test transfer" }).waitFor({ timeout: 120_000 });
+      await shot(popup, "02b-test-transfer-review");
+      await click(popup, "Send test transfer");
       await popup.getByText("Upgraded and verified").waitFor({ timeout: 600_000 });
       await shot(popup, "03-upgraded");
       const prog = await uiRpc(popup, "migrationProgress");
@@ -259,7 +264,8 @@ async function flow() {
     await popup.getByLabel("To", { exact: true }).fill(s.address);
     await click(popup, "Review");
     await popup.getByRole("button", { name: /Sign with ECDSA \+ Falcon/ }).waitFor({ timeout: 120_000 });
-    const sendQuote = await popup.locator(".fee strong").textContent();
+    // Gate 8 compares against the fee limit (Details row), not the "about …" estimate.
+    const sendQuote = (await popup.locator(".fee .fee__rows dd").first().textContent()).replace(/[^\d.]/g, "");
     await shot(popup, "04-send-review");
     await click(popup, "Sign with ECDSA");
     const link = popup.getByRole("link", { name: "View on Voyager" });
@@ -486,6 +492,8 @@ async function rollback() {
     await popup.getByLabel(/I understand/).check({ timeout: 60_000 });
     await click(popup, "Review upgrade");
     await click(popup, "Upgrade now", { timeout: 120_000 });
+    await click(popup, "Review test transfer", { timeout: 600_000 });
+    await click(popup, "Send test transfer", { timeout: 120_000 });
     await popup.getByText("Upgraded and verified").waitFor({ timeout: 600_000 });
     const st = await kit.readHybridState(provider, s.address);
     check("upgraded again: stored keys = words' keys", kit.verifyStoredKeys(st, kCur).length === 0);

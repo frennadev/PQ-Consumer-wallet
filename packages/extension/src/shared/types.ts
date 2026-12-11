@@ -146,17 +146,37 @@ export interface HistoryItem {
   block: number;
   /** Unix seconds; missing while the block time is not known yet. */
   time?: number;
-  /** send / receive = a token moved; call = the account paid a fee for something else (deploy, upgrade, a dapp call). */
-  kind: "send" | "receive" | "call";
-  token?: "STRK" | "ETH";
-  /** Amount in wei, as a decimal string. */
+  /**
+   * send / receive = a token moved one way; swap = tokens left and others came in (a trade, a
+   * bridge or pool deposit); call = the account paid a fee for something else (deploy, upgrade,
+   * approval, a dapp call).
+   */
+  kind: "send" | "receive" | "swap" | "call";
+  /** "STRK", "ETH", or the token contract address. The wallet fills in symbol/decimals below. */
+  token?: string;
+  /** Amount in the token's base units, as a decimal string (what left for a swap). */
   amount?: string;
+  symbol?: string;
+  decimals?: number;
+  logo?: string;
+  /** USD price per whole token now (display only). */
+  usd?: number;
+  /** A token the wallet knows nothing good about (not STRK/ETH, not listed, not added by the user). */
+  unverified?: boolean;
+  /** Swap: what came in. */
+  in?: { token: string; amount?: string; symbol?: string; decimals?: number; logo?: string; usd?: number; unverified?: boolean };
+  /** Other tokens that also moved the same way in this transaction. */
+  more?: number;
   counterparty?: string;
   /** Fee this account paid, in STRK wei. */
   fee?: string;
-  /** What the wallet itself did, when it sent it ("Upgraded to hybrid", "Approved on app.ekubo.org"). */
+  /** What the wallet itself did, when it sent it ("Hybrid upgrade", "Approved on app.ekubo.org"). */
   label?: string;
-  /** Sent from this wallet but not on chain yet. */
+  /** pending = sent, not on chain yet; reverted = on chain, did nothing but the fee; failed = never included. */
+  status: "pending" | "confirmed" | "reverted" | "failed";
+  /** Why it reverted or failed, in one line. */
+  reason?: string;
+  /** Sent from this wallet but not on chain yet (same as status "pending"). */
   pending?: boolean;
 }
 
@@ -174,7 +194,29 @@ export interface TxNote {
   accountId: string;
   label: string;
   at: number;
-  token?: "STRK" | "ETH";
+  kind?: "send" | "swap" | "call";
+  /** "STRK", "ETH" or a token contract address. */
+  token?: string;
   amount?: string;
   to?: string;
+  /** Swap: the token bought. */
+  inToken?: string;
+}
+
+/** A recipient this account sent to before (from the wallet's own notes). */
+export interface RecentRecipient {
+  address: string;
+  at: number;
+  /** How many sends went there. */
+  count: number;
+}
+
+/** What the wallet could tell about a send's recipient from the chain. */
+export interface RecipientCheck {
+  /** account = deployed account contract; undeployed = nothing there yet (a new wallet, or a typo);
+   * token = a token contract (funds sent there are lost); contract = some other contract. */
+  kind: "account" | "undeployed" | "token" | "contract" | "unknown";
+  symbol?: string;
+  /** Sent there before from this account. */
+  known?: boolean;
 }
