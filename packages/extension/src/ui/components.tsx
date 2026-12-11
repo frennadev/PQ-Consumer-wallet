@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { AccountView, FeeQuote } from "../shared/types.js";
 import { formatUnits } from "../shared/format.js";
+import { CORE_TOKENS } from "../shared/tokens.js";
 import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
 
@@ -336,16 +337,22 @@ export function TokenEffects({ quote }: { quote: FeeQuote }) {
     const cents = (amount * BigInt(p.price) * 100n) / 10n ** BigInt(decimals + p.decimals);
     return `≈ $${formatUnits(cents, 2, 2)}`;
   };
-  const known = (s: string): s is "STRK" | "ETH" => s === "STRK" || s === "ETH";
+  // Built-in by address, never by symbol: a token can call itself "STRK" and must not get the real
+  // STRK icon or price.
+  const known = (c: { token: string; symbol: string }) => {
+    if (c.symbol !== "STRK" && c.symbol !== "ETH") return false;
+    try { return BigInt(c.token) === BigInt(CORE_TOKENS[c.symbol]); } catch { return false; }
+  };
   return (
     <section class="effects" aria-label="Token changes">
       {changes.map((c) => {
         const v = BigInt(c.amount);
         const abs = v < 0n ? -v : v;
-        const d = dollars(c.symbol, abs, c.decimals, c.usd);
+        const core = known(c);
+        const d = core || c.usd ? dollars(c.symbol, abs, c.decimals, c.usd) : null;
         return (
           <div class={`effect ${v < 0n ? "effect--out" : "effect--in"}`} key={c.token}>
-            {known(c.symbol) ? <TokenIcon sym={c.symbol} size={28} /> : c.logo ? <img class="effect__logo" src={c.logo} alt="" width={28} height={28} referrerpolicy="no-referrer" /> : <span class="effect__glyph" aria-hidden="true">{c.symbol.charAt(0)}</span>}
+            {core ? <TokenIcon sym={c.symbol as "STRK" | "ETH"} size={28} /> : c.logo ? <img class="effect__logo" src={c.logo} alt="" width={28} height={28} referrerpolicy="no-referrer" /> : <span class="effect__glyph" aria-hidden="true">{c.symbol.charAt(0)}</span>}
             <span class="effect__label">{v < 0n ? "You send" : "You receive"}</span>
             <span class="effect__amount"><b class="num">{v < 0n ? "−" : "+"}{formatUnits(abs, c.decimals, 6)} {c.symbol}</b>{d && <small>{d}</small>}</span>
           </div>

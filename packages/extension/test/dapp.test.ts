@@ -227,6 +227,49 @@ describe("wallet API hardening", () => {
   });
 });
 
+describe("typed data that would act for the account", () => {
+  const domainType = [{ name: "name", type: "shortstring" }, { name: "version", type: "shortstring" }, { name: "chainId", type: "shortstring" }, { name: "revision", type: "shortstring" }];
+  async function setup() {
+    local.accounts = [HYBRID];
+    local.connections = { "https://a.xyz": true };
+    session.mnemonic = "x";
+    const { CHAIN_ID } = await import("../src/shared/network.js");
+    return CHAIN_ID;
+  }
+
+  it("refuses SNIP-9 outside execution (revision 1 and 2) without asking", async () => {
+    const chainId = await setup();
+    for (const [primaryType, name] of [["OutsideExecution", "Account.execute_from_outside"], ["OutsideExecution", "Anything"], ["Whatever", "Account.execute_from_outside"]]) {
+      const data = { types: { StarknetDomain: domainType, [primaryType]: [{ name: "caller", type: "ContractAddress" }], Call: [{ name: "To", type: "ContractAddress" }] },
+        primaryType, domain: { name, version: "2", chainId, revision: "1" }, message: { caller: "0x1" } };
+      await expect(dapp.handleRequest("https://a.xyz", "wallet_signTypedData", data)).rejects.toMatchObject({ code: 113, message: expect.stringMatching(/outside execution/) });
+    }
+    expect(created).toHaveLength(0);
+  });
+
+  it("refuses session keys", async () => {
+    const chainId = await setup();
+    const data = { types: { StarknetDomain: domainType, Session: [{ name: "a", type: "felt" }] }, primaryType: "Session", domain: { name: "SessionAccount.session", version: "1", chainId, revision: "1" }, message: { a: "1" } };
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_signTypedData", data)).rejects.toMatchObject({ code: 113, message: expect.stringMatching(/session/) });
+  });
+
+  it("refuses typed data that does not bind the chain id", async () => {
+    const chainId = await setup();
+    const noValue = { types: { StarknetDomain: domainType, M: [{ name: "a", type: "felt" }] }, primaryType: "M", domain: { name: "x", version: "1", revision: "1" }, message: { a: "1" } };
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_signTypedData", noValue)).rejects.toMatchObject({ code: 114, message: expect.stringMatching(/does not name a network/) });
+    const notHashed = { types: { StarkNetDomain: [{ name: "name", type: "felt" }], M: [{ name: "a", type: "felt" }] }, primaryType: "M", domain: { name: "x", chainId }, message: { a: "1" } };
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_signTypedData", notHashed)).rejects.toMatchObject({ code: 114, message: expect.stringMatching(/domain type/) });
+    expect(created).toHaveLength(0);
+  });
+
+  it("a normal sign-in message on this network is shown to the user", async () => {
+    const chainId = await setup();
+    const data = { types: { StarknetDomain: domainType, Login: [{ name: "nonce", type: "felt" }] }, primaryType: "Login", domain: { name: "Ekubo", version: "1", chainId, revision: "1" }, message: { nonce: "7" } };
+    void dapp.handleRequest("https://a.xyz", "wallet_signTypedData", data).catch(() => {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+  });
+});
+
 describe("wallet API compatibility with dapp libraries", () => {
   it("switchStarknetChain accepts the chain id as hex or short string, refuses others with UNLISTED_NETWORK", async () => {
     const { CHAIN_ID, IS_MAINNET } = await import("../src/shared/network.js");

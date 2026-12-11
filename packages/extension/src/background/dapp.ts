@@ -180,10 +180,17 @@ function chainIdValue(c: unknown): bigint {
   return typeof c === "number" || /^(0x[0-9a-f]+|\d+)$/i.test(String(c)) ? BigInt(c as any) : BigInt(shortString.encodeShortString(String(c)));
 }
 
-/** Typed data must be for this network when it names one (domain.chainId as hex, number or short string). */
+/**
+ * Typed data must name this network, in the domain's values and in the domain type that is hashed:
+ * a signature without the chain id would be valid on every network the same address exists on.
+ */
 function assertTypedDataChain(data: any) {
   const c = data?.domain?.chainId;
-  if (c === undefined || c === null || c === "") return;
+  if (c === undefined || c === null || c === "") throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "typed data does not name a network (domain.chainId): it could be replayed on another network, so this wallet does not sign it");
+  const domainType = data?.types?.StarknetDomain ?? data?.types?.StarkNetDomain;
+  if (!Array.isArray(domainType) || !domainType.some((f: any) => f?.name === "chainId")) {
+    throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "typed data does not include chainId in its domain type, so the signature would not be bound to a network: this wallet does not sign it");
+  }
   let v: bigint;
   try {
     v = chainIdValue(c);
@@ -191,6 +198,23 @@ function assertTypedDataChain(data: any) {
     throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "typed data has an unreadable domain.chainId");
   }
   if (v !== BigInt(CHAIN_ID)) throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, `typed data is for another network (domain.chainId ${String(c)}); this wallet signs for Starknet ${NETWORK_LABEL} only`);
+}
+
+/**
+ * Typed data that authorises the account to act: SNIP-9 outside execution (anyone holding the
+ * signature can run its calls from the account: transfers, upgrades, owner changes) and session
+ * keys. Signing it is a blank cheque that skips the transaction review, so it is refused.
+ */
+export function typedDataAuthorisesActions(data: any): string | null {
+  const name = String(data?.domain?.name ?? "");
+  const typeNames = [String(data?.primaryType ?? ""), ...Object.keys(data?.types ?? {})];
+  if (/execute_from_outside/i.test(name) || typeNames.some((t) => /OutsideExecution|OutsideCall/i.test(t))) {
+    return "this site asks you to sign an outside execution: a signature that lets anyone run transactions from your account without your review. This wallet does not sign those; the site should send a normal transaction instead";
+  }
+  if (/session/i.test(name) || typeNames.some((t) => /^Session/i.test(t))) {
+    return "this site asks you to sign a session key: permission for it to send transactions from your account later without asking you. This wallet does not grant sessions";
+  }
+  return null;
 }
 
 export async function handleRequest(origin: string, type: string, params: any): Promise<unknown> {
@@ -256,6 +280,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
 
     case "wallet_signTypedData": {
       const acc = await requireAccount(origin);
+      const refusal = typedDataAuthorisesActions(params);
+      if (refusal) throw new WalletApiError(ERR.USER_REFUSED_OP, refusal);
       assertTypedDataChain(params);
       try {
         td.getMessageHash(params as TypedData, acc.address); // validates shape before showing it
