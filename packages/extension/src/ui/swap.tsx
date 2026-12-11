@@ -6,7 +6,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, Err, FeeBox, Header, TokenIcon, TokenLogo } from "./components.js";
+import { Btn, Err, FeeBox, Header, TokenIcon, TokenLogo, fmtUsd } from "./components.js";
 import { Icon } from "./icons.js";
 import { IMPACT_WARN_BPS } from "../background/swap.js";
 import { fitDecimals, formatUnits, isAddress, parseAmountInput, parseUnits, shortAddr } from "../shared/format.js";
@@ -28,7 +28,6 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const hex = (a: string) => "0x" + BigInt(a).toString(16);
 const builtinId = (addr: string): "STRK" | "ETH" | null => (sameAddr(addr, STRK_ADDR) ? "STRK" : sameAddr(addr, ETH_ADDR) ? "ETH" : null);
 const pct = (s: number) => `${(s * 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`;
-const fmtUsd = (v: number) => (v > 0 && v < 0.01 ? "<$0.01" : "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const fmtImpact = (bps: number) => `${(bps / 100).toFixed(2)}%`;
 
 /** A token as this screen uses it. `id` is "STRK", "ETH" or the contract address. */
@@ -425,7 +424,6 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
     const sImpact = impactBps(s);
     const sClass = sImpact == null ? "" : sImpact <= IMPACT_WARN_BPS ? "is-bad" : sImpact <= -100 ? "is-warn" : "";
     const sRoutes = s.routes.filter((r) => r.name).map((r) => `${r.name}${s.routes.length > 1 ? ` ${Math.round(r.percent * 100)}%` : ""}`).join(" · ");
-    const feeUsd = strkUsd != null ? (Number(BigInt(prepared.overallFee)) / 1e18) * strkUsd : null;
     return (
       <main>
         <Header title="Review swap" onBack={backToForm} />
@@ -450,8 +448,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
             <dt>AVNU fee</dt><dd class="num">{(s.avnuFeeBps / 100).toFixed(2)}%</dd>
             {sRoutes && <><dt>Route</dt><dd>{sRoutes}</dd></>}
           </dl>
-          <FeeBox quote={prepared} />
-          {feeUsd != null && <p class="hint swap-fee-usd num">Network fee ≈ {fmtUsd(feeUsd)}</p>}
+          <FeeBox quote={prepared} strkUsd={strkUsd} />
           <ErrNear msg={err} />
           <Btn disabled={sending} onClick={confirm}>{sending ? "Sending…" : "Confirm swap"}</Btn>
           <p class="hint center-text">Signed on this device with your account's keys. The wallet simulated this trade: only {s.sellSymbol} leaves your account.</p>
@@ -672,7 +669,7 @@ function TokenSelect({ side, account, yours, current, onPick, onClose }: {
           {t.balance != null && !t.raw && <b class="num">{fmtAmount(t.balance, t.decimals)}</b>}
           {side === "buy" ? badge(t)
             : t.featured ? <small class="badge badge--ours">AetherBase</small>
-              : t.usd && t.balance && !t.raw ? <small class="num">{fmtUsd(Number(formatUnits(t.balance, t.decimals, 6).replace(/,/g, "")) * t.usd)}</small> : null}
+              : t.usd && t.verified !== false && t.balance && !t.raw ? <small class="num">{fmtUsd(Number(formatUnits(t.balance, t.decimals, 6).replace(/,/g, "")) * t.usd)}</small> : null}
         </span>
       </button>
     </li>

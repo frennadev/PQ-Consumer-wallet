@@ -132,7 +132,8 @@ export function parseVoyagerBalances(body: unknown): IndexedToken[] {
       decimals,
       balance: parseBalance(row.balance),
       logo: httpsLogo(row.iconLogo),
-      usd: decimals !== null ? price : undefined,
+      // No price for a token the index marks unverified: spam tokens set their own.
+      usd: decimals !== null && verified !== false ? price : undefined,
       verified,
     });
   }

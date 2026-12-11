@@ -50,6 +50,13 @@ describe("Voyager holdings", () => {
     expect(rows[1]).toMatchObject({ symbol: "", decimals: null, verified: false, logo: undefined, usd: undefined });
   });
 
+  it("drops the indexer's price for an unverified token", () => {
+    const rows = parseVoyagerBalances({
+      erc20TokenBalances: [{ address: "0x99", name: "Claim at scam.xyz", symbol: "SCAM", decimals: 18, balance: "1000", isVerified: false, price: 12345 }],
+    });
+    expect(rows[0]).toMatchObject({ verified: false, usd: undefined });
+  });
+
   it("does not fetch when there is no key", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

@@ -104,8 +104,9 @@ export function LightBars({ lights }: { lights: Lights }) {
 
 /** Plain-language status line for an account; the only place these words appear on home. */
 export function statusText(a: AccountView): string {
-  if (a.status === "hybrid") return a.verified ? "Hybrid · ECDSA + Falcon" : "Hybrid · finish checks";
+  // Emergency first: an upgraded class without registered keys is not "almost done".
   if (a.emergency) return "Keys not registered";
+  if (a.status === "hybrid") return a.verified ? "Hybrid · ECDSA + Falcon" : "Hybrid · finish checks";
   if (a.status === "classical") return "Classic · ECDSA";
   return "Not deployed";
 }
@@ -115,10 +116,29 @@ export function StatusChip({ a }: { a: AccountView }) {
   return <span class={`chip chip--${l}`}><LightBars lights={l} />{statusText(a)}</span>;
 }
 
-/** A round swatch of an account's night, used as its avatar. */
+/** Aurora colours a dot's two glows are drawn from (green, violet, rose, amber). */
+const GLOWS = ["92 242 176", "155 123 255", "255 111 181", "255 184 107"];
+
+/** A round swatch of an account's night, used as its avatar. Where its two glows sit and which
+ *  aurora colours they take come from the address, so accounts, recipients and validators differ. */
 export function SkyDot({ seed, size = 24 }: { seed: string; size?: number }) {
   const [a, b] = nightOf(seed);
-  return <span class="sky-dot" style={{ "--night-a": a, "--night-b": b, width: `${size}px`, height: `${size}px` }} aria-hidden="true" />;
+  // The same address in any spelling (padded, upper case) gets the same dot.
+  let key = seed.toLowerCase();
+  try { if (/^0x[0-9a-f]+$/.test(key)) key = "0x" + BigInt(key).toString(16); } catch { /* as given */ }
+  let h = 0x811c9dc5; // FNV-1a
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193) >>> 0;
+  const bits = (shift: number, n: number) => (h >>> shift) % n;
+  const c1 = bits(0, 4);
+  const c2 = (c1 + 1 + bits(2, 3)) % 4;
+  const st = {
+    "--night-a": a, "--night-b": b,
+    "--g1": GLOWS[c1], "--g2": GLOWS[c2],
+    "--g1x": `${16 + bits(5, 32)}%`, "--g1y": `${16 + bits(10, 32)}%`,
+    "--g2x": `${52 + bits(15, 32)}%`, "--g2y": `${52 + bits(20, 32)}%`,
+    width: `${size}px`, height: `${size}px`,
+  };
+  return <span class="sky-dot" style={st} aria-hidden="true" />;
 }
 
 /** A token's own logo (bundled locally; see DESIGN.md for where the images come from). */
@@ -209,10 +229,12 @@ export function Field(props: { label: string; children: ComponentChildren; hint?
   );
 }
 
-export function FeeBox({ quote }: { quote: FeeQuote }) {
+/** The network fee of a quote; with `strkUsd` (USD per STRK) its value in dollars too. */
+export function FeeBox({ quote, strkUsd }: { quote: FeeQuote; strkUsd?: number | null }) {
+  const usd = strkUsd ? usdText(quote.overallFee, 18, strkUsd) : null;
   return (
     <div class="fee">
-      <div class="fee__head"><span>Network fee</span><strong class="num">about {formatUnits(quote.overallFee)} STRK</strong></div>
+      <div class="fee__head"><span>Network fee</span><span class="fee__amt"><strong class="num">about {formatUnits(quote.overallFee)} STRK</strong>{usd && <small class="num">≈ {usd}</small>}</span></div>
       <More>
         <dl class="fee__rows">
           <dt>Fee limit (most you can be charged)</dt><dd class="num">{formatUnits(quote.maxFee)} STRK</dd>
@@ -396,7 +418,7 @@ export function TokenEffects({ quote }: { quote: FeeQuote }) {
     if (perToken) {
       const v = (Number(amount) / 10 ** decimals) * perToken;
       if (!Number.isFinite(v)) return null;
-      return v < 0.01 ? "≈ < $0.01" : `≈ $${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      return `≈ ${fmtUsd(v)}`;
     }
     const p = usd?.[symbol];
     if (!p) return null;
@@ -459,15 +481,20 @@ export function Steps({ at, total }: { at: number; total: number }) {
   );
 }
 
+/** The one dollar format: "$1,234.56" (always two decimals), "< $0.01" for dust above zero. */
+export function fmtUsd(v: number): string {
+  const a = Math.abs(v);
+  if (a > 0 && a < 0.01) return "< $0.01";
+  return (v < 0 ? "−$" : "$") + a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 /** "$1,234.56" for a token amount (base units), "< $0.01" for dust, or null without a price. */
 export function usdText(amount: string | bigint, decimals: number, price?: number): string | null {
   if (!price) return null;
   let v: number;
   try { v = (Number(BigInt(amount)) / 10 ** decimals) * price; } catch { return null; }
   if (!Number.isFinite(v)) return null;
-  const a = Math.abs(v);
-  if (a > 0 && a < 0.01) return "< $0.01";
-  return "$" + a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return fmtUsd(Math.abs(v));
 }
 
 /** A token's picture: the bundled STRK/ETH images, else its logo or first letter. */
