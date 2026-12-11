@@ -29,6 +29,8 @@ interface LocalShape {
   history?: Record<string, HistoryCache>;
   /** Transactions this wallet sent, with what it did (labels the history). Newest last, capped. */
   txNotes?: TxNote[];
+  /** The post-upgrade test transfer each account sent, so a retry follows it instead of sending another. */
+  testTransfers?: Record<string, { hash: string; at: number; address: string }>;
 }
 
 export interface HistoryCache {
@@ -38,10 +40,15 @@ export interface HistoryCache {
   oldest: number;
   /** Size of the next backward step, in blocks (grows while empty, shrinks when crowded). */
   window: number;
-  events: { token: "STRK" | "ETH"; from: string; to: string; value: string; hash: string; block: number }[];
+  /** token: "STRK", "ETH", or another token's contract address. */
+  events: { token: string; from: string; to: string; value: string; hash: string; block: number }[];
   times: Record<number, number>;
   /** What each unlabelled transaction did, read from the chain ("" = a plain contract call). */
   labels?: Record<string, string>;
+  /** Receipts of the account's own transactions (status, revert reason, every token moved). */
+  receipts?: Record<string, import("./history.js").ReceiptInfo>;
+  /** Scan layout version: a cache from an older layout is read again from the start. */
+  v?: number;
 }
 
 export async function getLocal<K extends keyof LocalShape>(key: K): Promise<LocalShape[K]> {

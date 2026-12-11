@@ -15,10 +15,10 @@ import {
 } from "./swap.js";
 import { decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
-import type { AccountView, FeeQuote, TokenAllowance, TokenBalance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, StoredAccount } from "../shared/types.js";
+import type { AccountView, FeeQuote, TokenAllowance, TokenBalance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, RecentRecipient, RecipientCheck, StoredAccount, TxNote } from "../shared/types.js";
 import { formatUnits, isAddress } from "../shared/format.js";
-import { TRANSFER_KEY, labelFromTx, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent } from "./history.js";
-import { CHAIN_ID, IS_MAINNET, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
+import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
+import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -172,13 +172,26 @@ const provider = () => withProvider(async (p) => (await p.getChainId(), p));
  */
 const MIN_TIP = 1_000_000n;
 let tipCache: { tip: bigint; at: number } | null = null;
+let tipRun: Promise<bigint> | null = null;
 /** Tests only. */
-export const resetTipCache = () => { tipCache = null; };
+export const resetTipCache = () => { tipCache = null; tipRun = null; };
 /** Tip ceiling: a tenth of the L2 gas price. A few mainnet transactions pay huge tips, which drag
  * the recent-block estimate far above the gas price; the max fee (incl. tip) must fit the balance. */
 export const TIP_CAP_DIVISOR = 10n;
+/** A tip up to this old is used at once while a fresh one is read in the background. */
+const TIP_STALE_MS = 10 * 60_000;
+/**
+ * The estimate reads several full recent blocks (about 0.5 s on publicnode, 1.5 s on zan.top), so a
+ * review never waits for it twice: fresh for a minute, then served while a new one is read.
+ */
 async function tip(): Promise<bigint> {
-  if (tipCache && Date.now() - tipCache.at < 60_000) return tipCache.tip;
+  const age = tipCache ? Date.now() - tipCache.at : Infinity;
+  if (tipCache && age < 60_000) return tipCache.tip;
+  const run = (tipRun ??= estimateTip().finally(() => { tipRun = null; }));
+  if (tipCache && age < TIP_STALE_MS) { run.catch(() => {}); return tipCache.tip; }
+  return run;
+}
+async function estimateTip(): Promise<bigint> {
   const [t, l2Price] = await Promise.all([
     withProvider((p) => p.getEstimateTip("latest", { maxBlocks: 3, minTxsNecessary: 5 }))
       .then((e) => BigInt(e.recommendedTip))
@@ -624,24 +637,69 @@ async function classicalAccount(acc: StoredAccount) {
  * every answer must agree, so one lying or compromised provider cannot pass the checks below
  * (threat model E4). Fails closed: if only one provider answers, nothing is signed.
  */
+/** After two providers agreed, the others get this long to answer too (and are compared) before the wallet goes on. */
+export const AGREE_GRACE_MS = { ms: 600 };
+
 async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): Promise<T> {
   const { rpcUrls } = await store.getSettings();
+  const need = rpcUrls.length >= 2 ? 2 : 1;
   // Each provider gets its own retries on rate limits and timeouts before it counts as down.
-  const reads = await Promise.allSettled(rpcUrls.map((nodeUrl) => retrying(async () => fn(await rpcFor(nodeUrl)))));
-  const wrong = reads.find((r) => r.status === "rejected" && r.reason instanceof WrongNetworkError);
-  if (wrong) throw (wrong as PromiseRejectedResult).reason;
-  const ok = reads.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
-  if (!ok.length) throw (reads[0] as PromiseRejectedResult).reason;
-  if (rpcUrls.length >= 2 && ok.length < 2) {
-    const silent = rpcUrls.filter((_, i) => reads[i]!.status === "rejected").map((u) => new URL(u).host);
-    throw new Error(
-      `refusing to sign: could not confirm the ${what} with a second RPC provider (${silent.join(", ")} did not answer). ` +
-        "Try again in a moment, or add your own RPC URL in Settings.",
-    );
-  }
-  const first = JSON.stringify(ok[0]);
-  if (ok.some((x) => JSON.stringify(x) !== first)) throw new Error(`refusing to sign: RPC providers disagree about the ${what}`);
-  return ok[0]!;
+  // Settles as soon as `need` answers agree and no answer so far disagrees; a provider still busy
+  // retrying (a rate-limited public node) then gets a short grace instead of holding up the send.
+  return new Promise<T>((resolve, reject) => {
+    const answers: { v: T; s: string }[] = [];
+    const failed = new Set<number>();
+    let firstErr: unknown = null;
+    let done = false;
+    let grace: ReturnType<typeof setTimeout> | null = null;
+    const end = (fn: () => void) => { if (done) return; done = true; if (grace) clearTimeout(grace); fn(); };
+    const settle = () => {
+      if (done) return;
+      if (answers.length >= need) {
+        if (answers.length + failed.size === rpcUrls.length) return end(() => resolve(answers[0]!.v));
+        grace ??= setTimeout(() => end(() => resolve(answers[0]!.v)), AGREE_GRACE_MS.ms);
+        return;
+      }
+      if (answers.length + failed.size < rpcUrls.length) return;
+      if (!answers.length) return end(() => reject(firstErr));
+      const silent = rpcUrls.filter((_, i) => failed.has(i)).map((u) => new URL(u).host);
+      end(() => reject(new Error(
+        `refusing to sign: could not confirm the ${what} with a second RPC provider (${silent.join(", ")} did not answer). ` +
+          "Try again in a moment, or add your own RPC URL in Settings.",
+      )));
+    };
+    rpcUrls.forEach((nodeUrl, i) => {
+      retrying(async () => fn(await rpcFor(nodeUrl)))
+        .then((v) => {
+          if (done) return;
+          const s = JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
+          if (answers.length && answers[0]!.s !== s) return end(() => reject(new Error(`refusing to sign: RPC providers disagree about the ${what}`)));
+          answers.push({ v, s });
+          settle();
+        }, (e) => {
+          if (done) return;
+          if (e instanceof WrongNetworkError) return end(() => reject(e));
+          firstErr ??= e;
+          failed.add(i);
+          settle();
+        });
+    });
+  });
+}
+
+/**
+ * Gets a send ready while the user is still typing: derives the keys (Falcon keygen takes about a
+ * second after unlock), checks every provider's chain id once (opens its connection) and reads the
+ * tip. Nothing is signed. Failures are ignored; the review reads everything again anyway.
+ */
+export async function warmSend(accountId: string) {
+  const acc = await getAccount(accountId);
+  const { rpcUrls } = await store.getSettings();
+  await Promise.allSettled([
+    acc.status !== "undeployed" ? keysFor(acc.profile, acc.keyIndex) : Promise.resolve(),
+    tip(),
+    ...rpcUrls.map((u) => rpcFor(u)),
+  ]);
 }
 
 export type SignerKind = "hybrid" | "classical";
@@ -716,14 +774,22 @@ const toPlainCalls = (calls: Call[]): FeeQuote["calls"] =>
 export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind): Promise<FeeQuote> {
   const acc = await getAccount(accountId);
   signer ??= signerFor(acc);
-  const account = signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
-  const classHash = await checkBeforeSigning(acc, signer, calls);
-  const t = await tip();
+  // Reads that do not depend on the check run alongside it; nothing is signed before it passes
+  // (the simulation below carries a signature, so it waits for the check).
+  const tipRead = tip();
+  const balanceRead = withProvider((p) => balanceOf(p, TOKENS.STRK.address, acc.address));
+  tipRead.catch(() => {});
+  balanceRead.catch(() => {});
+  const [account, classHash] = await Promise.all([
+    signer === "hybrid" ? hybridAccount(acc) : classicalAccount(acc),
+    checkBeforeSigning(acc, signer, calls),
+  ]);
+  const t = await tipRead;
   const sim = await simulate(account, calls, t);
   // The network refuses a transaction whose maximum fee exceeds the STRK balance, even though it
   // charges far less. Say so in plain words instead of a raw RPC error.
   const most = maxFee(sim.resourceBounds, t);
-  const have = BigInt(await withProvider((p) => balanceOf(p, TOKENS.STRK.address, acc.address)));
+  const have = BigInt(await balanceRead);
   if (most > have) {
     throw new Error(
       `Not enough STRK for this transaction's fee limit: the network requires a balance of at least ${strk(most)} STRK ` +
@@ -886,16 +952,40 @@ async function tokenEffects(address: string, calls: Call[], sim: any): Promise<{
   return { changes, allowances };
 }
 
-export async function sendPrepared(prepId: string) {
+/** Prepared transactions already handed to sendPrepared: a second send of the same one gets the first's result. */
+const sending = new Map<string, { at: number; run: Promise<string> }>();
+const SENT_KEEP_MS = 15 * 60_000;
+
+/**
+ * Signs and sends a prepared transaction, once. The prepared entry is taken out before anything
+ * else, and a repeated call with the same prepId (a double click, a message delivered twice, a
+ * second window) returns the same transaction hash or error instead of signing again.
+ */
+export function sendPrepared(prepId: string): Promise<string> {
+  const now = Date.now();
+  for (const [k, v] of sending) if (now - v.at > SENT_KEEP_MS) sending.delete(k);
+  const known = sending.get(prepId);
+  if (known) return known.run;
   const p = prepared.get(prepId);
   prepared.delete(prepId);
-  if (!p || p.expires < Date.now()) throw new Error("this quote expired: review the transaction again");
+  if (!p || p.expires < now) return Promise.reject(new Error("this quote expired: review the transaction again"));
+  const run = signAndSend(p);
+  sending.set(prepId, { at: now, run });
+  run.catch(() => {});
+  return run;
+}
+
+async function signAndSend(p: Prepared): Promise<string> {
   const acc = await getAccount(p.accountId);
   const account = p.signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
+  // The nonce is read alongside the check (the same read starknet.js would make inside execute).
+  const nonceRead = account.getNonce();
+  nonceRead.catch(() => {});
   const classHash = await checkBeforeSigning(acc, p.signer, p.calls);
   if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
+  const nonce = await nonceRead;
   await store.dropBalances(acc.id).catch(() => {});
-  const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip } as any);
+  const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any);
   if (p.receives?.length) await rememberTokens(acc, p.receives, 0).catch(() => {});
   return transaction_hash;
 }
@@ -1242,7 +1332,7 @@ export async function quoteSwap(accountId: string, sellToken: string, buyToken: 
  * signer (hybrid, or ECDSA for a classic account). Refuses the quote unless the simulation matches it. The returned prep is sent with
  * the ordinary send path.
  */
-export async function prepareSwap(accountId: string, quoteId: string, slippage: number): Promise<FeeQuote & { minReceived: string; historyLabel: string; sellAmount: string; buyToken: string }> {
+export async function prepareSwap(accountId: string, quoteId: string, slippage: number): Promise<FeeQuote & { minReceived: string; historyLabel: string; sellAmount: string; sellToken: string; buyToken: string }> {
   const held = heldSwaps.get(quoteId);
   if (!held || held.accountId !== accountId || held.at + SWAP_QUOTE_MS < Date.now()) {
     heldSwaps.delete(quoteId);
@@ -1274,6 +1364,7 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
     ...fee,
     minReceived: minOut.toString(),
     sellAmount: held.quote.sellAmount.toString(),
+    sellToken: held.quote.sellToken,
     buyToken: held.quote.buyToken,
     historyLabel: `Swapped ${formatUnits(held.quote.sellAmount, held.sellInfo.decimals, 4)} ${held.sellInfo.symbol} for ${held.buyInfo.symbol}`,
   };
@@ -1343,23 +1434,40 @@ async function setProgress(p: MigrationProgress | null) {
   await store.setLocal("migration", p);
 }
 
-/** Sends the prepared migration, then verifies (spec s5 step 5) before marking the account hybrid. */
-export async function runMigration(accountId: string, prepId: string) {
-  const progress: MigrationProgress = { accountId, step: 1 };
-  await setProgress(progress);
-  try {
-    progress.txHash = await sendPrepared(prepId);
-    await setProgress(progress);
-    await waitTx(progress.txHash);
-    await finishMigration(accountId, progress);
-  } catch (e: any) {
-    progress.error = e?.message ?? String(e);
-    await setProgress(progress);
-    throw e;
-  }
-  return progress;
+/** One run at a time per key (an account's upgrade, its test transfer, its deploy): a second caller shares the first run. */
+const running = new Map<string, Promise<unknown>>();
+function once<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const cur = running.get(key) as Promise<T> | undefined;
+  if (cur) return cur;
+  const run = fn().finally(() => running.delete(key));
+  running.set(key, run);
+  return run;
 }
 
+/**
+ * Sends the prepared migration, then verifies (spec s5 step 5) before marking the account hybrid.
+ * Stops at the test transfer (step 3): that is its own transaction, reviewed and confirmed by the
+ * user (prepareTestTransfer / runTestTransfer).
+ */
+export function runMigration(accountId: string, prepId: string) {
+  return once(`migrate:${accountId}`, async () => {
+    const progress: MigrationProgress = { accountId, step: 1 };
+    await setProgress(progress);
+    try {
+      progress.txHash = await sendPrepared(prepId);
+      await setProgress(progress);
+      await waitTx(progress.txHash);
+      await finishMigration(accountId, progress);
+    } catch (e: any) {
+      progress.error = e?.message ?? String(e);
+      await setProgress(progress);
+      throw e;
+    }
+    return progress;
+  });
+}
+
+/** Step 2: reads the keys back from chain and marks the account hybrid. Never sends anything. */
 async function finishMigration(accountId: string, progress: MigrationProgress) {
   const acc = await getAccount(accountId);
   progress.step = 2;
@@ -1370,20 +1478,11 @@ async function finishMigration(accountId: string, progress: MigrationProgress) {
   if (!isPinnedAccountClass(state.classHash)) problems.push(`class ${state.classHash} is not pinned`);
   if (problems.length) throw new Error(`migration landed but verification failed: ${problems.join("; ")}`);
   await store.updateAccount(accountId, { status: "hybrid", kind: "pq-hybrid", verified: false });
-
   progress.step = 3;
-  await setProgress(progress);
-  // Tiny hybrid-signed self-transfer: proves both keys sign for the account on chain.
-  const quote = await prepareInvoke(accountId, [transferCall("STRK", acc.address, 1n)], "hybrid");
-  progress.testTxHash = await sendPrepared(quote.prepId);
-  await setProgress(progress);
-  await waitTx(progress.testTxHash);
-  await store.updateAccount(accountId, { verified: true });
-  progress.step = 4;
   await setProgress(progress);
 }
 
-/** Retry steps 3-4 for an account whose migration landed but the post-checks did not finish. */
+/** Retry step 2 for an account whose migration landed but the key read-back did not finish. Sends nothing. */
 export async function resumeVerification(accountId: string) {
   const progress: MigrationProgress = { accountId, step: 2 };
   try {
@@ -1394,6 +1493,98 @@ export async function resumeVerification(accountId: string) {
     throw e;
   }
   return progress;
+}
+
+// ---------------------------------------------------------------- the post-upgrade test transfer
+
+/** What the test transfer sends: 1 fri (0.000000000000000001 STRK) from the account to itself. */
+export const TEST_TRANSFER_WEI = 1n;
+/** A test transfer the node has never heard of this long after sending counts as dropped. */
+const TEST_DROPPED_MS = 3 * 60_000;
+/** prepId of the reviewed test transfer per account: only that one can be sent as the test. */
+const testPreps = new Map<string, string>();
+
+export type TxState = "pending" | "succeeded" | "reverted" | "rejected" | "unknown";
+/** Where a transaction is: "unknown" = no provider knows it (not yet propagated, or dropped). */
+export async function txStatus(txHash: string): Promise<{ state: TxState; reason?: string }> {
+  try {
+    const s: any = await timed(withProvider((p) => p.getTransactionStatus(txHash)), HISTORY_CALL_MS);
+    const fin = String(s?.finality_status ?? "");
+    const exec = String(s?.execution_status ?? "");
+    if (fin === "REJECTED") return { state: "rejected", reason: s?.failure_reason };
+    if (exec === "REVERTED") return { state: "reverted", reason: s?.failure_reason };
+    if (fin === "ACCEPTED_ON_L2" || fin === "ACCEPTED_ON_L1") return { state: exec === "SUCCEEDED" || !exec ? "succeeded" : "reverted" };
+    return { state: "pending" };
+  } catch (e: any) {
+    if (/not found|29\b/i.test(String(e?.message ?? e))) return { state: "unknown" };
+    return { state: "pending" }; // could not ask now: treat as still on its way
+  }
+}
+
+async function markVerified(accountId: string) {
+  await store.updateAccount(accountId, { verified: true });
+  const p = await store.getLocal("migration");
+  if (p && p.accountId === accountId) await setProgress({ ...p, step: MIGRATION_STEPS.length, error: undefined });
+}
+
+export interface TestTransferStatus {
+  state: "none" | "pending" | "succeeded" | "failed";
+  hash?: string;
+  reason?: string;
+}
+
+/**
+ * The account's test transfer, if one was sent: still on its way, landed (then the account is
+ * marked verified) or failed. Used before offering a new one, so a retry never sends a second
+ * transfer while the first can still land.
+ */
+export async function testTransferStatus(accountId: string): Promise<TestTransferStatus> {
+  const acc = await getAccount(accountId);
+  const rec = ((await store.getLocal("testTransfers")) ?? {})[accountId];
+  const mine = rec && same(rec.address, acc.address) ? rec : null;
+  if (acc.verified) return { state: "succeeded", hash: mine?.hash };
+  if (running.has(`test:${accountId}`)) return { state: "pending", hash: mine?.hash };
+  if (!mine) return { state: "none" };
+  const s = await txStatus(mine.hash);
+  if (s.state === "succeeded") { await markVerified(accountId); return { state: "succeeded", hash: mine.hash }; }
+  if (s.state === "reverted" || s.state === "rejected") return { state: "failed", hash: mine.hash, reason: s.reason ?? s.state };
+  if (s.state === "unknown" && Date.now() - mine.at > TEST_DROPPED_MS) return { state: "failed", hash: mine.hash, reason: "the network did not pick it up" };
+  return { state: "pending", hash: mine.hash };
+}
+
+/** Review step of the test transfer: simulated and quoted like any send, nothing signed for the network. */
+export async function prepareTestTransfer(accountId: string): Promise<FeeQuote & { amount: string; to: string }> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") throw new Error("Upgrade this account to hybrid first.");
+  const st = await testTransferStatus(accountId);
+  if (st.state === "succeeded") throw new Error("This account is already verified.");
+  if (st.state === "pending") throw new Error("A test transfer is already on its way. Wait for it to land.");
+  const q = await prepareInvoke(accountId, [transferCall("STRK", acc.address, TEST_TRANSFER_WEI)], "hybrid");
+  const old = testPreps.get(accountId);
+  if (old && old !== q.prepId) dropPrepared(old);
+  testPreps.set(accountId, q.prepId);
+  return { ...q, amount: TEST_TRANSFER_WEI.toString(), to: num.toHex(acc.address) };
+}
+
+/**
+ * Sends the reviewed test transfer once, then waits for it and marks the account verified. The
+ * hash is saved before waiting: if waiting fails, the next status check follows that transaction
+ * instead of sending another.
+ */
+export function runTestTransfer(accountId: string, prepId: string): Promise<string> {
+  return once(`test:${accountId}`, async () => {
+    if (testPreps.get(accountId) !== prepId) throw new Error("This test transfer was not reviewed here: review it again.");
+    testPreps.delete(accountId);
+    const acc = await getAccount(accountId);
+    const hash = await sendPrepared(prepId);
+    const all = (await store.getLocal("testTransfers")) ?? {};
+    await store.setLocal("testTransfers", { ...all, [accountId]: { hash, at: Date.now(), address: num.toHex(acc.address) } });
+    const p = await store.getLocal("migration");
+    if (p && p.accountId === accountId) await setProgress({ ...p, step: 3, testTxHash: hash, error: undefined });
+    await waitTx(hash);
+    await markVerified(accountId);
+    return hash;
+  });
 }
 
 /** New accounts: deploy the plain OZ account with the ECDSA key, then the account is classical. */
@@ -1413,7 +1604,12 @@ export async function estimateDeploy(accountId: string): Promise<{ likely: strin
   return { likely: likelyFee(est.resourceBounds, t).toString(), max: maxFee(est.resourceBounds, t).toString(), balance };
 }
 
-export async function activateNewAccount(accountId: string) {
+/** Deploys once: a second press while the first deploy is on its way waits for that one. */
+export function activateNewAccount(accountId: string) {
+  return once(`activate:${accountId}`, () => deployAccount(accountId));
+}
+
+async function deployAccount(accountId: string) {
   const acc = await getAccount(accountId);
   if (acc.status !== "undeployed") throw new Error("account is already deployed");
   const keys = await keysFor(acc.profile, acc.keyIndex);
@@ -1445,7 +1641,11 @@ export async function prepareRotation(accountId: string) {
   return { ...quote, nextIndex: acc.keyIndex + 1 };
 }
 
-export async function runRotation(accountId: string, prepId: string, nextIndex: number) {
+export function runRotation(accountId: string, prepId: string, nextIndex: number) {
+  return once(`rotate:${accountId}`, () => rotate(accountId, prepId, nextIndex));
+}
+
+async function rotate(accountId: string, prepId: string, nextIndex: number) {
   const acc = await getAccount(accountId);
   const txHash = await sendPrepared(prepId);
   await waitTx(txHash);
@@ -1475,7 +1675,11 @@ export async function prepareRollback(accountId: string, password: string): Prom
 }
 
 /** Sends it, then checks the chain: OpenZeppelin class, same ECDSA key, Falcon storage cleared. */
-export async function runRollback(accountId: string, prepId: string) {
+export function runRollback(accountId: string, prepId: string) {
+  return once(`rollback:${accountId}`, () => rollback(accountId, prepId));
+}
+
+async function rollback(accountId: string, prepId: string) {
   const acc = await getAccount(accountId);
   const txHash = await sendPrepared(prepId);
   await waitTx(txHash);
@@ -1503,29 +1707,48 @@ const timed = <T>(p: Promise<T>, ms: number) => new Promise<T>((ok, fail) => {
   const t = setTimeout(() => fail(new Error(`RPC timeout after ${ms / 1000} s`)), ms);
   p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); fail(e); });
 });
-const HISTORY_STEP_MS = 9_000; // one window scan (four filters, all their pages)
+const HISTORY_STEP_MS = 9_000; // one window scan (three filters, all their pages)
 const HISTORY_EXTRAS_MS = 3_000; // block times and labels for the lines shown
 const HISTORY_PAGES = 10; // pages of 100 per filter before a window counts as too big
 
-/** Every Transfer of STRK and ETH from and to the address in [from, to]. One provider per scan, so continuation tokens stay valid. */
+/** Scan layout: 3 = STRK and ETH out, any token in, plus receipts (with the fee) of own transactions. */
+const HISTORY_V = 3;
+
+/** "STRK", "ETH", or the normalized contract address of any other token. */
+export function tokenKey(address: string): string {
+  const k = num.toHex(address);
+  for (const s of ["STRK", "ETH"] as const) if (same(TOKENS[s].address, k)) return s;
+  return k;
+}
+
+/**
+ * Transfers in [from, to]: STRK and ETH out of the address (every transaction it sends pays its
+ * fee in STRK, so this also finds its swaps, upgrades and dapp calls), and ANY token into it.
+ * One provider per filter, so continuation tokens stay valid.
+ */
 async function scanTransfers(address: string, from: number, to: number): Promise<{ events: RawEvent[]; complete: boolean }> {
   const out: RawEvent[] = [];
   let complete = true;
   const who = num.toHex(address);
-  const filters: { token: "STRK" | "ETH"; keys: string[][] }[] = [];
-  for (const token of ["STRK", "ETH"] as const) {
-    filters.push({ token, keys: [[TRANSFER_KEY], [who]] });
-    filters.push({ token, keys: [[TRANSFER_KEY], [], [who]] });
-  }
+  const filters: { address?: string; keys: string[][] }[] = [
+    { address: TOKENS.STRK.address, keys: [[TRANSFER_KEY], [who]] },
+    { address: TOKENS.ETH.address, keys: [[TRANSFER_KEY], [who]] },
+    { keys: [[TRANSFER_KEY], [], [who]] },
+  ];
   await Promise.all(filters.map((f) => withProvider(async (p) => {
     const found: RawEvent[] = [];
     let continuation_token: string | undefined;
     for (let page = 0; ; page++) {
       if (page === HISTORY_PAGES) { complete = false; break; } // too many for one window: the caller retries it smaller
       // Any failure here (a hang, a 500 on a busy range) is the node's: let withProvider try the next one.
-      const r: any = await timed(p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, address: TOKENS[f.token].address, keys: f.keys, chunk_size: 100, continuation_token } as any), HISTORY_CALL_MS)
+      const r: any = await timed(p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, ...(f.address ? { address: f.address } : {}), keys: f.keys, chunk_size: 100, continuation_token } as any), HISTORY_CALL_MS)
         .catch((e) => { throw new Error(`events: network error from the node (${String(e?.message ?? e).slice(0, 120)})`); });
-      for (const e of r.events ?? []) { const t = parseTransfer(f.token, e); if (t) found.push(t); }
+      for (const e of r.events ?? []) {
+        const src = e.from_address ?? f.address;
+        if (!src) continue;
+        const t = parseTransfer(tokenKey(src), e);
+        if (t) found.push(t);
+      }
       continuation_token = r.continuation_token;
       if (!continuation_token) break;
     }
@@ -1546,7 +1769,7 @@ async function blockTime(block: number): Promise<number | undefined> {
 
 /** Entrypoint names this wallet's own transactions use, by selector, for labelling history. */
 const SELECTOR_NAMES = new Map(
-  ["upgrade", "migrate", "finish_rollback", "rotate_ecdsa_public_key", "rotate_falcon_public_key", "set_verifier_class_hash", "transfer", "approve"]
+  ["upgrade", "migrate", "finish_rollback", "rotate_ecdsa_public_key", "rotate_falcon_public_key", "set_verifier_class_hash", "transfer", "approve", "multi_route_swap", "swap_exact_token_to", "swap"]
     .map((n) => [normHash(hash.getSelectorFromName(n)), n] as const),
 );
 
@@ -1556,29 +1779,129 @@ async function txLabel(txHash: string, account: string): Promise<string | null> 
   catch { return null; }
 }
 
+/** Status and token moves of one of the account's own transactions; null = not readable now. */
+async function txReceipt(txHash: string, account: string): Promise<ReceiptInfo | null> {
+  try {
+    const r: any = await timed(withProvider((p) => p.getTransactionReceipt(txHash)), HISTORY_CALL_MS);
+    const v = r?.value ?? r;
+    const fin = String(v?.finality_status ?? "");
+    if (fin && fin !== "ACCEPTED_ON_L2" && fin !== "ACCEPTED_ON_L1") return null; // not final yet: ask again later
+    const f = v?.actual_fee;
+    const fee = f?.amount != null ? { token: String(f.unit ?? "FRI").toUpperCase() === "WEI" ? "ETH" : "STRK", amount: BigInt(f.amount).toString() } : undefined;
+    if (v?.execution_status === "REVERTED") return { ok: false, reason: String(v?.revert_reason ?? "").slice(0, 2000) || undefined, fee };
+    return { ok: true, moves: movesFromReceipt(v?.events ?? [], account, tokenKey), fee };
+  } catch { return null; }
+}
+
 const txCount = (events: { hash: string }[]) => new Set(events.map((e) => e.hash)).size;
+
+/** Last status seen for transactions this wallet sent that the scan has not returned (normalized hash). */
+const noteStatus = new Map<string, { state: TxState; reason?: string; at: number }>();
+const statusOf = () => Object.fromEntries([...noteStatus].map(([h, s]) => [h, s]));
+
+/** USD prices of STRK and ETH for history lines (display only), kept for a minute. */
+let corePrice: { at: number; v: { STRK?: number; ETH?: number } } | null = null;
+async function corePrices(network: boolean): Promise<{ STRK?: number; ETH?: number }> {
+  if (!IS_MAINNET) return {};
+  if (corePrice && Date.now() - corePrice.at < 60_000) return corePrice.v;
+  if (!network) return {};
+  try {
+    const r = await usdPrices();
+    const v = r ? { STRK: Number(r.STRK.price) / 10 ** r.STRK.decimals, ETH: Number(r.ETH.price) / 10 ** r.ETH.decimals } : {};
+    corePrice = { at: Date.now(), v };
+    return v;
+  } catch { return {}; }
+}
+
+/**
+ * Fills in symbol, decimals, logo and USD price of the tokens on the lines shown. With `network`
+ * false only what is already known on this device is used (the instant, cached answer).
+ */
+async function decorate(items: HistoryItem[], acc: StoredAccount, network: boolean) {
+  const custom = await customTokensOf(acc);
+  const meta = (await store.getLocal("tokenMeta")) ?? {};
+  const prices = await corePrices(network);
+  const infos = new Map<string, { symbol: string; decimals: number; logo?: string; usd?: number; unverified?: boolean }>();
+  const describe = async (t: string) => {
+    if (infos.has(t)) return;
+    if (t === "STRK" || t === "ETH") { infos.set(t, { symbol: t, decimals: 18, usd: prices[t] }); return; }
+    const added = custom.find((c) => same(c.token, t));
+    let info: TokenInfo | null = added ?? (meta[t] ? { token: t, ...meta[t] } : null);
+    if (!info && network) info = await readErc20(t).catch(() => null);
+    const market = network ? await tokenMarket(t) : (marketCache.get(num.toHex(t)) ?? {});
+    const short = `${t.slice(0, 6)}…${t.slice(-4)}`;
+    infos.set(t, {
+      symbol: info?.symbol ?? short,
+      decimals: info?.decimals ?? 18,
+      logo: market.logo,
+      usd: market.usd,
+      unverified: !added && !market.logo && !market.usd ? true : undefined,
+    });
+  };
+  const tokens = new Set<string>();
+  for (const it of items) { if (it.token) tokens.add(it.token); if (it.in?.token) tokens.add(it.in.token); }
+  await Promise.all([...tokens].map((t) => describe(t).catch(() => {})));
+  const apply = <T extends { token?: string; symbol?: string; decimals?: number; logo?: string; usd?: number; unverified?: boolean }>(x: T) => {
+    const i = x.token ? infos.get(x.token) : undefined;
+    if (!i) return;
+    x.symbol = i.symbol;
+    x.decimals = i.decimals;
+    if (i.logo) x.logo = i.logo;
+    if (i.usd) x.usd = i.usd;
+    if (i.unverified) x.unverified = true;
+  };
+  for (const it of items) { apply(it); if (it.in) apply(it.in); }
+}
+
+/** Notes for one account. */
+async function notesOf(accountId: string): Promise<TxNote[]> {
+  return ((await store.getLocal("txNotes")) ?? []).filter((n) => n.accountId === accountId);
+}
+
+/**
+ * Where each recent transaction this wallet sent stands, for the ones the scan has not returned:
+ * landed, reverted, rejected, or not known to the node. A handful at most per request.
+ */
+async function refreshNoteStatus(notes: TxNote[], items: HistoryItem[]) {
+  const known = new Set(items.map((i) => i.hash));
+  const now = Date.now();
+  const open = notes.filter((n) => !known.has(normHash(n.hash)) && now - n.at < NOTE_FAILED_MS)
+    .sort((a, b) => b.at - a.at).slice(0, 6)
+    .filter((n) => { const s = noteStatus.get(normHash(n.hash)); return !s || s.state === "pending" || s.state === "unknown"; });
+  await Promise.all(open.map(async (n) => {
+    const s = await txStatus(n.hash);
+    noteStatus.set(normHash(n.hash), { ...s, at: now });
+  }));
+}
 
 /**
  * History of an account, newest first, `count` lines. Remembers what it already scanned, so
  * reopening only reads new blocks; `older` asks it to reach further back (also when the cache already
  * has `count` lines, it then just returns them). Scans backwards in windows that grow fourfold while sparse and halve
- * when crowded, so a quiet account and a busy one both answer in a few requests. Only STRK and
- * ETH movements and the account's own transactions show up (other tokens are not tracked).
+ * when crowded, so a quiet account and a busy one both answer in a few requests. STRK and ETH out,
+ * any token in, and the account's own transactions with what they moved (from their receipts).
  */
 export async function accountHistory(accountId: string, count = HISTORY_PAGE, older = false, cachedOnly = false): Promise<HistoryPage> {
   const acc = await getAccount(accountId);
-  const notes = ((await store.getLocal("txNotes")) ?? []).filter((n) => n.accountId === accountId);
-  if (acc.status === "undeployed") return { items: pendingFromNotes(notes, [], Date.now()), more: false };
+  const notes = await notesOf(accountId);
+  const pendingLines = async (items: HistoryItem[]) => {
+    const p = pendingFromNotes(notes, items, Date.now(), statusOf());
+    await decorate(p, acc, false).catch(() => {});
+    return p;
+  };
+  if (acc.status === "undeployed") return { items: await pendingLines([]), more: false };
   const all = (await store.getLocal("history")) ?? {};
   let c: store.HistoryCache | undefined = all[accountId];
-  if (c && (!same(c.address, acc.address) || !c.window)) c = undefined;
+  if (c && (!same(c.address, acc.address) || !c.window || c.v !== HISTORY_V)) c = undefined;
+  const summarized = (cache: store.HistoryCache) => summarize(cache.events.map((e) => ({ ...e, value: BigInt(e.value) })), acc.address, notes, cache.receipts ?? {});
   if (cachedOnly) {
     // What is already here, at once; the caller asks again for the fresh version.
-    if (!c) return { items: pendingFromNotes(notes, [], Date.now()), more: true, cached: true };
-    const items = summarize(c.events.map((e) => ({ ...e, value: BigInt(e.value) })), acc.address, notes);
+    if (!c) return { items: await pendingLines([]), more: true, cached: true };
+    const items = summarized(c);
     const shown = items.slice(0, count);
     for (const it of shown) { it.time = c.times[it.block]; if (!it.label && c.labels?.[it.hash]) it.label = c.labels[it.hash]; }
-    return { items: [...pendingFromNotes(notes, items, Date.now()), ...shown], more: true, cached: true };
+    await decorate(shown, acc, false).catch(() => {});
+    return { items: [...(await pendingLines(items)), ...shown], more: true, cached: true };
   }
   // Public nodes can stall; every network step below has a time limit, and a failed step keeps what is
   // already known instead of failing the whole history.
@@ -1597,7 +1920,7 @@ export async function accountHistory(accountId: string, count = HISTORY_PAGE, ol
     }
   }
   const first = !c;
-  if (!c) c = { address: acc.address, head, oldest: head + 1, window: HISTORY_MIN_WINDOW, events: [], times: {} };
+  if (!c) c = { address: acc.address, head, oldest: head + 1, window: HISTORY_MIN_WINDOW, events: [], times: {}, receipts: {}, v: HISTORY_V };
   // Reach further back only on the first look or when asked; reopening just reads the new blocks.
   const deadline = Date.now() + (older ? HISTORY_BUDGET_MS : HISTORY_FIRST_MS);
   for (let step = 0; (first || older) && step < HISTORY_STEPS && c.oldest > 0 && txCount(c.events) < count && Date.now() < deadline; step++) {
@@ -1610,7 +1933,8 @@ export async function accountHistory(accountId: string, count = HISTORY_PAGE, ol
     const n = txCount(found.events);
     c.window = n < 5 ? Math.min(HISTORY_MAX_WINDOW, c.window * 4) : n > HISTORY_PAGE * 2 ? Math.max(1_000, Math.floor(c.window / 2)) : c.window;
   }
-  let items = summarize(c.events.map((e) => ({ ...e, value: BigInt(e.value) })), acc.address, notes);
+  const receipts = (c.receipts ??= {});
+  let items = summarized(c);
   // Forget the oldest beyond the cap; the scan can reach them again ("more").
   if (items.length > HISTORY_KEEP) {
     const keepFrom = items[HISTORY_KEEP - 1].block;
@@ -1618,24 +1942,140 @@ export async function accountHistory(accountId: string, count = HISTORY_PAGE, ol
     c.oldest = keepFrom;
     items = items.filter((i) => i.block >= keepFrom);
   }
-  const shown = items.slice(0, count);
+  let shown = items.slice(0, count);
   const labels = (c.labels ??= {});
   const missing = [...new Set(shown.map((i) => i.block).filter((b) => c!.times[b] == null))];
-  const unlabelled = shown.filter((i) => i.kind === "call" && !i.label && labels[i.hash] == null).map((i) => i.hash);
-  // Block times and labels together, a few at a time.
+  // The account's own transactions (it paid a fee): their receipt says if they reverted and what else moved.
+  // Sent by the account (or a spender it approved): something left it in that transaction.
+  const fromIt = new Set(c.events.filter((e) => same(e.from, acc.address)).map((e) => normHash(e.hash)));
+  const ownWithoutReceipt = shown.filter((i) => (i.fee || fromIt.has(i.hash)) && !receipts[i.hash]).map((i) => i.hash);
+  const unlabelled = shown.filter((i) => (i.kind === "call" || i.kind === "swap") && !i.label && labels[i.hash] == null).map((i) => i.hash);
+  // Block times, receipts, labels and the status of just-sent transactions together, a few at a time.
   const jobs: (() => Promise<void>)[] = [
+    ...ownWithoutReceipt.map((h) => async () => { const r = await txReceipt(h, acc.address); if (r) receipts[h] = r; }),
     ...missing.map((b) => async () => { const t = await blockTime(b); if (t != null) c!.times[b] = t; }),
     ...unlabelled.map((h) => async () => { const l = await txLabel(h, acc.address); if (l != null) labels[h] = l; }),
+    async () => { await refreshNoteStatus(notes, items); },
   ];
   // Whatever arrives within the limit is shown; the rest is fetched on the next look.
   const extras = (async () => { for (let i = 0; i < jobs.length; i += 8) await Promise.all(jobs.slice(i, i + 8).map((j) => j())); })();
   await timed(extras, HISTORY_EXTRAS_MS).catch(() => {});
+  if (ownWithoutReceipt.some((h) => receipts[h])) { items = summarized(c); shown = items.slice(0, count); }
   for (const it of shown) { it.time = c.times[it.block]; if (!it.label && labels[it.hash]) it.label = labels[it.hash]; }
   const keepBlocks = new Set(c.events.map((e) => e.block));
   for (const b of Object.keys(c.times)) if (!keepBlocks.has(Number(b))) delete c.times[Number(b)];
   const keepHashes = new Set(c.events.map((e) => normHash(e.hash)));
   for (const h of Object.keys(labels)) if (!keepHashes.has(h)) delete labels[h];
+  for (const h of Object.keys(receipts)) if (!keepHashes.has(h)) delete receipts[h];
   all[accountId] = c;
   await store.setLocal("history", all);
-  return { items: [...pendingFromNotes(notes, items, Date.now()), ...shown], more: c.oldest > 0 || items.length > count };
+  const pend = pendingFromNotes(notes, items, Date.now(), statusOf());
+  await timed(decorate([...pend, ...shown], acc, true), 2_000).catch(() => decorate([...pend, ...shown], acc, false).catch(() => {}));
+  return { items: [...pend, ...shown], more: c.oldest > 0 || items.length > count };
+}
+
+/** Where the recent transactions this wallet sent stand (for a pending line that should update). */
+export async function pendingStatus(accountId: string): Promise<{ hash: string; state: TxState; reason?: string }[]> {
+  const notes = (await notesOf(accountId)).filter((n) => Date.now() - n.at < NOTE_PENDING_MS).slice(-6);
+  return Promise.all(notes.map(async (n) => {
+    const s = await txStatus(n.hash);
+    noteStatus.set(normHash(n.hash), { ...s, at: Date.now() });
+    return { hash: normHash(n.hash), ...s };
+  }));
+}
+
+// ---------------------------------------------------------------- send: recipients and checks
+
+/** Addresses this account sent tokens to from this wallet, newest first (never from incoming lines). */
+export async function recentRecipients(accountId: string, limit = 6): Promise<RecentRecipient[]> {
+  const acc = await getAccount(accountId);
+  const by = new Map<string, RecentRecipient>();
+  for (const n of await notesOf(accountId)) {
+    const isSend = n.kind ? n.kind === "send" : !!n.to && /^Sent\b/.test(n.label);
+    if (!isSend || !n.to || !isAddress(n.to) || same(n.to, acc.address)) continue;
+    const k = num.toHex(n.to);
+    const cur = by.get(k);
+    if (cur) { cur.count++; cur.at = Math.max(cur.at, n.at); } else by.set(k, { address: k, at: n.at, count: 1 });
+  }
+  return [...by.values()].sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
+/** Looks like an Ethereum address: 0x and exactly 40 hex digits. */
+export const looksLikeEthAddress = (s: string) => /^0x[0-9a-fA-F]{40}$/.test(s.trim());
+
+/** SRC-5 interface id of SRC-6 accounts. */
+const SRC6_ID = "0x2ceccef7f994940b3962a6c67e0ba4fcd37df7d131417c604f91e03caecc1cd";
+
+/**
+ * What is at a send's recipient: an account, nothing yet, a token contract (tokens sent there are
+ * lost) or another contract. Read-only, a few seconds at most; "unknown" when the chain did not answer.
+ */
+export async function checkRecipient(accountId: string, to: string): Promise<RecipientCheck> {
+  const acc = await getAccount(accountId);
+  if (!isAddress(to)) return { kind: "unknown" };
+  const addr = num.toHex(to.trim());
+  const known = (await recentRecipients(accountId, 50)).some((r) => same(r.address, addr)) || undefined;
+  const builtin = builtinInfo(addr);
+  if (builtin) return { kind: "token", symbol: builtin.symbol, known };
+  if (same(addr, acc.address)) return { kind: "account", known };
+  try {
+    const cls = await timed(withProvider((p) => p.getClassHashAt(addr, "latest")), 4_000).catch((e) => {
+      if (/not found|20\b|uninitialized/i.test(String(e?.message ?? e))) return null;
+      throw e;
+    });
+    if (!cls) return { kind: "undeployed", known };
+    const call = (entrypoint: string, calldata: string[] = []) => timed(withProvider((p) => p.callContract({ contractAddress: addr, entrypoint, calldata }, "latest")), 3_000);
+    const [isAccount, dec] = await Promise.all([
+      call("supports_interface", [SRC6_ID]).then((r) => BigInt(r[0] ?? 0) === 1n).catch(() => false),
+      call("decimals").catch(() => null),
+    ]);
+    if (isAccount) return { kind: "account", known };
+    if (dec) {
+      const sym = await call("symbol").then((r) => cleanTokenText(decodeCairoString(r), 16)).catch(() => "");
+      return { kind: "token", symbol: sym || undefined, known };
+    }
+    return { kind: "contract", known };
+  } catch {
+    return { kind: "unknown", known };
+  }
+}
+
+/**
+ * Review step of a token send. Refuses recipients that are obviously wrong (an Ethereum address,
+ * a token contract) and, for STRK, an amount that leaves too little for the
+ * network's fee limit.
+ */
+export async function prepareTransfer(accountId: string, token: string, to: string, amountWei: bigint, decimals = 18, symbol = token): Promise<FeeQuote> {
+  const raw = String(to).trim();
+  if (looksLikeEthAddress(raw)) throw new Error("This looks like an Ethereum address. Starknet addresses are longer (up to 64 hex digits). Sending here would lose the funds.");
+  if (!isAddress(raw)) throw new Error("Enter a valid Starknet address.");
+  // This account's own address is allowed (it only costs the fee); the send screen warns about it.
+  const contract = token === "STRK" || token === "ETH" ? TOKENS[token].address : token;
+  if (same(raw, contract) || builtinInfo(raw)) throw new Error("That is a token contract, not a wallet. Tokens sent there are lost.");
+  const q = await prepareInvoke(accountId, [transferCall(token, raw, amountWei)]);
+  if (token === "STRK" && amountWei + BigInt(q.maxFee) > BigInt(q.balance)) {
+    dropPrepared(q.prepId);
+    const max = BigInt(q.balance) - BigInt(q.maxFee);
+    throw new Error(max > 0n
+      ? `Not enough STRK left for the network fee. You can send at most ${formatUnits(max, decimals, 6)} ${symbol}.`
+      : `Not enough STRK for the network fee: it needs up to ${formatUnits(BigInt(q.maxFee), 18, 6)} STRK.`);
+  }
+  return q;
+}
+
+/**
+ * Most that can be sent of a token. For STRK the fee limit of a transfer stays behind (the network
+ * only accepts a transaction when the balance covers it), plus a small margin for gas price moves.
+ */
+export async function maxSendable(accountId: string, token: string): Promise<{ max: string; balance: string; feeReserve: string }> {
+  const acc = await getAccount(accountId);
+  const contract = token === "STRK" || token === "ETH" ? TOKENS[token].address : num.toHex(token);
+  const balance = BigInt(await withProvider((p) => balanceOf(p, contract, acc.address)));
+  if (token !== "STRK") return { max: balance.toString(), balance: balance.toString(), feeReserve: "0" };
+  // Quote a 1-fri transfer to itself (what any transfer costs, give or take a few calldata felts).
+  const q = await prepareInvoke(accountId, [transferCall("STRK", acc.address, 1n)]);
+  dropPrepared(q.prepId);
+  const reserve = (BigInt(q.maxFee) * 11n) / 10n;
+  const max = balance > reserve ? balance - reserve : 0n;
+  return { max: max.toString(), balance: balance.toString(), feeReserve: reserve.toString() };
 }

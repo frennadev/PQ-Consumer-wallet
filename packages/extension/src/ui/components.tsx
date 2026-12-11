@@ -248,13 +248,13 @@ export function CopySecret({ text, label = "Copy words" }: { text: string; label
   );
 }
 
-/** Copy button; `bare` renders the round icon-only version used on the sky. */
-export function Copy({ text, label = "Copy", bare }: { text: string; label?: string; bare?: boolean }) {
+/** Copy button; `bare` renders the round icon-only version used on the sky. `what` names it for screen readers. */
+export function Copy({ text, label = "Copy", bare, what = "address" }: { text: string; label?: string; bare?: boolean; what?: string }) {
   const [done, setDone] = useState(false);
-  const copy = async () => { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200); };
+  const copy = async (e?: Event) => { e?.stopPropagation(); await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200); };
   if (bare) {
     return (
-      <button class={`copy-bare${done ? " is-done" : ""}`} type="button" aria-label={done ? "Copied" : "Copy address"} title="Copy address" onClick={copy}>
+      <button class={`copy-bare${done ? " is-done" : ""}`} type="button" aria-label={done ? "Copied" : `Copy ${what}`} title={`Copy ${what}`} onClick={copy}>
         <Icon name={done ? "check" : "copy"} size={13} />
       </button>
     );
@@ -361,4 +361,31 @@ export function TokenEffects({ quote }: { quote: FeeQuote }) {
       <p class="effects__note">Estimated from a simulation. Final amounts can differ if prices move.</p>
     </section>
   );
+}
+
+/** Step counter for short flows ("2 of 3"), with a bar that fills as you go. */
+export function Steps({ at, total }: { at: number; total: number }) {
+  return (
+    <div class="steps-bar" role="progressbar" aria-valuemin={1} aria-valuemax={total} aria-valuenow={at} aria-label={`Step ${at} of ${total}`}>
+      {Array.from({ length: total }, (_, i) => <span key={i} class={i < at ? "on" : undefined} />)}
+      <em>{at}/{total}</em>
+    </div>
+  );
+}
+
+/** "$1,234.56" for a token amount (base units), "< $0.01" for dust, or null without a price. */
+export function usdText(amount: string | bigint, decimals: number, price?: number): string | null {
+  if (!price) return null;
+  let v: number;
+  try { v = (Number(BigInt(amount)) / 10 ** decimals) * price; } catch { return null; }
+  if (!Number.isFinite(v)) return null;
+  const a = Math.abs(v);
+  if (a > 0 && a < 0.01) return "< $0.01";
+  return "$" + a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** A token's picture: the bundled STRK/ETH images, else its logo or first letter. */
+export function TokenMark({ token, symbol, logo, size = 36 }: { token?: string; symbol?: string; logo?: string; size?: number }) {
+  if (token === "STRK" || token === "ETH") return <TokenIcon sym={token} size={size} />;
+  return <TokenLogo t={{ symbol: symbol ?? "?", logo }} size={size} />;
 }

@@ -1,15 +1,17 @@
 import { render, type ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { AddressGroups, AddressQr, Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, TokenIcon, TokenLogo, lightsOf, statusText } from "./components.js";
+import { Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, Steps, TokenIcon, TokenLogo, lightsOf, statusText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { friendlyError } from "../shared/errors.js";
-import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
-import type { AccountView, FeeQuote, HistoryItem, HistoryPage, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
+import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
+import type { AccountView, FeeQuote, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL } from "../shared/types.js";
 import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
+import { History, RecentActivity } from "./activity.js";
+import { Receive, Send, TestTransfer } from "./send.js";
 
 type Screen =
   | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" };
@@ -221,16 +223,6 @@ function Unlock({ onDone }: { onDone: () => void }) {
 
 // ---------------------------------------------------------------- home
 
-/** Step counter for short flows ("2 of 3"), with a bar that fills as you go. */
-function Steps({ at, total }: { at: number; total: number }) {
-  return (
-    <div class="steps-bar" role="progressbar" aria-valuemin={1} aria-valuemax={total} aria-valuenow={at} aria-label={`Step ${at} of ${total}`}>
-      {Array.from({ length: total }, (_, i) => <span key={i} class={i < at ? "on" : undefined} />)}
-      <em>{at}/{total}</em>
-    </div>
-  );
-}
-
 function Home({ state, selected, go, reload }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void> }) {
   const { rows: others, cached: othersCached } = useOtherTokens(selected);
   const prices = useCorePrices(selected && !selected.balancesCachedAt ? selected : null);
@@ -238,6 +230,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
   const [err, setErr] = useState<string | null>(null);
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
   const [tray, setTray] = useState(false);
+  const [deployAsk, setDeployAsk] = useState(0);
   useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, []);
   // With no accounts listed (right after restoring from words, typically), look for the vault
   // accounts these words created without being asked. Add/Create stay hidden while it runs:
@@ -333,10 +326,10 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
         </Sky>
       )}
       {selected && (
-        <Tiles account={selected} go={go} onErr={setErr} reload={reload} />
+        <Tiles account={selected} go={go} onErr={setErr} onDeploy={() => setDeployAsk((n) => n + 1)} />
       )}
       {selected?.problems?.map((p, i) => <div key={i} class="warn small">{p}</div>)}
-      {selected && migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length) && (
+      {selected && migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length - 1) && (
         <div class="warn small">
           Last upgrade stopped at “{MIGRATION_STEPS[Math.min(migration.step, MIGRATION_STEPS.length - 1)]}”{migration.error ? `: ${friendlyError(migration.error).text}` : "."}
           {migration.error && friendlyError(migration.error).details && <ErrDetails raw={migration.error} />}
@@ -346,7 +339,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       {selected && selected.status === "undeployed" && (
         <section class="next">
           <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p>Fund it and deploy it. Then use it right away; the quantum upgrade is optional.</p></div></div>
-          <Activate account={selected} onDone={() => reload()} />
+          <Activate account={selected} ask={deployAsk} onDone={() => reload()} />
         </section>
       )}
       {selected?.cannotSign && !selected.emergency && <div class="warn small" role="status">{selected.cannotSign}</div>}
@@ -358,8 +351,8 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       )}
       {selected && selected.status === "hybrid" && !selected.verified && (
         <section class="next">
-          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. The wallet still has to prove both keys sign, with a tiny test transfer to yourself. If it fails, a network provider was busy: wait a minute and try again, or add your own RPC in Settings.</p></div></div>
-          <Btn kind="ghost" onClick={async () => { try { await rpc("resumeVerification", { id: selected.id }); setErr(null); reload(); } catch (e) { setErr(errMsg(e)); } }}>Run the test transfer</Btn>
+          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. To prove both keys sign, send a tiny test transfer to yourself: 1 fri of STRK plus the network fee. You review it first.</p></div></div>
+          <TestTransfer key={selected.id} account={selected} onDone={() => reload()} />
         </section>
       )}
       {selected && <Err msg={err} />}
@@ -552,12 +545,13 @@ function Tile(props: { icon: IconName; label: string; hint?: string; primary?: b
 }
 
 /** The actions for this account, its next step first: deploy, upgrade or register keys, then the everyday ones. */
-function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n: Screen["name"]) => void; onErr: (e: string | null) => void; reload: (b?: boolean) => Promise<void> }) {
+function Tiles({ account: a, go, onErr, onDeploy }: { account: AccountView; go: (n: Screen["name"]) => void; onErr: (e: string | null) => void; onDeploy: () => void }) {
   const tiles: preact.JSX.Element[] = [];
   if (a.status === "undeployed") {
     const funded = !!a.balances && !a.balancesCachedAt && BigInt(a.balances.STRK) > 0n;
-    tiles.push(<Tile key="deploy" icon="key" label="Deploy" hint={funded ? "Activate it now" : "Add STRK first"} primary={funded} disabled={!funded}
-      onClick={async () => { try { onErr(null); await rpc("activate", { id: a.id }); await reload(); } catch (e) { onErr(errMsg(e)); } }} />);
+    // Opens the deploy review below (fee first); nothing is signed from the tile itself.
+    tiles.push(<Tile key="deploy" icon="key" label="Deploy" hint={funded ? "Review and activate" : "Add STRK first"} primary={funded} disabled={!funded}
+      onClick={() => { onErr(null); onDeploy(); }} />);
     tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Add funds"} primary={!funded} onClick={() => go("receive")} />);
     if (FAUCET_URL && !funded) tiles.push(<Tile key="faucet" icon="external" label="Faucet" hint="Free test STRK" href={FAUCET_URL} />);
   } else {
@@ -573,133 +567,6 @@ function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n
     tiles.push(<Tile key="history" icon="history" label="History" onClick={() => go("history")} />);
   }
   return <nav class={`tiles tiles--${tiles.length}`} aria-label="Actions">{tiles}</nav>;
-}
-
-// ---------------------------------------------------------------- history
-
-const DAY = 86_400;
-function dayLabel(t: number) {
-  const d = new Date(t * 1000);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const start = today.getTime() / 1000;
-  if (t >= start) return "Today";
-  if (t >= start - DAY) return "Yesterday";
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
-}
-const clock = (t: number) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-
-function itemTitle(i: HistoryItem) {
-  if (i.kind === "send") return "Sent";
-  if (i.kind === "receive") return "Received";
-  return i.label ?? "Contract call";
-}
-function itemIcon(i: HistoryItem): IconName {
-  if (i.kind === "send") return "send";
-  if (i.kind === "receive") return "receive";
-  const l = i.label ?? "";
-  if (l.startsWith("Approved")) return "plug";
-  if (/upgrade|classical|Registered/i.test(l)) return "shield";
-  if (/Rotated|Deployed/.test(l)) return "key";
-  return "activity";
-}
-
-/** One history line; opens the transaction on Voyager. */
-function HistoryRow({ i }: { i: HistoryItem }) {
-  const sign = i.kind === "send" ? "−" : i.kind === "receive" ? "+" : "";
-  const who = i.counterparty ? `${i.kind === "send" ? "To" : "From"} ${shortAddr(i.counterparty)}` : i.fee ? `Fee ${formatUnits(i.fee, 18, 4)} STRK` : "";
-  return (
-    <li>
-      <a class="tx" href={EXPLORER_TX + i.hash} target="_blank" rel="noreferrer" title="Open in Voyager">
-        <span class={`tx__icon tx__icon--${i.kind}`}><Icon name={itemIcon(i)} size={18} />{i.token && <TokenIcon sym={i.token} size={16} />}</span>
-        <span class="tx__main">
-          <span class="tx__title">{itemTitle(i)}{i.pending && <span class="badge">Pending</span>}</span>
-          <small>{[who, i.time ? clock(i.time) : null].filter(Boolean).join(" · ")}</small>
-        </span>
-        {i.amount && i.token && <b class={`num tx__amount tx__amount--${i.kind}`}>{sign}{formatUnits(i.amount, 18, 4)} <span>{i.token}</span></b>}
-      </a>
-    </li>
-  );
-}
-
-function RowsSkeleton({ n }: { n: number }) {
-  return <>{Array.from({ length: n }, (_, k) => <li key={k} class="tx tx--ghost"><span class="tx__icon" /><span class="tx__main"><Skeleton w="40%" /><Skeleton w="60%" /></span></li>)}</>;
-}
-
-/** The last few lines on the home screen. */
-function RecentActivity({ account, onAll }: { account: AccountView; onAll: () => void }) {
-  const [page, setPage] = useState<HistoryPage | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    setPage(null); setFailed(false);
-    let fresh = false, shown = false;
-    rpc<HistoryPage>("history", { id: account.id, count: 3, cached: true }).then((p) => { if (live && !fresh && p.items.length) { shown = true; setPage(p); } }).catch(() => {});
-    // If the fresh read fails, keep what was already shown rather than hiding the list.
-    rpc<HistoryPage>("history", { id: account.id, count: 3 }).then((p) => { fresh = true; if (live) setPage(p); }).catch(() => { if (live && !shown) setFailed(true); });
-    return () => { live = false; };
-  }, [account.id]);
-  if (failed) return null;
-  return (
-    <section class="recent" aria-label="Recent activity">
-      <div class="recent__head"><h2>Recent activity</h2><button class="link-btn" onClick={onAll}>See all</button></div>
-      <ul class="txs">
-        {!page ? <RowsSkeleton n={2} /> : page.items.length ? page.items.slice(0, 3).map((i) => <HistoryRow key={i.hash} i={i} />) : <li class="txs__empty">No transactions yet.</li>}
-      </ul>
-    </section>
-  );
-}
-
-function History({ account, onBack }: { account: AccountView; onBack: () => void }) {
-  const [page, setPage] = useState<HistoryPage | null>(null);
-  const [count, setCount] = useState(25);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
-  const load = async (n: number, older: boolean) => {
-    setLoading(true); setErr(null);
-    try { setPage(await rpc<HistoryPage>("history", { id: account.id, count: n, older })); setCount(n); }
-    catch (e) { setErr(errMsg(e)); }
-    finally { setLoading(false); }
-  };
-  useEffect(() => {
-    // What the wallet remembers first (instant), then only the new blocks; "Load older" reaches further back.
-    let live = true;
-    rpc<HistoryPage>("history", { id: account.id, count: 25, cached: true }).then((p) => { if (live && p.items.length) setPage((cur) => cur ?? p); }).catch(() => {});
-    load(25, false).finally(() => { live = false; });
-    return () => { live = false; };
-  }, [account.id]);
-  const groups: { day: string; items: HistoryItem[] }[] = [];
-  for (const i of page?.items ?? []) {
-    const day = i.pending ? "Pending" : i.time ? dayLabel(i.time) : "Earlier";
-    const g = groups[groups.length - 1];
-    if (g && g.day === day) g.items.push(i); else groups.push({ day, items: [i] });
-  }
-  return (
-    <main>
-      <Header title="History" onBack={onBack} />
-      {!page && !err && <ul class="txs"><RowsSkeleton n={5} /></ul>}
-      {page && !page.items.length && !loading && (
-        <div class="empty">
-          <span class="empty__icon"><Icon name="history" size={22} /></span>
-          <strong>No transactions found yet</strong>
-          <p>STRK and ETH you send or receive, and everything this account signs, shows up here.</p>
-        </div>
-      )}
-      {groups.map((g) => (
-        <section key={g.day} class="txs-day" aria-label={g.day}>
-          <h2>{g.day}</h2>
-          <ul class="txs">{g.items.map((i) => <HistoryRow key={i.hash} i={i} />)}</ul>
-        </section>
-      ))}
-      <Err msg={err} />
-      {page?.more && (
-        <button class="btn ghost" disabled={loading} onClick={() => load(count + 25, true)}>
-          {loading ? <><span class="spinner" aria-label="working" />Looking further back…</> : "Load older"}
-        </button>
-      )}
-      {page && <a class="history__all" href={EXPLORER_CONTRACT + account.address} target="_blank" rel="noreferrer">Full history on Voyager<Icon name="external" size={12} /></a>}
-      <p class="hint center-text">Shows STRK and ETH, and every transaction this account sent. Other tokens are on Voyager.</p>
-    </main>
-  );
 }
 
 /** Account switcher, as a tray that rises from the bottom over the home screen. */
@@ -734,16 +601,19 @@ function AccountTray({ state, selected, onClose, onPick, onAdd }: { state: Publi
   );
 }
 
-function Activate({ account, onDone }: { account: AccountView; onDone: () => void }) {
+function Activate({ account, ask, onDone }: { account: AccountView; ask: number; onDone: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   // Deploying spends STRK: show the fee and ask first.
   const [quote, setQuote] = useState<{ likely: string; max: string; balance: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const funded = account.balances && !account.balancesCachedAt && BigInt(account.balances.STRK) > 0n;
+  const estimate = async () => { setBusy(true); try { setErr(null); setQuote(await rpc("estimateDeploy", { id: account.id })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } };
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (ask > 0 && !quote && !busy) { estimate(); box.current?.scrollIntoView({ behavior: "smooth", block: "center" }); } }, [ask]);
   if (quote) {
     const short = BigInt(quote.balance) < BigInt(quote.max);
     return (
-      <div class="stack tight">
+      <div class="stack tight" ref={box}>
         <div class="fee">
           <div class="fee__head"><span>Deploy fee</span><strong class="num">about {formatUnits(quote.likely)} STRK</strong></div>
           <p class="fee__note">At most {formatUnits(quote.max)} STRK. Your balance: {formatUnits(quote.balance)} STRK. This puts the account on chain. The upgrade to hybrid is optional, later, with its own fee.</p>
@@ -756,9 +626,9 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
     );
   }
   return (
-    <div class="stack tight">
+    <div class="stack tight" ref={box}>
       <p class="small muted">It exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "deploying costs a few cents and the upgrade a few STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}.</p>
-      <Btn disabled={!funded || busy} onClick={async () => { setBusy(true); try { setErr(null); setQuote(await rpc("estimateDeploy", { id: account.id })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } }}>
+      <Btn disabled={!funded || busy} onClick={estimate}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
       <Err msg={err} />
@@ -895,10 +765,17 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
               <li class="done">{MIGRATION_STEPS[0]}</li>
               {MIGRATION_STEPS.slice(1).map((s, i) => {
                 const idx = i + 1;
-                const cls = progress.step > idx ? "done" : progress.step === idx ? (progress.error ? "fail" : "active") : "";
+                const waiting = idx === MIGRATION_STEPS.length - 1 && !running; // the test transfer waits for the user
+                const cls = progress.step > idx ? "done" : progress.step === idx ? (progress.error ? "fail" : waiting ? "next" : "active") : "";
                 return <li key={s} class={cls}>{s}{idx === 1 && progress.txHash && <> · <a href={EXPLORER_TX + progress.txHash} target="_blank" rel="noreferrer">tx</a></>}{idx === 3 && progress.testTxHash && <> · <a href={EXPLORER_TX + progress.testTxHash} target="_blank" rel="noreferrer">tx</a></>}</li>;
               })}
             </ol>
+          )}
+          {progress && progress.step === MIGRATION_STEPS.length - 1 && !progress.error && !running && (
+            <div class="stack tight">
+              <p class="lede">{rescue ? "Keys registered and read back from chain." : "Upgrade landed and your keys were read back from chain."} Last step: a tiny test transfer to yourself, signed with both keys, proves they sign for this account.</p>
+              <TestTransfer account={account} onDone={() => { rpc<MigrationProgress | null>("migrationProgress").then((p) => setProgress(p && p.accountId === account.id ? p : { ...progress, step: MIGRATION_STEPS.length })).catch(() => setProgress({ ...progress, step: MIGRATION_STEPS.length })); }} />
+            </div>
           )}
           {done && <div class="ok-box"><span><b>{rescue ? "Keys registered and verified." : "Upgraded and verified."}</b> ECDSA-only signatures are now rejected for this account.</span><Btn onClick={onBack}>Done</Btn></div>}
         </section>
@@ -909,140 +786,6 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
 }
 
 // ---------------------------------------------------------------- send / receive
-
-function OtherToken({ accountId, onAdded, onErr }: { accountId: string; onAdded: (row: TokenBalance) => void; onErr: (e: string | null) => void }) {
-  const [address, setAddress] = useState("");
-  const add = async () => {
-    onErr(null);
-    if (!isAddress(address)) return onErr("Enter a Starknet token contract address.");
-    try { onAdded(await rpc<TokenBalance>("addToken", { id: accountId, address: address.trim() })); setAddress(""); }
-    catch (e) { onErr(errMsg(e)); }
-  };
-  return (
-    <div class="stack">
-      <Field label="Token contract" hint="The wallet reads the symbol and decimals from the contract, then you can send it.">
-        <input class="input--mono" spellcheck={false} placeholder="0x…" value={address} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} />
-      </Field>
-      <Btn kind="ghost" disabled={!isAddress(address)} onClick={add}>Add and select</Btn>
-    </div>
-  );
-}
-
-function Send({ account, onBack }: { account: AccountView; onBack: () => void }) {
-  // "STRK", "ETH", or the address of another token this account holds (fresh read below).
-  const [token, setToken] = useState<string>("STRK");
-  const [others, setOthers] = useState<TokenBalance[]>([]);
-  useEffect(() => { rpc<TokenBalance[]>("otherTokens", { id: account.id }).then(setOthers).catch(() => {}); }, [account.id]);
-  const other = others.find((t) => t.token === token);
-  const decimals = other ? other.decimals : 18;
-  const symbol = other ? other.symbol : token;
-  const hybrid = account.status === "hybrid";
-  const [to, setTo] = useState("");
-  const [amount, setAmount] = useState("");
-  const [quote, setQuote] = useState<FeeQuote | null>(null);
-  const [tx, setTx] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  // Remembered balances only paint the home screen; sending always works from a fresh read.
-  const bal = other ? other.balance : token === "STRK" || token === "ETH" ? (account.balancesCachedAt ? undefined : account.balances?.[token]) : undefined;
-  const amountWei = useMemo(() => { try { return parseUnits(amount, decimals); } catch { return null; } }, [amount, decimals]);
-
-  // Amount first, then recipient, then the signed review (quote). Checks are the same as before,
-  // each run at the step where its input is entered.
-  const [step, setStep] = useState<"amount" | "to">("amount");
-  const next = () => {
-    setErr(null);
-    if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
-    if (bal && amountWei > BigInt(bal)) return setErr("Amount is more than the balance.");
-    setStep("to");
-  };
-  const review = async () => {
-    setErr(null);
-    if (!isAddress(to)) return setErr("Enter a valid Starknet address.");
-    if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
-    if (bal && amountWei > BigInt(bal)) return setErr("Amount is more than the balance.");
-    try { setQuote(await rpc("prepareSend", { id: account.id, token, to: to.trim(), amountWei: amountWei.toString() })); } catch (e) { setErr(errMsg(e)); }
-  };
-  const edit = () => { if (quote) rpc("drop", { prepId: quote.prepId }); setQuote(null); setErr(null); };
-  const backOne = () => {
-    if (tx) return onBack();
-    if (quote) return edit();
-    if (step === "to") { setErr(null); return setStep("amount"); }
-    onBack();
-  };
-
-  return (
-    <main>
-      <Header title="Send" onBack={backOne} />
-      {!tx && <Steps total={3} at={quote ? 3 : step === "to" ? 2 : 1} />}
-      {tx ? (
-        <section class="result">
-          <span class="result__icon"><Icon name="check" size={28} /></span>
-          <h2 class="result__title">Sent</h2>
-          <p class="muted"><b class="num">{amount} {symbol}</b> to <code>{shortAddr(to.trim())}</code>, signed with {hybrid ? "ECDSA + Falcon-512" : "your ECDSA key"}.</p>
-          <a class="btn ghost" href={EXPLORER_TX + tx} target="_blank" rel="noreferrer">View on Voyager<Icon name="external" size={14} /></a>
-          <Btn onClick={onBack}>Done</Btn>
-        </section>
-      ) : quote ? (
-        <section class="stack">
-          <div class="summary">
-            <b class="summary__amount num">{amount} <span>{symbol}</span></b>
-            <dl class="summary__rows">
-              <dt>You send to</dt><dd><code title={to.trim()}>{shortAddr(to.trim())}</code></dd>
-              <dt>From</dt><dd>{account.label} · <code>{shortAddr(account.address)}</code></dd>
-            </dl>
-          </div>
-          <FeeBox quote={quote} />
-          <Err msg={err} />
-          <Btn onClick={async () => { try { setTx(await rpc("send", { prepId: quote.prepId })); } catch (e) { setErr(errMsg(e)); } }}>{hybrid ? "Sign with ECDSA + Falcon and send" : "Sign with ECDSA and send"}</Btn>
-          <Btn kind="ghost" onClick={edit}>Edit</Btn>
-        </section>
-      ) : step === "amount" ? (
-        <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
-          <div class="segmented" role="radiogroup" aria-label="Token">
-            {(["STRK", "ETH"] as const).map((t) => (
-              <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => { setToken(t); setErr(null); }} /><TokenIcon sym={t} size={20} />{t}</label>
-            ))}
-            {others.filter((t) => { try { return BigInt(t.balance) > 0n || t.token === token; } catch { return false; } }).map((t) => (
-              <label key={t.token}><input type="radio" name="token" value={t.token} checked={token === t.token} onChange={() => { setToken(t.token); setErr(null); }} /><TokenLogo t={t} size={20} />{t.symbol}</label>
-            ))}
-          </div>
-          <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal, decimals)} ${symbol}` : undefined}>
-            <input class="amount-input num" inputMode="decimal" placeholder="0.0" autoFocus value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
-          </Field>
-          <More summary="Send a different token">
-            <OtherToken accountId={account.id} onAdded={(row) => { setOthers((list) => list.some((t) => t.token === row.token) ? list : [...list, row]); setToken(row.token); setErr(null); }} onErr={setErr} />
-          </More>
-          <Err msg={err} />
-          <Btn type="submit" onClick={next}>Next</Btn>
-        </form>
-      ) : (
-        <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
-          <p class="lede">Sending <b class="num">{amount} {symbol}</b> on Starknet {NETWORK_LABEL}.</p>
-          <Field label="To"><input class="input--mono" spellcheck={false} autoFocus placeholder="0x…" value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} /></Field>
-          <Err msg={err} />
-          <Btn type="submit" onClick={review}>Review</Btn>
-        </form>
-      )}
-    </main>
-  );
-}
-
-function Receive({ account, onBack }: { account: AccountView; onBack: () => void }) {
-  return (
-    <main>
-      <Header title="Receive" onBack={onBack} />
-      <section class="stack receive">
-        <div class="receive__plate">
-          <AddressQr value={account.address} />
-          <div class="receive__who"><SkyDot seed={account.address} size={20} /><strong>{account.label}</strong><span class="badge">Starknet {NETWORK_LABEL}</span></div>
-        </div>
-        <AddressGroups address={account.address} />
-        <Copy text={account.address} label="Copy address" />
-        <p class="notice"><Icon name="info" size={16} /><span>Send only Starknet <b>{NETWORK_LABEL}</b> assets to this address.</span></p>
-      </section>
-    </main>
-  );
-}
 
 // ---------------------------------------------------------------- settings
 

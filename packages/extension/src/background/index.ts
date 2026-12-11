@@ -6,6 +6,7 @@ import { assertDappCallsAllowed } from "./policy.js";
 import * as store from "./store.js";
 import { WrongPasswordError } from "./vault.js";
 import type { TypedData } from "starknet";
+import type { TxNote } from "../shared/types.js";
 import { formatUnits } from "../shared/format.js";
 import { IS_MAINNET } from "../shared/types.js";
 import { findTokens } from "./discover.js";
@@ -43,13 +44,13 @@ chrome.alarms.onAlarm.addListener(async (a) => {
 // ---------------------------------------------------------------- UI RPC (extension pages only)
 
 /** Remembers what a transaction this wallet sent was for, to label it in the history. Never fails the call. */
-const note = (accountId: string, hash: string | null | undefined, label: string, extra: { token?: "STRK" | "ETH"; amount?: string; to?: string } = {}) => {
-  if (hash) store.addTxNote({ hash, accountId, label, at: Date.now(), ...extra }).catch(() => {});
+const note = (accountId: string, hash: string | null | undefined, label: string, extra: Omit<TxNote, "hash" | "accountId" | "label" | "at"> = {}) => {
+  if (hash) store.addTxNote({ hash, accountId, label, at: Date.now(), kind: "call", ...extra }).catch(() => {});
 };
 /** Approval id -> the quote prepared for it (approvalConfirm sends only that one). */
 const approvalQuotes = new Map<string, string>();
 /** What each prepared send moves, kept until it is signed or dropped. */
-const pendingSends = new Map<string, { accountId: string; token?: "STRK" | "ETH"; amount: string; to: string; label?: string }>();
+const pendingSends = new Map<string, { accountId: string; label: string; extra: Omit<TxNote, "hash" | "accountId" | "label" | "at"> }>();
 const hostOf = (origin: string) => { try { return new URL(origin).host; } catch { return origin; } };
 
 const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
@@ -88,21 +89,27 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     wallet.quoteSwap(String(id), String(sellToken), String(buyToken), String(sellAmountWei), Number(slippage)),
   prepareSwap: async ({ id, quoteId, slippage }) => {
     const q = await wallet.prepareSwap(String(id), String(quoteId), Number(slippage));
-    pendingSends.set(q.prepId, { accountId: String(id), amount: q.sellAmount, to: q.buyToken, label: q.historyLabel });
+    pendingSends.set(q.prepId, { accountId: String(id), label: q.historyLabel, extra: { kind: "swap", token: wallet.tokenKey(q.sellToken), amount: q.sellAmount, inToken: wallet.tokenKey(q.buyToken) } });
     return q;
   },
   prepareMigration: ({ id, acceptDroppedProtections }) => wallet.prepareMigration(id, !!acceptDroppedProtections),
   runMigration: async ({ id, prepId }) => {
     const r = await wallet.runMigration(id, prepId);
     note(id, r?.txHash, "Hybrid upgrade");
-    note(id, r?.testTxHash, "Hybrid test transfer");
     return r;
+  },
+  // The post-upgrade test transfer: its own review and confirmation, sent once per account.
+  testTransferStatus: ({ id }) => wallet.testTransferStatus(String(id)),
+  prepareTestTransfer: ({ id }) => wallet.prepareTestTransfer(String(id)),
+  runTestTransfer: async ({ id, prepId }) => {
+    const h = await wallet.runTestTransfer(String(id), String(prepId));
+    note(String(id), h, "Hybrid test transfer");
+    return h;
   },
   prepareHandover: ({ address }) => wallet.prepareHandover(address),
   finishHandover: async ({ address, keyIndex, txHash, label }) => {
     const r = await wallet.finishHandover(address, Number(keyIndex), txHash, label);
     note(r.accountId, txHash, "Hybrid upgrade");
-    note(r.accountId, r?.testTxHash, "Hybrid test transfer");
     return r;
   },
   resumeVerification: ({ id }) => wallet.resumeVerification(id),
@@ -110,32 +117,43 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   clearMigrationProgress: () => store.setLocal("migration", null),
   estimateDeploy: ({ id }) => wallet.estimateDeploy(id),
   activate: async ({ id }) => { note(id, await wallet.activateNewAccount(id), "Deployed account"); },
+  warmSend: ({ id }) => wallet.warmSend(String(id)),
+  recentRecipients: ({ id }) => wallet.recentRecipients(String(id)),
+  checkRecipient: ({ id, to }) => wallet.checkRecipient(String(id), String(to)),
+  maxSendable: async ({ id, token }) => {
+    const builtin = token === "STRK" || token === "ETH";
+    const info = builtin ? null : await wallet.otherTokenForSend(String(id), String(token));
+    return wallet.maxSendable(String(id), builtin ? token : info!.token);
+  },
   prepareSend: async ({ id, token, to, amountWei }) => {
     const builtin = token === "STRK" || token === "ETH";
-    const info = builtin ? null : await wallet.otherTokenForSend(id, String(token));
-    // The account's own signer: hybrid once upgraded, its ECDSA key while classic.
-    const q = await wallet.prepareInvoke(id, [wallet.transferCall(builtin ? token : info!.token, to, BigInt(amountWei))]);
-    pendingSends.set(q.prepId, builtin
-      ? { accountId: id, token, amount: String(amountWei), to }
-      : { accountId: id, amount: String(amountWei), to, label: `Sent ${formatUnits(BigInt(amountWei), info!.decimals, 6)} ${info!.symbol}` });
+    const info = builtin ? { token, symbol: token, decimals: 18 } : await wallet.otherTokenForSend(id, String(token));
+    const amount = BigInt(amountWei);
+    const q = await wallet.prepareTransfer(id, builtin ? token : info.token, String(to), amount, info.decimals, info.symbol);
+    pendingSends.set(q.prepId, {
+      accountId: id,
+      label: `Sent ${formatUnits(amount, info.decimals, 6)} ${info.symbol}`,
+      extra: { kind: "send", token: builtin ? token : wallet.tokenKey(info.token), amount: amount.toString(), to: String(to).trim() },
+    });
     return q;
   },
-  // Staking (staking-chain.ts). Same signer choice as prepareSend above: change both together.
+  // Staking (staking-chain.ts), signed with the account's own signer like sends.
   stakingOverview: ({ id, fresh }) => staking.overview(String(id), !!fresh),
   stakingValidators: () => staking.validators(),
   stakingWithdrawals: ({ id }) => staking.withdrawals(String(id)),
   prepareStaking: async ({ id, action }) => {
     const q = await staking.prepare(String(id), action, (calls) => wallet.prepareInvoke(String(id), calls));
-    pendingSends.set(q.prepId, { accountId: String(id), amount: "0", to: q.target, label: q.historyLabel });
+    pendingSends.set(q.prepId, { accountId: String(id), label: q.historyLabel, extra: { kind: "call" } });
     return q;
   },
+  // Sends once per prepId: a second call (double click, second window) gets the same hash back.
   send: async ({ prepId }) => {
     const meta = pendingSends.get(prepId);
-    pendingSends.delete(prepId);
-    const hash = await wallet.sendPrepared(prepId);
-    if (meta) note(meta.accountId, hash, meta.label ?? "Sent", meta.token ? { token: meta.token, amount: meta.amount, to: meta.to } : { to: meta.to });
+    const hash = await wallet.sendPrepared(prepId).catch((e) => { pendingSends.delete(prepId); throw e; });
+    if (meta && pendingSends.delete(prepId)) note(meta.accountId, hash, meta.label, meta.extra);
     return hash;
   },
+  pendingStatus: ({ id }) => wallet.pendingStatus(String(id)),
   drop: ({ prepId }) => { pendingSends.delete(prepId); return wallet.dropPrepared(prepId); },
   history: ({ id, count, older, cached }) => wallet.accountHistory(id, Math.min(600, Math.max(1, Number(count) || 25)), !!older, !!cached),
   prepareRotation: ({ id }) => wallet.prepareRotation(id),
@@ -176,7 +194,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
       if (!prepId || approvalQuotes.get(id) !== prepId) throw new Error("this quote does not belong to this request: review it again");
       approvalQuotes.delete(id);
       const hash = await wallet.sendPrepared(prepId);
-      note(req.accountId, hash, `Approved on ${hostOf(req.origin)}`);
+      note(req.accountId, hash, `Approved on ${hostOf(req.origin)}`, { kind: "call" });
       dapp.settleApproval(id, true, hash);
     }
     else dapp.settleApproval(id, true, await wallet.signTypedData(req.accountId, req.typedData as TypedData));

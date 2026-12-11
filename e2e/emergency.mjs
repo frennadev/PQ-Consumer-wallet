@@ -110,6 +110,9 @@ try {
   const entrypoints = await popup.locator("ol.calls li > code").allTextContents();
   check("review lists the key registration only", JSON.stringify(entrypoints) === '["migrate"]', entrypoints.join(", "));
   await popup.getByRole("button", { name: "Register keys now" }).click();
+  // Then the test transfer, reviewed on its own.
+  await popup.getByRole("button", { name: "Review test transfer" }).click({ timeout: 240_000 });
+  await popup.getByRole("button", { name: "Send test transfer" }).click({ timeout: 120_000 });
   await popup.getByText("Keys registered and verified", { exact: false }).waitFor({ timeout: 240_000 });
   await popup.screenshot({ path: resolve(SHOTS, "emergency-done.png"), fullPage: true });
 

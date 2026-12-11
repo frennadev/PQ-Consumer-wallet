@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const ui = ["popup.tsx", "approve.tsx", "components.tsx"].map((f) => readFileSync(resolve(__dirname, "../src/ui", f), "utf8")).join("\n");
+const ui = ["popup.tsx", "approve.tsx", "components.tsx", "send.tsx", "activity.tsx"].map((f) => readFileSync(resolve(__dirname, "../src/ui", f), "utf8")).join("\n");
 const e2e = ["run.mjs", "emergency.mjs"].map((f) => readFileSync(resolve(__dirname, "../../../e2e", f), "utf8")).join("\n");
 
 const texts = [
@@ -19,7 +19,7 @@ const texts = [
   // labels and messages
   "I wrote these words down", 'label="To"', 'label="Amount"', "I understand this",
   "no longer be quantum-safe", "Upgraded and verified", "Keys registered and verified", "Not deployed",
-  "Rotated:", "is a classical account again", "View on Voyager",
+  "Rotated:", "is a classical account again", "View on Voyager", "Review test transfer", "Send test transfer",
   // classic (not upgraded) accounts
   "Classic · ECDSA", "Protect this account against quantum computers", "Optional",
 ];

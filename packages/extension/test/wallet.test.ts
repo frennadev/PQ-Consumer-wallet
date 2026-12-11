@@ -41,6 +41,10 @@ const chain = {
   onExecute: null as null | (() => void), // what the chain looks like after a sent tx lands
   classic: {} as Record<string, unknown>, // signer setup readClassicSigner reports, over the class defaults
   lastSigner: null as unknown, // signer the last executed/signed Account was built with
+  slow: null as null | { url: string; ms: number; liar?: boolean }, // this RPC URL answers late (and maybe wrong)
+  txStatus: {} as Record<string, any>, // getTransactionStatus answers by hash; missing = not found
+  waitFails: false, // waitForTransaction throws (a node hiccup while waiting)
+  executeDelayMs: 0,
 };
 const RPC_A = "https://rpc-a.test";
 const RPC_B = "https://rpc-b.test";
@@ -63,7 +67,12 @@ vi.mock("starknet", async (orig) => {
       return { abi: [] };
     }
     async getStorageAt(_a: string, key: string) { return { value: chain.storage[BigInt(key).toString()] ?? "0x0", last_update_block: 0 }; }
-    async waitForTransaction() { return { execution_status: "SUCCEEDED" }; }
+    async waitForTransaction() { if (chain.waitFails) throw new Error("fetch failed while waiting"); return { execution_status: "SUCCEEDED" }; }
+    async getTransactionStatus(h: string) {
+      const s = chain.txStatus[BigInt(h).toString()];
+      if (!s) throw new Error("29: Transaction hash not found");
+      return s;
+    }
     async callContract() { return ["0x" + chain.fees.balance.toString(16), "0x0"]; }
   }
   class Account {
@@ -73,6 +82,7 @@ vi.mock("starknet", async (orig) => {
     }
     async execute(calls: any, details?: any) {
       chain.lastSigner = this.opts.signer;
+      if (chain.executeDelayMs) await new Promise((r) => setTimeout(r, chain.executeDelayMs));
       chain.fees.sentDetails = details;
       chain.executed.push(calls);
       chain.onExecute?.();
@@ -80,6 +90,7 @@ vi.mock("starknet", async (orig) => {
     }
     // Like starknet.js: a custom signer's array as it is, a plain key's signature as { r, s }.
     async signMessage() { chain.lastSigner = this.opts.signer; return typeof this.opts.signer === "string" ? { r: 1n, s: 2n, recovery: 0 } : ["0x1"]; }
+    async getNonce() { return "0x7"; }
   }
   return { ...real, RpcProvider, Account };
 });
@@ -90,6 +101,10 @@ vi.mock("@pq-vault/kit", async (orig) => {
     ...real,
     readHybridState: async (p: any) => {
       if (p.nodeUrl === chain.down) throw new Error("fetch failed");
+      if (chain.slow && p.nodeUrl === chain.slow.url) {
+        await new Promise((r) => setTimeout(r, chain.slow!.ms));
+        if (chain.slow.liar) { const s = structuredClone(chain.state); s.ecdsaPublicKey = "0x1"; return s; }
+      }
       if (p.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
       const s = structuredClone(chain.state);
       if (p.nodeUrl === chain.liar) s.falconFelts = s.falconFelts.map(() => "0x1");
@@ -149,6 +164,11 @@ beforeEach(async () => {
   chain.onExecute = null;
   chain.classic = {};
   chain.lastSigner = null;
+  chain.slow = null;
+  chain.txStatus = {};
+  chain.waitFails = false;
+  chain.executeDelayMs = 0;
+  wallet.AGREE_GRACE_MS.ms = 50;
   local.accounts = [account()];
   local.settings = { autoLockMinutes: 15, rpcUrls: [RPC_A, RPC_B] };
 });
@@ -593,5 +613,156 @@ describe("provider order", () => {
     const urls = ["https://a", "https://b", "https://c"];
     expect(providerOrder(urls)).toEqual(urls);
     expect(PROVIDER_REST_MS).toBe(30_000);
+  });
+});
+
+describe("a prepared transaction is sent once", () => {
+  it("two sends of the same prepId at once sign once and both get the same hash", async () => {
+    chain.executeDelayMs = 20;
+    const q = await send();
+    const [a, b] = await Promise.all([wallet.sendPrepared(q.prepId), wallet.sendPrepared(q.prepId)]);
+    expect(a).toBe("0xfeed");
+    expect(b).toBe("0xfeed");
+    expect(chain.executed).toHaveLength(1);
+  });
+
+  it("a later repeat of a sent prepId returns the first hash instead of signing again", async () => {
+    const q = await send();
+    await wallet.sendPrepared(q.prepId);
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+    expect(chain.executed).toHaveLength(1);
+  });
+
+  it("an unknown prepId is refused", async () => {
+    await expect(wallet.sendPrepared("nope")).rejects.toThrow(/expired/);
+  });
+
+  it("the nonce is read alongside the check and passed to execute", async () => {
+    const q = await send();
+    await wallet.sendPrepared(q.prepId);
+    expect(chain.fees.sentDetails.nonce).toBe("0x7");
+  });
+});
+
+describe("post-upgrade test transfer: reviewed, then sent once", () => {
+  beforeEach(() => { local.accounts = [account({ verified: false })]; });
+
+  it("the upgrade alone sends one transaction and stops at the test transfer", async () => {
+    local.accounts = [account({ status: "classical", verified: false })];
+    chain.classHash = kit.OZ_ACCOUNT_CLASS;
+    chain.kind = "openzeppelin";
+    const q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
+    chain.onExecute = () => { chain.classHash = pinned; };
+    const p = await wallet.runMigration("a1", q.prepId);
+    expect(chain.executed).toHaveLength(1);
+    expect(p.step).toBe(3);
+    expect(p.testTxHash).toBeUndefined();
+    expect(local.accounts[0]).toMatchObject({ status: "hybrid", verified: false });
+  });
+
+  it("shows what it sends: 1 fri of STRK to the account itself", async () => {
+    const q = await wallet.prepareTestTransfer("a1");
+    expect(q.amount).toBe("1");
+    expect(q.calls).toHaveLength(1);
+    expect(q.calls[0]!.entrypoint).toBe("transfer");
+    expect(BigInt(q.calls[0]!.calldata[0]!)).toBe(BigInt("0xabc"));
+    expect(chain.executed).toHaveLength(0);
+  });
+
+  it("only the reviewed prep can be sent as the test, and a double press sends once", async () => {
+    const other = await send();
+    await expect(wallet.runTestTransfer("a1", other.prepId)).rejects.toThrow(/not reviewed/);
+    chain.executeDelayMs = 20;
+    const q = await wallet.prepareTestTransfer("a1");
+    const [a, b] = await Promise.all([wallet.runTestTransfer("a1", q.prepId), wallet.runTestTransfer("a1", q.prepId)]);
+    expect(a).toBe(b);
+    expect(chain.executed).toHaveLength(1);
+    expect(local.accounts[0].verified).toBe(true);
+  });
+
+  it("if waiting fails, a retry follows the first transfer instead of sending another", async () => {
+    chain.waitFails = true;
+    const q = await wallet.prepareTestTransfer("a1");
+    await expect(wallet.runTestTransfer("a1", q.prepId)).rejects.toThrow(/fetch failed/);
+    expect(chain.executed).toHaveLength(1);
+    expect(local.accounts[0].verified).toBe(false);
+    // Still on its way: no second transfer is offered.
+    chain.txStatus[BigInt("0xfeed").toString()] = { finality_status: "RECEIVED" };
+    expect((await wallet.testTransferStatus("a1")).state).toBe("pending");
+    await expect(wallet.prepareTestTransfer("a1")).rejects.toThrow(/already on its way/);
+    // It lands: the account is verified without another transfer.
+    chain.txStatus[BigInt("0xfeed").toString()] = { finality_status: "ACCEPTED_ON_L2", execution_status: "SUCCEEDED" };
+    expect((await wallet.testTransferStatus("a1")).state).toBe("succeeded");
+    expect(local.accounts[0].verified).toBe(true);
+    expect(chain.executed).toHaveLength(1);
+  });
+
+  it("a reverted test transfer can be reviewed and sent again", async () => {
+    chain.waitFails = true;
+    const q = await wallet.prepareTestTransfer("a1");
+    await wallet.runTestTransfer("a1", q.prepId).catch(() => {});
+    chain.txStatus[BigInt("0xfeed").toString()] = { finality_status: "ACCEPTED_ON_L2", execution_status: "REVERTED", failure_reason: "boom" };
+    expect(await wallet.testTransferStatus("a1")).toMatchObject({ state: "failed" });
+    chain.waitFails = false;
+    const q2 = await wallet.prepareTestTransfer("a1");
+    await wallet.runTestTransfer("a1", q2.prepId);
+    expect(chain.executed).toHaveLength(2);
+  });
+});
+
+describe("agreement check settles once two providers agree", () => {
+  it("does not wait for a slow third provider beyond the grace period", async () => {
+    local.settings.rpcUrls = [RPC_A, RPC_B, "https://rpc-c.test"];
+    chain.slow = { url: "https://rpc-c.test", ms: 3_000 };
+    const t0 = Date.now();
+    const q = await send();
+    expect(Date.now() - t0).toBeLessThan(1_500);
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+  });
+
+  it("a third provider that disagrees within the grace period still refuses", async () => {
+    local.settings.rpcUrls = [RPC_A, RPC_B, "https://rpc-c.test"];
+    wallet.AGREE_GRACE_MS.ms = 400;
+    chain.slow = { url: "https://rpc-c.test", ms: 30, liar: true };
+    await expect(send()).rejects.toThrow(/providers disagree/);
+  });
+
+  it("with two providers configured, both must still answer", async () => {
+    chain.slow = { url: RPC_B, ms: 300 };
+    const t0 = Date.now();
+    await send();
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(280);
+  });
+});
+
+describe("send: obviously wrong recipients and Max", () => {
+  it("refuses an Ethereum address and a token contract", async () => {
+    await expect(wallet.prepareTransfer("a1", "STRK", "0x" + "ab".repeat(20), 1n)).rejects.toThrow(/Ethereum address/);
+    await expect(wallet.prepareTransfer("a1", "ETH", kit.TOKENS.STRK.address, 1n)).rejects.toThrow(/token contract/);
+    expect(chain.executed).toHaveLength(0);
+  });
+
+  it("refuses a STRK amount that leaves too little for the fee limit, and says the most it can send", async () => {
+    const bounds = { l2_gas: { max_amount: "0x" + (1_000_000n).toString(16), max_price_per_unit: "0x" + (1_000_000_000n).toString(16) } };
+    Object.assign(chain.fees, { bounds, balance: 10n ** 18n });
+    const fee = wallet.maxFee(bounds, 1_000_000n);
+    await expect(wallet.prepareTransfer("a1", "STRK", "0x1234", 10n ** 18n)).rejects.toThrow(/at most 0\.99/);
+    const ok = await wallet.prepareTransfer("a1", "STRK", "0x1234", 10n ** 18n - fee);
+    expect(ok.prepId).toBeTruthy();
+    const m = await wallet.maxSendable("a1", "STRK");
+    expect(BigInt(m.max)).toBe(10n ** 18n - (fee * 11n) / 10n);
+  });
+
+  it("recent recipients come from this wallet's own sends only", async () => {
+    local.txNotes = [
+      { hash: "0x1", accountId: "a1", label: "Sent 1 STRK", at: 1, kind: "send", token: "STRK", amount: "1", to: "0x0b0b" },
+      { hash: "0x2", accountId: "a1", label: "Swapped", at: 2, kind: "swap", token: "STRK", amount: "1", inToken: "ETH" },
+      { hash: "0x3", accountId: "a1", label: "Sent 2 STRK", at: 3, kind: "send", token: "STRK", amount: "2", to: "0xb0b" },
+      { hash: "0x4", accountId: "a1", label: "Sent", at: 4, token: "ETH", amount: "2", to: "0xca7" },
+      { hash: "0x5", accountId: "other", label: "Sent", at: 5, kind: "send", to: "0xd06" },
+    ];
+    const r = await wallet.recentRecipients("a1");
+    expect(r.map((x) => x.address)).toEqual(["0xca7", "0xb0b"]);
+    expect(r[1]!.count).toBe(2);
   });
 });

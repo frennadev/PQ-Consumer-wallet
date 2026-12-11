@@ -1,6 +1,7 @@
-// Transaction history from the chain: STRK and ETH Transfer events into and out of the account,
-// grouped by transaction. Every transaction the account sends pays its fee as a STRK Transfer to
-// the sequencer, so the outgoing scan also finds deploys, upgrades and dapp calls.
+// Transaction history from the chain: Transfer events into and out of the account, grouped by
+// transaction. Every transaction the account sends pays its fee as a STRK Transfer to the
+// sequencer, so the outgoing scan also finds deploys, upgrades, swaps and dapp calls; their
+// receipts (read once, kept) add the other tokens they moved and whether they reverted.
 import type { HistoryItem, TxNote } from "../shared/types.js";
 
 export const TRANSFER_KEY = "0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9";
@@ -8,7 +9,8 @@ export const TRANSFER_KEY = "0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf
 export const FEE_RECIPIENT = "0x1176a1bd84444c89232ec27754698e5d2e7e1a7f1539f12027f28b23ec9f3d8";
 
 export interface RawEvent {
-  token: "STRK" | "ETH";
+  /** "STRK", "ETH", or the token contract address (normalized hex) for any other token. */
+  token: string;
   from: string;
   to: string;
   value: bigint;
@@ -16,29 +18,84 @@ export interface RawEvent {
   block: number;
 }
 
+/** What a transaction's receipt said, kept per hash: receipts never change once accepted. */
+export interface ReceiptInfo {
+  /** False when the transaction reverted (the fee was still charged). */
+  ok: boolean;
+  reason?: string;
+  /** Every token Transfer in it that touches the account (fee included), when it succeeded. */
+  moves?: { token: string; from: string; to: string; value: string }[];
+  /** The fee actually charged and its token ("STRK" for v3, "ETH" for old transactions). */
+  fee?: { token: string; amount: string };
+}
+
 const eq = (a: string, b: string) => { try { return BigInt(a) === BigInt(b); } catch { return false; } };
 export const normHash = (h: string) => "0x" + BigInt(h).toString(16);
 
 /**
- * Parses one emitted event. Current STRK and ETH emit keys [Transfer, from, to] and data
- * [low, high]; events from the pre-Cairo-1 ETH contract carry everything in data.
+ * Parses one emitted event. Current tokens emit keys [Transfer, from, to] and data [low, high];
+ * events from the pre-Cairo-1 ETH contract carry everything in data.
  */
-export function parseTransfer(token: "STRK" | "ETH", e: { keys: string[]; data: string[]; transaction_hash: string; block_number?: number }): RawEvent | null {
-  if (e.block_number == null || !e.keys.length || !eq(e.keys[0], TRANSFER_KEY)) return null;
+export function parseTransfer(token: string, e: { keys: string[]; data: string[]; transaction_hash: string; block_number?: number }): RawEvent | null {
+  if (e.block_number == null || !e.keys?.length || !eq(e.keys[0], TRANSFER_KEY)) return null;
   let from: string, to: string, low: string, high: string;
   if (e.keys.length >= 3 && e.data.length >= 2) [from, to, low, high] = [e.keys[1], e.keys[2], e.data[0], e.data[1]];
   else if (e.keys.length === 1 && e.data.length >= 4) [from, to, low, high] = [e.data[0], e.data[1], e.data[2], e.data[3]];
   else return null;
-  return { token, from, to, value: BigInt(low) + (BigInt(high) << 128n), hash: normHash(e.transaction_hash), block: e.block_number };
+  try {
+    return { token, from, to, value: BigInt(low) + (BigInt(high) << 128n), hash: normHash(e.transaction_hash), block: e.block_number };
+  } catch { return null; }
 }
 
-/** Groups transfers by transaction and turns each into one history line. Newest first. */
-export function summarize(events: RawEvent[], account: string, notes: TxNote[] = []): HistoryItem[] {
+/** Token transfers in a receipt's events that touch `account`. `keyOf` maps a contract to "STRK"/"ETH"/address. */
+export function movesFromReceipt(events: { from_address?: string; keys?: string[]; data?: string[] }[], account: string, keyOf: (address: string) => string): ReceiptInfo["moves"] {
+  const out: NonNullable<ReceiptInfo["moves"]> = [];
+  for (const e of events ?? []) {
+    if (!e.from_address || !e.keys?.length) continue;
+    const t = parseTransfer(keyOf(e.from_address), { keys: e.keys, data: e.data ?? [], transaction_hash: "0x0", block_number: 0 });
+    if (!t || !(eq(t.from, account) || eq(t.to, account))) continue;
+    out.push({ token: t.token, from: t.from, to: t.to, value: t.value.toString() });
+  }
+  return out;
+}
+
+/** A revert reason short enough for one line: the innermost readable message. */
+export function shortReason(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const s = String(raw);
+  // Cairo panics end with the felt decoded as text in quotes or parentheses, e.g. ('u256_sub Overflow').
+  const quoted = [...s.matchAll(/\('([^']{2,80})'\)|"([^"]{2,80})"/g)].map((m) => m[1] ?? m[2]).filter((x) => !/^0x[0-9a-f]+$/i.test(x));
+  const pick = quoted.length ? quoted[quoted.length - 1]! : s.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? s;
+  return pick.length > 120 ? pick.slice(0, 117) + "…" : pick;
+}
+
+interface Side { token: string; amount: bigint; counterparty: string }
+
+/** Per token: how much left (or came in) and the biggest counterparty. Largest token first. */
+function sides(list: RawEvent[], account: string, dir: "out" | "in"): Side[] {
+  const by = new Map<string, { amount: bigint; best: RawEvent }>();
+  for (const e of list) {
+    const k = e.token;
+    const cur = by.get(k);
+    if (!cur) by.set(k, { amount: e.value, best: e });
+    else { cur.amount += e.value; if (e.value > cur.best.value) cur.best = e; }
+  }
+  return [...by.entries()]
+    .map(([token, v]) => ({ token, amount: v.amount, counterparty: dir === "out" ? v.best.to : v.best.from }))
+    .sort((a, b) => (b.amount > a.amount ? 1 : b.amount < a.amount ? -1 : 0));
+}
+
+/**
+ * Groups transfers by transaction and turns each into one history line, newest first. Receipt
+ * moves (when known) replace the scanned events of that transaction, since they include every
+ * token. Zero-value transfers are ignored (a common address-poisoning trick).
+ */
+export function summarize(events: RawEvent[], account: string, notes: TxNote[] = [], receipts: Record<string, ReceiptInfo> = {}): HistoryItem[] {
   const byTx = new Map<string, RawEvent[]>();
   const seen = new Set<string>();
   for (const e of events) {
-    // The same event comes back from both the "from" and the "to" scan when it is a self-transfer.
-    const k = `${e.hash}|${e.token}|${e.from}|${e.to}|${e.value}`;
+    // The same event can come back from more than one filter (a self-transfer, STRK in the any-token scan).
+    const k = `${normHash(e.hash)}|${e.token}|${BigInt(e.from)}|${BigInt(e.to)}|${e.value}`;
     if (seen.has(k)) continue;
     seen.add(k);
     const h = normHash(e.hash);
@@ -48,37 +105,87 @@ export function summarize(events: RawEvent[], account: string, notes: TxNote[] =
   }
   const noteOf = new Map(notes.map((n) => [normHash(n.hash), n]));
   const items: HistoryItem[] = [];
-  for (const [hash, list] of byTx) {
-    const fee = list.filter((e) => e.token === "STRK" && eq(e.from, account) && eq(e.to, FEE_RECIPIENT)).reduce((s, e) => s + e.value, 0n);
-    const moves = list.filter((e) => !(e.token === "STRK" && eq(e.from, account) && eq(e.to, FEE_RECIPIENT)));
-    const out = moves.filter((e) => eq(e.from, account) && !eq(e.to, account));
-    const inn = moves.filter((e) => eq(e.to, account) && !eq(e.from, account));
+  for (const [hash, scanned] of byTx) {
+    const rc = receipts[hash];
+    const block = scanned[0].block;
+    const isFee = (e: RawEvent) => e.token === "STRK" && eq(e.from, account) && eq(e.to, FEE_RECIPIENT);
+    let fee = scanned.filter(isFee).reduce((s, e) => s + e.value, 0n);
+    let list: RawEvent[] = rc?.moves ? rc.moves.map((m) => ({ ...m, value: BigInt(m.value), hash, block })) : scanned;
+    if (rc?.fee) {
+      // The receipt names the fee exactly: take out the one transfer that paid it, wherever it went
+      // (the sequencer address differs between networks and devnets).
+      const amount = BigInt(rc.fee.amount);
+      const idx = list.map((e, k) => [e, k] as const).reverse().find(([e]) => e.token === rc.fee!.token && eq(e.from, account) && e.value === amount)?.[1];
+      if (idx !== undefined) list = list.filter((_, k) => k !== idx);
+      if (rc.fee.token === "STRK") fee = amount;
+    }
+    const moves = list.filter((e) => !isFee(e) && e.value > 0n);
+    const out = sides(moves.filter((e) => eq(e.from, account) && !eq(e.to, account)), account, "out");
+    const inn = sides(moves.filter((e) => eq(e.to, account) && !eq(e.from, account)), account, "in");
     const note = noteOf.get(hash);
-    const base = { hash, block: list[0].block, fee: fee ? fee.toString() : undefined, label: note?.label };
-    const biggest = (l: RawEvent[]) => l.reduce((a, b) => (b.value > a.value ? b : a));
-    if (out.length && !inn.length) {
-      const m = biggest(out);
-      items.push({ ...base, kind: "send", token: m.token, amount: m.value.toString(), counterparty: m.to });
-    } else if (inn.length && !out.length) {
-      const m = biggest(inn);
-      items.push({ ...base, kind: "receive", token: m.token, amount: m.value.toString(), counterparty: m.from });
+    const base: HistoryItem = { hash, block, kind: "call", status: rc && !rc.ok ? "reverted" : "confirmed", fee: fee ? fee.toString() : undefined, label: note?.label };
+    if (rc && !rc.ok) {
+      base.reason = shortReason(rc.reason);
+      // Nothing moved; say what it tried to do, from the wallet's own note.
+      if (note?.token && note.amount) Object.assign(base, { kind: "send", token: note.token, amount: note.amount, counterparty: note.to });
+      items.push(base);
+      continue;
+    }
+    if (out.length && inn.length) {
+      items.push({ ...base, kind: "swap", token: out[0].token, amount: out[0].amount.toString(), counterparty: out[0].counterparty, in: { token: inn[0].token, amount: inn[0].amount.toString() } });
+    } else if (out.length) {
+      items.push({ ...base, kind: "send", token: out[0].token, amount: out[0].amount.toString(), counterparty: out[0].counterparty, more: out.length > 1 ? out.length - 1 : undefined });
+    } else if (inn.length) {
+      items.push({ ...base, kind: "receive", token: inn[0].token, amount: inn[0].amount.toString(), counterparty: inn[0].counterparty, more: inn.length > 1 ? inn.length - 1 : undefined });
     } else {
-      items.push({ ...base, kind: "call" });
+      items.push(base);
     }
   }
+  for (const it of items) for (const k of Object.keys(it) as (keyof HistoryItem)[]) if (it[k] === undefined) delete it[k];
   return items.sort((a, b) => b.block - a.block);
 }
 
-/** Notes for transactions this wallet sent that the chain scan has not returned yet. */
-export function pendingFromNotes(notes: TxNote[], items: HistoryItem[], now: number): HistoryItem[] {
+/** How long a sent transaction the chain has not returned stays listed (failed ones stay too). */
+export const NOTE_PENDING_MS = 30 * 60_000;
+export const NOTE_FAILED_MS = 24 * 60 * 60_000;
+
+/**
+ * Lines for transactions this wallet sent that the chain scan has not returned yet. `status`
+ * holds what the node said about each (by normalized hash): still on its way, reverted, rejected,
+ * or unknown (not found: dropped once it stays unknown for a few minutes).
+ */
+export function pendingFromNotes(
+  notes: TxNote[], items: HistoryItem[], now: number,
+  status: Record<string, { state: string; reason?: string }> = {},
+): HistoryItem[] {
   const known = new Set(items.map((i) => i.hash));
-  return notes
-    .filter((n) => !known.has(normHash(n.hash)) && now - n.at < 30 * 60_000)
-    .sort((a, b) => b.at - a.at)
-    .map((n) => ({
-      hash: normHash(n.hash), block: Number.MAX_SAFE_INTEGER, time: Math.floor(n.at / 1000), pending: true, label: n.label,
-      kind: n.token ? "send" : "call", token: n.token, amount: n.amount, counterparty: n.to,
-    }));
+  const shown = new Set<string>();
+  const out: HistoryItem[] = [];
+  for (const n of [...notes].sort((a, b) => b.at - a.at)) {
+    const hash = normHash(n.hash);
+    if (known.has(hash) || shown.has(hash)) continue;
+    const s = status[hash];
+    const age = now - n.at;
+    const dropped = s?.state === "unknown" && age > 3 * 60_000;
+    const failed = s?.state === "reverted" || s?.state === "rejected" || dropped;
+    const landed = s?.state === "succeeded";
+    if (age > (failed || landed ? NOTE_FAILED_MS : NOTE_PENDING_MS)) continue;
+    shown.add(hash);
+    const item: HistoryItem = {
+      hash, block: Number.MAX_SAFE_INTEGER, time: Math.floor(n.at / 1000),
+      // On chain but outside the blocks scanned so far ("Load older" reaches it): confirmed.
+      status: s?.state === "reverted" ? "reverted" : failed ? "failed" : landed ? "confirmed" : "pending",
+      pending: (!failed && !landed) || undefined,
+      label: n.label,
+      kind: n.kind === "swap" ? "swap" : n.token ? "send" : "call",
+      token: n.token, amount: n.amount, counterparty: n.kind === "swap" ? undefined : n.to,
+    };
+    if (n.kind === "swap" && n.inToken) item.in = { token: n.inToken };
+    if (failed) item.reason = s?.state === "rejected" ? "The network did not accept it" + (s.reason ? `: ${shortReason(s.reason)}` : "") : dropped ? "The network did not pick it up. Nothing was sent." : shortReason(s?.reason);
+    for (const k of Object.keys(item) as (keyof HistoryItem)[]) if (item[k] === undefined) delete item[k];
+    out.push(item);
+  }
+  return out;
 }
 
 /**
@@ -108,6 +215,7 @@ export function labelFromTx(tx: { type?: string; calldata?: string[] } | null | 
   if (has("rotate_ecdsa_public_key") || has("rotate_falcon_public_key")) return "Rotated keys";
   if (has("set_verifier_class_hash")) return "Verifier update";
   if (calls.length === 1 && calls[0].name === "transfer" && calls[0].data[0] && eq(calls[0].data[0], account)) return "Test transfer";
-  if (calls.length === 1 && calls[0].name === "approve") return "Token approval";
+  if (calls.every((c) => c.name === "approve")) return "Token approval";
+  if (has("multi_route_swap") || has("swap_exact_token_to") || has("swap")) return "Swap";
   return null;
 }
