@@ -171,13 +171,18 @@ async function requireAccount(origin: string) {
   return acc;
 }
 
+/** A chain id as dapps send it: hex, decimal, number or short string ("SN_MAIN"). Throws if unreadable. */
+function chainIdValue(c: unknown): bigint {
+  return typeof c === "number" || /^(0x[0-9a-f]+|\d+)$/i.test(String(c)) ? BigInt(c as any) : BigInt(shortString.encodeShortString(String(c)));
+}
+
 /** Typed data must be for this network when it names one (domain.chainId as hex, number or short string). */
 function assertTypedDataChain(data: any) {
   const c = data?.domain?.chainId;
   if (c === undefined || c === null || c === "") return;
   let v: bigint;
   try {
-    v = typeof c === "number" || /^(0x[0-9a-f]+|\d+)$/i.test(String(c)) ? BigInt(c) : BigInt(shortString.encodeShortString(String(c)));
+    v = chainIdValue(c);
   } catch {
     throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "typed data has an unreadable domain.chainId");
   }
@@ -196,12 +201,20 @@ export async function handleRequest(origin: string, type: string, params: any): 
       return (await isConnected(origin)) ? ["accounts"] : [];
     case "wallet_requestChainId":
       return CHAIN_ID;
-    case "wallet_switchStarknetChain":
-      if (BigInt(params?.chainId ?? 0) !== BigInt(CHAIN_ID)) throw new WalletApiError(ERR.UNLISTED_NETWORK, `this wallet runs on Starknet ${NETWORK_LABEL} only`);
+    case "wallet_switchStarknetChain": {
+      let v: bigint | null = null;
+      try { v = chainIdValue(params?.chainId); } catch { /* unreadable: not ours */ }
+      if (v !== BigInt(CHAIN_ID)) throw new WalletApiError(ERR.UNLISTED_NETWORK, `this wallet runs on Starknet ${NETWORK_LABEL} only`);
       return true;
+    }
     case "wallet_addStarknetChain":
     case "wallet_watchAsset":
       return false;
+    case "wallet_disconnect":
+      // Not in the SNIP wallet API, but starknetkit sends it when the user disconnects in the
+      // dapp: withdraw this site's permission so the wallet stops showing it as connected.
+      if (await hasGrant(origin)) await disconnect(origin);
+      return true;
     case "wallet_deploymentData":
       throw new WalletApiError(ERR.ACCOUNT_ALREADY_DEPLOYED, "account is already deployed");
 
