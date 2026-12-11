@@ -9,6 +9,7 @@ import type { TypedData } from "starknet";
 import { formatUnits } from "../shared/format.js";
 import { IS_MAINNET } from "../shared/types.js";
 import { findTokens } from "./discover.js";
+import * as staking from "./staking-chain.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -116,6 +117,15 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     pendingSends.set(q.prepId, builtin
       ? { accountId: id, token, amount: String(amountWei), to }
       : { accountId: id, amount: String(amountWei), to, label: `Sent ${formatUnits(BigInt(amountWei), info!.decimals, 6)} ${info!.symbol}` });
+    return q;
+  },
+  // Staking (staking-chain.ts). Same signer choice as prepareSend above: change both together.
+  stakingOverview: ({ id, fresh }) => staking.overview(String(id), !!fresh),
+  stakingValidators: () => staking.validators(),
+  stakingWithdrawals: ({ id }) => staking.withdrawals(String(id)),
+  prepareStaking: async ({ id, action }) => {
+    const q = await staking.prepare(String(id), action, (calls) => wallet.prepareInvoke(String(id), calls, "hybrid"));
+    pendingSends.set(q.prepId, { accountId: String(id), amount: "0", to: q.target, label: q.historyLabel });
     return q;
   },
   send: async ({ prepId }) => {
