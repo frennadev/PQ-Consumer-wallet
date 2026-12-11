@@ -66,6 +66,8 @@ export interface AccountView extends StoredAccount {
   emergency?: string;
   /** Set when the account's verifier is on the kit's revoked list (decision D10). */
   verifierRevoked?: string;
+  /** Classic account this wallet cannot sign for alone (guardian, multisig, unknown class...), in plain words. */
+  cannotSign?: string;
 }
 
 export interface FeeQuote {

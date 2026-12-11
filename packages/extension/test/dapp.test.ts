@@ -62,7 +62,7 @@ describe("wallet API", () => {
     expect(await dapp.handleRequest("https://a.xyz", "wallet_getPermissions", undefined)).toEqual([]);
   });
 
-  it("approved connect exposes only the selected hybrid account, only while unlocked", async () => {
+  it("approved connect exposes only the selected account, only while unlocked", async () => {
     local.accounts = [HYBRID];
     session.mnemonic = "x";
     const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
@@ -76,13 +76,38 @@ describe("wallet API", () => {
     expect(await dapp.connectedAccounts("https://a.xyz")).toEqual([]);
   });
 
-  it("classical accounts are never exposed to dapps", async () => {
+  it("a classic (not upgraded) account connects and signs like any wallet; the upgrade is optional", async () => {
     local.accounts = [{ ...HYBRID, status: "classical" }];
+    session.mnemonic = "x";
+    const p = dapp.handleRequest("https://a.xyz", "wallet_requestAccounts", {});
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    dapp.settleApproval(created[0].split("#")[1], true);
+    expect(await p).toEqual(["0xabc"]);
+    // An invoke goes to the approval window, bound to this account (checked on chain before signing).
+    const inv = dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x1", entry_point: "x", calldata: [] }] });
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    const id = created[1].split("#")[1];
+    expect(dapp.getApproval(id)).toMatchObject({ kind: "invoke", accountId: "a1" });
+    dapp.settleApproval(id, true, "0xfeed");
+    expect(await inv).toEqual({ transaction_hash: "0xfeed" });
+  });
+
+  it("classic accounts still cannot be made to call themselves", async () => {
+    local.accounts = [{ ...HYBRID, status: "classical" }];
+    local.connections = { "https://a.xyz": ["0xabc"] };
+    session.mnemonic = "x";
+    await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0xabc", entry_point: "upgrade", calldata: ["0x1"] }] }))
+      .rejects.toMatchObject({ code: 114, message: expect.stringMatching(/call itself/) });
+    expect(created).toHaveLength(0);
+  });
+
+  it("undeployed accounts are never exposed to dapps", async () => {
+    local.accounts = [{ ...HYBRID, status: "undeployed" }];
     local.connections = { "https://a.xyz": true };
     session.mnemonic = "x";
     expect(await dapp.connectedAccounts("https://a.xyz")).toEqual([]);
     await expect(dapp.handleRequest("https://a.xyz", "wallet_addInvokeTransaction", { calls: [{ contract_address: "0x1", entry_point: "x", calldata: [] }] }))
-      .rejects.toThrow(/no hybrid account/);
+      .rejects.toThrow(/no deployed account/);
   });
 
   it("invoke and sign require a connection and validate payloads", async () => {

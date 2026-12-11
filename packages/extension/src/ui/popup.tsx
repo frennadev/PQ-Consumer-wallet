@@ -345,14 +345,15 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
       )}
       {selected && selected.status === "undeployed" && (
         <section class="next">
-          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p>Fund it, deploy it, then add the second light.</p></div></div>
+          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p>Fund it and deploy it. Then use it right away; the quantum upgrade is optional.</p></div></div>
           <Activate account={selected} onDone={() => reload()} />
         </section>
       )}
+      {selected?.cannotSign && !selected.emergency && <div class="warn small" role="status">{selected.cannotSign}</div>}
       {selected && selected.status === "classical" && !selected.emergency && (
-        <section class="next">
-          <div class="next__head"><span class="next__icon"><LightBars lights="pending" /></span><div><strong>Add the second light</strong><p>Require ECDSA and Falcon-512 for every transaction. Same address, same funds.</p></div></div>
-          <Btn onClick={() => go("migrate")}>Upgrade to hybrid (ECDSA + Falcon-512)</Btn>
+        <section class="next next--optional" aria-label="Optional upgrade">
+          <div class="next__head"><span class="next__icon"><LightBars lights="pending" /></span><div><strong>Protect this account against quantum computers <span class="badge next__tag">Optional</span></strong><p>Add a Falcon-512 signature next to ECDSA. Same address, same funds. You can keep using the account as it is.</p></div></div>
+          <Btn kind="ghost" onClick={() => go("migrate")}>Upgrade to hybrid</Btn>
         </section>
       )}
       {selected && selected.status === "hybrid" && !selected.verified && (
@@ -560,9 +561,10 @@ function Tiles({ account: a, go, onErr, reload }: { account: AccountView; go: (n
     tiles.push(<Tile key="receive" icon="receive" label="Receive" hint={funded ? "Your address" : "Add funds"} primary={!funded} onClick={() => go("receive")} />);
     if (FAUCET_URL && !funded) tiles.push(<Tile key="faucet" icon="external" label="Faucet" hint="Free test STRK" href={FAUCET_URL} />);
   } else {
+    // Classic and hybrid accounts both send and swap; the upgrade is an optional card below.
+    // Not while keys must be registered (C3), nor for an account this wallet cannot sign for.
     if (a.emergency) tiles.push(<Tile key="register" icon="shield" label="Register keys" primary onClick={() => go("migrate")} />);
-    else if (a.status === "classical") tiles.push(<Tile key="upgrade" icon="shield" label="Upgrade" primary onClick={() => go("migrate")} />);
-    else {
+    else if (!a.cannotSign) {
       tiles.push(<Tile key="send" icon="send" label="Send" primary onClick={() => go("send")} />);
       tiles.push(<Tile key="swap" icon="swap" label="Swap" onClick={() => go("swap")} />);
       if (IS_MAINNET) tiles.push(<Tile key="stake" icon="stake" label="Stake" onClick={() => go("stake")} />);
@@ -744,7 +746,7 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
       <div class="stack tight">
         <div class="fee">
           <div class="fee__head"><span>Deploy fee</span><strong class="num">about {formatUnits(quote.likely)} STRK</strong></div>
-          <p class="fee__note">At most {formatUnits(quote.max)} STRK. Your balance: {formatUnits(quote.balance)} STRK. This puts the account on chain; the upgrade to hybrid is a separate step with its own fee.</p>
+          <p class="fee__note">At most {formatUnits(quote.max)} STRK. Your balance: {formatUnits(quote.balance)} STRK. This puts the account on chain. The upgrade to hybrid is optional, later, with its own fee.</p>
         </div>
         {short && <div class="error">Your balance is below the fee limit, so the network would refuse it. Add a little more STRK first.</div>}
         <Btn disabled={short} onClick={async () => { try { await rpc("activate", { id: account.id }); setQuote(null); onDone(); } catch (e) { setErr(errMsg(e)); } }}>Confirm deploy</Btn>
@@ -793,6 +795,8 @@ function AddAccount({ onBack }: { onBack: () => void }) {
         {result ? (
           <div class="ok-box">
             Added <b>{result.account.label}</b>: {result.info.kind}{result.info.version ? ` ${result.info.version}` : ""}.
+            {result.cannotSign && <div class="warn small">This wallet cannot sign for it: {result.cannotSign}.</div>}
+            {result.account.status === "classical" && !result.cannotSign && <div class="small muted">Ready to use as it is (ECDSA). The quantum upgrade is optional.</div>}
             {result.info.kind !== "pq-hybrid" && !result.info.migratable && <div class="warn small">Cannot be upgraded today: {result.info.reason}</div>}
             {result.info.kind !== "pq-hybrid" && !result.info.currentEcdsaKey && <div class="warn small">This class does not expose its key, so the words could not be checked yet. The upgrade transaction will fail harmlessly if they are wrong.</div>}
             <Btn onClick={onBack}>Done</Btn>
@@ -932,6 +936,7 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
   const other = others.find((t) => t.token === token);
   const decimals = other ? other.decimals : 18;
   const symbol = other ? other.symbol : token;
+  const hybrid = account.status === "hybrid";
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState<FeeQuote | null>(null);
@@ -973,7 +978,7 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
         <section class="result">
           <span class="result__icon"><Icon name="check" size={28} /></span>
           <h2 class="result__title">Sent</h2>
-          <p class="muted"><b class="num">{amount} {symbol}</b> to <code>{shortAddr(to.trim())}</code>, signed with ECDSA + Falcon-512.</p>
+          <p class="muted"><b class="num">{amount} {symbol}</b> to <code>{shortAddr(to.trim())}</code>, signed with {hybrid ? "ECDSA + Falcon-512" : "your ECDSA key"}.</p>
           <a class="btn ghost" href={EXPLORER_TX + tx} target="_blank" rel="noreferrer">View on Voyager<Icon name="external" size={14} /></a>
           <Btn onClick={onBack}>Done</Btn>
         </section>
@@ -988,7 +993,7 @@ function Send({ account, onBack }: { account: AccountView; onBack: () => void })
           </div>
           <FeeBox quote={quote} />
           <Err msg={err} />
-          <Btn onClick={async () => { try { setTx(await rpc("send", { prepId: quote.prepId })); } catch (e) { setErr(errMsg(e)); } }}>Sign with ECDSA + Falcon and send</Btn>
+          <Btn onClick={async () => { try { setTx(await rpc("send", { prepId: quote.prepId })); } catch (e) { setErr(errMsg(e)); } }}>{hybrid ? "Sign with ECDSA + Falcon and send" : "Sign with ECDSA and send"}</Btn>
           <Btn kind="ghost" onClick={edit}>Edit</Btn>
         </section>
       ) : step === "amount" ? (

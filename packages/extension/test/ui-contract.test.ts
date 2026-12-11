@@ -12,7 +12,7 @@ const texts = [
   // buttons
   "Create a new vault account", "Continue", "Check", "Create wallet", "Unlock", "Deploy account",
   "Upgrade to hybrid", "Review upgrade", "Upgrade now", "Done", "Send", "Next", "Review",
-  "Sign with ECDSA + Falcon and send", "Review rotation", "Rotate now", "Register my keys now",
+  "Sign with ECDSA + Falcon and send", "Sign with ECDSA and send", "Review rotation", "Rotate now", "Register my keys now",
   "Review key registration", "Register keys now", "Remove Falcon from this account",
   "Review return to classical", "Return to classical now", "Connect", "Sign and send", "Reject",
   'aria-label="Settings"',
@@ -20,6 +20,8 @@ const texts = [
   "I wrote these words down", 'label="To"', 'label="Amount"', "I understand this",
   "no longer be quantum-safe", "Upgraded and verified", "Keys registered and verified", "Not deployed",
   "Rotated:", "is a classical account again", "View on Voyager",
+  // classic (not upgraded) accounts
+  "Classic · ECDSA", "Protect this account against quantum computers", "Optional",
 ];
 
 const classes = [/<ol class="words"/, /class="field"/, /class="label"/, /class="fee"/, /<ol class="calls"/, /class="error/];

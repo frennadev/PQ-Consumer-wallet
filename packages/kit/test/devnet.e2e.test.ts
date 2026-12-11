@@ -12,7 +12,7 @@
 // validation, then send) -> ECDSA-only transfer rejected. Gate 3: a migration with a tampered key
 // proof reverts and leaves the classical account unchanged and working.
 import { describe, expect, it } from "vitest";
-import { Account, CallData, RpcProvider, Signer, cairo, constants, ec, hash, num, type Call } from "starknet";
+import { Account, CallData, RpcProvider, Signer, cairo, constants, ec, hash, num, stark, type Call } from "starknet";
 import { entropyToMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { sha256 } from "@noble/hashes/sha256";
@@ -386,4 +386,97 @@ describe.runIf(!!DEVNET)("hand-over: the old wallet signs, new keys take over (d
     },
     TIMEOUT,
   );
+});
+
+// ----------------------------------------------------------------------------- classic signing
+
+describe.runIf(!!DEVNET)("classic signing: ECDSA alone, the way each wallet signs (devnet fork)", () => {
+  const TD = {
+    types: {
+      StarknetDomain: [{ name: "name", type: "shortstring" }, { name: "version", type: "shortstring" }, { name: "chainId", type: "shortstring" }, { name: "revision", type: "shortstring" }],
+      Mail: [{ name: "contents", type: "shortstring" }],
+    },
+    primaryType: "Mail",
+    domain: { name: "classic", version: "1", chainId: kit.IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA", revision: "1" },
+    message: { contents: "hello classic" },
+  };
+  const VALID = 0x56414c4944n; // 'VALID'
+
+  const CLASSIC: WalletCase[] = [...WALLETS, { name: "braavos-1.1.0", profile: "braavos", impl: "0x2c8c7e6fbcfb3e8e15a46648e8914c6aa1fc506fc1e7fb3d1e19630716174bc" }];
+  it.each(CLASSIC.map((w, i) => [w.name, w, i] as const))(
+    "%s: allowlisted, key matches, [r, s] signs a transfer and typed data",
+    async (_, w, i) => {
+      const { address, keys, classical } = await deployClassical(w, RUN + 400 + i);
+      const st = await kit.readClassicSigner(provider, address);
+      expect(st.family).not.toBe("unknown");
+      if (w.impl) expect(BigInt(st.classHash)).toBe(BigInt(w.impl)); // Braavos runs its implementation class
+      expect(kit.classicRefusal(st, keys.ecdsaPublicKey)).toBeNull();
+      const other = kit.prepareKeys(kit.deriveAccountKeys(WORDS, RUN + 499, w.profile));
+      expect(kit.classicRefusal(st, other.ecdsaPublicKey)).toMatch(/not the key from your recovery words/);
+
+      expect(await status((await classical.execute([transfer(10n ** 15n)])).transaction_hash)).toBe("SUCCEEDED");
+      const sig = stark.formatSignature(await classical.signMessage(TD as any));
+      expect(sig).toHaveLength(2);
+      const msgHash = (await import("starknet")).typedData.getMessageHash(TD as any, address);
+      const r = await provider.callContract({ contractAddress: address, entrypoint: "is_valid_signature", calldata: [msgHash, "0x2", ...sig.map((x) => num.toHex(x))] }, "latest");
+      if (kit.classicMessageRefusal(st.classHash)) {
+        // OKX: its own check rejects a plain [r, s] message signature, so the wallet refuses to give one.
+        expect(BigInt(r[0]!)).not.toBe(VALID);
+      } else {
+        expect(BigInt(r[0]!)).toBe(VALID);
+      }
+    },
+    TIMEOUT,
+  );
+
+  // A guardian key (public test value) and a deploy signed by owner and guardian, as Argent does.
+  const GUARDIAN_PK = "0x1234567890abcdef";
+  const G = num.toHex(ec.starkCurve.getStarkKey(GUARDIAN_PK));
+  class OwnerAndGuardianSigner extends Signer {
+    protected async signRaw(msgHash: string): Promise<any> {
+      const o = ec.starkCurve.sign(num.toHex(msgHash), this.pk as string);
+      const g = ec.starkCurve.sign(num.toHex(msgHash), GUARDIAN_PK);
+      return [o.r, o.s, g.r, g.s].map((x) => num.toHex(x));
+    }
+  }
+  const GUARDED: WalletCase[] = [
+    { name: "argent-0.3.1+guardian", profile: "argentx", cls: WALLETS[1]!.cls, ctor: (pk) => [pk, G] },
+    { name: "argent-0.4.0+guardian", profile: "argentx", cls: WALLETS[2]!.cls, ctor: (pk) => [0, pk, 0, 0, G] },
+    { name: "argent-0.5.0+guardian", profile: "argentx", cls: WALLETS[3]!.cls, ctor: (pk) => [0, pk, 0, 0, G] },
+    { name: "xverse+guardian", profile: "pq", cls: WALLETS[4]!.cls, ctor: (pk) => [0, pk, 0, 0, G] },
+    { name: "okx+guardian", profile: "pq", cls: WALLETS[5]!.cls, ctor: (pk) => [pk, G] },
+  ];
+  it.each(GUARDED.map((w, i) => [w.name, w, i] as const))(
+    "%s: refused (transactions need the guardian), and the chain agrees",
+    async (_, w, i) => {
+      const keys = kit.prepareKeys(kit.deriveAccountKeys(WORDS, RUN + 450 + i, w.profile));
+      const ctor = w.ctor!(keys.ecdsaPublicKey).map((x) => num.toHex(x));
+      const address = num.toHex(hash.calculateContractAddressFromHash(keys.ecdsaPublicKey, w.cls!, ctor, 0));
+      await mint(address, 1000n * 10n ** 18n);
+      const d = await account(address, new OwnerAndGuardianSigner(keys.ecdsaPrivateKey)).deployAccount({ classHash: w.cls!, constructorCalldata: ctor, addressSalt: keys.ecdsaPublicKey, contractAddress: address });
+      expect(await status(d.transaction_hash)).toBe("SUCCEEDED");
+      const classical = account(address, keys.ecdsaPrivateKey);
+      const st = await kit.readClassicSigner(provider, address);
+      expect(st.guardian).toBe(true);
+      expect(kit.classicRefusal(st, keys.ecdsaPublicKey)).toMatch(/has a guardian/);
+      // What the refusal protects against: the owner's signature alone does not validate.
+      const { simulated_transactions: [sim] } = await classical
+        .simulateTransaction([{ type: "INVOKE", payload: [transfer(10n ** 15n)] } as any], { skipValidate: false } as any)
+        .catch((e: any) => ({ simulated_transactions: [{ error: String(e?.message ?? e) }] as any[] }));
+      const t: any = (sim as any).transaction_trace;
+      expect((sim as any).error ?? t?.validate_invocation?.revert_reason ?? t?.execute_invocation?.revert_reason).toBeTruthy();
+    },
+    TIMEOUT,
+  );
+
+  it("an unknown class and a hybrid account are refused", async () => {
+    const { address, keys, classical } = await deployClassical(WALLETS[0]!, RUN + 470);
+    const info = await kit.inspectAccount(provider, address);
+    const calls = kit.migrationCalls(info, keys, { verifierClass: kit.VERIFIERS["shake-baseline"] });
+    expect(await status((await classical.execute(calls)).transaction_hash)).toBe("SUCCEEDED");
+    const st = await kit.readClassicSigner(provider, address);
+    expect(st.family).toBe("hybrid");
+    expect(kit.classicRefusal(st, keys.ecdsaPublicKey)).toMatch(/upgraded to hybrid/);
+    expect(kit.classicRefusal({ ...st, family: "unknown" }, keys.ecdsaPublicKey)).toMatch(/does not know/);
+  }, TIMEOUT);
 });

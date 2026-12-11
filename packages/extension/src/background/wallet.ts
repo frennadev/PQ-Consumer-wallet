@@ -1,10 +1,10 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
-import { Account, RpcProvider, hash, num, uint256, type Call, type TypedData } from "starknet";
+import { Account, RpcProvider, hash, num, stark, uint256, type Call, type TypedData } from "starknet";
 import { allowancesInCalls, netChanges, tokensReceived, transfersInTrace } from "./changes.js";
 import {
   CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
   migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
-  same, verifyStoredKeys, type AccountInfo, type EcdsaProfile, type PreparedKeys,
+  same, verifyStoredKeys, readClassicSigner, classicRefusal, classicMessageRefusal, type AccountInfo, type EcdsaProfile, type PreparedKeys,
 } from "@pq-vault/kit";
 import { cleanTokenText, decodeCairoString, parseDecimals, visibleHeld } from "./tokens.js";
 import {
@@ -296,7 +296,13 @@ export async function importAccount(address: string, profile: EcdsaProfile, labe
   const acc: StoredAccount = { id: newId(), label: label || `Account ${accounts.length + 1}`, address: addr, profile, keyIndex, status, kind: info.kind, verified: false };
   await store.setAccounts([...accounts, acc]);
   await store.setLocal("selectedId", acc.id);
-  return { account: acc, info };
+  // A classic account works here as it is, unless it needs more than its ECDSA key (say so now).
+  let cannotSign: string | null = null;
+  if (status === "classical" && info.kind !== "pq-hybrid") {
+    const keys = await keysFor(profile, keyIndex);
+    cannotSign = await withProvider((p) => readClassicSigner(p, addr)).then((st) => classicRefusal(st, keys.ecdsaPublicKey), () => null);
+  }
+  return { account: acc, info, cannotSign };
 }
 
 /**
@@ -545,6 +551,12 @@ export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
           const state = await readHybridState(p, acc.address);
           if (isBootstrapExposed(state)) view.emergency = EXPOSED_WARNING;
           else view.problems!.push("account was upgraded outside this wallet: remove it and add it again");
+        } else if (await isUnlocked()) {
+          // Said up front, not only when a send is refused. Display only: signing reads it again
+          // from every provider (checkBeforeSigning).
+          const st = await readClassicSigner(p, acc.address).catch(() => null);
+          const why = st && classicRefusal(st, (await keysFor(acc.profile, acc.keyIndex)).ecdsaPublicKey);
+          if (why) view.cannotSign = `This wallet cannot sign for this account: ${why}.`;
         }
       } else if (acc.status === "undeployed") {
         const cls = await p.getClassHashAt(acc.address, "latest").catch(() => null);
@@ -632,23 +644,54 @@ async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): 
   return ok[0]!;
 }
 
+export type SignerKind = "hybrid" | "classical";
+
+/**
+ * Which signature an account gets: hybrid (ECDSA + Falcon) once upgraded, otherwise the account's
+ * own ECDSA key ("classic"). The checks before signing read the chain either way.
+ */
+export function signerFor(acc: StoredAccount): SignerKind {
+  if (acc.status === "undeployed") throw new Error("Deploy this account first.");
+  return acc.status === "hybrid" ? "hybrid" : "classical";
+}
+
+/** The C3 rescue: `migrate` alone on the account itself. The only ECDSA-signed call a pinned hybrid class gets. */
+const isRescue = (acc: StoredAccount, calls: Call[]) =>
+  calls.length === 1 && same(calls[0]!.contractAddress, acc.address) && calls[0]!.entrypoint === "migrate";
+
 /**
  * Threat model E4: reads the account from chain right before every signature, not only when the
  * account view refreshes, from every configured provider (readAgreed). A hybrid signature needs a
  * pinned class, registered keys equal to the keys derived from the words, and a pinned verifier.
- * Returns the class hash; the send refuses if it changed since the quote. Classical signatures
- * (migration only) get the class check.
+ * A classic (ECDSA-only) signature needs an allowlisted wallet class whose only signer is the key
+ * derived from the words: no guardian, co-signer, multisig, hardware or passkey signer
+ * (classicRefusal). An account already on a pinned hybrid class gets an ECDSA signature only for
+ * the C3 rescue, and only while it is exposed. Returns the class hash; the send refuses if it
+ * changed since the quote.
  */
-async function checkBeforeSigning(acc: StoredAccount, signer: "hybrid" | "classical"): Promise<string> {
-  if (signer === "classical") return readAgreed("account class", async (p) => num.toHex(await p.getClassHashAt(acc.address, "latest")));
+async function checkBeforeSigning(acc: StoredAccount, signer: SignerKind, calls: Call[]): Promise<string> {
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  if (signer === "classical") {
+    const st = await readAgreed("account class and signer", (p) => readClassicSigner(p, acc.address));
+    if (st.family === "hybrid") {
+      if (!isRescue(acc, calls)) throw new Error("refusing to sign: this account is upgraded to hybrid, so it needs ECDSA and Falcon signatures. Remove it and add it again.");
+      const state = await readAgreed("account class and keys", (p) => readHybridState(p, acc.address));
+      if (!isBootstrapExposed(state)) throw new Error("refusing to sign: this account's keys are already registered");
+      if (!same(state.ecdsaPublicKey, keys.ecdsaPublicKey)) throw new Error("refusing to sign: the ECDSA key stored on this account is not the key from your recovery words");
+      return st.classHash;
+    }
+    const why = classicRefusal(st, keys.ecdsaPublicKey);
+    if (why) throw new Error(`refusing to sign: ${why}`);
+    return st.classHash;
+  }
   const state = await readAgreed("account class and keys", (p) => readHybridState(p, acc.address));
-  const problems = verifyStoredKeys(state, await keysFor(acc.profile, acc.keyIndex));
+  const problems = verifyStoredKeys(state, keys);
   if (!isPinnedAccountClass(state.classHash)) problems.unshift(`account runs an unpinned class ${state.classHash}`);
   if (problems.length) throw new Error(`refusing to sign: ${problems.join("; ")}`);
   return state.classHash;
 }
 
-interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: "hybrid" | "classical"; classHash: string; expires: number }
+interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number }
 const prepared = new Map<string, Prepared>();
 
 /**
@@ -666,10 +709,15 @@ async function simulate(account: Account, calls: Call[], t: bigint) {
 const toPlainCalls = (calls: Call[]): FeeQuote["calls"] =>
   calls.map((c) => ({ contractAddress: num.toHex(c.contractAddress), entrypoint: c.entrypoint, calldata: ((c.calldata as string[]) ?? []).map((x) => num.toHex(x)) }));
 
-export async function prepareInvoke(accountId: string, calls: Call[], signer: "hybrid" | "classical" = "hybrid"): Promise<FeeQuote> {
+/**
+ * Checks, simulates (with signature validation) and holds a transaction for the confirmed send.
+ * `signer` defaults to the account's own (signerFor); the wallet's upgrade flows name it.
+ */
+export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind): Promise<FeeQuote> {
   const acc = await getAccount(accountId);
+  signer ??= signerFor(acc);
   const account = signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
-  const classHash = await checkBeforeSigning(acc, signer);
+  const classHash = await checkBeforeSigning(acc, signer, calls);
   const t = await tip();
   const sim = await simulate(account, calls, t);
   // The network refuses a transaction whose maximum fee exceeds the STRK balance, even though it
@@ -844,7 +892,7 @@ export async function sendPrepared(prepId: string) {
   if (!p || p.expires < Date.now()) throw new Error("this quote expired: review the transaction again");
   const acc = await getAccount(p.accountId);
   const account = p.signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
-  const classHash = await checkBeforeSigning(acc, p.signer);
+  const classHash = await checkBeforeSigning(acc, p.signer, p.calls);
   if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
   await store.dropBalances(acc.id).catch(() => {});
   const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip } as any);
@@ -1092,7 +1140,7 @@ export function dropPrepared(prepId: string) {
   prepared.delete(prepId);
 }
 
-// ---------------------------------------------------------------- swaps (AVNU quotes; signed here with the hybrid signer)
+// ---------------------------------------------------------------- swaps (AVNU quotes; signed here with the account's own signer)
 
 interface HeldSwap {
   accountId: string;
@@ -1147,7 +1195,7 @@ export interface SwapQuoteView {
  */
 export async function quoteSwap(accountId: string, sellToken: string, buyToken: string, sellAmountWei: string, slippage: number): Promise<SwapQuoteView> {
   const acc = await getAccount(accountId);
-  if (acc.status !== "hybrid") throw new Error("Upgrade this account to hybrid before swapping. A swap is signed with ECDSA and Falcon.");
+  signerFor(acc); // deployed: classic (ECDSA) or hybrid
   const sell = await tokenForSwap(sellToken);
   const buy = await tokenForSwap(buyToken);
   if (same(sell.token, buy.token)) throw new Error("Choose two different tokens.");
@@ -1190,8 +1238,8 @@ export async function quoteSwap(accountId: string, sellToken: string, buyToken: 
 }
 
 /**
- * Build AVNU's calls (approve, when needed, and the swap) and simulate them with the hybrid
- * signer. Refuses the quote unless the simulation matches it. The returned prep is sent with
+ * Build AVNU's calls (approve, when needed, and the swap) and simulate them with the account's
+ * signer (hybrid, or ECDSA for a classic account). Refuses the quote unless the simulation matches it. The returned prep is sent with
  * the ordinary send path.
  */
 export async function prepareSwap(accountId: string, quoteId: string, slippage: number): Promise<FeeQuote & { minReceived: string; historyLabel: string; sellAmount: string; buyToken: string }> {
@@ -1214,7 +1262,7 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
     guard: GUARD_INSTANCE,
   });
   const minOut = minReceived(held.quote.buyAmount, slippage);
-  const fee = await prepareInvoke(accountId, built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata })), "hybrid");
+  const fee = await prepareInvoke(accountId, built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata })));
   try {
     assertSwapFills(fee.changes, { sellToken: held.quote.sellToken, buyToken: held.quote.buyToken, sellAmount: held.quote.sellAmount, minOut });
   } catch (e) {
@@ -1246,11 +1294,19 @@ export async function waitTx(txHash: string) {
   return r;
 }
 
+/**
+ * SNIP-12 signature for a dapp: 62 felts (ECDSA + Falcon) for a hybrid account, the plain [r, s]
+ * that the account's own wallet would give for a classic one. Checked on chain first, like a send.
+ */
 export async function signTypedData(accountId: string, typedData: TypedData) {
   const acc = await getAccount(accountId);
-  const account = await hybridAccount(acc);
-  await checkBeforeSigning(acc, "hybrid");
-  return (await account.signMessage(typedData)) as unknown as string[];
+  const signer = signerFor(acc);
+  const account = signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
+  const classHash = await checkBeforeSigning(acc, signer, []);
+  const why = signer === "classical" ? classicMessageRefusal(classHash) : null;
+  if (why) throw new Error(`refusing to sign: ${why}`);
+  // starknet.js returns a plain key's signature as an { r, s } object: dapps get felts.
+  return stark.formatSignature(await account.signMessage(typedData));
 }
 
 // ---------------------------------------------------------------- migration (spec s5 flow)

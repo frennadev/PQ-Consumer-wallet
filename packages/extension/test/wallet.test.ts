@@ -39,6 +39,8 @@ const chain = {
   declared: new Set<string>(), // class hashes getClassByHash finds
   storage: {} as Record<string, string>, // storage slot -> value, for getStorageAt
   onExecute: null as null | (() => void), // what the chain looks like after a sent tx lands
+  classic: {} as Record<string, unknown>, // signer setup readClassicSigner reports, over the class defaults
+  lastSigner: null as unknown, // signer the last executed/signed Account was built with
 };
 const RPC_A = "https://rpc-a.test";
 const RPC_B = "https://rpc-b.test";
@@ -70,12 +72,14 @@ vi.mock("starknet", async (orig) => {
       return { simulated_transactions: [{ transaction_trace: {}, resourceBounds: chain.fees.bounds, overall_fee: 1n, unit: "FRI" }] };
     }
     async execute(calls: any, details?: any) {
+      chain.lastSigner = this.opts.signer;
       chain.fees.sentDetails = details;
       chain.executed.push(calls);
       chain.onExecute?.();
       return { transaction_hash: "0xfeed" };
     }
-    async signMessage() { return ["0x1"]; }
+    // Like starknet.js: a custom signer's array as it is, a plain key's signature as { r, s }.
+    async signMessage() { chain.lastSigner = this.opts.signer; return typeof this.opts.signer === "string" ? { r: 1n, s: 2n, recovery: 0 } : ["0x1"]; }
   }
   return { ...real, RpcProvider, Account };
 });
@@ -90,6 +94,16 @@ vi.mock("@pq-vault/kit", async (orig) => {
       const s = structuredClone(chain.state);
       if (p.nodeUrl === chain.liar) s.falconFelts = s.falconFelts.map(() => "0x1");
       return s;
+    },
+    readClassicSigner: async (p: any) => {
+      if (p.nodeUrl === chain.down) throw new Error("fetch failed");
+      if (p.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
+      const cls = p.nodeUrl === chain.liar ? "0xbad" : chain.classHash;
+      if (real.isPinnedAccountClass(cls)) return { classHash: cls, family: "hybrid", starkKeys: [] };
+      const c = real.classicClass(cls);
+      if (!c) return { classHash: cls, family: "unknown", starkKeys: [] };
+      const defaults = c.family === "argent" ? { owners: 1, ownerType: 0, guardian: false } : c.family === "braavos" ? { strongSigners: 0, multisigThreshold: 0 } : {};
+      return { classHash: cls, family: c.family, label: c.label, starkKeys: [keys.ecdsaPublicKey], ...defaults, ...structuredClone(chain.classic) };
     },
     inspectAccount: async (_p: unknown, address: string) => ({
       address, classHash: chain.classHash, kind: chain.kind, migratable: chain.kind !== "pq-hybrid", needs: [], drops: [], reason: "", currentEcdsaKey: null,
@@ -110,6 +124,9 @@ const vectors = JSON.parse(readFileSync(new URL("../../kit/test/fixtures/vectors
 const WORDS: string = vectors.keyVectors.find((v: any) => v.source.includes("public fixture 0")).words;
 
 let keys: Awaited<ReturnType<typeof wallet.keysFor>>;
+const ARGENT_040 = "0x036078334509b514626504edc9fb252328d1a240e4e948bef8d0c08dff45927f";
+const ARGENT_050 = "0x073414441639dcd11d1846f287650a00c60c416b9d3ba45d31c651672125b2c2";
+const BRAAVOS_120 = "0x3957f9f5a1cbfe918cedc2015c85200ca51a5f7506ecb6de98a5207b759bf8a";
 const pinned = kit.CLASSES.HybridMigratableAccount;
 const goodState = () => ({ classHash: pinned, registered: true, ecdsaPublicKey: keys.ecdsaPublicKey, falconFelts: [...keys.falconFelts], verifierClassHash: kit.VERIFIERS["shake-baseline"] });
 const account = (over: Record<string, unknown> = {}) => ({ id: "a1", label: "A", address: "0xabc", profile: "pq", keyIndex: 0, status: "hybrid", verified: true, ...over });
@@ -130,6 +147,8 @@ beforeEach(async () => {
   chain.declared = new Set();
   chain.storage = {};
   chain.onExecute = null;
+  chain.classic = {};
+  chain.lastSigner = null;
   local.accounts = [account()];
   local.settings = { autoLockMinutes: 15, rpcUrls: [RPC_A, RPC_B] };
 });
@@ -170,18 +189,138 @@ describe("checks right before signing (threat model E4)", () => {
     await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/not registered/);
   });
 
-  it("classical (migration) send refuses if the class changed since the quote", async () => {
+  it("classical send refuses if the class changed since the quote", async () => {
     local.accounts = [account({ status: "classical" })];
     chain.classHash = kit.OZ_ACCOUNT_CLASS;
-    const q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
-    chain.classHash = pinned;
+    let q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
+    chain.classHash = ARGENT_040; // another allowlisted class, same key
     await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/class changed since the quote/);
+    chain.classHash = kit.OZ_ACCOUNT_CLASS;
+    q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
+    chain.classHash = pinned; // upgraded meanwhile: no ECDSA-only signature for it
+    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/refusing to sign: this account is upgraded to hybrid/);
     expect(chain.executed).toHaveLength(0);
   });
 
   it("typed-data signing is checked too", async () => {
     chain.state.falconFelts[3] = "0x1";
     await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/refusing to sign/);
+  });
+});
+
+describe("classic accounts: ECDSA signing without the upgrade", () => {
+  const classic = (over: Record<string, unknown> = {}) => { local.accounts = [account({ status: "classical", verified: false, ...over })]; };
+  const transfer = () => wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)]);
+  beforeEach(() => { chain.classHash = kit.OZ_ACCOUNT_CLASS; classic(); });
+
+  it("a classic OpenZeppelin account sends with its ECDSA key, checked and simulated first", async () => {
+    const q = await transfer();
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+    expect(chain.lastSigner).toBe(keys.ecdsaPrivateKey); // the plain key: [r, s], no Falcon
+  });
+
+  it.each([["Argent 0.4.0", ARGENT_040], ["Argent 0.5.0", ARGENT_050], ["Braavos 1.2.0", BRAAVOS_120]])("%s without extra signers is signed too", async (_, cls) => {
+    chain.classHash = cls;
+    expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
+  });
+
+  it("an undeployed account must be deployed first", async () => {
+    classic({ status: "undeployed" });
+    await expect(transfer()).rejects.toThrow(/Deploy this account first/);
+  });
+
+  it("refuses a Ready/Argent account with a guardian (2FA): its transactions need the guardian", async () => {
+    chain.classHash = ARGENT_040;
+    chain.classic = { guardian: true };
+    await expect(transfer()).rejects.toThrow(/refusing to sign: this Ready \/ Argent X 0\.4\.0 account has a guardian/);
+    expect(chain.executed).toHaveLength(0);
+  });
+
+  it("refuses when a guardian is added between quote and send", async () => {
+    chain.classHash = ARGENT_050;
+    const q = await transfer();
+    chain.classic = { guardian: true };
+    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/has a guardian/);
+    expect(chain.executed).toHaveLength(0);
+  });
+
+  it("refuses Argent accounts with several owners or a non-STARK owner", async () => {
+    chain.classHash = ARGENT_050;
+    chain.classic = { owners: 2, starkKeys: [] };
+    await expect(transfer()).rejects.toThrow(/has 2 owners/);
+    chain.classic = { ownerType: 4, starkKeys: [] };
+    await expect(transfer()).rejects.toThrow(/owner is not a Starknet key/);
+  });
+
+  it("refuses Braavos accounts with a hardware/passkey signer or multisig", async () => {
+    chain.classHash = BRAAVOS_120;
+    chain.classic = { strongSigners: 1 };
+    await expect(transfer()).rejects.toThrow(/hardware or passkey signer/);
+    chain.classic = { multisigThreshold: 2 };
+    await expect(transfer()).rejects.toThrow(/is a multisig/);
+  });
+
+  it("refuses a class that is not on the allowlist", async () => {
+    chain.classHash = "0x1234";
+    await expect(transfer()).rejects.toThrow(/runs a class this wallet does not know \(0x1234\)/);
+  });
+
+  it("refuses when the on-chain key is not the key from the words, also between quote and send", async () => {
+    chain.classic = { starkKeys: ["0x123"] };
+    await expect(transfer()).rejects.toThrow(/not the key from your recovery words/);
+    chain.classic = {};
+    const q = await transfer();
+    chain.classic = { starkKeys: ["0x123"] };
+    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/not the key from your recovery words/);
+    expect(chain.executed).toHaveLength(0);
+  });
+
+  it("refuses when providers disagree about the signer setup", async () => {
+    chain.liar = RPC_B;
+    await expect(transfer()).rejects.toThrow(/disagree about the account class and signer/);
+  });
+
+  it("an account upgraded outside the wallet gets no ECDSA-only signature", async () => {
+    chain.classHash = pinned;
+    await expect(transfer()).rejects.toThrow(/upgraded to hybrid/);
+  });
+
+  it("a bootstrap-exposed account gets an ECDSA signature for the rescue only", async () => {
+    chain.classHash = pinned;
+    chain.state = { ...goodState(), registered: false, falconFelts: [], verifierClassHash: "0x0" };
+    await expect(transfer()).rejects.toThrow(/upgraded to hybrid/);
+    const migrate = { contractAddress: "0xabc", entrypoint: "migrate", calldata: ["0x1"] };
+    await expect(wallet.prepareInvoke("a1", [migrate, migrate])).rejects.toThrow(/upgraded to hybrid/);
+    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/upgraded to hybrid/);
+  });
+
+  it("typed data: the plain [r, s] felts, after the same checks", async () => {
+    expect(await wallet.signTypedData("a1", {} as any)).toEqual(["0x1", "0x2"]);
+    expect(chain.lastSigner).toBe(keys.ecdsaPrivateKey);
+    chain.classHash = ARGENT_040;
+    chain.classic = { guardian: true };
+    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/has a guardian/);
+  });
+
+  it("typed data for an OKX account is refused (its own check rejects [r, s]); its transactions are signed", async () => {
+    chain.classHash = "0x1c0bb51e2ce73dc007601a1e7725453627254016c28f118251a71bbb0507fcb";
+    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/OKX accounts do not accept message signatures/);
+    expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
+  });
+
+  it("the home screen says up front when the wallet cannot sign for an account", async () => {
+    expect((await wallet.refreshAccount(local.accounts[0])).cannotSign).toBeUndefined();
+    chain.classHash = ARGENT_040;
+    chain.classic = { guardian: true };
+    expect((await wallet.refreshAccount(local.accounts[0])).cannotSign).toMatch(/cannot sign for this account: this Ready \/ Argent X 0\.4\.0 account has a guardian/);
+  });
+
+  it("a hybrid account is never signed with ECDSA alone by default", async () => {
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
+    expect(chain.lastSigner).not.toBe(keys.ecdsaPrivateKey);
+    expect(chain.lastSigner).toBeInstanceOf(kit.HybridSigner);
   });
 });
 
