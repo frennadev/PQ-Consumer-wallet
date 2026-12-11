@@ -309,6 +309,8 @@ async function flow() {
     await shot(popup, "07-rotated");
   } finally {
     writeFileSync(resolve(HERE, `.results${SUFFIX}-flow.json`), JSON.stringify(results, null, 2));
+    // Every open page as it was when the flow ended, so a failure shows what the user would see.
+    for (const [i, p] of ctx.pages().entries()) await shot(p, `zz-end-${i}`);
     await ctx.close();
   }
 }
