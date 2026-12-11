@@ -549,6 +549,8 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12.5px; l
 .result .btn { align-self: stretch; }
 .result__icon { display: grid; place-items: center; width: 72px; height: 72px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, rgb(92 242 176 / 0.35), rgb(155 123 255 / 0.18) 70%); color: var(--success); animation: pop 420ms var(--ease-out) both; }
 .result__title { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+.result__icon--bad { background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--danger) 30%, transparent), var(--danger-soft) 70%); color: var(--danger); }
+.result__icon--wait { color: var(--muted); }
 @keyframes pop { from { transform: scale(0.6); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* Migration progress: a vertical stepper. */
@@ -860,7 +862,12 @@ button.tx:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px;
 .tx__icon .token, .tx__icon .asset__logo, .tx__icon .asset__glyph { position: static; box-shadow: none; }
 .tx__dir { position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--raised); color: var(--muted); box-shadow: 0 0 0 2px var(--surface); }
 .tx__icon--receive .tx__dir { color: var(--success); background: color-mix(in srgb, var(--success) 18%, var(--surface)); }
-.tx__value { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; flex: none; max-width: 48%; }
+.tx__value { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; flex: none; max-width: 46%; min-width: 0; }
+.tx__value .tx__amount { display: flex; align-items: baseline; gap: 0.25em; white-space: nowrap; }
+.tx__amount span { min-width: 3ch; max-width: 7ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx__sub { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tx__sub > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge--tiny { font-size: 10.5px; padding: 1px 7px; }
 .tx__value small { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .tx__amount { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .badge--pending { color: var(--text); }
@@ -910,7 +917,24 @@ button.tx:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px;
 .recent-row__main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
 .recent-row__main code { font-size: 12.5px; }
 .recent-row__main small { font-size: 12px; color: var(--muted); }
-.tx-state { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 13px; color: var(--muted); }
+.tx-state { display: flex; align-items: flex-start; justify-content: center; gap: 7px; max-width: 32ch; margin: 0 auto; font-size: 13px; line-height: 1.45; color: var(--muted); text-align: left; }
+.tx-state > .ico, .tx-state > .spinner { flex: none; margin-top: 2px; }
+.tx-state--bad { color: var(--danger); }
+.review-to { display: flex; flex-direction: column; gap: 6px; }
+.review-to .label { padding: 0 2px; }
+.hint--bad { color: var(--danger); margin-top: -6px; }
+.send-token { display: flex; justify-content: center; }
+.tok-btn__sym, .segmented__sym { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.asset--pick { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: var(--r-md); }
+button.asset--pick:hover, button.asset--pick.is-on { background: var(--raised); }
+button.asset--pick:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* Home when the network did not answer: older balances, said so. */
+.updating--stale { color: var(--warning); }
+.assets--stale .asset__value b { color: var(--muted); }
+.offline { align-items: flex-start; }
+.offline__body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.offline__actions { display: flex; align-items: center; gap: 14px; }
+.offline .err-details { margin: 0; }
 .result .addr-cell { justify-content: center; }
 .test-tx .tx-state { justify-content: flex-start; }
 .steps li.next { color: var(--text); font-weight: 700; }

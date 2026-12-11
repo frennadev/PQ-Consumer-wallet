@@ -1,5 +1,5 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
-import { Account, RpcProvider, hash, num, stark, uint256, type Call, type TypedData } from "starknet";
+import { Account, RpcProvider, Signer, hash, num, stark, uint256, type Call, type TypedData } from "starknet";
 import { allowancesInCalls, netChanges, tokensReceived, transfersInTrace } from "./changes.js";
 import {
   CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
@@ -85,6 +85,15 @@ export async function revealWords(password: string) {
 /** Transport problems worth another try: rate limits, timeouts, gateway errors. Never contract errors. */
 const TRANSIENT = /fetch|network|timeout|ECONN|50[234]|429|too many requests|too fast|cu limit|rate limit/i;
 export const isTransient = (e: any) => TRANSIENT.test(String(e?.message ?? e));
+/**
+ * The JSON-RPC error code a node answered with (starknet.js RpcError keeps it on baseError), or
+ * undefined for transport errors. Codes are matched as numbers, never by searching the message:
+ * "429" or an address ending in ...20 must not read as error 29 or 20.
+ */
+export function rpcCode(e: any): number | undefined {
+  const c = e?.baseError?.code ?? e?.code;
+  return typeof c === "number" ? c : undefined;
+}
 /** Pause between retries; tests shorten it. */
 export const retryDelay = { ms: 400 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -577,7 +586,12 @@ export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
       }
     });
   } catch (e: any) {
-    view.problems!.push(`could not reach ${NETWORK_LABEL} RPC: ${e?.message ?? e}`);
+    // Said once, in plain words, by the home screen; the last balances read stay on screen.
+    view.balancesError = String(e?.message ?? e).slice(0, 2000);
+    if (!view.balances) {
+      const c = await store.cachedBalances(acc.id, acc.address).catch(() => null);
+      if (c) { view.balances = { STRK: c.STRK, ETH: c.ETH }; view.balancesCachedAt = c.at; }
+    }
   }
   return view;
 }
@@ -619,17 +633,41 @@ export async function getAccount(id: string) {
 
 // cairoVersion "1": every account this wallet signs for is Cairo 1 (Cairo 0 cannot migrate), and
 // without it starknet.js fetches the whole class on every signature to find out.
-async function hybridAccount(acc: StoredAccount) {
+/** Called with the hash of each transaction signed, right after signing and before it is submitted. */
+type OnSigned = (txHash: string) => Promise<void>;
+
+/**
+ * starknet.js signs the transaction hash it computed from the exact details it then submits, so
+ * the hash handed to signRaw is the transaction's hash: known before the network answers.
+ */
+class RecordingHybridSigner extends HybridSigner {
+  constructor(keys: PreparedKeys, private readonly onSigned: OnSigned) { super(keys); }
+  protected async signRaw(msgHash: string): Promise<any> {
+    const sig = await super.signRaw(msgHash);
+    await this.onSigned(num.toHex(msgHash));
+    return sig;
+  }
+}
+class RecordingSigner extends Signer {
+  constructor(pk: string, private readonly onSigned: OnSigned) { super(pk); }
+  protected async signRaw(msgHash: string): Promise<any> {
+    const sig = await super.signRaw(msgHash);
+    await this.onSigned(num.toHex(msgHash));
+    return sig;
+  }
+}
+
+async function hybridAccount(acc: StoredAccount, onSigned?: OnSigned) {
   if (acc.status !== "hybrid") throw new Error("this account is not hybrid yet: upgrade it first");
   const keys = await keysFor(acc.profile, acc.keyIndex);
   const p = await provider();
-  return new Account({ provider: p, address: acc.address, signer: new HybridSigner(keys), cairoVersion: "1" });
+  return new Account({ provider: p, address: acc.address, signer: onSigned ? new RecordingHybridSigner(keys, onSigned) : new HybridSigner(keys), cairoVersion: "1" });
 }
 
-async function classicalAccount(acc: StoredAccount) {
+async function classicalAccount(acc: StoredAccount, onSigned?: OnSigned) {
   const keys = await keysFor(acc.profile, acc.keyIndex);
   const p = await provider();
-  return new Account({ provider: p, address: acc.address, signer: keys.ecdsaPrivateKey, cairoVersion: "1" });
+  return new Account({ provider: p, address: acc.address, signer: onSigned ? new RecordingSigner(keys.ecdsaPrivateKey, onSigned) : keys.ecdsaPrivateKey, cairoVersion: "1" });
 }
 
 /**
@@ -956,12 +994,21 @@ async function tokenEffects(address: string, calls: Call[], sim: any): Promise<{
 const sending = new Map<string, { at: number; run: Promise<string> }>();
 const SENT_KEEP_MS = 15 * 60_000;
 
+/** The node answered the submission with an error: it refused the transaction, nothing is on its way. */
+const refusedByNode = (e: unknown) => { const c = rpcCode(e); return c !== undefined && c > 0 && c !== 59; /* 59: already known */ };
+
 /**
  * Signs and sends a prepared transaction, once. The prepared entry is taken out before anything
  * else, and a repeated call with the same prepId (a double click, a message delivered twice, a
- * second window) returns the same transaction hash or error instead of signing again.
+ * second window) returns the same transaction hash instead of signing again.
+ *
+ * `onSigned` runs with the transaction hash after signing and before submitting (the caller saves
+ * its history note there). If the submission then fails on transport, the node may have the
+ * transaction: the hash is returned (never "try again", which could pay twice) and the caller
+ * follows it; it turns "dropped" if no node knows it after a few minutes. A failure before
+ * submitting, or a refusal by the node, forgets the prepId: the caller reviews again.
  */
-export function sendPrepared(prepId: string): Promise<string> {
+export function sendPrepared(prepId: string, onSigned?: OnSigned): Promise<string> {
   const now = Date.now();
   for (const [k, v] of sending) if (now - v.at > SENT_KEEP_MS) sending.delete(k);
   const known = sending.get(prepId);
@@ -969,23 +1016,39 @@ export function sendPrepared(prepId: string): Promise<string> {
   const p = prepared.get(prepId);
   prepared.delete(prepId);
   if (!p || p.expires < now) return Promise.reject(new Error("this quote expired: review the transaction again"));
-  const run = signAndSend(p);
+  const run = signAndSend(p, onSigned);
   sending.set(prepId, { at: now, run });
-  run.catch(() => {});
+  // Nothing was submitted (or the node refused it): a retry must not get this old error back.
+  run.catch(() => { if (sending.get(prepId)?.run === run) sending.delete(prepId); });
   return run;
 }
 
-async function signAndSend(p: Prepared): Promise<string> {
+/** Hashes submitted without an answer from the node (the send screen says "checking"). */
+const unconfirmed = new Set<string>();
+export const wasUnconfirmed = (txHash: string) => unconfirmed.has(normHash(txHash));
+
+async function signAndSend(p: Prepared, onSigned?: OnSigned): Promise<string> {
   const acc = await getAccount(p.accountId);
-  const account = p.signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
-  // The nonce is read alongside the check (the same read starknet.js would make inside execute).
-  const nonceRead = account.getNonce();
+  let signed: string | null = null;
+  const record: OnSigned = async (h) => { signed = h; await onSigned?.(h).catch(() => {}); };
+  const account = p.signer === "hybrid" ? await hybridAccount(acc, record) : await classicalAccount(acc, record);
+  // The nonce is read alongside the check. At the block being built (pre_confirmed), so a send
+  // right after another one gets the next nonce; nodes without that block id answer for latest.
+  const nonceRead = account.getNonce("pre_confirmed" as any).catch((e) => (isTransient(e) ? Promise.reject(e) : account.getNonce("latest")));
   nonceRead.catch(() => {});
   const classHash = await checkBeforeSigning(acc, p.signer, p.calls);
   if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
   const nonce = await nonceRead;
   await store.dropBalances(acc.id).catch(() => {});
-  const { transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any);
+  let transaction_hash: string;
+  try {
+    ({ transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any));
+  } catch (e) {
+    if (!signed || refusedByNode(e)) throw e;
+    // Signed and possibly submitted, but no answer: follow the hash instead of failing.
+    unconfirmed.add(normHash(signed));
+    return signed;
+  }
   if (p.receives?.length) await rememberTokens(acc, p.receives, 0).catch(() => {});
   return transaction_hash;
 }
@@ -1047,7 +1110,11 @@ export async function otherTokenForSend(accountId: string, token: string): Promi
   const added = (await customTokensOf(acc)).some((t) => same(t.token, token));
   if (!discovered && !added) throw new Error("unknown token: add it by contract address first");
   const custom = (await customTokensOf(acc)).find((t) => same(t.token, token));
-  return custom ?? tokenInfo(token);
+  if (custom) return custom;
+  // Decimals from what the wallet read before, else from the contract itself; never a guess (an
+  // index row with unknown decimals would otherwise send raw units).
+  const meta = ((await store.getLocal("tokenMeta")) ?? {})[num.toHex(token)];
+  return meta ? { token: num.toHex(token), ...meta } : readErc20(token);
 }
 
 /** Contracts that sent Transfer events to `who` in [from, to] (Cairo 1 tokens: `to` is the second key). */
@@ -1516,7 +1583,7 @@ export async function txStatus(txHash: string): Promise<{ state: TxState; reason
     if (fin === "ACCEPTED_ON_L2" || fin === "ACCEPTED_ON_L1") return { state: exec === "SUCCEEDED" || !exec ? "succeeded" : "reverted" };
     return { state: "pending" };
   } catch (e: any) {
-    if (/not found|29\b/i.test(String(e?.message ?? e))) return { state: "unknown" };
+    if (rpcCode(e) === 29 || /transaction hash not found/i.test(String(e?.message ?? e))) return { state: "unknown" };
     return { state: "pending" }; // could not ask now: treat as still on its way
   }
 }
@@ -1712,7 +1779,7 @@ const HISTORY_EXTRAS_MS = 3_000; // block times and labels for the lines shown
 const HISTORY_PAGES = 10; // pages of 100 per filter before a window counts as too big
 
 /** Scan layout: 3 = STRK and ETH out, any token in, plus receipts (with the fee) of own transactions. */
-const HISTORY_V = 3;
+const HISTORY_V = 4; // 4: events carry their filter (src) and event index
 
 /** "STRK", "ETH", or the normalized contract address of any other token. */
 export function tokenKey(address: string): string {
@@ -1735,7 +1802,7 @@ async function scanTransfers(address: string, from: number, to: number): Promise
     { address: TOKENS.ETH.address, keys: [[TRANSFER_KEY], [who]] },
     { keys: [[TRANSFER_KEY], [], [who]] },
   ];
-  await Promise.all(filters.map((f) => withProvider(async (p) => {
+  await Promise.all(filters.map((f, src) => withProvider(async (p) => {
     const found: RawEvent[] = [];
     let continuation_token: string | undefined;
     for (let page = 0; ; page++) {
@@ -1744,10 +1811,10 @@ async function scanTransfers(address: string, from: number, to: number): Promise
       const r: any = await timed(p.getEvents({ from_block: { block_number: from }, to_block: { block_number: to }, ...(f.address ? { address: f.address } : {}), keys: f.keys, chunk_size: 100, continuation_token } as any), HISTORY_CALL_MS)
         .catch((e) => { throw new Error(`events: network error from the node (${String(e?.message ?? e).slice(0, 120)})`); });
       for (const e of r.events ?? []) {
-        const src = e.from_address ?? f.address;
-        if (!src) continue;
-        const t = parseTransfer(tokenKey(src), e);
-        if (t) found.push(t);
+        const from_address = e.from_address ?? f.address;
+        if (!from_address) continue;
+        const t = parseTransfer(tokenKey(from_address), e);
+        if (t) { t.src = src; found.push(t); }
       }
       continuation_token = r.continuation_token;
       if (!continuation_token) break;
@@ -1975,7 +2042,15 @@ export async function accountHistory(accountId: string, count = HISTORY_PAGE, ol
 }
 
 /** Where the recent transactions this wallet sent stand (for a pending line that should update). */
-export async function pendingStatus(accountId: string): Promise<{ hash: string; state: TxState; reason?: string }[]> {
+export async function pendingStatus(accountId: string, only?: string): Promise<{ hash: string; state: TxState; reason?: string; unconfirmed?: boolean }[]> {
+  if (only) {
+    // One transaction (the send screen follows just the one it sent).
+    const s = await txStatus(only);
+    const h = normHash(only);
+    noteStatus.set(h, { ...s, at: Date.now() });
+    if (s.state !== "unknown") unconfirmed.delete(h);
+    return [{ hash: h, ...s, ...(unconfirmed.has(h) ? { unconfirmed: true } : {}) }];
+  }
   const notes = (await notesOf(accountId)).filter((n) => Date.now() - n.at < NOTE_PENDING_MS).slice(-6);
   return Promise.all(notes.map(async (n) => {
     const s = await txStatus(n.hash);
@@ -2014,13 +2089,13 @@ export async function checkRecipient(accountId: string, to: string): Promise<Rec
   const acc = await getAccount(accountId);
   if (!isAddress(to)) return { kind: "unknown" };
   const addr = num.toHex(to.trim());
-  const known = (await recentRecipients(accountId, 50)).some((r) => same(r.address, addr)) || undefined;
+  const known = (await recentRecipients(accountId, Infinity)).some((r) => same(r.address, addr)) || undefined;
   const builtin = builtinInfo(addr);
   if (builtin) return { kind: "token", symbol: builtin.symbol, known };
   if (same(addr, acc.address)) return { kind: "account", known };
   try {
     const cls = await timed(withProvider((p) => p.getClassHashAt(addr, "latest")), 4_000).catch((e) => {
-      if (/not found|20\b|uninitialized/i.test(String(e?.message ?? e))) return null;
+      if (rpcCode(e) === 20 || /contract not found/i.test(String(e?.message ?? e))) return null;
       throw e;
     });
     if (!cls) return { kind: "undeployed", known };
@@ -2042,17 +2117,37 @@ export async function checkRecipient(accountId: string, to: string): Promise<Rec
 
 /**
  * Review step of a token send. Refuses recipients that are obviously wrong (an Ethereum address,
- * a token contract) and, for STRK, an amount that leaves too little for the
- * network's fee limit.
+ * a token contract: also one only the chain can tell, whatever the popup managed to check), an
+ * amount above the balance, and, for STRK, an amount that leaves too little for the network's fee
+ * limit.
  */
 export async function prepareTransfer(accountId: string, token: string, to: string, amountWei: bigint, decimals = 18, symbol = token): Promise<FeeQuote> {
   const raw = String(to).trim();
   if (looksLikeEthAddress(raw)) throw new Error("This looks like an Ethereum address. Starknet addresses are longer (up to 64 hex digits). Sending here would lose the funds.");
   if (!isAddress(raw)) throw new Error("Enter a valid Starknet address.");
+  if (amountWei <= 0n) throw new Error("Enter an amount.");
   // This account's own address is allowed (it only costs the fee); the send screen warns about it.
   const contract = token === "STRK" || token === "ETH" ? TOKENS[token].address : token;
   if (same(raw, contract) || builtinInfo(raw)) throw new Error("That is a token contract, not a wallet. Tokens sent there are lost.");
-  const q = await prepareInvoke(accountId, [transferCall(token, raw, amountWei)]);
+  const acc = await getAccount(accountId);
+  // The recipient check, the balance and the quote run together; their verdicts are taken in that order.
+  const [recipient, balance, quote] = await Promise.allSettled([
+    checkRecipient(accountId, raw),
+    withProvider((p) => balanceOf(p, contract, acc.address)),
+    prepareInvoke(accountId, [transferCall(token, raw, amountWei)]),
+  ]);
+  const drop = () => { if (quote.status === "fulfilled") dropPrepared(quote.value.prepId); };
+  if (recipient.status === "fulfilled" && recipient.value.kind === "token") {
+    drop();
+    const sym = recipient.value.symbol;
+    throw new Error(`That is ${sym ? `the ${sym}` : "a"} token contract, not a wallet. Tokens sent there are lost.`);
+  }
+  if (balance.status === "fulfilled" && amountWei > BigInt(balance.value)) {
+    drop();
+    throw new Error(`Amount is more than your balance (${formatUnits(balance.value, decimals, 6)} ${symbol}).`);
+  }
+  if (quote.status === "rejected") throw quote.reason;
+  const q = quote.value;
   if (token === "STRK" && amountWei + BigInt(q.maxFee) > BigInt(q.balance)) {
     dropPrepared(q.prepId);
     const max = BigInt(q.balance) - BigInt(q.maxFee);

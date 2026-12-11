@@ -1,8 +1,9 @@
 import { friendlyError } from "../shared/errors.js";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { AccountView, FeeQuote } from "../shared/types.js";
 import { formatUnits } from "../shared/format.js";
+import { padAddress } from "../shared/input.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
@@ -140,10 +141,13 @@ export function TokenIcon({ sym, size = 36 }: { sym: "STRK" | "ETH"; size?: numb
 // ---------------------------------------------------------------- notices
 
 export function Err({ msg }: { msg: string | null }) {
+  // Errors sit right above the button they are about; bring a new one into view.
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (msg) ref.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [msg]);
   if (!msg) return null;
   const f = friendlyError(msg);
   return (
-    <div class="error" role="alert">
+    <div class="error" role="alert" ref={ref}>
       <Icon name="alert" size={16} />
       <div class="error__body">
         {f.text}
@@ -294,11 +298,12 @@ export function AddressQr({ value }: { value: string }) {
   return <div class="qr" role="img" aria-label="QR code of this address">{svg ? <div class="qr__code" dangerouslySetInnerHTML={{ __html: svg }} /> : <Skeleton w="100%" />}</div>;
 }
 
-/** Address split into groups of four for reading aloud and comparing. */
+/** Address split into groups of four for reading aloud and comparing, padded to 64 hex digits
+ *  (the form other wallets and explorers show), so the groups line up with theirs. */
 export function AddressGroups({ address }: { address: string }) {
-  const hex = address.replace(/^0x/, "");
+  const hex = padAddress(address).replace(/^0x/, "");
   const groups = hex.match(/.{1,4}/g) ?? [];
-  return <code class="addr-full" aria-label={address}><span class="addr-full__pre">0x</span>{groups.map((g, i) => <span key={i}>{g}</span>)}</code>;
+  return <code class="addr-full" aria-label={padAddress(address)}><span class="addr-full__pre">0x</span>{groups.map((g, i) => <span key={i}>{g}</span>)}</code>;
 }
 
 /** A site's icon from Chrome's own favicon cache (the "favicon" permission: no request goes to the

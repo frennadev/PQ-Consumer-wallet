@@ -82,6 +82,15 @@ export function addTxNote(n: TxNote) {
   noteQueue = run.catch(() => {});
   return run;
 }
+/** Takes back a note written just before submitting, when the network refused the transaction. */
+export function removeTxNote(hash: string) {
+  const run = noteQueue.then(async () => {
+    const notes = (await getLocal("txNotes")) ?? [];
+    await setLocal("txNotes", notes.filter((n) => { try { return BigInt(n.hash) !== BigInt(hash); } catch { return true; } }));
+  });
+  noteQueue = run.catch(() => {});
+  return run;
+}
 
 // ---------------------------------------------------------------- balance cache
 // Last balances read per account, so the wallet can show numbers at once while it reads fresh ones.

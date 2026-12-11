@@ -125,9 +125,12 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     const info = builtin ? null : await wallet.otherTokenForSend(String(id), String(token));
     return wallet.maxSendable(String(id), builtin ? token : info!.token);
   },
-  prepareSend: async ({ id, token, to, amountWei }) => {
+  prepareSend: async ({ id, token, to, amountWei, decimals }) => {
     const builtin = token === "STRK" || token === "ETH";
     const info = builtin ? { token, symbol: token, decimals: 18 } : await wallet.otherTokenForSend(id, String(token));
+    // The popup turned the typed amount into base units with these decimals: they must be the
+    // contract's, or the amount sent is off by powers of ten.
+    if (decimals != null && Number(decimals) !== info.decimals) throw new Error(`The wallet could not confirm ${info.symbol}'s decimals. Go back and select the token again.`);
     const amount = BigInt(amountWei);
     const q = await wallet.prepareTransfer(id, builtin ? token : info.token, String(to), amount, info.decimals, info.symbol);
     pendingSends.set(q.prepId, {
@@ -147,13 +150,25 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return q;
   },
   // Sends once per prepId: a second call (double click, second window) gets the same hash back.
+  // The history note is written after signing and before submitting, so a transaction whose
+  // submission got no answer is still listed and followed (never sent twice by a "try again").
   send: async ({ prepId }) => {
     const meta = pendingSends.get(prepId);
-    const hash = await wallet.sendPrepared(prepId).catch((e) => { pendingSends.delete(prepId); throw e; });
-    if (meta && pendingSends.delete(prepId)) note(meta.accountId, hash, meta.label, meta.extra);
-    return hash;
+    let noted: string | null = null;
+    const saveNote = async (hash: string) => {
+      if (!meta || !pendingSends.delete(prepId)) return;
+      noted = hash;
+      await store.addTxNote({ hash, accountId: meta.accountId, label: meta.label, at: Date.now(), kind: "call", ...meta.extra }).catch(() => {});
+    };
+    try {
+      return await wallet.sendPrepared(prepId, saveNote);
+    } catch (e) {
+      pendingSends.delete(prepId);
+      if (noted) await store.removeTxNote(noted).catch(() => {}); // refused by the node: nothing was sent
+      throw e;
+    }
   },
-  pendingStatus: ({ id }) => wallet.pendingStatus(String(id)),
+  pendingStatus: ({ id, hash }) => wallet.pendingStatus(String(id), hash ? String(hash) : undefined),
   drop: ({ prepId }) => { pendingSends.delete(prepId); return wallet.dropPrepared(prepId); },
   history: ({ id, count, older, cached }) => wallet.accountHistory(id, Math.min(600, Math.max(1, Number(count) || 25)), !!older, !!cached),
   prepareRotation: ({ id }) => wallet.prepareRotation(id),
@@ -193,9 +208,17 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
       // Only the quote made for this request (same account, same calls) can be sent for it.
       if (!prepId || approvalQuotes.get(id) !== prepId) throw new Error("this quote does not belong to this request: review it again");
       approvalQuotes.delete(id);
-      const hash = await wallet.sendPrepared(prepId);
-      note(req.accountId, hash, `Approved on ${hostOf(req.origin)}`, { kind: "call" });
-      dapp.settleApproval(id, true, hash);
+      // Noted before submitting (see send above). On an error the request stays open: the
+      // approval window asks for a new quote (approvalQuote) and the user reviews again.
+      let noted: string | null = null;
+      const label = `Approved on ${hostOf(req.origin)}`;
+      try {
+        const hash = await wallet.sendPrepared(prepId, async (h) => { noted = h; await store.addTxNote({ hash: h, accountId: req.accountId, label, at: Date.now(), kind: "call" }).catch(() => {}); });
+        dapp.settleApproval(id, true, hash);
+      } catch (e) {
+        if (noted) await store.removeTxNote(noted).catch(() => {});
+        throw e;
+      }
     }
     else dapp.settleApproval(id, true, await wallet.signTypedData(req.accountId, req.typedData as TypedData));
   },

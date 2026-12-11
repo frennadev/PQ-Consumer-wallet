@@ -2,10 +2,13 @@
 // first, then signs once: the button is busy while it runs, and the background sends a reviewed
 // transaction only once whatever the popup does.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import { rpc } from "./rpc.js";
 import { AddressGroups, AddressQr, Btn, Copy, Err, FeeBox, Field, Header, More, SkyDot, Steps, TokenIcon, TokenLogo, TokenMark, usdText } from "./components.js";
 import { Icon } from "./icons.js";
-import { formatUnits, isAddress, parseUnits, shortAddr } from "../shared/format.js";
+import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
+import { looksIncompleteAddress, padAddress, parseSendAmount } from "../shared/input.js";
+import { DROPPED_AFTER_MS } from "../background/history.js";
 import type { AccountView, FeeQuote, RecentRecipient, RecipientCheck, TokenBalance } from "../shared/types.js";
 import { EXPLORER_TX, NETWORK_LABEL } from "../shared/types.js";
 import { CORE_TOKENS, checkAddressInput } from "../shared/tokens.js";
@@ -40,8 +43,16 @@ function RecipientNote({ check }: { check: RecipientCheck | null | "loading" }) 
   if (check.kind === "contract") return <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>This is a contract, not a regular account. Only send if you know it accepts tokens.</span></p>;
   if (check.known) return <p class="addr-note addr-note--ok"><Icon name="check" size={13} />You sent to this address before.</p>;
   if (check.kind === "account") return <p class="addr-note"><Icon name="check" size={13} />A Starknet account. First send to it from this wallet.</p>;
+  if (check.kind === "unknown") return <p class="addr-note">Could not check this address on chain right now. Check every character before sending.</p>;
   return null;
 }
+
+const tokenBlock = (c: RecipientCheck) => `This is ${c.symbol ? `the ${c.symbol}` : "a"} token contract, not a wallet. Tokens sent to it are lost.`;
+
+type SendState = "pending" | "succeeded" | "reverted" | "rejected" | "unknown";
+
+/** A token this account can send, for the picker. */
+interface Choice { token: string; symbol: string; logo?: string; balance?: string; decimals: number }
 
 export function Send({ account, onBack }: { account: AccountView; onBack: () => void }) {
   const hybrid = account.status === "hybrid";
@@ -57,6 +68,20 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
     rpc<RecentRecipient[]>("recentRecipients", { id: account.id }).then(setRecent).catch(() => {});
   }, [account.id]);
   const other = others.find((t) => t.token === token);
+  // A token listed with its raw amount (decimals unknown) gets its decimals from the contract before
+  // an amount can be typed: never send raw units by mistake.
+  const [contractDec, setContractDec] = useState<Record<string, number | "failed" | "loading">>({});
+  useEffect(() => {
+    if (!other?.raw || contractDec[other.token] !== undefined) return;
+    setContractDec((m) => ({ ...m, [other.token]: "loading" }));
+    rpc<TokenBalance>("lookupToken", { id: account.id, address: other.token })
+      .then((t) => {
+        setContractDec((m) => ({ ...m, [other.token]: t.decimals }));
+        setOthers((list) => list.map((x) => (x.token === other.token ? { ...x, decimals: t.decimals, symbol: t.symbol, balance: t.balance, raw: undefined } : x)));
+      })
+      .catch(() => setContractDec((m) => ({ ...m, [other.token]: "failed" })));
+  }, [other?.token, other?.raw]);
+  const decState = other?.raw ? contractDec[other.token] : undefined;
   const decimals = other ? other.decimals : 18;
   const symbol = other ? other.symbol : token;
   const price = other ? other.usd : token === "STRK" || token === "ETH" ? prices?.[token] : undefined;
@@ -64,42 +89,57 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
   const [amount, setAmount] = useState("");
   const [maxNote, setMaxNote] = useState<string | null>(null);
   const [quote, setQuote] = useState<FeeQuote | null>(null);
-  const [tx, setTx] = useState<string | null>(null);
-  const [txState, setTxState] = useState<"pending" | "succeeded" | "reverted" | "rejected" | "unknown">("pending");
+  const [tx, setTx] = useState<{ hash: string; at: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // The last send attempt failed: the background forgot that quote, so the way on is a new review.
+  const [stale, setStale] = useState(false);
+  const [picking, setPicking] = useState(false);
   // Remembered balances only paint the home screen; sending always works from a fresh read.
-  const bal = other ? other.balance : token === "STRK" || token === "ETH" ? (account.balancesCachedAt ? undefined : account.balances?.[token]) : undefined;
-  const amountWei = useMemo(() => { try { return parseUnits(amount, decimals); } catch { return null; } }, [amount, decimals]);
+  const bal = other ? (other.raw ? undefined : other.balance) : token === "STRK" || token === "ETH" ? (account.balancesCachedAt ? undefined : account.balances?.[token]) : undefined;
+  const parsed = useMemo(() => parseSendAmount(amount, decimals, symbol), [amount, decimals, symbol]);
+  const amountWei = parsed.ok ? parsed.wei : null;
   const usd = amountWei ? usdText(amountWei, decimals, price) : null;
+  const shownAmount = amountWei !== null ? formatUnits(amountWei, decimals, decimals) : amount;
 
   const tokenContracts = useMemo(() => [
     ...Object.entries(CORE_TOKENS).map(([s, a]) => ({ symbol: s, address: a })),
     ...others.map((t) => ({ symbol: t.symbol, address: t.token })),
   ], [others]);
+  const recipient = to.trim();
   const verdict = checkAddressInput(to, account.address, tokenContracts);
-  const [chain, setChain] = useState<RecipientCheck | null | "loading">(null);
+  const incomplete = (verdict.level === "ok" || verdict.level === "warn") && looksIncompleteAddress(recipient);
+  const [incompleteOk, setIncompleteOk] = useState(false);
+  // The chain's answer about the recipient, for the address it was asked about.
+  const [chain, setChain] = useState<{ for: string; c: RecipientCheck | null | "loading" }>({ for: "", c: null });
   useEffect(() => {
-    setChain(null);
-    if (verdict.level !== "ok" && verdict.level !== "warn") return;
-    if (verdict.level === "warn") return;
+    setChain({ for: "", c: null });
+    setIncompleteOk(false);
+    if (verdict.level !== "ok") return;
     let live = true;
+    const addr = recipient;
+    setChain({ for: addr, c: "loading" });
     const t = setTimeout(() => {
-      setChain("loading");
-      rpc<RecipientCheck>("checkRecipient", { id: account.id, to: to.trim() }).then((c) => { if (live) setChain(c); }).catch(() => { if (live) setChain(null); });
+      rpc<RecipientCheck>("checkRecipient", { id: account.id, to: addr })
+        .then((c) => { if (live) setChain({ for: addr, c }); })
+        .catch(() => { if (live) setChain({ for: addr, c: { kind: "unknown" } }); });
     }, 350);
     return () => { live = false; clearTimeout(t); };
   }, [to]);
-  const chainBlock = chain && chain !== "loading" && chain.kind === "token"
-    ? `This is ${chain.symbol ? `the ${chain.symbol}` : "a"} token contract, not a wallet. Tokens sent to it are lost.`
-    : null;
+  const check = chain.for === recipient ? chain.c : verdict.level === "ok" ? "loading" : null;
+  const checked = verdict.level !== "ok" || (check !== "loading" && check !== null);
+  const chainBlock = check && check !== "loading" && check.kind === "token" ? tokenBlock(check) : null;
 
   // Amount first, then recipient, then the review (quote).
   const [step, setStep] = useState<"amount" | "to">("amount");
+  const over = !!(bal && amountWei !== null && amountWei > BigInt(bal));
+  const amountProblem = !amount.trim() ? "Enter an amount" : !parsed.ok ? "Check the amount" : amountWei === 0n ? "Enter an amount" : over ? `Not enough ${symbol}` : null;
   const next = () => {
     setErr(null);
+    if (decState === "failed") return setErr("This token's decimals could not be read from its contract, so it cannot be sent from here.");
+    if (!parsed.ok) return setErr(parsed.error);
     if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
-    if (bal && amountWei > BigInt(bal)) return setErr("Amount is more than the balance.");
+    if (over) return setErr(`Amount is more than your balance (${formatUnits(bal!, decimals)} ${symbol}).`);
     setStep("to");
   };
   const max = async () => {
@@ -115,111 +155,139 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
     setErr(null);
     if (verdict.level === "block") return setErr(verdict.text);
     if (chainBlock) return setErr(chainBlock);
-    if (!isAddress(to)) return setErr("Enter a valid Starknet address.");
+    if (!checked) return setErr("Still checking the address. One moment.");
+    if (!isAddress(recipient)) return setErr("Enter a valid Starknet address.");
+    if (incomplete && !incompleteOk) return setErr("This address looks incomplete. Paste the full address, or confirm it below.");
     if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
-    if (bal && amountWei > BigInt(bal)) return setErr("Amount is more than the balance.");
-    try { setQuote(await rpc("prepareSend", { id: account.id, token, to: to.trim(), amountWei: amountWei.toString() })); } catch (e) { setErr(errMsg(e)); }
+    if (over) return setErr(`Amount is more than your balance (${formatUnits(bal!, decimals)} ${symbol}).`);
+    try {
+      if (quote) rpc("drop", { prepId: quote.prepId }).catch(() => {});
+      setQuote(await rpc("prepareSend", { id: account.id, token, to: recipient, amountWei: amountWei.toString(), decimals }));
+      setStale(false);
+    } catch (e) { setQuote(null); setErr(errMsg(e)); }
   };
   const sign = async () => {
     if (!quote || sending) return;
     setSending(true); setErr(null);
-    try { setTx(await rpc<string>("send", { prepId: quote.prepId })); }
-    catch (e) { setErr(errMsg(e)); }
+    try {
+      // Asked once more right before signing (the background refuses token contracts too).
+      const c = await rpc<RecipientCheck>("checkRecipient", { id: account.id, to: recipient }).catch(() => null);
+      if (c?.kind === "token") { rpc("drop", { prepId: quote.prepId }).catch(() => {}); setQuote(null); return setErr(tokenBlock(c)); }
+      const hash = await rpc<string>("send", { prepId: quote.prepId });
+      setTx({ hash, at: Date.now() });
+    } catch (e) { setErr(errMsg(e)); setStale(true); }
     finally { setSending(false); }
   };
-  const edit = () => { if (sending) return; if (quote) rpc("drop", { prepId: quote.prepId }); setQuote(null); setErr(null); };
+  const edit = () => { if (sending) return; if (quote) rpc("drop", { prepId: quote.prepId }).catch(() => {}); setQuote(null); setErr(null); setStale(false); };
   const backOne = () => {
     if (tx) return onBack();
     if (sending) return;
+    if (picking) return setPicking(false);
     if (quote) return edit();
     if (step === "to") { setErr(null); return setStep("amount"); }
     onBack();
   };
+  const pick = (t: string) => { setToken(t); setErr(null); setMaxNote(null); setPicking(false); };
 
-  // After sending: follow the transaction until it lands.
-  useEffect(() => {
-    if (!tx) return;
-    let live = true, n = 0;
-    const poll = () => rpc<{ hash: string; state: typeof txState }[]>("pendingStatus", { id: account.id }).then((list) => {
-      const mine = list.find((x) => { try { return BigInt(x.hash) === BigInt(tx); } catch { return false; } });
-      if (!live) return;
-      if (mine) setTxState(mine.state);
-      if ((!mine || mine.state === "pending" || mine.state === "unknown") && ++n < 60) timer = setTimeout(poll, 4_000);
-    }).catch(() => { if (live && ++n < 60) timer = setTimeout(poll, 4_000); });
-    let timer = setTimeout(poll, 2_500);
-    return () => { live = false; clearTimeout(timer); };
-  }, [tx]);
-
-  const recipient = to.trim();
-  const known = recent.some((r) => { try { return BigInt(r.address) === BigInt(recipient); } catch { return false; } });
+  const known = check && check !== "loading" ? !!check.known : recent.some((r) => { try { return BigInt(r.address) === BigInt(recipient); } catch { return false; } });
   const total = quote && token === "STRK" && amountWei ? amountWei + BigInt(quote.overallFee) : null;
+  const choices: Choice[] = [
+    { token: "STRK", symbol: "STRK", decimals: 18, balance: account.balancesCachedAt ? undefined : account.balances?.STRK },
+    { token: "ETH", symbol: "ETH", decimals: 18, balance: account.balancesCachedAt ? undefined : account.balances?.ETH },
+    ...others.filter((t) => { try { return BigInt(t.balance) > 0n || t.token === token; } catch { return false; } })
+      .map((t) => ({ token: t.token, symbol: t.symbol, logo: t.logo, balance: t.raw ? undefined : t.balance, decimals: t.decimals })),
+  ];
+  const current = choices.find((c) => c.token === token) ?? choices[0]!;
+
+  if (picking) {
+    return (
+      <main>
+        <Header title="Choose a token" onBack={backOne} />
+        <ul class="assets" aria-label="Tokens to send">
+          {choices.map((c) => (
+            <li key={c.token}>
+              <button type="button" class={`asset asset--pick${c.token === token ? " is-on" : ""}`} onClick={() => pick(c.token)} aria-pressed={c.token === token}>
+                <TokenMark token={c.token} symbol={c.symbol} logo={c.logo} size={32} />
+                <span class="asset__name">{c.symbol}</span>
+                <span class="asset__value"><b class="num">{c.balance !== undefined ? formatUnits(c.balance, c.decimals, 6) : ""}</b></span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </main>
+    );
+  }
 
   return (
     <main>
       <Header title="Send" onBack={backOne} />
       {!tx && <Steps total={3} at={quote ? 3 : step === "to" ? 2 : 1} />}
       {tx ? (
-        <section class="result">
-          <span class="result__icon"><Icon name={txState === "reverted" || txState === "rejected" ? "alert" : "check"} size={28} /></span>
-          <h2 class="result__title">{txState === "succeeded" ? "Sent" : txState === "reverted" || txState === "rejected" ? "Not sent" : "Sent to the network"}</h2>
-          <p class="muted"><b class="num">{amount} {symbol}</b> to <code>{shortAddr(recipient)}</code>, signed with {hybrid ? "ECDSA + Falcon-512" : "your ECDSA key"}.</p>
-          <p class="tx-state" role="status">
-            {txState === "succeeded" ? <><Icon name="check" size={14} />Confirmed on Starknet</>
-              : txState === "reverted" ? <><Icon name="alert" size={14} />It reverted: only the fee was paid. See Voyager for the reason.</>
-                : txState === "rejected" ? <><Icon name="alert" size={14} />The network did not accept it. Nothing was paid.</>
-                  : <><span class="spinner spinner--xs" aria-hidden="true" />Waiting for it to land. You can close this window.</>}
-          </p>
-          <span class="addr-cell"><code title={tx}>{shortAddr(tx)}</code><Copy text={tx} bare what="transaction hash" /></span>
-          <a class="btn ghost" href={EXPLORER_TX + tx} target="_blank" rel="noreferrer">View on Voyager<Icon name="external" size={14} /></a>
-          <Btn onClick={onBack}>Done</Btn>
-        </section>
+        <SendResult account={account} tx={tx} hybrid={hybrid} what={<><b class="num">{shownAmount} {symbol}</b> to <code title={padAddress(recipient)}>{shortAddr(padAddress(recipient))}</code></>} onDone={onBack} />
       ) : quote ? (
         <section class="stack">
           <div class="summary">
             <span class="summary__token"><TokenMark token={token} symbol={symbol} logo={other?.logo} size={40} /></span>
-            <b class="summary__amount num">{amount} <span>{symbol}</span></b>
+            <b class="summary__amount num">{shownAmount} <span>{symbol}</span></b>
             {usd && <span class="summary__usd num">≈ {usd}</span>}
             <dl class="summary__rows">
-              <dt>To</dt><dd><code title={recipient}>{shortAddr(recipient)}</code> <span class={`badge${known ? "" : " badge--warn"}`}>{known ? "Sent before" : "New address"}</span></dd>
-              <dt>From</dt><dd>{account.label} · <code>{shortAddr(account.address)}</code></dd>
+              <dt>To</dt><dd><span class={`badge${known ? "" : " badge--warn"}`}>{known ? "Sent before" : "New address"}</span></dd>
+              <dt>From</dt><dd>{account.label} · <code>{shortAddr(padAddress(account.address))}</code></dd>
               <dt>Network</dt><dd>Starknet {NETWORK_LABEL}</dd>
               {total !== null && <><dt>Total with fee</dt><dd class="num">about {formatUnits(total, 18, 6)} STRK</dd></>}
             </dl>
           </div>
+          <div class="review-to">
+            <span class="label">Check the whole address</span>
+            <AddressGroups address={recipient} />
+          </div>
           {verdict.level === "warn" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{verdict.text}</span></p>}
-          {chain && chain !== "loading" && chain.kind === "undeployed" && <RecipientNote check={chain} />}
+          {check && check !== "loading" && (check.kind === "undeployed" || check.kind === "contract") && <RecipientNote check={check} />}
           <FeeBox quote={quote} />
           <Err msg={err} />
-          <Btn disabled={sending} onClick={sign}>{hybrid ? "Sign with ECDSA + Falcon and send" : "Sign with ECDSA and send"}</Btn>
+          {stale
+            ? <Btn onClick={review}>Review again</Btn>
+            : <Btn disabled={sending} onClick={sign}>{hybrid ? "Sign with ECDSA + Falcon and send" : "Sign with ECDSA and send"}</Btn>}
           <Btn kind="ghost" disabled={sending} onClick={edit}>Edit</Btn>
         </section>
       ) : step === "amount" ? (
         <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
-          <div class="segmented" role="radiogroup" aria-label="Token">
-            {(["STRK", "ETH"] as const).map((t) => (
-              <label key={t}><input type="radio" name="token" value={t} checked={token === t} onChange={() => { setToken(t); setErr(null); setMaxNote(null); }} /><TokenIcon sym={t} size={20} />{t}</label>
-            ))}
-            {others.filter((t) => { try { return BigInt(t.balance) > 0n || t.token === token; } catch { return false; } }).map((t) => (
-              <label key={t.token}><input type="radio" name="token" value={t.token} checked={token === t.token} onChange={() => { setToken(t.token); setErr(null); setMaxNote(null); }} /><TokenLogo t={t} size={20} />{t.symbol}</label>
-            ))}
-          </div>
-          <Field label="Amount" hint={bal ? `Balance: ${formatUnits(bal, decimals)} ${symbol}` : undefined}>
-            <input class="amount-input num" inputMode="decimal" placeholder="0.0" autoFocus value={amount} onInput={(e) => { setAmount((e.target as HTMLInputElement).value.replace(",", ".")); setMaxNote(null); }} />
+          {choices.length <= 3 ? (
+            <div class="segmented" role="radiogroup" aria-label="Token">
+              {choices.map((c) => (
+                <label key={c.token}><input type="radio" name="token" value={c.token} checked={token === c.token} onChange={() => pick(c.token)} />
+                  {c.token === "STRK" || c.token === "ETH" ? <TokenIcon sym={c.token} size={20} /> : <TokenLogo t={c} size={20} />}<span class="segmented__sym">{c.symbol}</span></label>
+              ))}
+            </div>
+          ) : (
+            <div class="send-token">
+              <button type="button" class="tok-btn" onClick={() => setPicking(true)} aria-label={`Sending ${current.symbol}. Change token`}>
+                <TokenMark token={current.token} symbol={current.symbol} logo={current.logo} size={24} />
+                <span class="tok-btn__sym">{current.symbol}</span>
+                <Icon name="chevron" size={14} />
+              </button>
+            </div>
+          )}
+          <Field label="Amount" hint={decState === "loading" ? "Reading this token's decimals from its contract…" : bal ? `Balance: ${formatUnits(bal, decimals)} ${symbol}` : undefined}>
+            <input class={`amount-input num${amount.trim() && !parsed.ok ? " input--bad" : ""}`} inputMode="decimal" placeholder="0.0" autoFocus value={amount} disabled={decState === "loading" || decState === "failed"}
+              onInput={(e) => { setAmount((e.target as HTMLInputElement).value); setMaxNote(null); setErr(null); }} aria-invalid={!!amount.trim() && !parsed.ok} />
           </Field>
+          {amount.trim() && !parsed.ok && <p class="hint hint--bad center-text" role="status">{parsed.error}</p>}
           <div class="amount-aux">
             <span class="num amount-aux__usd">{usd ? `≈ ${usd}` : price === undefined ? "" : " "}</span>
-            <Btn kind="ghost" onClick={max}>Max</Btn>
+            <Btn kind="ghost" disabled={decState === "loading" || decState === "failed"} onClick={max}>Max</Btn>
           </div>
           {maxNote && <p class="hint center-text">{maxNote}</p>}
+          {decState === "failed" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>This token's decimals could not be read from its contract, so the wallet cannot tell how much an amount is. It cannot be sent from here.</span></p>}
           <More summary="Send a different token">
-            <OtherToken accountId={account.id} onAdded={(row) => { setOthers((list) => list.some((t) => t.token === row.token) ? list : [...list, row]); setToken(row.token); setErr(null); }} onErr={setErr} />
+            <OtherToken accountId={account.id} onAdded={(row) => { setOthers((list) => list.some((t) => t.token === row.token) ? list : [...list, row]); pick(row.token); }} onErr={setErr} />
           </More>
           <Err msg={err} />
-          <Btn type="submit" onClick={next}>Next</Btn>
+          <Btn type="submit" disabled={!!amountProblem || decState === "loading" || decState === "failed"} onClick={next}>{amountProblem ?? "Next"}</Btn>
         </form>
       ) : (
         <form class="stack" onSubmit={(e) => { e.preventDefault(); }}>
-          <p class="lede">Sending <b class="num">{amount} {symbol}</b>{usd && <> (≈ {usd})</>} on Starknet {NETWORK_LABEL}.</p>
+          <p class="lede">Sending <b class="num">{shownAmount} {symbol}</b>{usd && <> (≈ {usd})</>} on Starknet {NETWORK_LABEL}.</p>
           <Field label="To">
             <input class={`input--mono${verdict.level === "block" || chainBlock ? " input--bad" : ""}`} spellcheck={false} autoFocus autoComplete="off" placeholder="0x…" value={to}
               onInput={(e) => { setTo((e.target as HTMLInputElement).value.trim()); setErr(null); }} aria-invalid={verdict.level === "block" || !!chainBlock} />
@@ -228,7 +296,13 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
           {verdict.level === "block" && <div class="error" role="alert"><Icon name="alert" size={16} /><div class="error__body">{verdict.text}</div></div>}
           {chainBlock && <div class="error" role="alert"><Icon name="alert" size={16} /><div class="error__body">{chainBlock}</div></div>}
           {verdict.level === "warn" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{verdict.text}</span></p>}
-          {verdict.level === "ok" && <RecipientNote check={chain} />}
+          {incomplete && !chainBlock && (
+            <div class="notice notice--warn small stack tight" role="alert">
+              <span><b>This address looks incomplete.</b> Starknet addresses are usually 64 hex digits; this one has {BigInt(recipient).toString(16).length}. Paste the full address from the recipient.</span>
+              <label class="check"><input type="checkbox" checked={incompleteOk} onChange={(e) => setIncompleteOk((e.target as HTMLInputElement).checked)} />I checked it with the recipient: this is the full address</label>
+            </div>
+          )}
+          {verdict.level === "ok" && <RecipientNote check={check} />}
           {recent.length > 0 && !recipient && (
             <section class="recents" aria-label="Recent recipients">
               <h2>Recent</h2>
@@ -237,7 +311,7 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
                   <li key={r.address}>
                     <button type="button" class="recent-row" onClick={() => setTo(r.address)}>
                       <SkyDot seed={r.address} size={28} />
-                      <span class="recent-row__main"><code>{shortAddr(r.address)}</code><small>{r.count > 1 ? `${r.count} sends · ` : ""}{ago(r.at)}</small></span>
+                      <span class="recent-row__main"><code>{shortAddr(padAddress(r.address))}</code><small>{r.count > 1 ? `${r.count} sends · ` : ""}{ago(r.at)}</small></span>
                       <Icon name="chevron" size={14} />
                     </button>
                   </li>
@@ -246,12 +320,68 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
             </section>
           )}
           <Err msg={err} />
-          <Btn type="submit" disabled={verdict.level === "block" || !!chainBlock || verdict.level === "empty"} onClick={review}>Review</Btn>
+          <Btn type="submit" disabled={verdict.level === "block" || !!chainBlock || verdict.level === "empty" || !checked || (incomplete && !incompleteOk)} onClick={review}>
+            {verdict.level === "ok" && !checked ? "Checking address…" : "Review"}
+          </Btn>
         </form>
       )}
     </main>
   );
 }
+
+/**
+ * After sending: follows this one transaction until it lands. A hash no node knows after a few
+ * minutes was dropped (the same rule as the history); when following stops while it is still
+ * pending, the screen says so and points to Voyager instead of spinning on.
+ */
+function SendResult({ account, tx, hybrid, what, onDone }: { account: AccountView; tx: { hash: string; at: number }; hybrid: boolean; what: ComponentChildren; onDone: () => void }) {
+  const [st, setSt] = useState<{ state: SendState; unconfirmed?: boolean }>({ state: "pending" });
+  const [gaveUp, setGaveUp] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = () => rpc<{ hash: string; state: SendState; unconfirmed?: boolean }[]>("pendingStatus", { id: account.id, hash: tx.hash })
+      .then((list) => { if (live && list[0]) setSt(list[0]); return list[0]; })
+      .catch(() => undefined)
+      .then((s) => {
+        if (!live) return;
+        setNow(Date.now());
+        const open = !s || s.state === "pending" || s.state === "unknown";
+        const age = Date.now() - tx.at;
+        if (s?.state === "unknown" && age > DROPPED_AFTER_MS) return; // dropped: nothing more to follow
+        if (open && age < FOLLOW_MS) timer = setTimeout(poll, 4_000);
+        else if (open) setGaveUp(true);
+      });
+    timer = setTimeout(poll, 2_000);
+    return () => { live = false; clearTimeout(timer); };
+  }, [tx.hash]);
+  const dropped = st.state === "unknown" && now - tx.at > DROPPED_AFTER_MS;
+  const bad = st.state === "reverted" || st.state === "rejected" || dropped;
+  const title = st.state === "succeeded" ? "Sent" : st.state === "reverted" ? "Transfer failed" : st.state === "rejected" || dropped ? "Not sent" : st.unconfirmed && st.state === "unknown" ? "Checking" : "Sent to the network";
+  return (
+    <section class="result">
+      <span class={`result__icon${bad ? " result__icon--bad" : st.state === "succeeded" ? "" : " result__icon--wait"}`}><Icon name={bad ? "alert" : "check"} size={28} /></span>
+      <h2 class="result__title">{title}</h2>
+      <p class="muted">{what}, signed with {hybrid ? "ECDSA + Falcon-512" : "your ECDSA key"}.</p>
+      <p class={`tx-state${bad ? " tx-state--bad" : ""}`} role="status">
+        {st.state === "succeeded" ? <><Icon name="check" size={14} />Confirmed on Starknet</>
+          : st.state === "reverted" ? <><Icon name="alert" size={14} />It reverted: nothing was transferred, only the network fee was paid. Voyager shows the reason.</>
+            : st.state === "rejected" ? <><Icon name="alert" size={14} />The network did not accept it. Nothing was sent and no fee was charged.</>
+              : dropped ? <><Icon name="alert" size={14} />The network did not pick it up. Nothing was sent. You can send again.</>
+                : gaveUp ? <><Icon name="info" size={14} />Still not confirmed. Check its status on Voyager before sending again.</>
+                  : st.unconfirmed ? <><span class="spinner spinner--xs" aria-hidden="true" />We couldn't confirm the network got it. Checking… Do not send again yet.</>
+                    : <><span class="spinner spinner--xs" aria-hidden="true" />Waiting for it to land. You can close this window.</>}
+      </p>
+      <span class="addr-cell"><code title={tx.hash}>{shortAddr(tx.hash)}</code><Copy text={tx.hash} bare what="transaction hash" /></span>
+      <a class="btn ghost" href={EXPLORER_TX + tx.hash} target="_blank" rel="noreferrer">View on Voyager<Icon name="external" size={14} /></a>
+      <Btn onClick={onDone}>Done</Btn>
+    </section>
+  );
+}
+
+/** How long the result screen follows a transaction before pointing to Voyager. */
+const FOLLOW_MS = 4 * 60_000;
 
 function OtherToken({ accountId, onAdded, onErr }: { accountId: string; onAdded: (row: TokenBalance) => void; onErr: (e: string | null) => void }) {
   const [address, setAddress] = useState("");
@@ -272,16 +402,18 @@ function OtherToken({ accountId, onAdded, onErr }: { accountId: string; onAdded:
 }
 
 export function Receive({ account, onBack }: { account: AccountView; onBack: () => void }) {
+  // Padded to 0x + 64 hex digits: what exchanges and explorers show, so the user can compare.
+  const address = padAddress(account.address);
   return (
     <main>
       <Header title="Receive" onBack={onBack} />
       <section class="stack receive">
         <div class="receive__plate">
-          <AddressQr value={account.address} />
+          <AddressQr value={address} />
           <div class="receive__who"><SkyDot seed={account.address} size={20} /><strong>{account.label}</strong><span class="badge">Starknet {NETWORK_LABEL}</span></div>
         </div>
-        <AddressGroups address={account.address} />
-        <Copy text={account.address} label="Copy address" />
+        <AddressGroups address={address} />
+        <Copy text={address} label="Copy address" />
         <p class="notice"><Icon name="info" size={16} /><span>Only send tokens on <b>Starknet {NETWORK_LABEL}</b> to this address. When you withdraw from an exchange, choose the Starknet network. Tokens sent from Ethereum or another network directly do not arrive here.</span></p>
         {account.status === "undeployed" && <p class="hint center-text">This account is not deployed yet. It can still receive tokens; STRK sent here also pays for deploying it.</p>}
       </section>

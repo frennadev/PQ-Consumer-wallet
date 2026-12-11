@@ -32,7 +32,27 @@ describe("friendly error messages", () => {
   it("the wallet's own messages pass through unchanged", () => {
     const own = "Not enough STRK for this transaction's fee limit: the network requires a balance of at least 5.5600 STRK (you have 0.1000).";
     expect(friendlyError(own)).toEqual({ text: own, details: null });
-    expect(friendlyError("Wrong password")).toEqual({ text: "Wrong password", details: null });
+    expect(friendlyError("Enter a valid Starknet address.")).toEqual({ text: "Enter a valid Starknet address.", details: null });
+  });
+
+  it.each([
+    ["locked", /locked itself.*Unlock/],
+    ["wrong password", /^Incorrect password/],
+    ["RPC: starknet_estimateFee ... ('u256_sub Overflow')", /don't have enough of this token/],
+    ["RPC: starknet_estimateFee ... ('ERC20: insufficient balance')", /don't have enough of this token/],
+    ["RPC: starknet_addInvokeTransaction {...} 53: The transaction's resources don't cover validation or the minimal transaction fee", /fees rose since your review/],
+    ["Insufficient max L2Gas price: max price 1, actual 2", /fees rose/],
+    ["Insufficient max fee: max_fee: 1, actual_fee: 2", /fees rose/],
+    ["RPC: starknet_addInvokeTransaction {...} 54: Account balance is smaller than the transaction's maximal fee", /Not enough STRK.*Add STRK/],
+    ["RPC: starknet_getClassHashAt {...} 20: Contract not found", /No account is deployed at this address on Starknet/],
+    ["RPC: starknet_call {...} Requested entrypoint does not exist in the contract", /isn't a token contract/],
+  ])("%s", (raw, want) => {
+    expect(friendlyError(raw).text).toMatch(want);
+  });
+
+  it("status codes inside hex do not count as HTTP errors", () => {
+    const raw = "RPC: starknet_call {\"calldata\": [\"0xab4291\", \"0x5021\"]} 40: Contract error";
+    expect(friendlyError(raw).text).not.toMatch(/rate limited|Could not reach/);
   });
 
   it("never returns raw JSON or long hex as the sentence", () => {
