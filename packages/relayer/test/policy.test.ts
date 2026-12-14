@@ -142,6 +142,16 @@ describe("rate limits", () => {
     expect(() => limits.hit(["vault-a"], [])).toThrow(/this vault/);
     expect(() => limits.hit(["vault-b"], [])).not.toThrow();
   });
+
+  it("caps RPC calls per IP and leaves another IP alone", () => {
+    let now = 1_000_000;
+    const limits = new RateLimits(2, 10, 2, () => now, 2);
+    limits.hitIp("9.9.9.9", 2);
+    expect(() => limits.hitIp("9.9.9.9", 1)).toThrow(/too many requests/);
+    expect(() => limits.hitIp("8.8.8.8", 1)).not.toThrow();
+    now += 60_001;
+    expect(() => limits.hitIp("9.9.9.9", 1)).not.toThrow();
+  });
 });
 
 describe("http", () => {
@@ -234,7 +244,150 @@ describe("http", () => {
     expect((await health.json() as { configured: boolean }).configured).toBe(false);
     const relay = await fetch(`http://127.0.0.1:${address.port}/v1/relay`, { method: "POST", body: "{}" });
     expect(relay.status).toBe(503);
+    const rpc = await fetch(`http://127.0.0.1:${address.port}/v1/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: ["11111111111111111111111111111111"] }),
+    });
+    expect(rpc.status).toBe(503);
+    expect(await rpc.text()).not.toMatch(/https?:\/\//);
     server.close();
+  });
+});
+
+const EXTENSION_ORIGIN = "chrome-extension://fpdpncdcckpddippjlpgdiefoojmfchf";
+const UPSTREAM = "http://127.0.0.1:9/upstream-secret";
+
+describe("rpc proxy", () => {
+  async function listen(opts: { limits?: RateLimits; forward?: (body: string) => Promise<string>; rpcUrl?: string | null }) {
+    const forwarded: string[] = [];
+    const server = createServer({
+      cluster: "mainnet-beta",
+      programId: VAULT_PROGRAM_ID,
+      feePayer: null,
+      rpcUrl: opts.rpcUrl === undefined ? UPSTREAM : opts.rpcUrl,
+      limits: opts.limits ?? new RateLimits(),
+      rpcForward: opts.forward ?? (async (body) => {
+        forwarded.push(body);
+        return JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } });
+      }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const url = `http://127.0.0.1:${address.port}/v1/rpc`;
+    return {
+      forwarded,
+      url,
+      close: () => server.close(),
+      post: (body: unknown, headers: Record<string, string> = {}) => fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }),
+    };
+  }
+
+  it("forwards the reads the wallet uses, including the full token-account scan", async () => {
+    const rpc = await listen({});
+    const one = await rpc.post({ jsonrpc: "2.0", id: 7, method: "getAccountInfo", params: ["vault", { encoding: "base64" }] });
+    expect(one.status).toBe(200);
+    expect(JSON.parse(rpc.forwarded[0]).method).toBe("getAccountInfo");
+    const tokens = await rpc.post({
+      jsonrpc: "2.0", id: 8, method: "getTokenAccountsByOwner",
+      params: ["vault", { programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" }, { encoding: "jsonParsed" }],
+    });
+    expect(tokens.status).toBe(200);
+    expect(JSON.parse(rpc.forwarded[1]).method).toBe("getTokenAccountsByOwner");
+    const batch = await rpc.post([
+      { jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [{ commitment: "confirmed" }] },
+      { jsonrpc: "2.0", id: 2, method: "simulateTransaction", params: ["AQID", { encoding: "base64", sigVerify: false }] },
+    ]);
+    expect(batch.status).toBe(200);
+    const sent = JSON.parse(rpc.forwarded[2]) as { method: string }[];
+    expect(sent.map((call) => call.method)).toEqual(["getLatestBlockhash", "simulateTransaction"]);
+    rpc.close();
+  });
+
+  it("refuses sendTransaction and any other method without calling upstream", async () => {
+    const rpc = await listen({});
+    for (const method of ["sendTransaction", "getBalance", "requestAirdrop"]) {
+      const res = await rpc.post({ jsonrpc: "2.0", id: 1, method, params: [] });
+      expect(res.status).toBe(400);
+      const body = await res.json() as { error: { message: string } };
+      expect(body.error.message).toBe("method is not allowed");
+    }
+    expect(rpc.forwarded).toEqual([]);
+    const mixed = await rpc.post([
+      { jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [] },
+      { jsonrpc: "2.0", id: 2, method: "sendTransaction", params: [] },
+    ]);
+    expect(mixed.status).toBe(400);
+    expect(rpc.forwarded).toEqual([]);
+    rpc.close();
+  });
+
+  it("caps a batch and a request body", async () => {
+    const rpc = await listen({});
+    const big = Array.from({ length: 9 }, (_, id) => ({ jsonrpc: "2.0", id, method: "getAccountInfo", params: [] }));
+    expect((await rpc.post(big)).status).toBe(400);
+    const wide = await fetch(rpc.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: `{"jsonrpc":"2.0","id":1,"method":"getAccountInfo","params":["${"a".repeat(40_000)}"]}`,
+    });
+    expect(wide.status).toBe(400);
+    expect(await wide.text()).not.toContain(UPSTREAM);
+    expect(rpc.forwarded).toEqual([]);
+    rpc.close();
+  });
+
+  it("rate limits an IP and does not put the upstream URL in an error", async () => {
+    let now = 5_000;
+    const rpc = await listen({
+      limits: new RateLimits(6, 60, 3, () => now, 2),
+      forward: async () => { throw new Error(`connect failed ${UPSTREAM}`); },
+    });
+    const first = await rpc.post({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [] });
+    expect(first.status).toBe(400);
+    const text = await first.text();
+    expect(text).not.toContain(UPSTREAM);
+    expect(text).not.toContain("127.0.0.1");
+    expect(text).toContain("rpc failed");
+    const headers = { "x-forwarded-for": "1.1.1.1, 9.9.9.9" };
+    expect((await rpc.post({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [] }, headers)).status).toBe(400);
+    expect((await rpc.post({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [] }, headers)).status).toBe(400);
+    const blocked = await rpc.post({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [] }, { "x-forwarded-for": "8.8.8.8, 9.9.9.9" });
+    expect(blocked.status).toBe(429);
+    const other = await rpc.post({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [] }, { "x-forwarded-for": "9.9.9.9, 8.8.8.8" });
+    expect(other.status).toBe(400);
+    rpc.close();
+  });
+
+  it("scrubs an upstream error and answers the extension origin", async () => {
+    let calls = 0;
+    const rpc = await listen({
+      forward: async () => {
+        calls += 1;
+        return JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -1, message: `down ${UPSTREAM}` } });
+      },
+    });
+    const res = await rpc.post(
+      { jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [] },
+      { origin: EXTENSION_ORIGIN },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
+    const body = await res.json() as { error: { message: string } };
+    expect(body.error.message).toBe("down [rpc]");
+    expect(JSON.stringify(body)).not.toContain(UPSTREAM);
+    const preflight = await fetch(rpc.url, { method: "OPTIONS", headers: { origin: EXTENSION_ORIGIN, "access-control-request-method": "POST" } });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
+    const evil = await rpc.post({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [] }, { origin: "https://evil.example" });
+    expect(evil.status).toBe(403);
+    expect(calls).toBe(1);
+    rpc.close();
   });
 });
 

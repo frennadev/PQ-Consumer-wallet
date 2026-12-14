@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fontOptions, fontsEntry } from "./fonts.mjs";
+import { DEFAULT_RELAYER_URL, DEFAULT_SOLANA_RPC, definedUrl } from "./launch-defaults.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // PQ_NETWORK=SN_MAIN builds the mainnet extension into dist-mainnet/; default is Sepolia in dist/.
@@ -15,9 +16,10 @@ const watch = process.argv.includes("--watch");
 // Our own mainnet RPC URL (with its key), first in the default provider list. Never commit it.
 const BUILTIN_RPC = (process.env.PQ_RPC_MAINNET ?? "").trim();
 if (BUILTIN_RPC && !/^https:\/\/[^\s"']+$/.test(BUILTIN_RPC)) throw new Error("PQ_RPC_MAINNET must be one https URL");
-// Full-node RPC (getTokenAccountsByOwner) and the relayer. Empty is valid. Never print the values.
-const SOLANA_RPC = (process.env.PQ_SOLANA_RPC ?? "").trim();
-const RELAYER_URL = (process.env.PQ_RELAYER_URL ?? "").trim();
+// Mainnet reads go through the relayer's /v1/rpc proxy. A keyed node URL must not be inlined.
+// Sepolia and unit tests leave these empty unless the env var is set. Never print the values.
+const SOLANA_RPC = definedUrl("PQ_SOLANA_RPC", DEFAULT_SOLANA_RPC, MAINNET);
+const RELAYER_URL = definedUrl("PQ_RELAYER_URL", DEFAULT_RELAYER_URL, MAINNET);
 const SWAP_FEE_WALLET = (process.env.AETHER_SWAP_FEE_WALLET ?? "").trim();
 if (SWAP_FEE_WALLET && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(SWAP_FEE_WALLET)) throw new Error("AETHER_SWAP_FEE_WALLET must be a base58 public key");
 function originOf(url, name) {
@@ -39,7 +41,7 @@ if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";
   m.description = "The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.";
-  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://lite-api.jup.ag/*"];
+  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://lite-api.jup.ag/*", "https://aether-relayer.onrender.com/*"];
   if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
 }

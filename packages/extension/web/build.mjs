@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { page } from "./page.mjs";
 import { fontOptions, fontsEntry } from "../fonts.mjs";
+import { DEFAULT_RELAYER_URL, DEFAULT_SOLANA_RPC, definedUrl } from "../launch-defaults.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const network = process.env.PQ_NETWORK || "SN_SEPOLIA";
@@ -35,8 +36,8 @@ await esbuild.build({
     "process.env.NODE_ENV": '"production"',
     __PQ_NETWORK__: JSON.stringify(network),
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
-    __PQ_SOLANA_RPC__: JSON.stringify(process.env.PQ_SOLANA_RPC ?? ""),
-    __PQ_RELAYER_URL__: JSON.stringify(process.env.PQ_RELAYER_URL ?? ""),
+    __PQ_SOLANA_RPC__: JSON.stringify(definedUrl("PQ_SOLANA_RPC", DEFAULT_SOLANA_RPC, network === "SN_MAIN")),
+    __PQ_RELAYER_URL__: JSON.stringify(definedUrl("PQ_RELAYER_URL", DEFAULT_RELAYER_URL, network === "SN_MAIN")),
     __AETHER_SWAP_FEE_WALLET__: JSON.stringify(process.env.AETHER_SWAP_FEE_WALLET ?? ""),
   },
 });

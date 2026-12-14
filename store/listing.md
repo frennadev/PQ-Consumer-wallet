@@ -1,7 +1,9 @@
 # Chrome Web Store listing (mainnet build)
 
 Package: `node scripts/package-extension.mjs` builds `packages/extension/dist-mainnet` and writes
-`store/out/aetherbase-<version>.zip` plus its SHA-256. Images: save popup screenshots from
+`store/out/aetherbase-<version>.zip` plus its SHA-256. Version 0.2.0 is the launch build.
+Solana mainnet reads go through `https://aether-relayer.onrender.com/v1/rpc`. The node URL
+stays on the relayer and is not in the package. Images: save popup screenshots from
 the real mainnet extension in `store/shots/` (home.png, approve.png, connect.png, upgrade.png,
 settings.png; any subset), then `node scripts/store-images.mjs` writes `store/out/images/`.
 Upload in the Chrome Web Store developer dashboard: https://chrome.google.com/webstore/devconsole
@@ -53,6 +55,7 @@ Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24
 - `activeTab`: when the user opens the wallet, shows whether the site in the current tab is connected.
 - `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
 - Host permissions (`starknet-mainnet.g.alchemy.com`, `starknet-rpc.publicnode.com`, `api.zan.top`): the default Starknet RPC providers used to read the chain and send transactions.
+- Host permission `aether-relayer.onrender.com`: Solana account reads, the token list, blockhash and simulation go to `/v1/rpc`. Vault transactions go to `/v1/relay`. The node URL stays on the server.
 - Network request without a host permission: `starknet.impulse.avnu.fi` (AVNU's public token
   API, CORS-enabled) for logos and USD prices of tokens the account holds. Only the token's
   contract address is sent. Token logos are images only, never scripts.

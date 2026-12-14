@@ -6,11 +6,14 @@ export class RateLimits {
   private vaultHits = new Map<string, number[]>();
   private initHits = new Map<string, number[]>();
 
+  private ipHits = new Map<string, number[]>();
+
   constructor(
     private perVaultPerMinute = 6,
     private globalPerMinute = 60,
     private initsPerHour = 3,
     private now: () => number = Date.now,
+    private perIpPerMinute = 60,
   ) {}
 
   hit(vaults: string[], inits: string[]) {
@@ -32,6 +35,16 @@ export class RateLimits {
     this.globalHits.push(t);
     for (const [v, list] of vaultLists) { list.push(t); this.vaultHits.set(v, list); }
     for (const [id, list] of initLists) { list.push(t); this.initHits.set(id, list); }
+  }
+
+  /** One JSON-RPC call counts once. A batch counts as its length. Separate from relay quotas. */
+  hitIp(ip: string, calls = 1) {
+    const t = this.now();
+    const list = this.ipHits.get(ip) ?? [];
+    this.keep(list, t, 60_000);
+    if (list.length + calls > this.perIpPerMinute) throw new RelayRefuse("too many requests");
+    for (let i = 0; i < calls; i++) list.push(t);
+    this.ipHits.set(ip, list);
   }
 
   private keep(list: number[], now: number, windowMs: number) {

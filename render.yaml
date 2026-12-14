@@ -42,9 +42,10 @@ services:
           name: aether-relayer
           type: web
           envVarKey: RENDER_EXTERNAL_URL
-      # Optional full-node RPC (Helius or similar) so the wallet can list every SPL
-      # token. Leave empty for the USDC-only view. Set it in the dashboard. Never commit it.
+      # Public read proxy on the relayer. Do not put a keyed node URL here:
+      # this value is inlined into the preview JavaScript.
       - key: PQ_SOLANA_RPC
+        value: https://aether-relayer.onrender.com/v1/rpc
         sync: false
       # Public key that receives the 0.8% Jupiter fee on Solana swaps.
       # The wallet code uses this address when the variable is empty. Set another
@@ -107,9 +108,10 @@ services:
           name: aether-relayer
           type: web
           envVarKey: RENDER_EXTERNAL_URL
-      # Optional full-node RPC (Helius or similar) so the wallet can list every SPL
-      # token. Leave empty for the USDC-only view. Set it in the dashboard. Never commit it.
+      # Public read proxy on the relayer. Do not put a keyed node URL here:
+      # this value is inlined into the preview JavaScript.
       - key: PQ_SOLANA_RPC
+        value: https://aether-relayer.onrender.com/v1/rpc
         sync: false
       # Public key that receives the 0.8% Jupiter fee on Solana swaps.
       # The wallet code uses this address when the variable is empty. Set another

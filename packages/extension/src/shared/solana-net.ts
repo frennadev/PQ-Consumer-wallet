@@ -59,15 +59,20 @@ declare const __PQ_SOLANA_RPC__: string | undefined;
 declare const __PQ_RELAYER_URL__: string | undefined;
 declare const __AETHER_SWAP_FEE_WALLET__: string | undefined;
 
-/** HTTPS RPC that can answer getTokenAccountsByOwner. Empty uses the public RPC and a USDC-only balance. Never committed. */
+/**
+ * Mainnet RPC from the build. Production builds inline the relayer's public
+ * /v1/rpc proxy, which can answer getTokenAccountsByOwner. Empty uses the
+ * public RPC and a USDC-only balance. A keyed node URL is never inlined.
+ */
 export function configuredSolanaRpc(): string {
   const raw = typeof __PQ_SOLANA_RPC__ !== "undefined" ? __PQ_SOLANA_RPC__.trim() : "";
   return /^https:\/\/\S+$/.test(raw) ? raw : "";
 }
 
 /**
- * Relayer origin from the build. On Render this is the aether-relayer service URL.
- * A URL saved in settings replaces it. Empty in local builds until PQ_RELAYER_URL is set.
+ * Relayer origin from the build. Production builds use the public aether-relayer
+ * service. A URL saved in settings replaces it. Empty until PQ_RELAYER_URL is set
+ * on a non-production build.
  */
 export function configuredRelayerUrl(): string {
   const raw = typeof __PQ_RELAYER_URL__ !== "undefined" ? __PQ_RELAYER_URL__.trim().replace(/\/$/, "") : "";
