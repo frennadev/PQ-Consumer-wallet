@@ -10,8 +10,12 @@ export const VAULT_LEN = 3300;
 export const MAX_COMPUTE_UNITS = 1_400_000;
 /** price * units / 1_000_000, in lamports. An abuse cap, not a charge. On v1 this is the total priority fee. */
 export const MAX_PRIORITY_LAMPORTS = 1_000_000n;
-/** v1 has to name this limit. One mebibyte covers the vault program with room to spare. */
-export const MAX_LOADED_ACCOUNTS_DATA = 1_048_576;
+/**
+ * v1 has to name this limit. A swap loads Jupiter's program, which is about 2.9 MiB,
+ * plus the pool program, the vault, and the token programs. 8 MiB covers that.
+ * Create still requests 512 KiB.
+ */
+export const MAX_LOADED_ACCOUNTS_DATA = 8 * 1024 * 1024;
 /** Same rent formula as the program: (128 + size) * 6960. */
 export const VAULT_RENT = (128 + VAULT_LEN) * 6960;
 /** An init may ask the relayer for the rent, with a little room if the cluster's rent moves. Not a fee. */
@@ -123,6 +127,15 @@ export async function inspect(
   return applyInstructions(ixs, feePayer, programId, tokenAccounts, false);
 }
 
+const JUPITER_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
+const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+const SWAP_PROGRAMS = new Set([SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, ATA_PROGRAM_ID, JUPITER_PROGRAM_ID]);
+/** Tag, nonce, expiry, ed25519, Falcon. The action starts here. */
+const SPEND_ACTION = 1 + 8 + 8 + 64 + 666;
+
 function inspectV1(
   bytes: Uint8Array,
   feePayer: PublicKey,
@@ -130,7 +143,9 @@ function inspectV1(
   tokenAccounts?: TokenAccountLoader,
 ): Promise<Inspected> {
   const parsed = parseV1(bytes);
-  if (parsed.numRequiredSignatures !== 1) throw new RelayRefuse("the fee payer must be the only signer");
+  if (parsed.numRequiredSignatures !== 1 && parsed.numRequiredSignatures !== 2) {
+    throw new RelayRefuse("the fee payer must be the only signer");
+  }
   if (!parsed.addresses[0]?.equals(feePayer)) throw new RelayRefuse("this relayer is not the fee payer");
   if (parsed.computeUnitLimit == null || parsed.computeUnitLimit < 1) throw new RelayRefuse("compute unit limit is not set");
   if (parsed.computeUnitLimit > MAX_COMPUTE_UNITS) throw new RelayRefuse("compute unit limit is too high");
@@ -141,7 +156,40 @@ function inspectV1(
   if (parsed.priorityFeeLamports != null && parsed.priorityFeeLamports > MAX_PRIORITY_LAMPORTS) {
     throw new RelayRefuse("compute budget is too high");
   }
+  if (parsed.numRequiredSignatures === 2) return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
   return applyInstructions(parsed.instructions, feePayer, programId, tokenAccounts, true);
+}
+
+/**
+ * A swap the vault cannot run itself. The system program will not debit an
+ * account that carries data, so the vault pays SOL to the second signer and
+ * Jupiter swaps from that key. The fee payer is never one of the instruction accounts.
+ */
+function inspectSplitSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKey, programId: PublicKey): Inspected {
+  const user = parsed.addresses[1];
+  if (!user || user.equals(feePayer)) throw new RelayRefuse("the swap signer is not allowed");
+  let vaults: string[] = [];
+  let jupiter = 0;
+  for (const ix of parsed.instructions) {
+    if (ix.keys.some((key) => key.equals(feePayer))) throw new RelayRefuse("the swap would spend the relayer's SOL");
+    const id = ix.programId.toBase58();
+    if (ix.programId.equals(programId)) {
+      if (vaults.length) throw new RelayRefuse("a swap may withdraw once");
+      if (ix.data.length < SPEND_ACTION + 1 + 32 + 8 || ix.data[0] !== 1 || ix.data[SPEND_ACTION] !== 0) {
+        throw new RelayRefuse("a swap may only withdraw SOL");
+      }
+      const dest = new PublicKey(ix.data.subarray(SPEND_ACTION + 1, SPEND_ACTION + 33));
+      if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the withdraw must pay the swap signer");
+      if (!ix.keys[0]) throw new RelayRefuse("vault instruction has no account");
+      vaults = [ix.keys[0].toBase58()];
+    } else if (SWAP_PROGRAMS.has(id)) {
+      if (id === JUPITER_PROGRAM_ID) jupiter += 1;
+    } else {
+      throw new RelayRefuse("only the vault program is sponsored");
+    }
+  }
+  if (!vaults.length || jupiter < 1) throw new RelayRefuse("nothing for the vault to do");
+  return { vaults, inits: [], initLamports: 0 };
 }
 
 async function applyInstructions(

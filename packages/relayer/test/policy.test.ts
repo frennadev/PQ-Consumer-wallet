@@ -6,7 +6,7 @@ import {
 import { inspect, MAX_COMPUTE_UNITS, MAX_INIT_LAMPORTS, MAX_LOADED_ACCOUNTS_DATA, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
 import { RateLimits } from "../src/limits.js";
 import { createServer } from "../src/server.js";
-import { parseV1 } from "../src/v1.js";
+import { parseV1, signV1Untouched } from "../src/v1.js";
 import { compileV1 } from "../../extension/src/shared/solana-v1.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import http from "node:http";
@@ -477,6 +477,62 @@ describe("v1 transactions", () => {
     await expect(inspect(v1Init(payer, vault, { priorityFeeLamports: 2_000_000 }), payer.publicKey)).rejects.toThrow(/compute budget is too high/);
     const wrongPayer = Keypair.generate();
     await expect(inspect(v1Init(wrongPayer, vault), payer.publicKey)).rejects.toThrow(/not the fee payer/);
+  });
+
+  it("co-signs a swap that withdraws to the second signer and does not touch that signature", async () => {
+    const user = Keypair.generate();
+    const jupiter = new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
+    const withdraw = new Uint8Array(747 + 1 + 32 + 8);
+    withdraw[0] = 1;
+    withdraw[747] = 0;
+    withdraw.set(user.publicKey.toBytes(), 748);
+    const raw = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes(), jupiter.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: program.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: withdraw },
+        { program: jupiter.toBytes(), accounts: [user.publicKey.toBytes()], data: Uint8Array.of(1) },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
+      priorityFeeLamports: 1_400,
+    });
+    raw.set(new Uint8Array(64).fill(7), raw.length - 64);
+    const seen = await inspect(raw, payer.publicKey);
+    expect(seen.vaults).toEqual([vault.toBase58()]);
+    const signed = signV1Untouched(raw, payer);
+    expect(Buffer.from(signed.subarray(signed.length - 64))).toEqual(Buffer.from(new Uint8Array(64).fill(7)));
+    expect(signed.subarray(signed.length - 128, signed.length - 64).some((byte) => byte !== 0)).toBe(true);
+    const paid = Uint8Array.from(withdraw);
+    withdraw.set(Keypair.generate().publicKey.toBytes(), 748);
+    const elsewhere = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes(), jupiter.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: program.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: withdraw },
+        { program: jupiter.toBytes(), accounts: [user.publicKey.toBytes()], data: Uint8Array.of(1) },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
+    });
+    await expect(inspect(elsewhere, payer.publicKey)).rejects.toThrow(/withdraw must pay/);
+    const spendsPayer = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes(), jupiter.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: program.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: paid },
+        { program: jupiter.toBytes(), accounts: [payer.publicKey.toBytes()], data: Uint8Array.of(1) },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
+    });
+    await expect(inspect(spendsPayer, payer.publicKey)).rejects.toThrow(/spend the relayer/);
   });
 });
 

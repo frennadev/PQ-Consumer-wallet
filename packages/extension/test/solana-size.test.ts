@@ -3,8 +3,9 @@
 // createVault used a legacy compiler that did not, and nothing serialized the
 // real 1010-byte init. The cluster rejected it first: 1247 raw bytes, 1664 base64,
 // over the 1232 / 1644 limit. The browser e2e never submits that transaction.
-// Create is now a v1 transaction (4,096-byte limit). Stage is near 1,232, so it
-// is v1 too. Send, a small close, and Jupiter swaps stay on the format that fits.
+// Create is a v1 transaction (4,096-byte limit). Spends are v1 too, even when the
+// bytes would fit in a legacy packet: the legacy default of 200,000 compute units
+// is not enough to verify a Falcon signature.
 import { describe, expect, it } from "vitest";
 import { Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { SOLANA_PROGRAM_ID, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
@@ -166,19 +167,17 @@ describe("Solana transaction sizes", () => {
     const closeEmpty = compileFitting({ ...closeEmptyAccounts, ...budget });
     const closeToken = compileFitting({ ...closeTokenAccounts, ...budget });
     const closeMany = compileFitting({ ...closeManyAccounts, ...budget });
-    // Send and a small close still fit as legacy. Stage, and a close that
-    // lists several token accounts, are v1.
-    expect(send[0]).toBe(1);
-    expect(send.length).toBe(1057);
-    expect(closeEmpty[0]).toBe(1);
-    expect(closeEmpty.length).toBe(952);
-    expect(closeToken[0]).toBe(1);
-    expect(closeToken.length).toBe(1018);
-    expect(stageTx[0]).toBe(0x81);
+    // Falcon spends are v1 so the message config carries the compute budget.
+    // The legacy lengths above are what a 200,000-CU packet would have been.
+    for (const tx of [send, stageTx, closeEmpty, closeToken, closeMany]) {
+      expect(tx[0]).toBe(0x81);
+      expect(tx.length).toBeLessThanOrEqual(V1_PACKET);
+      expect(tx[tx.length - 1]).toBe(0);
+    }
+    const sendView = new DataView(send.buffer, send.byteOffset, send.byteLength);
+    expect(sendView.getUint32(4, true)).toBe(0b1100);
+    const sendKeys = 1 + 2 + 2;
+    expect(sendView.getUint32(42 + sendKeys * 32, true)).toBe(V1_COMPUTE_UNITS);
     expect(stageTx.length).toBe(1209);
-    expect(stageTx.length).toBeLessThanOrEqual(V1_PACKET);
-    expect(closeMany[0]).toBe(0x81);
-    expect(closeMany.length).toBeLessThanOrEqual(V1_PACKET);
-    expect(closeMany[closeMany.length - 1]).toBe(0);
   });
 });
