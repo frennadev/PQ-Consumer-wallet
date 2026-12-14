@@ -16,7 +16,7 @@ import {
   spendMessage, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import { lookupAddresses } from "../shared/solana-tx.js";
-import { compileVaultSwap, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -374,22 +374,98 @@ export async function rememberChain(origin: string, chain: "solana" | "starknet"
   await store.setLocal("dappChains", map);
 }
 
-export async function jupiterQuote(inputMint: string, outputMint: string, amount: string) {
+interface JupiterQuoteBody {
+  inAmount: string;
+  outAmount: string;
+  inputMint: string;
+  outputMint: string;
+  otherAmountThreshold?: string;
+  platformFee?: { amount?: string; feeBps?: number };
+}
+
+interface MintAccountInfo {
+  value: {
+    owner?: string;
+    data?: { parsed?: { info?: { decimals?: number } } } | [string, string];
+  } | null;
+}
+
+function mintDecimals(data: MintAccountInfo["value"], fallback?: number): number | undefined {
+  const parsed = data?.data && !Array.isArray(data.data) ? data.data.parsed?.info?.decimals : undefined;
+  if (typeof parsed === "number") return parsed;
+  if (typeof fallback === "number") return fallback;
+  if (data?.data && Array.isArray(data.data)) {
+    const raw = Uint8Array.from(atob(data.data[0]), (ch) => ch.charCodeAt(0));
+    if (raw.length > 44) return raw[44];
+  }
+  return undefined;
+}
+
+/** Mint owner plus whether the fee wallet's ATA for that mint is already on chain. A failed read skips the fee. */
+async function feeAccountState(feeWallet: string, mint: string): Promise<{ tokenProgram: string; ataExists: boolean; decimals?: number }> {
+  try {
+    const mintInfo = await rpc<MintAccountInfo>("getAccountInfo", [mint, { encoding: "jsonParsed" }]);
+    const tokenProgram = mintInfo.value?.owner ?? "";
+    const known = feeMintDisplay(mint);
+    const decimals = mintDecimals(mintInfo.value, known?.decimals);
+    if (tokenProgram !== TOKEN_PROGRAM && tokenProgram !== TOKEN_2022_PROGRAM) {
+      return { tokenProgram, ataExists: false, decimals };
+    }
+    const account = swapFeeAccount(feeWallet, mint, tokenProgram);
+    const ata = await rpc<{ value: { owner?: string } | null }>("getAccountInfo", [account, { encoding: "base64" }]);
+    return { tokenProgram, ataExists: !!ata.value && ata.value.owner === tokenProgram, decimals };
+  } catch {
+    return { tokenProgram: "", ataExists: false };
+  }
+}
+
+async function fetchJupiterQuote(url: string): Promise<JupiterQuoteBody> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("Jupiter did not return a quote");
+  return await res.json() as JupiterQuoteBody;
+}
+
+export async function jupiterQuote(inputMint: string, outputMint: string, amount: string, chargeFee = true) {
   const c = await cluster();
   const base = SOLANA_CLUSTERS[c].jupiter;
   if (!base) throw new Error("Jupiter quotes run on Solana mainnet");
-  const feeWallet = configuredSwapFeeWallet();
-  const url = `${base}${jupiterQuotePath(inputMint, outputMint, amount, feeWallet ? SWAP_FEE_BPS : null)}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error("Jupiter did not return a quote");
-  const quote = await res.json() as {
-    inAmount: string; outAmount: string; inputMint: string; outputMint: string; otherAmountThreshold?: string;
-    platformFee?: { amount?: string; feeBps?: number };
-  };
-  const fee = feeWallet
-    ? { bps: SWAP_FEE_BPS, amount: swapFeeRaw(quote.outAmount, quote.platformFee?.amount), mint: outputMint, account: swapFeeAccount(feeWallet, outputMint) }
+  const feeWallet = chargeFee ? configuredSwapFeeWallet() : "";
+  const picked = feeWallet ? feeMintForSwap(inputMint, outputMint) : null;
+  const looked = picked && feeWallet ? await feeAccountState(feeWallet, picked.mint) : null;
+  const charge = picked && looked && feeWallet
+    ? feeCharge({ inputMint, outputMint, feeWallet, tokenProgram: looked.tokenProgram, ataExists: looked.ataExists })
     : null;
-  return { ...quote, aetherFee: fee };
+  const display = charge ? feeMintDisplay(charge.mint, looked?.decimals) : null;
+  const useFee = !!(charge && display);
+  const path = jupiterQuotePath(inputMint, outputMint, amount, useFee ? SWAP_FEE_BPS : null, useFee ? charge?.instructionVersion : null);
+  let quote: JupiterQuoteBody;
+  try {
+    quote = await fetchJupiterQuote(`${base}${path}`);
+  } catch (error) {
+    if (!useFee) throw error;
+    quote = await fetchJupiterQuote(`${base}${jupiterQuotePath(inputMint, outputMint, amount, null)}`);
+    return { ...quote, aetherFee: null };
+  }
+  if (!useFee || !charge || !display || !picked) return { ...quote, aetherFee: null };
+  const basis = picked.side === "input" ? quote.inAmount : quote.outAmount;
+  const reported = picked.side === "output" ? quote.platformFee?.amount : undefined;
+  return {
+    ...quote,
+    aetherFee: {
+      bps: SWAP_FEE_BPS,
+      amount: swapFeeRaw(basis, reported, SWAP_FEE_BPS, picked.side),
+      mint: picked.mint,
+      account: charge.account,
+      symbol: display.symbol,
+      decimals: display.decimals,
+      side: picked.side,
+    },
+  };
+}
+
+function feeMadeRouteUnusable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /8 instructions|32 accounts|1232-byte|another account to sign|no swap instruction|did not return a route|bad swap action/.test(message);
 }
 
 export async function prepareSolSwap(index: number, accountId: string, sol: string): Promise<SolanaPreview & { holdId: string }> {
@@ -401,58 +477,66 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
   const rec = await vaultRecord(accountId, index);
   const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
+  const compile = async (quote: Awaited<ReturnType<typeof jupiterQuote>>) => {
+    const { aetherFee, ...quoteResponse } = quote;
+    const ixBody: Record<string, unknown> = {
+      quoteResponse,
+      userPublicKey: overview.address,
+      wrapAndUnwrapSol: true,
+      dynamicComputeUnitLimit: false,
+      skipUserAccountsRpcCalls: true,
+    };
+    if (aetherFee) ixBody.feeAccount = aetherFee.account;
+    const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(ixBody),
+    });
+    if (!ixRes.ok) throw new Error("Jupiter did not return a route");
+    const route = await ixRes.json() as JupiterSwapInstructions;
+    const inner = innerSwapInstructions(route);
+    const lookups = [];
+    for (const table of route.addressLookupTableAddresses ?? []) {
+      const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [table, { encoding: "base64" }]);
+      if (!info.value) throw new Error("could not load an address lookup table");
+      const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+      lookups.push({ key: b58decode(table), addresses: lookupAddresses(raw) });
+    }
+    const vault = b58decode(overview.address);
+    const action = swapCpiAction(vault, inner);
+    const nonce = BigInt(overview.nonce);
+    const message = spendMessage(vault, 1, nonce, 0n, action);
+    const signed = await signBoth(rec.identityIndex, rec.signingIndex, message);
+    const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
+    const info = await relayerInfo();
+    const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+    const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
+    const bytes = compileVaultSwap({
+      feePayer, vault, blockhash: b58decode(blockhash.value.blockhash), spendData: data, inner, lookups,
+    });
+    const preview: SolanaPreview = {
+      cluster: meta.label,
+      address: overview.address,
+      nonce: overview.nonce,
+      lines: swapPreviewLines(
+        { symbol: "SOL", amount: quote.inAmount, decimals: 9, mint: WSOL },
+        { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
+        inner.length,
+        aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol } : undefined,
+      ),
+      signatures: ["Ed25519", "Falcon-512"],
+      feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
+      relayer: info?.url,
+    };
+    return finishHold(preview, bytes, info);
+  };
   const quote = await jupiterQuote(WSOL, meta.usdc, lamports.toString());
-  const { aetherFee, ...quoteResponse } = quote;
-  const ixBody: Record<string, unknown> = {
-    quoteResponse,
-    userPublicKey: overview.address,
-    wrapAndUnwrapSol: true,
-    dynamicComputeUnitLimit: false,
-    skipUserAccountsRpcCalls: true,
-  };
-  if (aetherFee) ixBody.feeAccount = aetherFee.account;
-  const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(ixBody),
-  });
-  if (!ixRes.ok) throw new Error("Jupiter did not return a route");
-  const route = await ixRes.json() as JupiterSwapInstructions;
-  const inner = innerSwapInstructions(route);
-  const lookups = [];
-  for (const table of route.addressLookupTableAddresses ?? []) {
-    const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [table, { encoding: "base64" }]);
-    if (!info.value) throw new Error("could not load an address lookup table");
-    const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
-    lookups.push({ key: b58decode(table), addresses: lookupAddresses(raw) });
+  try {
+    return await compile(quote);
+  } catch (error) {
+    if (!quote.aetherFee || !feeMadeRouteUnusable(error)) throw error;
+    return compile(await jupiterQuote(WSOL, meta.usdc, lamports.toString(), false));
   }
-  const vault = b58decode(overview.address);
-  const action = swapCpiAction(vault, inner);
-  const nonce = BigInt(overview.nonce);
-  const message = spendMessage(vault, 1, nonce, 0n, action);
-  const signed = await signBoth(rec.identityIndex, rec.signingIndex, message);
-  const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
-  const info = await relayerInfo();
-  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
-  const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
-  const bytes = compileVaultSwap({
-    feePayer, vault, blockhash: b58decode(blockhash.value.blockhash), spendData: data, inner, lookups,
-  });
-  const preview: SolanaPreview = {
-    cluster: meta.label,
-    address: overview.address,
-    nonce: overview.nonce,
-    lines: swapPreviewLines(
-      { symbol: "SOL", amount: quote.inAmount, decimals: 9, mint: WSOL },
-      { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
-      inner.length,
-      aetherFee ? { amount: aetherFee.amount, decimals: 6, symbol: "USDC" } : undefined,
-    ),
-    signatures: ["Ed25519", "Falcon-512"],
-    feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
-    relayer: info?.url,
-  };
-  return finishHold(preview, bytes, info);
 }
 
 async function finishHold(preview: SolanaPreview, bytes: Uint8Array, info: { url: string } | null): Promise<SolanaPreview & { holdId: string }> {
