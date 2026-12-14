@@ -122,7 +122,7 @@ function ed25519Sign(message: Uint8Array, seed: Uint8Array): Uint8Array {
 /** Writes the fee-payer signature at the tail. The message bytes stay as received. */
 export function signV1Untouched(bytes: Uint8Array, feePayer: Keypair): Uint8Array {
   const parsed = parseV1(bytes);
-  if (parsed.numRequiredSignatures !== 1) throw new RelayRefuse("the fee payer must be the only signer");
+  if (parsed.numRequiredSignatures !== 1 && parsed.numRequiredSignatures !== 2) throw new RelayRefuse("the fee payer must be the only signer");
   if (!parsed.addresses[0]?.equals(feePayer.publicKey)) throw new RelayRefuse("this relayer is not the fee payer");
   const signed = new Uint8Array(bytes);
   signed.set(ed25519Sign(parsed.message, feePayer.secretKey.subarray(0, 32)), parsed.message.length);

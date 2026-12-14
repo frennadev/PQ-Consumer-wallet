@@ -3,10 +3,9 @@
 // config, not in ComputeBudget instructions. There are no address lookup tables.
 // The packet limit is 4,096 bytes (SIMD-0296). @solana/web3.js 1.98 can read
 // legacy and v0 only, so this is the encoder the wallet uses.
-import { compileLegacy } from "./solana-tx.js";
 
 export const V1_PACKET = 4096;
-/** A legacy packet with less room than this is built as v1 instead. */
+/** Legacy packets at or under this used to stay legacy. Falcon spends no longer do: 200,000 CU is not enough. */
 export const LEGACY_KEEP_UNDER = 1152;
 /** Matches the relayer's signing cap. v1 treats an omitted limit as zero. */
 export const V1_COMPUTE_UNITS = 1_400_000;
@@ -117,11 +116,10 @@ export function compileV1(tx: CompiledAccounts & V1Budget): Uint8Array {
 }
 
 /**
- * Legacy when the packet still has room. v1 when it is near the 1,232-byte limit
- * or over it. Swaps stay on v0: v1 has no address lookup tables.
+ * Always v1. A legacy packet that still has room would drop this budget, and the
+ * runtime then allows 200,000 compute units. Verifying a Falcon signature uses
+ * about 300,000, so that spend dies with ProgramFailedToComplete.
  */
 export function compileFitting(tx: CompiledAccounts & V1Budget): Uint8Array {
-  const legacy = compileLegacy(tx);
-  if (legacy.length <= LEGACY_KEEP_UNDER) return legacy;
   return compileV1(tx);
 }

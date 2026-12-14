@@ -15,9 +15,8 @@ import {
   describeAction, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction,
   spendMessage, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
-import { compileLegacy, lookupAddresses } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_RENT_LAMPORTS, compileSplitSwap, feeCharge, feeMintDisplay, feeMintForSwap, innerSwapInstructions, jupiterQuotePath, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -50,6 +49,7 @@ async function rpc<T>(method: string, params: unknown[]): Promise<T> {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    cache: "no-store",
   });
   const body = await res.json() as { result?: T; error?: { message?: string } };
   if (body.error) throw new Error(body.error.message || "RPC error");
@@ -178,13 +178,24 @@ async function relayerInfo(): Promise<{ url: string; feePayer: string } | null> 
   return { url, feePayer: info.feePayer };
 }
 
-function legacyTransfer(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, blockhash: Uint8Array, data: Uint8Array): Uint8Array {
-  return compileLegacy({
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** v1, so the Falcon verify gets the compute budget. Legacy's 200k default is not enough. */
+function solSpendTx(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, blockhash: Uint8Array, data: Uint8Array): Uint8Array {
+  const writable = [vault];
+  if (!sameBytes(dest, feePayer) && !sameBytes(dest, vault)) writable.push(dest);
+  return compileV1({
     signers: [feePayer],
-    writableUnsigned: [vault, dest],
+    writableUnsigned: writable,
     readonlyUnsigned: [b58decode(SYSTEM_PROGRAM), b58decode(SOLANA_PROGRAM_ID)],
     blockhash,
     instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, dest, b58decode(SYSTEM_PROGRAM)], data }],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
   });
 }
 
@@ -235,7 +246,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const info = await relayerInfo();
   const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
-  const bytes = legacyTransfer(feePayer, signed.pda, dest, b58decode(blockhash.value.blockhash), data);
+  const bytes = solSpendTx(feePayer, signed.pda, dest, b58decode(blockhash.value.blockhash), data);
   const sim = await rpc<{ value: { err: unknown; logs?: string[] } }>("simulateTransaction", [
     bytesToBase64(bytes),
     { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true },
@@ -452,56 +463,65 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
   if (!overview.exists) throw new Error("this vault is not on chain yet");
   const compile = async (quote: Awaited<ReturnType<typeof jupiterQuote>>) => {
     const { aetherFee, ...quoteResponse } = quote;
-    const ixBody: Record<string, unknown> = {
-      quoteResponse,
-      userPublicKey: overview.address,
-      wrapAndUnwrapSol: true,
-      dynamicComputeUnitLimit: false,
-      skipUserAccountsRpcCalls: true,
-    };
-    if (aetherFee) ixBody.feeAccount = aetherFee.account;
-    const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(ixBody),
-    });
-    if (!ixRes.ok) throw new Error("Jupiter did not return a route");
-    const route = await ixRes.json() as JupiterSwapInstructions;
-    const inner = innerSwapInstructions(route);
-    const lookups = [];
-    for (const table of route.addressLookupTableAddresses ?? []) {
-      const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [table, { encoding: "base64" }]);
-      if (!info.value) throw new Error("could not load an address lookup table");
-      const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
-      lookups.push({ key: b58decode(table), addresses: lookupAddresses(raw) });
+    const keys = await pair(rec.identityIndex, rec.signingIndex);
+    try {
+      const vault = b58decode(overview.address);
+      const outputMint = b58decode(meta.usdc);
+      const destination = associatedTokenAddress(vault, outputMint);
+      const ixBody: Record<string, unknown> = {
+        quoteResponse,
+        userPublicKey: b58encode(keys.ed.publicKey),
+        destinationTokenAccount: b58encode(destination),
+        wrapAndUnwrapSol: true,
+        dynamicComputeUnitLimit: false,
+        skipUserAccountsRpcCalls: true,
+      };
+      if (aetherFee) ixBody.feeAccount = aetherFee.account;
+      const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(ixBody),
+      });
+      if (!ixRes.ok) throw new Error("Jupiter did not return a route");
+      const route = await ixRes.json() as JupiterSwapInstructions;
+      const inner = innerSwapInstructions(route);
+      const nonce = BigInt(overview.nonce);
+      const action = solTransferAction(keys.ed.publicKey, lamports + SWAP_RENT_LAMPORTS);
+      const message = spendMessage(vault, 1, nonce, 0n, action);
+      if (isVaultDomain(message) && message.length < 20) throw new Error("refusing a bare vault domain");
+      const edSig = signEd25519(message, keys.ed.secretKey);
+      const falcon = padFalconSignature(falconSign(message, keys.falconSecret));
+      if (falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
+      const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), edSig, falcon, action);
+      const info = await relayerInfo();
+      const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+      const feePayer = info ? b58decode(info.feePayer) : keys.ed.publicKey;
+      const bytes = compileSplitSwap({
+        feePayer, user: keys.ed.publicKey, vault, blockhash: b58decode(blockhash.value.blockhash),
+        withdrawData: data, outputMint, inner,
+      });
+      const sigs = bytes[1];
+      const messageLen = bytes.length - sigs * 64;
+      const slot = info ? 1 : 0;
+      bytes.set(signEd25519(bytes.subarray(0, messageLen), keys.ed.secretKey), messageLen + slot * 64);
+      const preview: SolanaPreview = {
+        cluster: meta.label,
+        address: overview.address,
+        nonce: overview.nonce,
+        lines: swapPreviewLines(
+          { symbol: "SOL", amount: quote.inAmount, decimals: 9, mint: WSOL },
+          { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
+          inner.length,
+          aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol } : undefined,
+        ),
+        signatures: ["Ed25519", "Falcon-512"],
+        feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
+        relayer: info?.url,
+      };
+      return finishHold(preview, bytes, info);
+    } finally {
+      keys.ed.secretKey.fill(0);
     }
-    const vault = b58decode(overview.address);
-    const action = swapCpiAction(vault, inner);
-    const nonce = BigInt(overview.nonce);
-    const message = spendMessage(vault, 1, nonce, 0n, action);
-    const signed = await signBoth(rec.identityIndex, rec.signingIndex, message);
-    const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
-    const info = await relayerInfo();
-    const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
-    const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
-    const bytes = compileVaultSwap({
-      feePayer, vault, blockhash: b58decode(blockhash.value.blockhash), spendData: data, inner, lookups,
-    });
-    const preview: SolanaPreview = {
-      cluster: meta.label,
-      address: overview.address,
-      nonce: overview.nonce,
-      lines: swapPreviewLines(
-        { symbol: "SOL", amount: quote.inAmount, decimals: 9, mint: WSOL },
-        { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
-        inner.length,
-        aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol } : undefined,
-      ),
-      signatures: ["Ed25519", "Falcon-512"],
-      feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
-      relayer: info?.url,
-    };
-    return finishHold(preview, bytes, info);
   };
   const quote = await jupiterQuote(WSOL, meta.usdc, lamports.toString());
   try {

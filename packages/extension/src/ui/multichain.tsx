@@ -105,7 +105,7 @@ export function useSolanaAddresses(accounts: { id: string; keyIndex: number }[],
 }
 
 export function SolanaHome({
-  state, selected, view, onView, go, reload,
+  state, selected, view, onView, go, reload, refresh = 0, onRefresh,
 }: {
   state: PublicState;
   selected: AccountView | null;
@@ -113,20 +113,25 @@ export function SolanaHome({
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
   reload: (b?: boolean) => Promise<void>;
+  /** Bumped on popup open, unlock, and after a relay, so a stale overview is fetched again. */
+  refresh?: number;
+  onRefresh?: () => void;
 }) {
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
   const [receiving, setReceiving] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [tray, setTray] = useState(false);
   const addresses = useSolanaAddresses(state.accounts, tray);
   const index = selected?.keyIndex ?? 0;
   useEffect(() => {
     let live = true;
-    rpc<SolanaOverview>("solanaOverview", { index, accountId: selected?.id ?? "" }).then((o) => { if (live) setOverview(o); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    setRefreshing(true);
+    rpc<SolanaOverview>("solanaOverview", { index, accountId: selected?.id ?? "" }).then((o) => { if (live) setOverview(o); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); }).finally(() => { if (live) setRefreshing(false); });
     return () => { live = false; };
-  }, [index, selected?.id, state.settings.solanaCluster]);
+  }, [index, selected?.id, state.settings.solanaCluster, refresh]);
 
   const strk = selected?.balances?.STRK;
   const strkText = strk ? (Number(strk) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "0";
@@ -147,6 +152,7 @@ export function SolanaHome({
         preview={preview}
         confirmLabel="Sign with Ed25519"
         onBack={() => setPreview(null)}
+        onDone={() => { setPreview(null); onRefresh?.(); }}
         onSend={() => rpc("solanaSend", { holdId: preview.holdId })}
       />
     );
@@ -166,6 +172,7 @@ export function SolanaHome({
           </button>
         ) : <Brand />}
         <div class="hdr-right">
+          <button class="icon-btn icon-btn--round" title="Refresh" aria-label="Refresh" disabled={refreshing} onClick={() => onRefresh?.()}>{refreshing ? <span class="spinner spinner--xs" aria-hidden="true" /> : <Icon name="rotate" />}</button>
           <button class="icon-btn icon-btn--round" title="Settings" aria-label="Settings" onClick={() => go("settings")}><Icon name="settings" /></button>
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
@@ -259,7 +266,7 @@ export function SolanaHome({
 
 const HIDDEN_LINES = new Set(["Action", "Amount", "You pay", "You receive", "To"]);
 
-export function TxPreview({ preview, onSend, onBack, confirmLabel = "Sign with Ed25519 + Falcon" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; confirmLabel?: string }) {
+export function TxPreview({ preview, onSend, onBack, onDone, confirmLabel = "Sign with Ed25519 + Falcon" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; onDone?: () => void; confirmLabel?: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const amount = preview.lines.find((line) => line.label === "Amount" || line.label === "You pay");
@@ -273,6 +280,8 @@ export function TxPreview({ preview, onSend, onBack, confirmLabel = "Sign with E
   const simFriendly = sim ? friendlyError(sim) : null;
   const simText = simKind === "ok" ? "Simulation succeeded" : simFriendly?.text || "This cannot be sent yet.";
   const reject = () => { if (preview.holdId) rpc("solanaDrop", { holdId: preview.holdId }); onBack(); };
+  const finish = () => (onDone ?? onBack)();
+  const solscan = (sig: string) => preview.cluster === "Devnet" ? `https://solscan.io/tx/${sig}?cluster=devnet` : `https://solscan.io/tx/${sig}`;
   return (
     <main>
       <Header title="Review" onBack={reject} right={<span class="preview__cluster">Solana {preview.cluster}</span>} />
@@ -303,12 +312,22 @@ export function TxPreview({ preview, onSend, onBack, confirmLabel = "Sign with E
         </div>
       </section>
       <Err msg={err} />
-      {done && <p class="ok-line">Sent {shortAddr(done)}</p>}
+      {done && (
+        <>
+          <p class="ok-line">Sent</p>
+          <div class="preview__row"><span>Signature</span><b><code>{done}</code> <Copy text={done} bare /></b></div>
+          <a class="btn ghost" href={solscan(done)} target="_blank" rel="noreferrer">View on Solscan<Icon name="external" size={14} /></a>
+        </>
+      )}
       <div class="preview-actions">
-        <Btn kind="ghost" onClick={reject}>Reject</Btn>
-        <Btn disabled={!preview.holdId || !!done} onClick={async () => {
-          try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-        }}>{confirmLabel}</Btn>
+        {done ? <Btn onClick={finish}>Done</Btn> : (
+          <>
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn disabled={!preview.holdId} onClick={async () => {
+              try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+            }}>{confirmLabel}</Btn>
+          </>
+        )}
       </div>
     </main>
   );
@@ -320,7 +339,7 @@ function FieldError({ msg }: { msg: string | null }) {
   return <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{f.text}{f.details && <ErrDetails raw={f.details} />}</span></p>;
 }
 
-export function SolanaSend({ index, accountId = "", onBack }: { index: number; accountId?: string; onBack: () => void }) {
+export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void }) {
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
@@ -333,7 +352,7 @@ export function SolanaSend({ index, accountId = "", onBack }: { index: number; a
     return () => { live = false; };
   }, [index, accountId]);
   if (preview) {
-    return <TxPreview preview={preview} onBack={() => setPreview(null)} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
   const field = err && /address|amount/i.test(err) ? err : null;
   const screen = err && !field ? err : null;
@@ -378,14 +397,14 @@ export function SolanaSend({ index, accountId = "", onBack }: { index: number; a
   );
 }
 
-export function SolanaSwap({ index, accountId = "", onBack }: { index: number; accountId?: string; onBack: () => void }) {
+export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void }) {
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const usdc = SOLANA_CLUSTERS["mainnet-beta"].usdc;
   if (preview) {
-    return <TxPreview preview={preview} onBack={() => setPreview(null)} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
   const quoted = quote && Number(quote.inAmount) > 0;
   const rate = quoted ? (Number(quote.outAmount) / 1e6) / (Number(quote.inAmount) / 1e9) : 0;

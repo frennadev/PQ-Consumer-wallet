@@ -35,6 +35,8 @@ function App() {
   // stays mounted underneath until the password is back.
   const [relocked, setRelocked] = useState(false);
   const [chainView, setChainView] = useState<ChainView>("solana");
+  const [solTick, setSolTick] = useState(0);
+  const bumpSol = () => setSolTick((n) => n + 1);
   useEffect(() => {
     const on = () => setRelocked(true);
     window.addEventListener(LOCKED_EVENT, on);
@@ -67,6 +69,15 @@ function App() {
     }) };
   };
   useEffect(() => { reload(); }, []);
+  // A full lock unmounts the home. Auto-lock keeps it mounted, and reopening the popup
+  // can too, so the overview is fetched again on unlock and whenever the popup is shown.
+  useEffect(() => { if (state?.unlocked) bumpSol(); }, [state?.unlocked]);
+  useEffect(() => {
+    const onShow = () => { if (document.visibilityState === "visible") bumpSol(); };
+    document.addEventListener("visibilitychange", onShow);
+    window.addEventListener("focus", onShow);
+    return () => { document.removeEventListener("visibilitychange", onShow); window.removeEventListener("focus", onShow); };
+  }, []);
   useEffect(() => {
     if (!state?.unlocked) return;
     rpc<{ chain?: ChainView } | null>("suggestedChain").then((s) => {
@@ -128,12 +139,12 @@ function App() {
     case "send": return selected ? <Send account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
-    case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} />;
-    case "sol-swap": return <SolanaSwap index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} />;
-    case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;
+    case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
+    case "sol-swap": return <SolanaSwap index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
+    case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
     default: return chainView === "starknet"
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} reload={reload} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} reload={reload} refresh={solTick} onRefresh={bumpSol} />;
   }
   }
 }
@@ -1018,7 +1029,7 @@ function SetRow(props: { icon: IconName; title: string; sub?: ComponentChildren;
   return <button type="button" class={cls} aria-expanded={props.open} aria-label={props.label} onClick={props.onClick}>{body}</button>;
 }
 
-function SolanaVaultKeys({ accountId, index }: { accountId: string; index: number }) {
+function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; index: number; onRefresh: () => void }) {
   const [keys, setKeys] = useState<{ signingIndex: number; recoveryIndex: number | null; pending: { role: string; index: number } | null; nextIndex: number; address: string } | null>(null);
   const [onChain, setOnChain] = useState<boolean | null>(null);
   const [open, setOpen] = useState<"rotate" | "recover" | "close" | null>(null);
@@ -1042,10 +1053,9 @@ function SolanaVaultKeys({ accountId, index }: { accountId: string; index: numbe
     );
   }
   if (job) {
-    return <TxPreview preview={job.preview} confirmLabel={job.label} onBack={() => { if (job.preview.holdId) rpc("solanaDrop", { holdId: job.preview.holdId }); setJob(null); }} onSend={async () => {
+    return <TxPreview preview={job.preview} confirmLabel={job.label} onBack={() => { if (job.preview.holdId) rpc("solanaDrop", { holdId: job.preview.holdId }); setJob(null); }} onDone={() => { setJob(null); onRefresh(); }} onSend={async () => {
       const sig = await rpc<string>("solanaSend", { holdId: job.preview.holdId });
       if (job.remember) await rpc("solanaRememberKey", { accountId, index, step: job.remember });
-      setJob(null);
       setNote("Sent.");
       await load();
       return sig;
@@ -1106,7 +1116,7 @@ function SolanaVaultKeys({ accountId, index }: { accountId: string; index: numbe
   );
 }
 
-function Settings({ state, selected, onBack, onReset }: { state: PublicState; selected: AccountView | null; onBack: () => void; onReset: () => void }) {
+function Settings({ state, selected, onBack, onReset, onRefresh }: { state: PublicState; selected: AccountView | null; onBack: () => void; onReset: () => void; onRefresh: () => void }) {
   const [autoLock, setAutoLock] = useState(state.settings.autoLockMinutes);
   const [rpcs, setRpcs] = useState(state.settings.rpcUrls.join("\n"));
   const [saved, setSaved] = useState(state.settings.rpcUrls);
@@ -1267,7 +1277,7 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
         </div>
       </section>
 
-      <SolanaVaultKeys accountId={selected?.id ?? "solana"} index={selected?.keyIndex ?? 0} />
+      <SolanaVaultKeys accountId={selected?.id ?? "solana"} index={selected?.keyIndex ?? 0} onRefresh={onRefresh} />
 
       <section class="set-section">
         <div class="set-list">

@@ -5,7 +5,7 @@ import {
 import { COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -102,6 +102,27 @@ describe("Solana swap transaction", () => {
     expect(bytes.length).toBeLessThanOrEqual(1232);
     expect(bytes[0]).toBe(1);
     expect(bytes[1 + 64]).toBe(0x80);
+    // The live route does not fit, and the system program will not debit the vault.
+    // The swap withdraws to the signing key and Jupiter runs from there.
+    const user = Keypair.generate().publicKey;
+    const wide = compileSplitSwap({
+      feePayer: payer,
+      user: user.toBytes(),
+      vault: vault.toBytes(),
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      withdrawData: spend,
+      outputMint: new PublicKey(USDC_MINT).toBytes(),
+      inner: [{
+        programId: programs[2].toBase58(),
+        accounts: [{ pubkey: user.toBase58(), isSigner: true, isWritable: true }],
+        data: Buffer.from([1]).toString("base64"),
+      }],
+    });
+    expect(wide[0]).toBe(0x81);
+    expect(wide[1]).toBe(2);
+    expect(wide.length).toBeLessThanOrEqual(4096);
+    const mask = new DataView(wide.buffer, wide.byteOffset, wide.byteLength).getUint32(4, true);
+    expect(mask & 0b1111).toBe(0b1111);
   });
 
   it("refuses a route with too many instructions", () => {

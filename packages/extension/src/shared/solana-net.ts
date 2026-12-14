@@ -52,6 +52,8 @@ export const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 export const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
 export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+export const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+export const JUPITER_PROGRAM = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 /** Mainnet wallet that receives the 0.8% Jupiter fee. A build can replace it with AETHER_SWAP_FEE_WALLET. */
 export const DEFAULT_SWAP_FEE_WALLET = "BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG";
 

@@ -1,12 +1,27 @@
-// Turns a Jupiter swap-instructions response into one vault CPI. Compute-budget
-// instructions stay outside the vault. The vault is the only signer of the route.
-import { COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
+// A swap withdraws SOL to the signing key, then Jupiter swaps from that key.
+// The system program refuses to debit the vault: the vault account carries data.
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
+import { V1_PACKET, compileV1 } from "./solana-v1.js";
 
 export const SWAP_CU_LIMIT = 1_400_000;
 /** Small enough that priority lamports stay under the relayer's cap. Not a charge. */
 export const SWAP_CU_PRICE = 1_000n;
+/**
+ * Jupiter's program is about 2.9 MiB, and a direct route also loads the pool's
+ * program. A v1 swap has no lookup tables, so this limit has to cover all of
+ * them. 4 MiB was not enough on mainnet. The relayer allows 8 MiB.
+ */
+export const SWAP_LOADED_DATA = 8 * 1024 * 1024;
+/** Same cost as SWAP_CU_PRICE micro-lamports across SWAP_CU_LIMIT units. v1 wants the total. */
+const SWAP_PRIORITY_LAMPORTS = 1_400;
+/**
+ * Rent for the signing key's wrapped-SOL account and the vault's USDC account,
+ * with room for the immutable-owner extension. The wrapped-SOL rent comes back
+ * when Jupiter closes that account. The vault pays it because the signing key starts empty.
+ */
+export const SWAP_RENT_LAMPORTS = 7_000_000n;
 
 export interface SwapLeg { symbol: string; amount: string; decimals: number; mint: string }
 
@@ -86,7 +101,7 @@ function accountOrder(vault: Uint8Array, cpi: CpiIx[]): Uint8Array[] {
   return order;
 }
 
-/** Outer transaction: compute budget, then one vault instruction that CPIs the route. */
+/** Outer transaction: compute budget, then one vault instruction that CPIs the route. Kept for a route that still fits. */
 export function compileVaultSwap(args: {
   feePayer: Uint8Array;
   vault: Uint8Array;
@@ -97,7 +112,6 @@ export function compileVaultSwap(args: {
 }): Uint8Array {
   const action = swapCpiAction(args.vault, args.inner);
   if (action[0] !== 2) throw new Error("bad swap action");
-  const data = args.spendData;
   const writable = new Set<string>();
   const order = [args.vault];
   const push = (key: Uint8Array) => { if (!order.some((have) => same(have, key))) order.push(key); };
@@ -119,11 +133,92 @@ export function compileVaultSwap(args: {
       { programId: compute, keys: [], data: setComputeUnitPrice(SWAP_CU_PRICE) },
       {
         programId: program,
-        data,
+        data: args.spendData,
         keys: order.map((key) => ({ pubkey: key, isSigner: false, isWritable: same(key, args.vault) || writable.has(b58encode(key)) })),
       },
     ],
   });
+}
+
+/**
+ * One v1 transaction. The vault first pays SOL to the signing key, which has no
+ * account data, and Jupiter then swaps from that key into the vault's USDC account.
+ * A vault CPI of the same route cannot: the system program rejects a transfer
+ * whose source carries data. v1 has no lookup tables, so every account is inline.
+ */
+export function compileSplitSwap(args: {
+  feePayer: Uint8Array;
+  user: Uint8Array;
+  vault: Uint8Array;
+  blockhash: Uint8Array;
+  withdrawData: Uint8Array;
+  outputMint: Uint8Array;
+  inner: JupiterInstruction[];
+  /** Init and funding, in tests. Accounts must already be the fee payer, the vault, or the system program. */
+  leading?: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[];
+}): Uint8Array {
+  const system = b58decode(SYSTEM_PROGRAM);
+  const token = b58decode(TOKEN_PROGRAM);
+  const ataProgram = b58decode(ATA_PROGRAM);
+  const vaultProgram = b58decode(SOLANA_PROGRAM_ID);
+  const userKey = b58encode(args.user);
+  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [{
+    program: vaultProgram,
+    accounts: [args.vault, args.user, system],
+    data: args.withdrawData,
+  }];
+  const writable = new Set<string>([b58encode(args.vault)]);
+  const mentioned: Uint8Array[] = [args.vault, system, vaultProgram];
+  const push = (key: Uint8Array) => { if (!mentioned.some((have) => same(have, key))) mentioned.push(key); };
+  const add = (program: Uint8Array, accounts: { key: Uint8Array; writable: boolean }[], data: Uint8Array) => {
+    if (writable.has(b58encode(program))) throw new Error("a program account was marked writable");
+    push(program);
+    for (const account of accounts) {
+      if (same(account.key, args.feePayer) && !same(account.key, args.user)) throw new Error("the swap would spend the relayer's SOL");
+      if (account.writable) writable.add(b58encode(account.key));
+      push(account.key);
+    }
+    instructions.push({ program, accounts: accounts.map((account) => account.key), data });
+  };
+  const outputAta = associatedTokenAddress(args.vault, args.outputMint);
+  add(ataProgram, [
+    { key: args.user, writable: true },
+    { key: outputAta, writable: true },
+    { key: args.vault, writable: false },
+    { key: args.outputMint, writable: false },
+    { key: system, writable: false },
+    { key: token, writable: false },
+  ], Uint8Array.of(1));
+  for (const ix of args.inner) {
+    if (ix.programId === COMPUTE_BUDGET_PROGRAM) continue;
+    add(b58decode(ix.programId), ix.accounts.map((account) => {
+      if (account.isSigner && account.pubkey !== userKey) throw new Error("the route asks another account to sign");
+      return { key: b58decode(account.pubkey), writable: account.isWritable };
+    }), fromB64(ix.data));
+  }
+  for (const ix of instructions) {
+    if (writable.has(b58encode(ix.program))) throw new Error("a program account was marked writable");
+  }
+  const writableUnsigned: Uint8Array[] = [];
+  const readonlyUnsigned: Uint8Array[] = [];
+  for (const key of mentioned) {
+    if (same(key, args.feePayer) || same(key, args.user)) continue;
+    if (writable.has(b58encode(key))) writableUnsigned.push(key);
+    else readonlyUnsigned.push(key);
+  }
+  const samePayer = same(args.feePayer, args.user);
+  const bytes = compileV1({
+    signers: samePayer ? [args.user] : [args.feePayer, args.user],
+    writableUnsigned,
+    readonlyUnsigned,
+    blockhash: args.blockhash,
+    instructions: [...(args.leading ?? []), ...instructions],
+    computeUnitLimit: SWAP_CU_LIMIT,
+    loadedAccountsDataSizeLimit: SWAP_LOADED_DATA,
+    priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
+  });
+  if (bytes.length > V1_PACKET || bytes[1] !== (samePayer ? 1 : 2)) throw new Error("this transaction is over the 4096-byte packet limit");
+  return bytes;
 }
 
 /** Mainnet mints Jupiter may charge, in the order the wallet prefers. */
@@ -224,6 +319,6 @@ export function swapPreviewLines(pay: SwapLeg, receive: SwapLeg, instructions: n
     { label: "You receive", value: `at least ${formatAmount(receive.amount, receive.decimals)} ${receiveSymbol}` },
   ];
   if (fee) lines.push(aetherFeeLine(fee.amount, fee.decimals, fee.symbol));
-  lines.push({ label: "Route", value: `${instructions} instruction${instructions === 1 ? "" : "s"} inside the vault` });
+  lines.push({ label: "Route", value: `${instructions} Jupiter instruction${instructions === 1 ? "" : "s"}` });
   return lines;
 }
