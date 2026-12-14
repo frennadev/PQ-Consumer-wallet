@@ -195,7 +195,7 @@ The process pays the network fee and, for a new vault, the rent. It does not cha
 |---|---|---|
 | `PQ_NETWORK` | Which Starknet network the preview builds | `SN_SEPOLIA` or `SN_MAIN` |
 | `PQ_RELAYER_URL` | Public origin of `aether-relayer` | `https://aether-relayer.onrender.com` |
-| `PQ_SOLANA_RPC` | Optional full node so the wallet can list every SPL token. Empty means USDC only. | `https://mainnet.helius-rpc.com/?api-key=YOUR_KEY` |
+| `PQ_SOLANA_RPC` | Public read proxy on the relayer, so the wallet can list every SPL token. The mainnet extension build uses this when the variable is empty. Do not set a keyed node URL: it is inlined into the extension. | `https://aether-relayer.onrender.com/v1/rpc` |
 | `PQ_VOYAGER_API_KEY` | Optional Voyager key for Starknet token lists | a single token string |
 | `AETHER_SWAP_FEE_WALLET` | Public key that receives the 0.8% swap fee. Empty uses the default below. Set another base58 address to override it. | `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG` |
 
@@ -241,9 +241,9 @@ Put **5 SOL** on the fee payer before announcing the relayer.
 
 ## Extension
 
-Settings defaults to Solana mainnet. Devnet is a switch in Settings, for testing. `PQ_RELAYER_URL` is inlined at build time. On Render, both preview sites take it from the `aether-relayer` service (`RENDER_EXTERNAL_URL`). A URL saved in Settings replaces it. With neither set, the wallet can simulate and will not broadcast.
+Settings defaults to Solana mainnet. Devnet is a switch in Settings, for testing. The mainnet build inlines `PQ_RELAYER_URL=https://aether-relayer.onrender.com` and `PQ_SOLANA_RPC=https://aether-relayer.onrender.com/v1/rpc`. On Render, both preview sites take the relayer origin from the `aether-relayer` service (`RENDER_EXTERNAL_URL`). A URL saved in Settings replaces the relayer. With neither set, a non-production build can simulate and will not broadcast.
 
-Reads use `https://solana-rpc.publicnode.com` on mainnet when `PQ_SOLANA_RPC` is empty, and then the token list is USDC only, because that public RPC blocks `getTokenAccountsByOwner`. Set `PQ_SOLANA_RPC` to an https full node (Helius or similar) to list every SPL token. The value is a build env var and is not committed. Devnet reads use `https://api.devnet.solana.com`. Jupiter quotes use `https://lite-api.jup.ag` and only on mainnet, so a swap is compiled and signed here and checked on the local SVM. It is not sent. None of these default URLs embed an API key.
+`POST /v1/rpc` forwards only `getAccountInfo`, `getLatestBlockhash`, `getTokenAccountsByOwner`, and `simulateTransaction`. It accepts the extension origin `chrome-extension://fpdpncdcckpddippjlpgdiefoojmfchf` and the two preview site origins. Vault transactions are not sent through it; they still go to `POST /v1/relay`. A batch may contain up to 8 calls. Each IP may make 60 calls a minute. A request body over 32 KiB is refused. `getTokenAccountsByOwner` is allowed, so the full SPL token list loads on mainnet. Devnet reads stay on `https://api.devnet.solana.com` and stay USDC-only. Jupiter quotes use `https://lite-api.jup.ag` and only on mainnet. The node URL is only `SOLANA_RPC_URL` on the relayer. None of the URLs in the extension embed an API key.
 
 Mainnet swaps add `platformFeeBps=80` only when the chosen fee account already exists, and they pass that account as `feeAccount` on `/swap/v1/swap-instructions`. The account's mint selects the side: wrapped SOL, then USDC, then USDT, otherwise the output mint. A Token-2022 fee mint also sends `instructionVersion=V2` on the quote. The default wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. Setting `AETHER_SWAP_FEE_WALLET` to another base58 address replaces it. The quote card and the review show `Aetherbase fee 0.8%` with the amount in the fee mint. The relayer still does not charge.
 

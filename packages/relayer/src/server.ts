@@ -13,24 +13,121 @@ export interface RelayerOptions {
   rpcUrl: string | null;
   limits: RateLimits;
   send?: (bytes: Uint8Array) => Promise<string>;
+  /** Test double for POST /v1/rpc. Production forwards to rpcUrl and never returns that URL. */
+  rpcForward?: (body: string) => Promise<string>;
 }
 
-function json(res: http.ServerResponse, status: number, body: unknown) {
+function json(res: http.ServerResponse, status: number, body: unknown, extra?: Record<string, string>) {
   const raw = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(raw) });
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(raw), ...extra });
   res.end(raw);
 }
 
-async function readBody(req: http.IncomingMessage, max = 4096): Promise<string> {
+async function readBody(req: http.IncomingMessage, max = 4096, tooLarge = "transaction is too large"): Promise<string> {
   const chunks: Buffer[] = [];
   let n = 0;
   for await (const chunk of req) {
     const buf = Buffer.from(chunk);
     n += buf.length;
-    if (n > max) throw new RelayRefuse("transaction is too large");
+    if (n > max) throw new RelayRefuse(tooLarge);
     chunks.push(buf);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Reads the extension actually sends. sendTransaction is not one of them: vault txs go to /v1/relay. */
+export const RPC_METHODS = new Set([
+  "getAccountInfo",
+  "getLatestBlockhash",
+  "getTokenAccountsByOwner",
+  "simulateTransaction",
+]);
+export const RPC_BATCH_LIMIT = 8;
+export const RPC_BODY_LIMIT = 32 * 1024;
+const EXTENSION_ORIGIN = "chrome-extension://fpdpncdcckpddippjlpgdiefoojmfchf";
+const PREVIEW_ORIGINS = new Set([
+  "https://pq-vault-preview.onrender.com",
+  "https://pq-vault-preview-mainnet.onrender.com",
+]);
+
+function originOf(req: http.IncomingMessage): string {
+  const raw = req.headers.origin;
+  return typeof raw === "string" ? raw : "";
+}
+
+function originAllowed(origin: string): boolean {
+  return origin === EXTENSION_ORIGIN || PREVIEW_ORIGINS.has(origin);
+}
+
+function corsHeaders(req: http.IncomingMessage): Record<string, string> | null {
+  const origin = originOf(req);
+  if (!origin || !originAllowed(origin)) return null;
+  return {
+    "access-control-allow-origin": origin,
+    vary: "Origin",
+    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-headers": "content-type",
+    "access-control-max-age": "600",
+  };
+}
+
+function clientAddress(req: http.IncomingMessage): string {
+  const forwarded = req.headers["x-forwarded-for"];
+  const raw = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
+  if (raw) {
+    const parts = raw.split(",").map((part) => part.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1].slice(0, 64);
+  }
+  return (req.socket.remoteAddress || "unknown").slice(0, 64);
+}
+
+interface RpcCall { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown }
+
+function normalizeCall(call: RpcCall, index: number): { jsonrpc: "2.0"; id: string | number; method: string; params: unknown[] } {
+  if (!call || typeof call !== "object" || Array.isArray(call)) throw new RelayRefuse("bad request");
+  if (typeof call.method !== "string" || !RPC_METHODS.has(call.method)) throw new RelayRefuse("method is not allowed");
+  if (call.params !== undefined && !Array.isArray(call.params)) throw new RelayRefuse("bad request");
+  const id = typeof call.id === "string" || typeof call.id === "number" ? call.id : index;
+  return { jsonrpc: "2.0", id, method: call.method, params: call.params ?? [] };
+}
+
+function scrubRpc(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) scrubRpc(item);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item === "string") (value as Record<string, unknown>)[key] = item.replace(/https?:\/\/\S+/g, "[rpc]");
+    else scrubRpc(item);
+  }
+}
+
+function sanitizeRpcBody(text: string): string {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); }
+  catch { throw new RelayRefuse("rpc failed"); }
+  scrubRpc(parsed);
+  return JSON.stringify(parsed);
+}
+
+async function defaultForward(rpcUrl: string, body: string): Promise<string> {
+  try {
+    const res = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    return sanitizeRpcBody(await res.text());
+  } catch (e) {
+    if (e instanceof RelayRefuse) throw e;
+    throw new RelayRefuse("rpc failed");
+  }
+}
+
+function rpcError(message: string, status: number) {
+  const code = status === 429 ? -32029 : status === 503 ? -32000 : message === "method is not allowed" ? -32601 : -32600;
+  return { jsonrpc: "2.0", id: null, error: { code, message } };
 }
 
 const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
@@ -71,6 +168,48 @@ export function createServer(opts: RelayerOptions) {
       if (req.method === "GET" && url === "/v1/info") {
         if (!opts.feePayer) return json(res, 503, { error: "relayer is not configured" });
         json(res, 200, { feePayer: opts.feePayer.publicKey.toBase58(), programId: opts.programId, cluster: opts.cluster });
+        return;
+      }
+      if ((req.method === "POST" || req.method === "OPTIONS") && url === "/v1/rpc") {
+        const cors = corsHeaders(req);
+        const origin = originOf(req);
+        if (origin && !originAllowed(origin)) {
+          json(res, 403, rpcError("origin is not allowed", 403));
+          return;
+        }
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, cors ?? { vary: "Origin" });
+          res.end();
+          return;
+        }
+        try {
+          if (!opts.rpcUrl && !opts.rpcForward) {
+            json(res, 503, rpcError("relayer is not configured", 503), cors ?? undefined);
+            return;
+          }
+          const text = await readBody(req, RPC_BODY_LIMIT, "request is too large");
+          const parsed = JSON.parse(text) as RpcCall | RpcCall[];
+          const batch = Array.isArray(parsed) ? parsed : [parsed];
+          if (batch.length < 1 || batch.length > RPC_BATCH_LIMIT) throw new RelayRefuse("bad request");
+          opts.limits.hitIp(clientAddress(req), batch.length);
+          const calls = batch.map((call, index) => normalizeCall(call, index));
+          const payload = JSON.stringify(Array.isArray(parsed) ? calls : calls[0]);
+          const upstream = opts.rpcForward
+            ? sanitizeRpcBody(await opts.rpcForward(payload))
+            : await defaultForward(opts.rpcUrl as string, payload);
+          const raw = Buffer.from(upstream);
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": raw.length,
+            ...(cors ?? {}),
+          });
+          res.end(raw);
+        } catch (e) {
+          const message = e instanceof RelayRefuse ? e.message : "rpc failed";
+          if (!(e instanceof RelayRefuse) && !(e instanceof SyntaxError)) console.error("rpc failed");
+          const status = message === "too many requests" ? 429 : message === "relayer is not configured" ? 503 : 400;
+          json(res, status, rpcError(e instanceof SyntaxError ? "bad request" : message, status), cors ?? undefined);
+        }
         return;
       }
       if (req.method === "POST" && url === "/v1/relay") {
@@ -132,7 +271,7 @@ async function sendRpc(rpcUrl: string, bytes: Uint8Array): Promise<string> {
     }),
   });
   const body = await res.json() as { result?: string; error?: { message?: string } };
-  if (!body.result) throw new RelayRefuse(body.error?.message || "the cluster rejected the transaction");
+  if (!body.result) throw new RelayRefuse((body.error?.message || "the cluster rejected the transaction").replace(/https?:\/\/\S+/g, "[rpc]"));
   return body.result;
 }
 
