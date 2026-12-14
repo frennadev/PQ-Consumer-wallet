@@ -86,6 +86,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return findTokens(String(query ?? ""), kind === "community" ? "community" : "popular");
   },
   swapFeeReserve: ({ id }) => wallet.swapFeeReserve(String(id)),
+  maxSwap: ({ id, buyToken, slippage }) => wallet.maxSwap(String(id), String(buyToken), Number(slippage)),
   quoteSwap: ({ id, sellToken, buyToken, sellAmountWei, slippage }) =>
     wallet.quoteSwap(String(id), String(sellToken), String(buyToken), String(sellAmountWei), Number(slippage)),
   prepareSwap: async ({ id, quoteId, slippage }) => {
@@ -156,7 +157,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   // Sends once per prepId: a second call (double click, second window) gets the same hash back.
   // The history note is written after signing and before submitting, so a transaction whose
   // submission got no answer is still listed and followed (never sent twice by a "try again").
-  send: async ({ prepId }) => {
+  send: async ({ prepId, ecdsaOnly }) => {
     const meta = pendingSends.get(prepId);
     let noted: string | null = null;
     const saveNote = async (hash: string) => {
@@ -165,7 +166,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
       await store.addTxNote({ hash, accountId: meta.accountId, label: meta.label, at: Date.now(), kind: "call", ...meta.extra }).catch(() => {});
     };
     try {
-      return await wallet.sendPrepared(prepId, saveNote);
+      return await wallet.sendPrepared(prepId, saveNote, { ecdsaOnly: ecdsaOnly === true });
     } catch (e) {
       pendingSends.delete(prepId);
       if (noted) await store.removeTxNote(noted).catch(() => {}); // refused by the node: nothing was sent
@@ -201,7 +202,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     approvalQuotes.set(id, q.prepId);
     return q;
   },
-  approvalConfirm: async ({ id, prepId, accountId }) => {
+  approvalConfirm: async ({ id, prepId, accountId, ecdsaOnly }) => {
     const req = dapp.getApproval(id);
     if (!req) throw new Error("no such request");
     if (req.kind === "connect") await dapp.confirmConnect(id, accountId);
@@ -214,14 +215,14 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
       let noted: string | null = null;
       const label = `Approved on ${hostOf(req.origin)}`;
       try {
-        const hash = await wallet.sendPrepared(prepId, async (h) => { noted = h; await store.addTxNote({ hash: h, accountId: req.accountId, label, at: Date.now(), kind: "call" }).catch(() => {}); });
+        const hash = await wallet.sendPrepared(prepId, async (h) => { noted = h; await store.addTxNote({ hash: h, accountId: req.accountId, label, at: Date.now(), kind: "call" }).catch(() => {}); }, { ecdsaOnly: ecdsaOnly === true });
         dapp.settleApproval(id, true, hash);
       } catch (e) {
         if (noted) await store.removeTxNote(noted).catch(() => {});
         throw e;
       }
     }
-    else dapp.settleApproval(id, true, await wallet.signTypedData(req.accountId, req.typedData as TypedData));
+    else dapp.settleApproval(id, true, await wallet.signTypedData(req.accountId, req.typedData as TypedData, { ecdsaOnly: ecdsaOnly === true }));
   },
   approvalReject: ({ id, prepId }) => { if (prepId) wallet.dropPrepared(prepId); approvalQuotes.delete(id); dapp.settleApproval(id, false); },
 };

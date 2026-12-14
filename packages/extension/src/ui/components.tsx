@@ -1,4 +1,5 @@
 import { friendlyError } from "../shared/errors.js";
+import { ECDSA_WARNING, UPGRADE_FIRST, type TxVerb } from "../shared/signing-policy.js";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { AccountView, FeeQuote } from "../shared/types.js";
@@ -200,12 +201,12 @@ export function More({ summary = "Details", children }: { summary?: string; chil
 
 // ---------------------------------------------------------------- controls
 
-export function Btn(props: { onClick?: () => unknown | Promise<unknown>; children: ComponentChildren; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; icon?: IconName }) {
+export function Btn(props: { onClick?: () => unknown | Promise<unknown>; children: ComponentChildren; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; icon?: IconName; small?: boolean; keepLabel?: boolean }) {
   const [busy, setBusy] = useState(false);
   return (
     <button
       type={props.type ?? "button"}
-      class={`btn ${props.kind ?? "primary"}`}
+      class={`btn ${props.kind ?? "primary"}${props.small ? " small" : ""}${props.keepLabel ? " keep-label" : ""}`}
       disabled={props.disabled || busy}
       aria-busy={busy || undefined}
       onClick={async () => {
@@ -214,8 +215,47 @@ export function Btn(props: { onClick?: () => unknown | Promise<unknown>; childre
         try { await props.onClick(); } finally { setBusy(false); }
       }}
     >
-      {busy ? <span class="spinner" aria-label="working" /> : <>{props.icon && <Icon name={props.icon} />}{props.children}</>}
+      {busy ? <><span class="spinner" aria-label="working" />{props.keepLabel ? props.children : null}</> : <>{props.icon && <Icon name={props.icon} />}{props.children}</>}
     </button>
+  );
+}
+
+/**
+ * Pre-upgrade choice: a warning, "Upgrade first", then a smaller ECDSA-only button.
+ * Hybrid and every other gate render nothing from here. `onReject` is the approval window,
+ * where Reject sits beside Upgrade first and the tick (children) still gates only the ECDSA button.
+ */
+export function SigningChoice(props: {
+  verb: TxVerb;
+  ecdsaLabel: string;
+  busy?: boolean;
+  ecdsaDisabled?: boolean;
+  onUpgrade?: () => void;
+  onEcdsa: () => void | Promise<void>;
+  onReject?: () => void;
+  children?: ComponentChildren;
+}) {
+  const upgrade = props.onUpgrade ? <Btn onClick={props.onUpgrade}>{UPGRADE_FIRST}</Btn> : null;
+  const ecdsa = <Btn kind="ghost" small keepLabel disabled={props.busy || props.ecdsaDisabled} onClick={props.onEcdsa}>{props.ecdsaLabel}</Btn>;
+  return (
+    <>
+      <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{ECDSA_WARNING[props.verb]}</span></p>
+      {props.children}
+      {props.onReject ? (
+        <>
+          <div class="action-bar">
+            <Btn kind="ghost" onClick={props.onReject}>Reject</Btn>
+            {upgrade}
+          </div>
+          {ecdsa}
+        </>
+      ) : (
+        <>
+          {upgrade}
+          {ecdsa}
+        </>
+      )}
+    </>
   );
 }
 

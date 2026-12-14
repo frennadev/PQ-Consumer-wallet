@@ -9,7 +9,8 @@ import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
 import { padAddress } from "../shared/input.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
-import { EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
+import { DEFAULT_SETTINGS, EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
+import { reviewRpcLines } from "../shared/rpc-urls.js";
 import { distinctProviders } from "../shared/network.js";
 import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
@@ -24,7 +25,8 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function App() {
   const [state, setState] = useState<PublicState | null>(null);
-  const [screen, setScreen] = useState<Screen>({ name: "home" });
+  // #upgrade is how "Upgrade first" on a dapp request opens this page on the upgrade screen.
+  const [screen, setScreen] = useState<Screen>(location.hash === "#upgrade" ? { name: "migrate" } : { name: "home" });
   const [loadErr, setLoadErr] = useState<string | null>(null);
   // Auto-lock while a screen was open: Unlock goes over it, and the screen (with what was typed)
   // stays mounted underneath until the password is back.
@@ -111,9 +113,9 @@ function App() {
     case "add-token": return selected ? <AddToken account={selected} onBack={() => { document.body.dataset.dir = "back"; setScreen({ name: "tokens" }); }} /> : null;
     case "tokens": return selected ? <TokenList account={selected} onBack={back} onAdd={() => go("add-token")} /> : null;
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
-    case "swap": return selected ? <Swap account={selected} onBack={back} /> : null;
-    case "stake": return selected ? <Stake account={selected} onBack={back} /> : null;
-    case "send": return selected ? <Send account={selected} onBack={back} /> : null;
+    case "swap": return selected ? <Swap account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
+    case "stake": return selected ? <Stake account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
+    case "send": return selected ? <Send account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;
@@ -984,6 +986,8 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
   const [saved, setSaved] = useState(state.settings.rpcUrls);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [rpcNote, setRpcNote] = useState<string | null>(null);
+  const [rpcErr, setRpcErr] = useState<string | null>(null);
   const [pw, setPw] = useState("");
   const [words, setWords] = useState<string | null>(null);
   const [rot, setRot] = useState<(FeeQuote & { nextIndex: number }) | null>(null);
@@ -1093,15 +1097,26 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
             <div class="set-panel">
               <label class="sr-only" for="set-rpc">{NETWORK_LABEL} RPC URLs, one per line</label>
               <textarea id="set-rpc" rows={4} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} />
-              <span class="hint">One https URL per line. The first that answers is used.</span>
+              <span class="hint">One https URL per line. The first that answers is used. http is kept only for a node on this computer.</span>
               {distinctProviders(saved) < 2 && <div class="warn small">Add a second provider (another company's RPC URL). With only one, the checks before every signature trust that single provider.</div>}
+              {rpcErr && <Err msg={rpcErr} />}
+              {rpcNote && <div class="set-note" role="status"><Icon name="check" size={14} /><span>{rpcNote}</span></div>}
               <Btn onClick={async () => {
+                const reviewed = reviewRpcLines(rpcs.split("\n"));
+                const leftOut = reviewed.rejected.map((r) => `${r.line} (${r.why})`).join("; ");
                 try {
-                  const s = await rpc<{ rpcUrls: string[] }>("setSettings", { settings: { rpcUrls: rpcs.split("\n") } });
-                  setErr(null); setSaved(s.rpcUrls); setRpcs(s.rpcUrls.join("\n"));
-                  setMsg(s.rpcUrls.length < rpcs.split("\n").filter((u) => u.trim()).length ? "RPC endpoints saved. Duplicates of one provider and non-https lines were left out." : "RPC endpoints saved.");
-                } catch (e) { setErr(errMsg(e)); }
+                  const s = await rpc<{ rpcUrls: string[] }>("setSettings", { settings: { rpcUrls: reviewed.urls } });
+                  setRpcErr(null); setSaved(s.rpcUrls); setRpcs(s.rpcUrls.join("\n"));
+                  setRpcNote(leftOut ? `RPC endpoints saved. Left out: ${leftOut}.` : "RPC endpoints saved.");
+                } catch (e) { setRpcNote(null); setRpcErr(leftOut ? `${errMsg(e)} Left out: ${leftOut}.` : errMsg(e)); }
               }}>Save endpoints</Btn>
+              <Btn kind="ghost" onClick={async () => {
+                try {
+                  const s = await rpc<{ rpcUrls: string[] }>("setSettings", { settings: { rpcUrls: DEFAULT_SETTINGS.rpcUrls } });
+                  setRpcErr(null); setSaved(s.rpcUrls); setRpcs(s.rpcUrls.join("\n"));
+                  setRpcNote("RPC endpoints reset to the built-in list.");
+                } catch (e) { setRpcNote(null); setRpcErr(errMsg(e)); }
+              }}>Reset to defaults</Btn>
             </div>
           )}
         </div>

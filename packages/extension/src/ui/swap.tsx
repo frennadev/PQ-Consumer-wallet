@@ -6,7 +6,8 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
-import { Btn, Err, FeeBox, Header, TokenIcon, TokenLogo, fmtUsd } from "./components.js";
+import { Btn, Err, FeeBox, Header, SigningChoice, TokenIcon, TokenLogo, fmtUsd } from "./components.js";
+import { HOLD_STAKE, JUST_UPGRADED, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import { IMPACT_WARN_BPS } from "../background/swap.js";
 import { fitDecimals, formatUnits, isAddress, parseAmountInput, parseUnits, shortAddr } from "../shared/format.js";
@@ -16,7 +17,7 @@ import type { AccountView, FeeQuote, TokenBalance } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET } from "../shared/types.js";
 import {
   QUOTE_DEBOUNCE_MS, QUOTE_REFRESH_MS, fmtAmount, impactBps, impactStillAccepted, isExpiredError, isFreshQuote,
-  parseCustomSlippage, preparedMismatch, quoteRetryMs, rateText, restoreSlippage, sameAddr, samePair, type QuoteKey,
+  parseCustomSlippage, preparedMismatch, quoteHeaderBusy, quoteRetryMs, rateText, restoreSlippage, sameAddr, samePair, swapInputSize, type QuoteKey,
 } from "./swap-logic.js";
 
 const STRK_ADDR = "0x4718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
@@ -64,7 +65,7 @@ interface SwapView extends QuoteKey {
 
 type PreparedSwap = FeeQuote & { minReceived: string; sellAmount: string; sellToken: string; buyToken: string; historyLabel: string };
 type TxState = "pending" | "succeeded" | "reverted" | "rejected" | "unknown";
-interface FeeReserve { reserve: string; min: string; short: boolean }
+interface FeeReserve { reserve: string; min: string; likely?: string; lastLimit?: string; short: boolean }
 
 const STRK: Tok = { id: "STRK", token: STRK_ADDR, symbol: "STRK", name: "Starknet", decimals: 18, verified: true };
 const ETH: Tok = { id: "ETH", token: ETH_ADDR, symbol: "ETH", name: "Ether", decimals: 18, verified: true };
@@ -115,7 +116,8 @@ function ErrNear({ msg }: { msg: string | null }) {
   return <div ref={ref}><Err msg={msg} /></div>;
 }
 
-export function Swap({ account, onBack }: { account: AccountView; onBack: () => void }) {
+export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: AccountView; onBack: () => void; onUpgrade?: () => void; onRefresh?: () => void }) {
+  const gate = signingGate(account);
   const [held, setHeld] = useState<Tok[]>([]);
   const [bal, setBal] = useState<{ STRK: string; ETH: string } | null>(null);
   const [sell, setSell] = useState<Tok>(STRK);
@@ -144,6 +146,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
   const [txState, setTxState] = useState<TxState>("pending");
   const [err, setErr] = useState<string | null>(null);
   const [maxNote, setMaxNote] = useState<string | null>(null);
+  const [maxing, setMaxing] = useState(false);
   const [feeRes, setFeeRes] = useState<FeeReserve | null>(null);
   const [strkUsd, setStrkUsd] = useState<number | null>(null);
   const [announce, setAnnounce] = useState("");
@@ -196,7 +199,8 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
   const gasShort = pay.id !== "STRK" && (strkBal === 0n || !!feeRes?.short || (strkBal != null && feeRes != null && strkBal < BigInt(feeRes.min)));
   const want: QuoteKey | null = get && amountWei != null ? { sellToken: pay.token, buyToken: get.token, sellAmount: amountWei.toString(), slippage } : null;
   const key = want ? `${hex(want.sellToken)}|${hex(want.buyToken)}|${want.sellAmount}|${want.slippage}` : "";
-  const ready = stage === "form" && !preparing && !!want && !!get && !tooMuch && !gasShort && pay.id !== get.id;
+  const heldUp = gate.kind === "hold-upgrading";
+  const ready = stage === "form" && !preparing && !heldUp && !!want && !!get && !tooMuch && !gasShort && pay.id !== get.id;
 
   // Live quote: after typing pauses, then again every 15 s; after an error 15/30/60 s later, and
   // not at all for errors a retry cannot fix (no route, balance).
@@ -289,18 +293,30 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
     setAmountText((a) => refit(a, buy.decimals));
   };
   const max = async () => {
-    if (balWei == null || locked) return;
-    setErr(null); setMaxNote(null);
-    let w = balWei;
-    if (pay.id === "STRK") {
-      let r = feeRes;
-      try { r ??= await loadFeeReserve(); } catch (e) { return setErr(errMsg(e)); }
-      const reserve = BigInt(r.reserve);
-      w = !r.short && balWei > reserve ? balWei - reserve : 0n;
-      if (w <= 0n) return setErr("Not enough STRK to cover the network fee.");
-      setMaxNote(`Leaves about ${formatUnits(reserve, 18, 4)} STRK for the network fee.`);
+    if (balWei == null || locked || maxing) return;
+    setErr(null);
+    if (pay.id !== "STRK") {
+      setMaxNote(null);
+      setAmountText(formatUnits(balWei, pay.decimals, pay.decimals).replace(/,/g, ""));
+      return;
     }
-    setAmountText(w > 0n ? formatUnits(w, pay.decimals, pay.decimals).replace(/,/g, "") : "");
+    if (!get) return setErr("Select a token.");
+    setMaxNote("Checking the fee…");
+    setMaxing(true);
+    try {
+      // One simulation of the swap calls. The amount and the note both come from it.
+      const m = await rpc<{ max: string; reserve: string }>("maxSwap", { id: account.id, buyToken: get.id, slippage });
+      if (!alive.current) return;
+      const room = BigInt(m.max);
+      const reserve = BigInt(m.reserve);
+      if (room <= 0n) { setMaxNote(null); return setErr("Not enough STRK to cover the network fee."); }
+      setAmountText(formatUnits(room, pay.decimals, pay.decimals).replace(/,/g, ""));
+      setMaxNote(`Leaves about ${formatUnits(reserve, 18, 4)} STRK for the fee limit.`);
+    } catch (e) {
+      if (alive.current) { setMaxNote(null); setErr(errMsg(e)); }
+    } finally {
+      if (alive.current) setMaxing(false);
+    }
   };
   const setCustom = (text: string) => {
     setCustomPct(text);
@@ -311,12 +327,13 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
 
   let cta = "Review swap";
   let canReview = false;
-  if (!get) cta = "Select a token";
+  if (heldUp) cta = "Upgrade finishing";
+  else if (!get) cta = "Select a token";
   else if (inputErr) cta = "Check the amount";
   else if (amountWei == null) cta = "Enter an amount";
   else if (tooMuch) cta = `Not enough ${pay.symbol}`;
   else if (gasShort) cta = "Not enough STRK for gas";
-  else if (preparing) cta = "Checking the swap…";
+  else if (preparing) cta = "Checking the account and estimating the fee…";
   else if (quoteErr && !quoting) cta = "No quote right now";
   else if (!fresh) cta = "Getting the best price…";
   else if (needAck && !acked) cta = "Confirm the token address first";
@@ -348,14 +365,22 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
     if (prepared) rpc("drop", { prepId: prepared.prepId }).catch(() => {});
     setPrepared(null); setShown(null); setErr(null); setStage("form"); setTick((x) => x + 1);
   };
-  const confirm = async () => {
+  const upgradeFirst = () => { backToForm(); onUpgrade?.(); };
+  const confirm = async (ecdsaOnly = false) => {
     if (!prepared || sending) return;
     setSending(true); setErr(null);
     try {
-      const h = await rpc<string>("send", { prepId: prepared.prepId });
+      const h = await rpc<string>("send", { prepId: prepared.prepId, ...(ecdsaOnly ? { ecdsaOnly: true } : {}) });
       setTx(h); setTxState("pending"); setPrepared(null); setStage("sent");
     } catch (e) {
       const m = errMsg(e);
+      if (upgradedDuringReview(m)) {
+        if (prepared) rpc("drop", { prepId: prepared.prepId }).catch(() => {});
+        setPrepared(null); setShown(null); setStage("form"); setTick((x) => x + 1);
+        setErr(JUST_UPGRADED);
+        onRefresh?.();
+        return;
+      }
       if (isExpiredError(m)) {
         setPrepared(null); setShown(null); setStage("form"); setTick((x) => x + 1);
         setErr("The review timed out before you confirmed. Nothing was sent. Here is a new quote: check it and review again.");
@@ -450,8 +475,14 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
           </dl>
           <FeeBox quote={prepared} strkUsd={strkUsd} />
           <ErrNear msg={err} />
-          <Btn disabled={sending} onClick={confirm}>{sending ? "Sending…" : "Confirm swap"}</Btn>
-          <p class="hint center-text">Signed on this device with your account's keys. The wallet simulated this trade: only {s.sellSymbol} leaves your account.</p>
+          {gate.kind === "hold-upgrading" ? (
+            <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{HOLD_STAKE}</span></p>
+          ) : gate.kind === "ecdsa-warn" ? (
+            <SigningChoice verb="swap" ecdsaLabel={ecdsaOnlyLabel("swap")} busy={sending} onUpgrade={onUpgrade ? upgradeFirst : undefined} onEcdsa={() => confirm(true)} />
+          ) : (
+            <Btn keepLabel disabled={sending} onClick={() => confirm(false)}>{sending ? "Sending…" : "Confirm swap"}</Btn>
+          )}
+          <p class="hint center-text">{gate.kind === "ecdsa-warn" ? `The wallet simulated this trade: only ${s.sellSymbol} leaves your account.` : `Signed on this device with your account's keys. The wallet simulated this trade: only ${s.sellSymbol} leaves your account.`}</p>
         </section>
       </main>
     );
@@ -460,13 +491,16 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
   const rate = q ? rateText(q, q.sellSymbol, q.buySymbol, invertRate) : null;
   const routes = q ? q.routes.filter((r) => r.name).map((r) => `${r.name}${q.routes.length > 1 ? ` ${Math.round(r.percent * 100)}%` : ""}`).join(" · ") : "";
   const impactClass = impact != null ? (impact <= IMPACT_WARN_BPS ? "is-bad" : impact <= -100 ? "is-warn" : "") : "";
-  const reserveWei = feeRes && !feeRes.short ? BigInt(feeRes.reserve) : null;
-  const strkFeeHint = pay.id === "STRK" && amountWei != null && balWei != null && !tooMuch && reserveWei != null && amountWei + reserveWei > balWei;
+  const shownQuote = q ?? (sameShape ? quote : null);
+  const headerBusy = quoteHeaderBusy(quoting, !!shownQuote);
+  let outText = "";
   let outView: ComponentChildren;
-  if (q) outView = fmtAmount(q.buyAmount, q.buyDecimals);
-  else if (quoting && sameShape) outView = fmtAmount(quote!.buyAmount, quote!.buyDecimals);
+  if (q) { outText = fmtAmount(q.buyAmount, q.buyDecimals); outView = outText; }
+  else if (quoting && sameShape) { outText = fmtAmount(quote!.buyAmount, quote!.buyDecimals); outView = outText; }
   else if (quoting) outView = <span class="skeleton" style={{ width: "5ch" }} />;
-  else outView = "0";
+  else { outText = "0"; outView = "0"; }
+  const paySize = swapInputSize(amountText);
+  const outSize = swapInputSize(outText);
 
   const ring = 2 * Math.PI * 8;
   return (
@@ -476,11 +510,11 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
         onBack={onBack}
         right={
           <>
-            {ready && (
+            {ready && !(quoteErr && !quoting && nextAt == null) && (
               <button type="button" class="icon-btn quote-timer" onClick={() => { if (!quoting) setTick((x) => x + 1); }} aria-label="Refresh quote" title="Refresh quote">
-                <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" class={quoting ? "spin" : ""}>
+                <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" class={headerBusy ? "spin" : ""}>
                   <circle cx="10" cy="10" r="8" class="quote-timer__track" />
-                  <circle cx="10" cy="10" r="8" class="quote-timer__bar" style={{ strokeDasharray: ring, strokeDashoffset: quoting ? ring * 0.7 : nextAt == null ? ring : ring * (1 - Math.min(1, left / (QUOTE_REFRESH_MS / 1000))) }} />
+                  <circle cx="10" cy="10" r="8" class="quote-timer__bar" style={{ strokeDasharray: ring, strokeDashoffset: headerBusy ? ring * 0.7 : nextAt == null ? ring : ring * (1 - Math.min(1, left / (QUOTE_REFRESH_MS / 1000))) }} />
                 </svg>
               </button>
             )}
@@ -513,12 +547,12 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
             <div class="swap-card__top"><span class="label">You pay</span>
               {pay.balance != null && (
                 <span class="swap-card__bal">Balance <span class="num">{fmtAmount(pay.balance, pay.decimals)}</span>
-                  {balWei != null && balWei > 0n && <button type="button" class="link-btn" onClick={max} disabled={locked}>Max</button>}
+                  {balWei != null && balWei > 0n && <button type="button" class="link-btn" onClick={max} disabled={locked || maxing}>{maxing ? "…" : "Max"}</button>}
                 </span>
               )}
             </div>
             <div class="swap-card__main">
-              <input class={`swap-input num${tooMuch || inputErr ? " is-bad" : ""}`} inputMode="decimal" autoComplete="off" placeholder="0" aria-label={`Amount of ${pay.symbol} to pay`}
+              <input class={`swap-input num${paySize ? ` ${paySize}` : ""}${tooMuch || inputErr ? " is-bad" : ""}`} inputMode="decimal" autoComplete="off" placeholder="0" aria-label={`Amount of ${pay.symbol} to pay`} title={amountText}
                 aria-invalid={!!inputErr || tooMuch} aria-describedby={inputErr ? "amount-err" : undefined} value={amountText} disabled={preparing}
                 onInput={(e) => { setAmountText((e.target as HTMLInputElement).value); setErr(null); setMaxNote(null); }}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (canReview) review(); } }} />
@@ -534,7 +568,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
               {get?.balance != null && <span class="swap-card__bal">Balance <span class="num">{fmtAmount(get.balance, get.decimals)}</span></span>}
             </div>
             <div class="swap-card__main">
-              <output class={`swap-input swap-input--out num${quoting ? " is-loading" : ""}`} aria-label="Estimated amount you receive">
+              <output class={`swap-input swap-input--out num${outSize ? ` ${outSize}` : ""}${quoting ? " is-loading" : ""}`} aria-label="Estimated amount you receive" title={outText || undefined}>
                 {outView}
               </output>
               <TokenButton t={get} label={get ? `Receive ${get.symbol}. Change token` : "Select a token to receive"} onClick={() => setPicking("buy")} disabled={locked} />
@@ -548,7 +582,6 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
 
         {inputErr && <p class="swap-field-err" id="amount-err">{inputErr}</p>}
         {maxNote && <p class="hint">{maxNote}</p>}
-        {strkFeeHint && <p class="hint">Leave STRK for the network fee: about {formatUnits(reserveWei!, 18, 4)} STRK. You can swap up to {formatUnits(balWei! > reserveWei! ? balWei! - reserveWei! : 0n, 18, 4)} STRK.</p>}
         {gasShort && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>Swaps pay the network fee in STRK, and this account has too little. Add STRK first.</span></p>}
 
         {needAck && get && (
@@ -585,7 +618,7 @@ export function Swap({ account, onBack }: { account: AccountView; onBack: () => 
 
         {quoteErr && !quoting && <Err msg={quoteErr} />}
         <ErrNear msg={err} />
-        <Btn disabled={!canReview || preparing} onClick={review}>{cta}</Btn>
+        <Btn keepLabel disabled={(!canReview && cta !== "No quote right now") || preparing} onClick={cta === "No quote right now" ? () => setTick((x) => x + 1) : review}>{cta}</Btn>
       </section>
     </main>
   );

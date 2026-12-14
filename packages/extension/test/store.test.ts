@@ -63,6 +63,19 @@ describe("RPC providers on save (finding 7)", () => {
       .toEqual(["https://a.test/rpc", "https://B.test/x"]);
   });
 
+  it("says which lines were left out and why, and keeps the same URLs", () => {
+    const lines = [" https://a.test/rpc ", "https://a.test/v2?key=1", "http://b.test", "https://B.test/x", "junk", "http://127.0.0.1:5050", "", "http://192.168.1.5:9545"];
+    const reviewed = store.reviewRpcLines(lines);
+    expect(reviewed.urls).toEqual(store.normalizeRpcUrls(lines));
+    expect(reviewed.rejected).toEqual([
+      { line: "https://a.test/v2?key=1", why: "same provider as an earlier line" },
+      { line: "http://b.test", why: "http is only kept for a node on this computer" },
+      { line: "junk", why: "not a valid URL" },
+      { line: "http://192.168.1.5:9545", why: "http is only kept for a node on this computer" },
+    ]);
+    expect(reviewed.urls).toContain("http://127.0.0.1:5050");
+  });
+
   it("saveSettings stores the deduplicated list and refuses an empty one", async () => {
     const s = await store.saveSettings({ rpcUrls: ["https://a.test", "https://a.test/"] , autoLockMinutes: 9999 });
     expect(s.rpcUrls).toEqual(["https://a.test"]);

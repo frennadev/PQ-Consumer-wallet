@@ -88,7 +88,11 @@ const baseTitle = document.title;
   },
   tabs: { create: async ({ url }: { url: string }) => { window.open(url, "_blank"); } },
   windows: {
-    create: async () => { throw new Error("approval windows are not available in the web preview"); },
+    create: async (opts?: { url?: string }) => {
+      // Upgrade-first from a dapp approval opens the wallet on the upgrade screen.
+      if (opts?.url?.includes("popup.html")) { window.open(opts.url, "_blank", "noopener"); return { id: 1 }; }
+      throw new Error("approval windows are not available in the web preview");
+    },
     remove: async () => {},
     onRemoved: event(),
   },

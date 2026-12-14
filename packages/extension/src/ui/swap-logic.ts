@@ -3,7 +3,7 @@ import { formatUnits } from "../shared/format.js";
 
 export const QUOTE_DEBOUNCE_MS = 450;
 export const QUOTE_REFRESH_MS = 15_000;
-/** After failed quotes: wait 15 s, then 30 s, then every 60 s. AVNU allows 300 requests per 5 minutes. */
+/** After failed quotes: wait 15 s, then 30 s, then 60 s, then stop. AVNU allows 300 requests per 5 minutes. */
 const BACKOFF_MS = [15_000, 30_000, 60_000];
 
 /** What a quote is for, as the screen holds it. */
@@ -29,13 +29,36 @@ export const sameAddr = (a: string, b: string) => { try { return BigInt(a) === B
 
 /** Errors that another try with the same inputs will not fix: no auto retry for these. */
 export function isPermanentQuoteError(msg: string): boolean {
-  return /No swap route|more than the balance|Choose two different|Enter an amount|not a token|did not answer as a token|readable token|different pair|different Starknet network/i.test(msg);
+  return /No swap route|more than the balance|Choose two different|Enter an amount|not a token|did not answer as a token|readable token|different pair|different Starknet network|upgrade|hybrid|ECDSA/i.test(msg);
 }
+
+/**
+ * The header ring spins only while the first quote is loading. A refresh of a quote already on
+ * screen keeps the countdown, so the control does not spin for the whole auto-refresh.
+ */
+export function quoteHeaderBusy(quoting: boolean, hasVisibleQuote: boolean): boolean {
+  return quoting && !hasVisibleQuote;
+}
+
+/** Automatic quote retries after a failure. The fourth failure stops; the button can try again. */
+export const QUOTE_RETRY_CAP = 3;
 
 /** Delay before the next automatic quote after `failures` failures in a row, or null for none. */
 export function quoteRetryMs(failures: number, msg: string): number | null {
-  if (isPermanentQuoteError(msg)) return null;
+  if (isPermanentQuoteError(msg) || failures > QUOTE_RETRY_CAP) return null;
   return BACKOFF_MS[Math.min(Math.max(failures, 1), BACKOFF_MS.length) - 1]!;
+}
+
+/**
+ * Font step for a swap amount. Thresholds are the character counts where 30px overflows the
+ * field: smaller type, the full value stays in the input, and ellipsis is only the last resort.
+ */
+export function swapInputSize(text: string): "" | "swap-input--md" | "swap-input--sm" | "swap-input--xs" {
+  const n = text.length;
+  if (n > 17) return "swap-input--xs";
+  if (n > 13) return "swap-input--sm";
+  if (n > 9) return "swap-input--md";
+  return "";
 }
 
 export function samePair(q: Pick<QuoteKey, "sellToken" | "buyToken">, sellToken: string, buyToken: string): boolean {

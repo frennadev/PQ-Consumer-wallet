@@ -33,14 +33,16 @@ const chain = {
   executed: [] as any[],
   kind: "openzeppelin",
   liar: null as string | null, // this RPC URL reports a foreign Falcon key and class
-  fees: { bounds: {} as any, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null as any },
+  fees: { bounds: {} as any, swapBounds: null as any, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null as any },
   down: null as string | null, // this RPC URL fails
+  hang: null as string | null, // this RPC URL never answers
   flaky: { url: null as string | null, failures: 0 }, // this RPC URL rate-limits this many times first
   declared: new Set<string>(), // class hashes getClassByHash finds
   storage: {} as Record<string, string>, // storage slot -> value, for getStorageAt
   onExecute: null as null | (() => void), // what the chain looks like after a sent tx lands
   classic: {} as Record<string, unknown>, // signer setup readClassicSigner reports, over the class defaults
   lastSigner: null as unknown, // signer the last executed/signed Account was built with
+  simSigner: null as unknown, // signer the last simulation's Account was built with (not a send)
   slow: null as null | { url: string; ms: number; liar?: boolean }, // this RPC URL answers late (and maybe wrong)
   txStatus: {} as Record<string, any>, // getTransactionStatus answers by hash; missing = not found
   waitFails: false, // waitForTransaction throws (a node hiccup while waiting)
@@ -59,7 +61,10 @@ vi.mock("starknet", async (orig) => {
   class RpcProvider {
     nodeUrl: string;
     constructor(o: any) { this.nodeUrl = o.nodeUrl; }
-    async getChainId() { return this.nodeUrl.includes("other-chain") ? "0x534e5f474f45524c49" : (await import("../src/shared/network.js")).CHAIN_ID; }
+    async getChainId() {
+      if (this.nodeUrl === chain.hang) await new Promise(() => {});
+      return this.nodeUrl.includes("other-chain") ? "0x534e5f474f45524c49" : (await import("../src/shared/network.js")).CHAIN_ID;
+    }
     async getClassHashAt() {
       if (this.nodeUrl === chain.down) throw new Error("fetch failed");
       if (this.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
@@ -91,9 +96,24 @@ vi.mock("starknet", async (orig) => {
   }
   class Account {
     constructor(public opts: any) {}
-    async simulateTransaction(_tx: any, opts: any) {
+    async simulateTransaction(tx: any, opts: any) {
       chain.simOpts = opts;
-      return { simulated_transactions: [{ transaction_trace: {}, resourceBounds: chain.fees.bounds, overall_fee: 1n, unit: "FRI" }] };
+      chain.simSigner = this.opts.signer;
+      const calls = tx?.[0]?.payload ?? [];
+      const swap = calls.find((c: any) => c?.entrypoint === "multi_route_swap");
+      const bounds = swap && chain.fees.swapBounds ? chain.fees.swapBounds : chain.fees.bounds;
+      // A swap review reads the trace. A transfer simulation stays empty, as before.
+      let trace: any = {};
+      if (swap) {
+        const data = swap.calldata ?? [];
+        const ev = (token: string, from: string, to: string, amt: bigint) => ({
+          contract_address: token,
+          events: [{ keys: ["0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9", from, to], data: ["0x" + amt.toString(16), "0x0"] }],
+          calls: [],
+        });
+        trace = { execute_invocation: { calls: [ev(String(data[0]), "0xabc", "0x1", BigInt(data[1] ?? 0)), ev(String(data[3]), "0x1", "0xabc", BigInt(data[4] ?? 0))] } };
+      }
+      return { simulated_transactions: [{ transaction_trace: trace, resourceBounds: bounds, overall_fee: 1n, unit: "FRI" }] };
     }
     async execute(calls: any, details?: any) {
       chain.lastSigner = this.opts.signer;
@@ -148,6 +168,8 @@ vi.mock("@pq-vault/kit", async (orig) => {
 
 const kit = await import("@pq-vault/kit");
 const wallet = await import("../src/background/wallet.js");
+const { AVNU_EXCHANGE, assertStrkLeftForFee } = await import("../src/background/swap.js");
+const { CHAIN_ID, IS_MAINNET } = await import("../src/shared/network.js");
 const store = await import("../src/background/store.js");
 const { encryptVault } = await import("../src/background/vault.js");
 const { hash } = await import("starknet");
@@ -176,7 +198,7 @@ beforeEach(async () => {
   chain.kind = "pq-hybrid";
   chain.state = goodState();
   chain.liar = chain.down = null;
-  chain.fees = { bounds: {}, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null };
+  chain.fees = { bounds: {}, swapBounds: null, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null };
   wallet.resetTipCache();
   chain.flaky = { url: null, failures: 0 };
   chain.declared = new Set();
@@ -184,7 +206,12 @@ beforeEach(async () => {
   chain.onExecute = null;
   chain.classic = {};
   chain.lastSigner = null;
+  chain.simSigner = null;
   chain.slow = null;
+  chain.hang = null;
+  wallet.rpcTimeout.ms = 15_000;
+  wallet.resetRpcPins();
+  wallet.resetProviderRest();
   chain.txStatus = {};
   chain.waitFails = false;
   chain.executeDelayMs = 0;
@@ -239,11 +266,11 @@ describe("checks right before signing (threat model E4)", () => {
     chain.classHash = kit.OZ_ACCOUNT_CLASS;
     let q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
     chain.classHash = ARGENT_040; // another allowlisted class, same key
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/class changed since the quote/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, { ecdsaOnly: true })).rejects.toThrow(/class changed since the quote/);
     chain.classHash = kit.OZ_ACCOUNT_CLASS;
     q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
     chain.classHash = pinned; // upgraded meanwhile: no ECDSA-only signature for it
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/refusing to sign: this account is upgraded to hybrid/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, { ecdsaOnly: true })).rejects.toThrow(/refusing to sign: this account is upgraded to hybrid/);
     expect(chain.executed).toHaveLength(0);
   });
 
@@ -256,11 +283,12 @@ describe("checks right before signing (threat model E4)", () => {
 describe("classic accounts: ECDSA signing without the upgrade", () => {
   const classic = (over: Record<string, unknown> = {}) => { local.accounts = [account({ status: "classical", verified: false, ...over })]; };
   const transfer = () => wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)]);
+  const ack = { ecdsaOnly: true as const };
   beforeEach(() => { chain.classHash = kit.OZ_ACCOUNT_CLASS; classic(); });
 
   it("a classic OpenZeppelin account sends with its ECDSA key, checked and simulated first", async () => {
     const q = await transfer();
-    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
     // The plain key ([r, s], no Falcon), wrapped only to learn the transaction hash before submitting.
     expect(chain.lastSigner).not.toBeInstanceOf(kit.HybridSigner);
     expect((chain.lastSigner as any).pk).toBe(keys.ecdsaPrivateKey);
@@ -268,7 +296,7 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
 
   it.each([["Argent 0.4.0", ARGENT_040], ["Argent 0.5.0", ARGENT_050], ["Braavos 1.2.0", BRAAVOS_120]])("%s without extra signers is signed too", async (_, cls) => {
     chain.classHash = cls;
-    expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
+    expect(await wallet.sendPrepared((await transfer()).prepId, undefined, ack)).toBe("0xfeed");
   });
 
   it("an undeployed account must be deployed first", async () => {
@@ -287,7 +315,7 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     chain.classHash = ARGENT_050;
     const q = await transfer();
     chain.classic = { guardian: true };
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/has a guardian/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, ack)).rejects.toThrow(/has a guardian/);
     expect(chain.executed).toHaveLength(0);
   });
 
@@ -318,7 +346,7 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     chain.classic = {};
     const q = await transfer();
     chain.classic = { starkKeys: ["0x123"] };
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/not the key from your recovery words/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, ack)).rejects.toThrow(/not the key from your recovery words/);
     expect(chain.executed).toHaveLength(0);
   });
 
@@ -338,21 +366,21 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     await expect(transfer()).rejects.toThrow(/upgraded to hybrid/);
     const migrate = { contractAddress: "0xabc", entrypoint: "migrate", calldata: ["0x1"] };
     await expect(wallet.prepareInvoke("a1", [migrate, migrate])).rejects.toThrow(/upgraded to hybrid/);
-    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/upgraded to hybrid/);
+    await expect(wallet.signTypedData("a1", {} as any, ack)).rejects.toThrow(/upgraded to hybrid/);
   });
 
   it("typed data: the plain [r, s] felts, after the same checks", async () => {
-    expect(await wallet.signTypedData("a1", {} as any)).toEqual(["0x1", "0x2"]);
+    expect(await wallet.signTypedData("a1", {} as any, ack)).toEqual(["0x1", "0x2"]);
     expect(chain.lastSigner).toBe(keys.ecdsaPrivateKey);
     chain.classHash = ARGENT_040;
     chain.classic = { guardian: true };
-    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/has a guardian/);
+    await expect(wallet.signTypedData("a1", {} as any, ack)).rejects.toThrow(/has a guardian/);
   });
 
   it("typed data for an OKX account is refused (its own check rejects [r, s]); its transactions are signed", async () => {
     chain.classHash = "0x1c0bb51e2ce73dc007601a1e7725453627254016c28f118251a71bbb0507fcb";
-    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/OKX accounts do not accept message signatures/);
-    expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
+    await expect(wallet.signTypedData("a1", {} as any, ack)).rejects.toThrow(/OKX accounts do not accept message signatures/);
+    expect(await wallet.sendPrepared((await transfer()).prepId, undefined, ack)).toBe("0xfeed");
   });
 
   it("the home screen says up front when the wallet cannot sign for an account", async () => {
@@ -368,6 +396,102 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
     expect(chain.lastSigner).not.toBe(keys.ecdsaPrivateKey);
     expect(chain.lastSigner).toBeInstanceOf(kit.HybridSigner);
+  });
+});
+
+describe("pre-upgrade ECDSA needs an explicit choice", () => {
+  const ack = { ecdsaOnly: true as const };
+  const transfer = () => wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)]);
+  beforeEach(() => {
+    local.accounts = [account({ status: "classical", verified: false })];
+    chain.classHash = kit.OZ_ACCOUNT_CLASS;
+  });
+
+  it("refuses a classical quote with no ecdsaOnly ack, and sends when the user chose it", async () => {
+    const refused = await transfer();
+    await expect(wallet.sendPrepared(refused.prepId)).rejects.toThrow(/Choose Upgrade first, or confirm ECDSA only/);
+    expect(chain.executed).toHaveLength(0);
+    expect(chain.lastSigner).toBeNull();
+    const q = await transfer();
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
+    expect((chain.lastSigner as any).pk).toBe(keys.ecdsaPrivateKey);
+  });
+
+  it("refuses a classical quote once the account is stored as hybrid, with or without the ack", async () => {
+    const quiet = await transfer();
+    const acked = await transfer();
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    chain.state = goodState();
+    await expect(wallet.sendPrepared(quiet.prepId)).rejects.toThrow(/just upgraded/);
+    await expect(wallet.sendPrepared(acked.prepId, undefined, ack)).rejects.toThrow(/just upgraded/);
+    expect(chain.executed).toHaveLength(0);
+    expect(chain.lastSigner).toBeNull();
+  });
+
+  it("holds signing while an upgrade is in flight, and a failure before send does not", async () => {
+    local.migration = { accountId: "a1", step: 1 };
+    await expect(transfer()).rejects.toThrow(/still finishing/);
+    local.migration = { accountId: "a1", step: 1, error: "stopped before send" };
+    const q = await transfer();
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
+    const held = await transfer();
+    local.migration = { accountId: "a1", step: 2, txHash: "0xabc", error: "could not read keys back" };
+    await expect(wallet.sendPrepared(held.prepId, undefined, ack)).rejects.toThrow(/still finishing/);
+    expect(chain.executed).toHaveLength(1);
+  });
+
+  it("an upgrade-purpose quote sends without the ack", async () => {
+    local.accounts = [account({ status: "classical", kind: "pq-hybrid", verified: false })];
+    chain.classHash = pinned;
+    chain.state = { ...goodState(), registered: false, falconFelts: [], verifierClassHash: "0x0" };
+    const q = await wallet.prepareMigration("a1", false);
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+    expect(chain.lastSigner).not.toBeInstanceOf(kit.HybridSigner);
+  });
+
+  it("a hybrid quote ignores ecdsaOnly and never produces a classical signature", async () => {
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    chain.state = goodState();
+    const q = await transfer();
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
+    expect(chain.lastSigner).toBeInstanceOf(kit.HybridSigner);
+    await expect(wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical")).rejects.toThrow(/upgraded to hybrid/);
+    expect(chain.executed).toHaveLength(1);
+  });
+
+  it("typed data follows the same ack, and a hybrid account ignores it", async () => {
+    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/Choose Upgrade first/);
+    expect(await wallet.signTypedData("a1", {} as any, ack)).toEqual(["0x1", "0x2"]);
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    chain.state = goodState();
+    await wallet.signTypedData("a1", {} as any, ack);
+    expect(chain.lastSigner).toBeInstanceOf(kit.HybridSigner);
+  });
+
+  it("signerFor follows the gate, including hold, emergency and cannot-sign", () => {
+    expect(wallet.signerFor({ status: "hybrid" })).toBe("hybrid");
+    expect(wallet.signerFor({ status: "classical" })).toBe("classical");
+    expect(wallet.signerFor({ status: "hybrid", upgrade: "in-flight" })).toBe("hybrid");
+    expect(() => wallet.signerFor({ status: "undeployed" })).toThrow(/Deploy this account first/);
+    expect(() => wallet.signerFor({ status: "classical", upgrade: "in-flight" })).toThrow(/still finishing/);
+    expect(() => wallet.signerFor({ status: "hybrid", emergency: "Emergency: register keys" })).toThrow(/Emergency: register keys/);
+    expect(() => wallet.signerFor({ status: "classical", cannotSign: "This wallet cannot sign for this account: guardian." })).toThrow(/guardian/);
+  });
+
+  it("the account view is in-flight only while the upgrade can still land", async () => {
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    local.migration = { accountId: "a1", step: 1 };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBe("in-flight");
+    local.migration = { accountId: "a1", step: 1, error: "no tx" };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBeUndefined();
+    local.migration = { accountId: "a1", step: 2, txHash: "0x1", error: "verify failed" };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBe("in-flight");
+    local.migration = { accountId: "other", step: 1 };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBeUndefined();
   });
 });
 
@@ -699,6 +823,15 @@ describe("a prepared transaction is sent once", () => {
     expect(st).toMatchObject({ hash: "0xbeef", state: "unknown", unconfirmed: true });
   });
 
+  it("a timeout after signing is followed and not submitted again", async () => {
+    const q = await send();
+    chain.executeError = new Error("RPC timeout after 15 s");
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xbeef");
+    expect(wallet.wasUnconfirmed("0xbeef")).toBe(true);
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xbeef");
+    expect(chain.executed).toHaveLength(0);
+  });
+
   it("the nonce is read at the block being built, so a quick second send gets the next one", async () => {
     const q = await send();
     await wallet.sendPrepared(q.prepId);
@@ -723,7 +856,7 @@ describe("post-upgrade test transfer: reviewed, then sent once", () => {
     local.accounts = [account({ status: "classical", verified: false })];
     chain.classHash = kit.OZ_ACCOUNT_CLASS;
     chain.kind = "openzeppelin";
-    const q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
+    const q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical", "upgrade");
     chain.onExecute = () => { chain.classHash = pinned; };
     const p = await wallet.runMigration("a1", q.prepId);
     expect(chain.executed).toHaveLength(1);
@@ -799,6 +932,23 @@ describe("agreement check settles once two providers agree", () => {
     await expect(send()).rejects.toThrow(/providers disagree/);
   });
 
+  it("a silent endpoint is skipped and the next one answers", async () => {
+    wallet.rpcTimeout.ms = 80;
+    chain.hang = RPC_A;
+    const t0 = Date.now();
+    const b = await wallet.balancesOf("0xabc");
+    expect(BigInt(b.STRK)).toBeGreaterThanOrEqual(0n);
+    expect(Date.now() - t0).toBeLessThan(400);
+  });
+
+  it("a silent second provider fails the signing check instead of hanging", async () => {
+    wallet.rpcTimeout.ms = 80;
+    chain.hang = RPC_B;
+    const t0 = Date.now();
+    await expect(send()).rejects.toThrow(/did not answer|timeout/);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+  });
+
   it("with two providers configured, both must still answer", async () => {
     chain.slow = { url: RPC_B, ms: 300 };
     const t0 = Date.now();
@@ -823,6 +973,94 @@ describe("send: obviously wrong recipients and Max", () => {
     expect(ok.prepId).toBeTruthy();
     const m = await wallet.maxSendable("a1", "STRK");
     expect(BigInt(m.max)).toBe(10n ** 18n - (fee * 11n) / 10n);
+  });
+
+  it("the STRK-for-gas floor is a transfer's fee limit plus 10%, not three times it", async () => {
+    const bounds = { l2_gas: { max_amount: "0x" + (1_000_000n).toString(16), max_price_per_unit: "0x" + (1_000_000_000n).toString(16) } };
+    Object.assign(chain.fees, { bounds, balance: 10n ** 22n });
+    const limit = wallet.maxFee(bounds, 1_000_000n);
+    const r = await wallet.swapFeeReserve("a1");
+    expect(BigInt(r.min)).toBe(limit);
+    expect(BigInt(r.likely)).toBe(wallet.likelyFee(bounds, 1_000_000n));
+    expect(BigInt(r.reserve)).toBe((limit * 11n) / 10n);
+    expect(BigInt(r.reserve)).toBeLessThan((limit * 3n * 11n) / 10n);
+    expect(r.short).toBe(false);
+  });
+
+  // The Max button used to hold back a transfer's fee. The review simulates the swap multicall,
+  // which costs more, and then refused the amount. Both account types go through that review check.
+  it.each(["hybrid", "classical"] as const)("swap Max holds back the swap fee limit plus 10% on a %s account", async (kind) => {
+    if (kind === "classical") {
+      local.accounts = [account({ status: "classical", verified: false })];
+      chain.classHash = kit.OZ_ACCOUNT_CLASS;
+    }
+    const transferBounds = { l2_gas: { max_amount: "0x3e8", max_price_per_unit: "0x3e8" } };
+    const swapBounds = { l2_gas: { max_amount: "0x" + (500_000_000n).toString(16), max_price_per_unit: "0x" + (1_000_000_000n).toString(16) } };
+    const balance = 3n * 10n ** 18n;
+    Object.assign(chain.fees, { bounds: transferBounds, swapBounds, balance });
+    const transferLimit = wallet.maxFee(transferBounds, chain.fees.tip);
+    const swapLimit = wallet.maxFee(swapBounds, chain.fees.tip);
+    expect(swapLimit).toBeGreaterThan((transferLimit * 11n) / 10n);
+
+    const network = IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA";
+    const buy = 10n ** 18n;
+    const u256 = (n: bigint) => ["0x" + (n & ((1n << 128n) - 1n)).toString(16), "0x" + (n >> 128n).toString(16)];
+    let lastSell = 0n;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.includes("api.avnu.fi")) return realFetch(input);
+      const body = (payload: unknown) => new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.includes("/quotes")) {
+        lastSell = BigInt(new URL(url).searchParams.get("sellAmount") || "0");
+        return body([{
+          quoteId: "04194b20-3a1e-42ef-814b-28d64eb18301",
+          chainId: CHAIN_ID,
+          sellTokenAddress: kit.TOKENS.STRK.address,
+          buyTokenAddress: kit.TOKENS.ETH.address,
+          sellAmount: "0x" + lastSell.toString(16),
+          buyAmount: "0x" + buy.toString(16),
+          gasFees: "0x1",
+          routes: [{ name: "Ekubo", percent: 1 }],
+        }]);
+      }
+      return body({
+        chainId: CHAIN_ID,
+        calls: [{
+          contractAddress: AVNU_EXCHANGE[network],
+          entrypoint: "multi_route_swap",
+          calldata: [
+            kit.TOKENS.STRK.address, ...u256(lastSell),
+            kit.TOKENS.ETH.address, ...u256(buy), ...u256(buy),
+            "0xabc", "0x0", "0x0", "0x1",
+          ],
+        }],
+      });
+    }) as typeof fetch;
+    try {
+      const m = await wallet.maxSwap("a1", "ETH", 0.01);
+      expect(BigInt(m.feeLimit)).toBe(swapLimit);
+      expect(BigInt(m.reserve)).toBe((swapLimit * 11n) / 10n);
+      expect(BigInt(m.max) + BigInt(m.reserve)).toBe(balance);
+      expect(BigInt(m.reserve)).toBeGreaterThan((transferLimit * 11n) / 10n);
+      if (kind === "hybrid") expect(chain.simSigner).toBeInstanceOf(kit.HybridSigner);
+      else expect(chain.simSigner).toBe(keys.ecdsaPrivateKey);
+      expect(chain.simOpts.skipValidate).toBe(false);
+
+      const view = await wallet.quoteSwap("a1", "STRK", "ETH", m.max, 0.01);
+      const prepared = await wallet.prepareSwap("a1", view.quoteId, 0.01);
+      expect(BigInt(prepared.maxFee)).toBe(swapLimit);
+      expect(() => assertStrkLeftForFee(BigInt(m.max), BigInt(prepared.maxFee), balance)).not.toThrow();
+
+      // The amount a transfer-shaped Max would have filled does not pass the review.
+      const transferMax = (balance - (transferLimit * 11n) / 10n).toString();
+      const bad = await wallet.quoteSwap("a1", "STRK", "ETH", transferMax, 0.01);
+      await expect(wallet.prepareSwap("a1", bad.quoteId, 0.01)).rejects.toThrow(/Not enough STRK left for the network fee/);
+      expect(chain.executed).toHaveLength(0);
+      expect(chain.lastSigner).toBeNull();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it("refuses a token contract only the chain can recognise (not STRK/ETH, not the token sent)", async () => {

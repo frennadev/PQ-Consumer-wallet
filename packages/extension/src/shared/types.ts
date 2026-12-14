@@ -70,6 +70,8 @@ export interface AccountView extends StoredAccount {
   verifierRevoked?: string;
   /** Classic account this wallet cannot sign for alone (guardian, multisig, unknown class...), in plain words. */
   cannotSign?: string;
+  /** Set while this account's upgrade transaction is in flight or landed but not verified yet. */
+  upgrade?: "in-flight";
 }
 
 export interface FeeQuote {

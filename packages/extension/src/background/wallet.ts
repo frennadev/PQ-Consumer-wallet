@@ -20,6 +20,8 @@ import { formatUnits, isAddress } from "../shared/format.js";
 import { addrKey } from "../shared/calls.js";
 import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
+import { ECDSA_ACK_REQUIRED, JUST_UPGRADED, UPGRADE_HOLD, signingGate, upgradeInFlight } from "../shared/signing-policy.js";
+import { keepForFee } from "../shared/fee-reserve.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -148,13 +150,24 @@ export function rpcCode(e: any): number | undefined {
 }
 /** Pause between retries; tests shorten it. */
 export const retryDelay = { ms: 400 };
+/** One RPC call. A silent endpoint used to hang the review; tests shorten this. */
+export const rpcTimeout = { ms: 15_000 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Rejects if the call takes longer than `ms`. A late answer or error is ignored, so it cannot
+ * surface after the caller has already moved on. */
+const timed = <T>(p: Promise<T>, ms: number) => new Promise<T>((ok, fail) => {
+  let settled = false;
+  const t = setTimeout(() => { settled = true; fail(new Error(`RPC timeout after ${ms / 1000} s`)); }, ms);
+  p.then((v) => { if (settled) return; settled = true; clearTimeout(t); ok(v); }, (e) => { if (settled) return; settled = true; clearTimeout(t); fail(e); });
+});
+const isRpcTimeout = (e: unknown) => /RPC timeout after/i.test(String((e as { message?: string })?.message ?? e));
 
 const RATE_LIMITED = /429|too many requests|too fast|cu limit|rate limit/i;
 /**
  * One provider, up to 3 tries on transport problems (0.4 s, then 1.2 s apart). A rate limit gets
  * 5 tries with longer pauses (up to about 13 s in all): public providers such as api.zan.top answer
  * 429 to short bursts, and the check before signing needs a second provider's answer.
+ * A timeout is not retried here: the caller fails over to the next endpoint instead.
  */
 async function retrying<T>(fn: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -162,7 +175,7 @@ async function retrying<T>(fn: () => Promise<T>): Promise<T> {
       return await fn();
     } catch (e) {
       const limited = RATE_LIMITED.test(String((e as any)?.message ?? e));
-      if (!isTransient(e) || attempt >= (limited ? 4 : 2)) throw e;
+      if (isRpcTimeout(e) || !isTransient(e) || attempt >= (limited ? 4 : 2)) throw e;
       await sleep((limited ? retryDelay.ms * 2 : retryDelay.ms) * (limited ? 2 : 3) ** attempt);
     }
   }
@@ -171,6 +184,8 @@ async function retrying<T>(fn: () => Promise<T>): Promise<T> {
 /** A provider on another network: never used, never retried (fails closed). */
 export class WrongNetworkError extends Error {}
 const onOurChain = new Set<string>();
+/** Tests only: forget which providers already proved they are on this network. */
+export const resetRpcPins = () => onOurChain.clear();
 /**
  * starknet.js signs for the chain id the node reports, so every provider must be on this build's
  * network before anything is read or signed through it. The chain id is also pinned on the provider.
@@ -196,6 +211,12 @@ export function providerOrder(rpcUrls: string[], now = Date.now()): string[] {
   return [...rpcUrls.filter(ok), ...rpcUrls.filter((u) => !ok(u))];
 }
 export const resetProviderRest = () => resting.clear();
+function rpcNodeUrl(p: unknown): string | undefined {
+  const o = p as { nodeUrl?: string; channel?: { nodeUrl?: string }; provider?: { nodeUrl?: string; channel?: { nodeUrl?: string } } } | null;
+  if (!o) return undefined;
+  const url = o.nodeUrl ?? o.channel?.nodeUrl ?? o.provider?.nodeUrl ?? o.provider?.channel?.nodeUrl;
+  return typeof url === "string" ? url : undefined;
+}
 
 /**
  * Reads go to providers in settings order (the first is the fastest), failing over on transport
@@ -210,7 +231,7 @@ async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
     if (pass) await sleep(retryDelay.ms * 2);
     for (const url of providerOrder(rpcUrls)) {
       try {
-        const r = await fn(await rpcFor(url));
+        const r = await timed((async () => fn(await rpcFor(url)))(), rpcTimeout.ms);
         resting.delete(url);
         return r;
       } catch (e: any) {
@@ -653,8 +674,13 @@ export async function balancesOf(address: string): Promise<{ STRK: string; ETH: 
   });
 }
 
+async function upgradeFlag(accountId: string) {
+  return upgradeInFlight(accountId, await store.getLocal("migration"));
+}
+
 export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
-  const view: AccountView = { ...acc, problems: [] };
+  const upgrade = await upgradeFlag(acc.id);
+  const view: AccountView = { ...acc, problems: [], ...(upgrade ? { upgrade } : {}) };
   const startedAt = Date.now();
   try {
     await withProvider(async (p) => {
@@ -707,10 +733,16 @@ async function refreshAll(accounts: StoredAccount[]) {
 
 /** Accounts with their last balances from the cache (marked so), for an instant first paint. */
 async function withCachedBalances(accounts: StoredAccount[]): Promise<AccountView[]> {
-  if (!(await isUnlocked())) return accounts;
+  const migration = await store.getLocal("migration");
+  const withUpgrade = <T extends { id: string }>(a: T): T & { upgrade?: "in-flight" } => {
+    const upgrade = upgradeInFlight(a.id, migration);
+    return upgrade ? { ...a, upgrade } : a;
+  };
+  if (!(await isUnlocked())) return accounts.map(withUpgrade);
   return Promise.all(accounts.map(async (a) => {
     const c = await store.cachedBalances(a.id, a.address).catch(() => null);
-    return c ? { ...a, balances: { STRK: c.STRK, ETH: c.ETH }, balancesCachedAt: c.at } : a;
+    const base = c ? { ...a, balances: { STRK: c.STRK, ETH: c.ETH }, balancesCachedAt: c.at } : a;
+    return withUpgrade(base);
   }));
 }
 
@@ -763,16 +795,16 @@ class RecordingSigner extends Signer {
   }
 }
 
-async function hybridAccount(acc: StoredAccount, onSigned?: OnSigned) {
+async function hybridAccount(acc: StoredAccount, onSigned?: OnSigned, bound?: RpcProvider) {
   if (acc.status !== "hybrid") throw new Error("this account is not hybrid yet: upgrade it first");
   const keys = await keysFor(acc.profile, acc.keyIndex);
-  const p = await provider();
+  const p = bound ?? await provider();
   return new Account({ provider: p, address: acc.address, signer: onSigned ? new RecordingHybridSigner(keys, onSigned) : new HybridSigner(keys), cairoVersion: "1" });
 }
 
-async function classicalAccount(acc: StoredAccount, onSigned?: OnSigned) {
+async function classicalAccount(acc: StoredAccount, onSigned?: OnSigned, bound?: RpcProvider) {
   const keys = await keysFor(acc.profile, acc.keyIndex);
-  const p = await provider();
+  const p = bound ?? await provider();
   return new Account({ provider: p, address: acc.address, signer: onSigned ? new RecordingSigner(keys.ecdsaPrivateKey, onSigned) : keys.ecdsaPrivateKey, cairoVersion: "1" });
 }
 
@@ -789,7 +821,7 @@ async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): 
   const rpcUrls = store.normalizeRpcUrls((await store.getSettings()).rpcUrls);
   if (!rpcUrls.length) throw new Error("No usable RPC provider is set. Add one starting with https:// in Settings.");
   const need = rpcUrls.length >= 2 ? 2 : 1;
-  // Each provider gets its own retries on rate limits and timeouts before it counts as down.
+  // Each provider gets its own retries on rate limits before it counts as down. A timeout fails over.
   // Settles as soon as `need` answers agree and no answer so far disagrees; a provider still busy
   // retrying (a rate-limited public node) then gets a short grace instead of holding up the send.
   return new Promise<T>((resolve, reject) => {
@@ -815,7 +847,7 @@ async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): 
       )));
     };
     rpcUrls.forEach((nodeUrl, i) => {
-      retrying(async () => fn(await rpcFor(nodeUrl)))
+      retrying(async () => timed((async () => fn(await rpcFor(nodeUrl)))(), rpcTimeout.ms))
         .then((v) => {
           if (done) return;
           const s = JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
@@ -844,19 +876,27 @@ export async function warmSend(accountId: string) {
   await Promise.allSettled([
     acc.status !== "undeployed" ? keysFor(acc.profile, acc.keyIndex) : Promise.resolve(),
     tip(),
-    ...rpcUrls.map((u) => rpcFor(u)),
+    ...rpcUrls.map((u) => timed(rpcFor(u), rpcTimeout.ms)),
   ]);
 }
 
 export type SignerKind = "hybrid" | "classical";
 
 /**
- * Which signature an account gets: hybrid (ECDSA + Falcon) once upgraded, otherwise the account's
- * own ECDSA key ("classic"). The checks before signing read the chain either way.
+ * Which signature an account gets. Hybrid once upgraded. A classical account may still sign with
+ * ECDSA, but only after the user chooses it (sendPrepared / signTypedData). An upgrade in flight,
+ * a missing key registration and an account this wallet cannot sign for are refused here.
  */
-export function signerFor(acc: StoredAccount): SignerKind {
-  if (acc.status === "undeployed") throw new Error("Deploy this account first.");
-  return acc.status === "hybrid" ? "hybrid" : "classical";
+export function signerFor(acc: Pick<AccountView, "status" | "emergency" | "cannotSign" | "upgrade">): SignerKind {
+  const gate = signingGate(acc);
+  switch (gate.kind) {
+    case "hybrid": return "hybrid";
+    case "ecdsa-warn": return "classical";
+    case "undeployed": throw new Error("Deploy this account first.");
+    case "hold-upgrading": throw new Error(UPGRADE_HOLD);
+    case "register-keys": throw new Error(acc.emergency || "Register your keys first. Open the wallet and press Register keys now.");
+    case "cannot-sign": throw new Error(gate.why);
+  }
 }
 
 /** The C3 rescue: `migrate` alone on the account itself. The only ECDSA-signed call a pinned hybrid class gets. */
@@ -898,7 +938,7 @@ async function checkBeforeSigning(acc: StoredAccount, signer: SignerKind, calls:
 /** Transaction version of simulations: v3 with the query bit (starknet.js ETransactionVersion3.F3). */
 export const SIMULATION_VERSION = "0x100000000000000000000000000000003";
 
-interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number }
+interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number; purpose?: "upgrade" }
 const prepared = new Map<string, Prepared>();
 
 /**
@@ -920,10 +960,13 @@ const toPlainCalls = (calls: Call[]): FeeQuote["calls"] =>
 
 /**
  * Checks, simulates (with signature validation) and holds a transaction for the confirmed send.
- * `signer` defaults to the account's own (signerFor); the wallet's upgrade flows name it.
+ * `signer` defaults to the account's own (signerFor); the wallet's upgrade flows name it and pass
+ * purpose "upgrade" so the migration can be signed with ECDSA without the pre-upgrade ack.
  */
-export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind): Promise<FeeQuote> {
-  const acc = await getAccount(accountId);
+export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind, purpose?: "upgrade", opts?: { estimate?: boolean }): Promise<FeeQuote> {
+  const stored = await getAccount(accountId);
+  const upgrade = await upgradeFlag(stored.id);
+  const acc = upgrade ? { ...stored, upgrade } : stored;
   signer ??= signerFor(acc);
   // Reads that do not depend on the check run alongside it; nothing is signed before it passes
   // (the simulation below carries a signature, so it waits for the check).
@@ -936,11 +979,37 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer?: S
     checkBeforeSigning(acc, signer, calls),
   ]);
   const t = await tipRead;
-  const sim = await simulate(account, calls, t);
+  // The simulation waits for the check above. If that provider never answers, the next one is used.
+  const sim = await (async () => {
+    try {
+      return await timed(simulate(account, calls, t), rpcTimeout.ms);
+    } catch (e) {
+      if (!isRpcTimeout(e)) throw e;
+      const url = rpcNodeUrl(account);
+      if (url) resting.set(url, Date.now() + PROVIDER_REST_MS);
+      return withProvider(async (p) => simulate(
+        signer === "hybrid" ? await hybridAccount(acc, undefined, p) : await classicalAccount(acc, undefined, p),
+        calls, t,
+      ));
+    }
+  })();
   // The network refuses a transaction whose maximum fee exceeds the STRK balance, even though it
   // charges far less. Say so in plain words instead of a raw RPC error.
   const most = maxFee(sim.resourceBounds, t);
   const have = BigInt(await balanceRead);
+  // Max asks for the fee of an amount that may not fit yet. Return the limit and hold nothing
+  // that could be signed. A real review still refuses a fee the balance cannot cover.
+  if (opts?.estimate) {
+    return {
+      prepId: "",
+      overallFee: likelyFee(sim.resourceBounds, t).toString(),
+      maxFee: most.toString(),
+      tipFee: (BigInt(sim.resourceBounds?.l2_gas?.max_amount ?? 0) * t).toString(),
+      balance: have.toString(),
+      unit: String(sim.unit ?? "FRI"),
+      calls: toPlainCalls(calls),
+    };
+  }
   if (most > have) {
     throw new Error(
       `Not enough STRK for this transaction's fee limit: the network requires a balance of at least ${strk(most)} STRK ` +
@@ -948,7 +1017,7 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer?: S
     );
   }
   const prepId = newId();
-  prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000 });
+  prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000, ...(purpose ? { purpose } : {}) });
   const [effects, tokens] = await Promise.all([
     tokenEffects(acc.address, calls, sim).catch(() => null),
     callTokens(calls).catch(() => ({})),
@@ -1155,7 +1224,7 @@ const refusedByNode = (e: unknown) => { const c = rpcCode(e); return c !== undef
  * follows it; it turns "dropped" if no node knows it after a few minutes. A failure before
  * submitting, or a refusal by the node, forgets the prepId: the caller reviews again.
  */
-export function sendPrepared(prepId: string, onSigned?: OnSigned): Promise<string> {
+export function sendPrepared(prepId: string, onSigned?: OnSigned, opts?: { ecdsaOnly?: boolean }): Promise<string> {
   const now = Date.now();
   for (const [k, v] of sending) if (now - v.at > SENT_KEEP_MS) sending.delete(k);
   const known = sending.get(prepId);
@@ -1163,7 +1232,7 @@ export function sendPrepared(prepId: string, onSigned?: OnSigned): Promise<strin
   const p = prepared.get(prepId);
   prepared.delete(prepId);
   if (!p || p.expires < now) return Promise.reject(new Error("this quote expired: review the transaction again"));
-  const run = signAndSend(p, onSigned);
+  const run = signAndSend(p, onSigned, opts);
   sending.set(prepId, { at: now, run });
   // Nothing was submitted (or the node refused it): a retry must not get this old error back.
   run.catch(() => { if (sending.get(prepId)?.run === run) sending.delete(prepId); });
@@ -1174,14 +1243,25 @@ export function sendPrepared(prepId: string, onSigned?: OnSigned): Promise<strin
 const unconfirmed = new Set<string>();
 export const wasUnconfirmed = (txHash: string) => unconfirmed.has(normHash(txHash));
 
-async function signAndSend(p: Prepared, onSigned?: OnSigned): Promise<string> {
+async function signAndSend(p: Prepared, onSigned?: OnSigned, opts?: { ecdsaOnly?: boolean }): Promise<string> {
   const acc = await getAccount(p.accountId);
+  // A quote made before the upgrade must never be signed with ECDSA after the account is hybrid.
+  // purpose "upgrade" stays allowed: that is the upgrade itself, or the key-registration rescue
+  // (checkBeforeSigning still limits a hybrid class to `migrate` alone).
+  if (acc.status === "hybrid" && p.signer === "classical" && p.purpose !== "upgrade") throw new Error(JUST_UPGRADED);
+  if (p.signer === "classical" && p.purpose !== "upgrade") {
+    if (await upgradeFlag(acc.id)) throw new Error(UPGRADE_HOLD);
+    if (opts?.ecdsaOnly !== true) throw new Error(ECDSA_ACK_REQUIRED);
+  }
   let signed: string | null = null;
   const record: OnSigned = async (h) => { signed = h; await onSigned?.(h).catch(() => {}); };
   const account = p.signer === "hybrid" ? await hybridAccount(acc, record) : await classicalAccount(acc, record);
   // The nonce is read alongside the check. At the block being built (pre_confirmed), so a send
   // right after another one gets the next nonce; nodes without that block id answer for latest.
-  const nonceRead = account.getNonce("pre_confirmed" as any).catch((e) => (isTransient(e) ? Promise.reject(e) : account.getNonce("latest")));
+  const nonceRead = timed(
+    account.getNonce("pre_confirmed" as any).catch((e) => (isTransient(e) ? Promise.reject(e) : account.getNonce("latest"))),
+    rpcTimeout.ms,
+  );
   nonceRead.catch(() => {});
   const classHash = await checkBeforeSigning(acc, p.signer, p.calls);
   if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
@@ -1189,10 +1269,15 @@ async function signAndSend(p: Prepared, onSigned?: OnSigned): Promise<string> {
   await store.dropBalances(acc.id).catch(() => {});
   let transaction_hash: string;
   try {
-    ({ transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any));
+    ({ transaction_hash } = await timed(account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any), rpcTimeout.ms));
   } catch (e) {
+    if (isRpcTimeout(e)) {
+      const url = rpcNodeUrl(account);
+      if (url) resting.set(url, Date.now() + PROVIDER_REST_MS);
+    }
     // Only a transport failure (no answer, timeout, gateway error) can hide a submitted
     // transaction. Anything else (a node refusal, a local error before sending) is a plain failure.
+    // A timeout after the signature was produced follows the hash and does not submit again.
     if (!signed || refusedByNode(e) || (rpcCode(e) === undefined && !isTransient(e))) throw e;
     // Signed and possibly submitted, but no answer: follow the hash instead of failing.
     unconfirmed.add(normHash(signed));
@@ -1332,7 +1417,7 @@ async function readBalancesBatch(tokens: string[], owner: string): Promise<Map<s
   const { rpcUrls } = await store.getSettings();
   for (const url of rpcUrls) {
     try {
-      await rpcFor(url);
+      await timed(rpcFor(url), rpcTimeout.ms);
       const values = await fetchBalanceOfBatch(url, tokens, owner);
       const map = new Map<string, string | null>();
       tokens.forEach((t, i) => map.set(num.toHex(t), values[i] ?? null));
@@ -1464,34 +1549,35 @@ function holdSwap(quoteId: string, h: HeldSwap) {
   for (const [k, v] of heldSwaps) if (v.at + SWAP_QUOTE_MS < now) heldSwaps.delete(k);
   heldSwaps.set(quoteId, h);
 }
-/** The fee limit of this account's last prepared swap: what Max keeps back the next time. */
+/** Fee limit of this account's last prepared swap. Raises the "too little STRK for gas" floor after a review. */
 const lastSwapFee = new Map<string, bigint>();
-const feeReserveCache = new Map<string, { at: number; v: { reserve: string; min: string; short: boolean } }>();
+type SwapFeeReserve = { reserve: string; min: string; likely: string; lastLimit: string; short: boolean };
+const feeReserveCache = new Map<string, { at: number; v: SwapFeeReserve }>();
+
+function reserveFrom(min: bigint, likely: bigint, last: bigint, short: boolean): SwapFeeReserve {
+  const limit = short ? 0n : (last > min ? last : min);
+  return { reserve: keepForFee(limit).toString(), min: min.toString(), likely: likely.toString(), lastLimit: last.toString(), short };
+}
 
 /**
- * STRK to keep back for a swap's network fee. `min` is the fee limit of a plain transfer (no swap
- * can cost less), `reserve` the fee limit of this account's last swap or, before the first one,
- * three transfers' worth, plus 10%. `short` when the balance does not even cover a transfer.
- * prepareSwap checks the real number before anything is signed; this is only for Max and hints.
+ * Whether this account has enough STRK to pay a swap's network fee at all. `min` is the fee
+ * limit of a plain transfer (a floor: a swap costs at least that). `short` when the balance
+ * does not cover even that. This is not the Max amount. Max simulates the swap calls
+ * (`maxSwap`) and holds back that fee limit plus 10%.
  */
-export async function swapFeeReserve(accountId: string): Promise<{ reserve: string; min: string; short: boolean }> {
+export async function swapFeeReserve(accountId: string): Promise<SwapFeeReserve> {
   const hit = feeReserveCache.get(accountId);
-  const last = lastSwapFee.get(accountId);
-  const pad = (v: bigint) => (v * 11n) / 10n;
-  if (hit && Date.now() - hit.at < 120_000) {
-    return last ? { ...hit.v, reserve: (last > BigInt(hit.v.reserve) ? pad(last) : BigInt(hit.v.reserve)).toString() } : hit.v;
-  }
+  const last = lastSwapFee.get(accountId) ?? 0n;
+  if (hit && Date.now() - hit.at < 120_000) return reserveFrom(BigInt(hit.v.min), BigInt(hit.v.likely), last, hit.v.short);
   const acc = await getAccount(accountId);
-  let v: { reserve: string; min: string; short: boolean };
+  let v: SwapFeeReserve;
   try {
     const q = await prepareInvoke(accountId, [transferCall("STRK", acc.address, 1n)]);
     dropPrepared(q.prepId);
-    const min = BigInt(q.maxFee);
-    const guess = min * 3n;
-    v = { reserve: pad(last && last > guess ? last : guess).toString(), min: min.toString(), short: false };
+    v = reserveFrom(BigInt(q.maxFee), BigInt(q.overallFee), last, false);
   } catch (e) {
     if (!/Not enough STRK for this transaction's fee limit/.test(String((e as Error)?.message))) throw e;
-    v = { reserve: "0", min: "0", short: true };
+    v = reserveFrom(0n, 0n, 0n, true);
   }
   if (feeReserveCache.size > 20) feeReserveCache.clear();
   feeReserveCache.set(accountId, { at: Date.now(), v });
@@ -1633,6 +1719,85 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
   };
 }
 
+/** Fee limit of the swap calls for this STRK amount. The quote is dropped; nothing is left to sign. */
+async function feeForSwapAmount(accountId: string, buyToken: string, sellAmount: bigint, slippage: number): Promise<bigint> {
+  const view = await quoteSwap(accountId, "STRK", buyToken, sellAmount.toString(), slippage);
+  try {
+    const held = heldSwaps.get(view.quoteId);
+    if (!held) throw new Error("This quote expired. Get a new one.");
+    const acc = await getAccount(accountId);
+    const minOut = minReceived(held.quote.buyAmount, slippage);
+    const built = await fetchAvnuBuild({
+      network: IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA",
+      chainId: CHAIN_ID,
+      quoteId: view.quoteId,
+      taker: num.toHex(acc.address),
+      slippage,
+      sellToken: held.quote.sellToken,
+      buyToken: held.quote.buyToken,
+      sellAmount: held.quote.sellAmount,
+      minOut,
+      account: acc.address,
+    });
+    const fee = await prepareInvoke(
+      accountId,
+      built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata })),
+      undefined,
+      undefined,
+      { estimate: true },
+    );
+    return BigInt(fee.maxFee);
+  } finally {
+    heldSwaps.delete(view.quoteId);
+  }
+}
+
+/**
+ * Largest STRK this account can sell for `buyToken`. The reserve is the fee limit of those swap
+ * calls plus 10%, the same limit the swap review enforces. An upgraded account is simulated with
+ * its hybrid signature. `max` and `reserve` add up to the STRK balance.
+ */
+export async function maxSwap(accountId: string, buyToken: string, slippage: number): Promise<{ max: string; reserve: string; feeLimit: string }> {
+  const acc = await getAccount(accountId);
+  signerFor(acc);
+  if (same(tokenAddress(buyToken), TOKENS.STRK.address)) throw new Error("Choose two different tokens.");
+  const balance = BigInt(await withProvider((p) => balanceOf(p, TOKENS.STRK.address, acc.address)));
+  const none = { max: "0", reserve: "0", feeLimit: "0" };
+  if (balance <= 0n) return none;
+
+  let sell = balance > 1n ? balance - 1n : balance;
+  let fee = 0n;
+  let measured = 0n;
+  for (let pass = 0; pass < 4 && sell > 0n; pass++) {
+    try {
+      fee = await feeForSwapAmount(accountId, buyToken, sell, slippage);
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (!/transaction would fail/i.test(msg) || sell <= 1n) throw e;
+      // A larger try reverted. Keep the last amount whose fee already fits.
+      if (measured > 0n && measured + fee <= balance) {
+        return { max: measured.toString(), reserve: (balance - measured).toString(), feeLimit: fee.toString() };
+      }
+      sell = sell / 2n;
+      continue;
+    }
+    measured = sell;
+    const reserve = keepForFee(fee);
+    const room = balance > reserve ? balance - reserve : 0n;
+    if (room === 0n) return { max: "0", reserve: reserve.toString(), feeLimit: fee.toString() };
+    if (measured + fee <= balance && measured <= room) {
+      if (measured === room) return { max: room.toString(), reserve: reserve.toString(), feeLimit: fee.toString() };
+      sell = room;
+      continue;
+    }
+    sell = room > 0n ? room : 0n;
+  }
+  if (measured > 0n && measured + fee <= balance) {
+    return { max: measured.toString(), reserve: (balance - measured).toString(), feeLimit: fee.toString() };
+  }
+  return none;
+}
+
 export function transferCall(token: "STRK" | "ETH" | string, to: string, amountWei: bigint): Call {
   if (amountWei <= 0n) throw new Error("amount must be positive");
   const u = uint256.bnToUint256(amountWei);
@@ -1652,9 +1817,13 @@ export async function waitTx(txHash: string) {
  * SNIP-12 signature for a dapp: 62 felts (ECDSA + Falcon) for a hybrid account, the plain [r, s]
  * that the account's own wallet would give for a classic one. Checked on chain first, like a send.
  */
-export async function signTypedData(accountId: string, typedData: TypedData) {
-  const acc = await getAccount(accountId);
+export async function signTypedData(accountId: string, typedData: TypedData, opts?: { ecdsaOnly?: boolean }) {
+  const stored = await getAccount(accountId);
+  const upgrade = await upgradeFlag(stored.id);
+  const acc = upgrade ? { ...stored, upgrade } : stored;
   const signer = signerFor(acc);
+  // Hybrid ignores the flag: there is no ECDSA fallback after the upgrade.
+  if (signer === "classical" && opts?.ecdsaOnly !== true) throw new Error(ECDSA_ACK_REQUIRED);
   const account = signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
   const classHash = await checkBeforeSigning(acc, signer, []);
   const why = signer === "classical" ? classicMessageRefusal(classHash) : null;
@@ -1689,7 +1858,7 @@ export async function prepareMigration(accountId: string, acceptDroppedProtectio
     if (acc.status !== "classical") throw new Error("only classical accounts can be upgraded");
     calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], acceptDroppedProtections });
   }
-  const quote = await prepareInvoke(accountId, calls, "classical");
+  const quote = await prepareInvoke(accountId, calls, "classical", "upgrade");
   return { ...quote, info };
 }
 
@@ -2061,11 +2230,6 @@ const HISTORY_KEEP = 600; // most transactions remembered per account
 const HISTORY_BUDGET_MS = 7_000; // stop scanning further back after this ("Load older"); the next request continues
 const HISTORY_FIRST_MS = 3_000; // the same, for the first look at an account: show something soon
 const HISTORY_CALL_MS = 6_000; // one getEvents page; a public node can hang ~30 s on a busy range, so move to the next one
-/** Rejects if the call takes longer than `ms`, so withProvider moves on to the next provider. */
-const timed = <T>(p: Promise<T>, ms: number) => new Promise<T>((ok, fail) => {
-  const t = setTimeout(() => fail(new Error(`RPC timeout after ${ms / 1000} s`)), ms);
-  p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); fail(e); });
-});
 const HISTORY_STEP_MS = 9_000; // one window scan (three filters, all their pages)
 const HISTORY_EXTRAS_MS = 3_000; // block times and labels for the lines shown
 const HISTORY_PAGES = 10; // pages of 100 per filter before a window counts as too big
@@ -2120,7 +2284,7 @@ async function scanTransfers(address: string, from: number, to: number): Promise
 async function blockTime(block: number): Promise<number | undefined> {
   const { rpcUrls } = await store.getSettings();
   return Promise.any(rpcUrls.map(async (nodeUrl) => {
-    const b: any = await (await rpcFor(nodeUrl)).getBlockWithTxHashes(block);
+    const b: any = await timed((async () => (await rpcFor(nodeUrl)).getBlockWithTxHashes(block))(), rpcTimeout.ms);
     if (typeof b?.timestamp !== "number") throw new Error("no timestamp");
     return b.timestamp as number;
   })).catch(() => undefined);

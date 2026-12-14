@@ -451,6 +451,7 @@ a.tx:hover { background: var(--raised); }
 .btn:disabled { opacity: 0.42; cursor: not-allowed; }
 .btn.primary:disabled { --btn-bg: var(--raised); --btn-fg: var(--muted); opacity: 1; }
 .btn[aria-busy="true"] { opacity: 1; }
+.btn.keep-label[aria-busy="true"] { white-space: normal; height: auto; padding-top: 10px; padding-bottom: 10px; }
 @media (hover: hover) {
   .btn.primary:hover:not(:disabled) { --btn-bg: var(--primary-hover); }
   .btn.ghost:hover:not(:disabled) { --btn-bg: var(--raised); }
@@ -776,6 +777,9 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .swap-input:disabled { opacity: 0.6; }
 .swap-card__main { display: flex; align-items: center; gap: 10px; }
 .swap-input { flex: 1; min-width: 0; min-height: 44px; padding: 0; border: 0; background: transparent; font-size: 30px; font-weight: 800; letter-spacing: -0.03em; color: var(--text); outline: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swap-input--md { font-size: 24px; }
+.swap-input--sm { font-size: 20px; }
+.swap-input--xs { font-size: 16px; }
 .swap-input:focus-visible { outline: none; }
 .swap-input::placeholder { color: var(--subtle); }
 .swap-input.is-bad { color: var(--danger); }
@@ -802,8 +806,8 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .quote-timer circle { fill: none; stroke-width: 2.2; }
 .quote-timer__track { stroke: var(--line-strong); }
 .quote-timer__bar { stroke: var(--focus); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
-.quote-timer svg.spin { animation: spin 0.9s linear infinite; }
-@keyframes spin { to { transform: rotate(270deg); } }
+.quote-timer svg.spin { animation: quote-spin 0.9s linear infinite; }
+@keyframes quote-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 
 .swap-settings { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--r-lg); background: var(--surface); animation: rise var(--duration-fast, 160ms) var(--ease-out); }
 .swap-settings__head { display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; }

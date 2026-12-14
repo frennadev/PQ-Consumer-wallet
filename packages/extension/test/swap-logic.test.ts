@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { fitDecimals, parseAmountInput, parseUnits } from "../src/shared/format.js";
 import {
   fmtScaled, impactBps, impactStillAccepted, isExpiredError, isFreshQuote, isPermanentQuoteError, parseCustomSlippage,
-  preparedMismatch, quoteRetryMs, rateText, restoreSlippage,
+  preparedMismatch, quoteHeaderBusy, quoteRetryMs, rateText, restoreSlippage, swapInputSize,
 } from "../src/ui/swap-logic.js";
 
 const ok = (input: string, decimals = 18) => {
@@ -86,10 +86,25 @@ describe("swap quote rules", () => {
     expect(quoteRetryMs(1, "The swap service did not answer. Try again.")).toBe(15_000);
     expect(quoteRetryMs(2, "x")).toBe(30_000);
     expect(quoteRetryMs(3, "x")).toBe(60_000);
-    expect(quoteRetryMs(9, "x")).toBe(60_000);
+    expect(quoteRetryMs(4, "x")).toBeNull();
+    expect(quoteRetryMs(9, "x")).toBeNull();
     expect(quoteRetryMs(1, "No swap route for this pair on this network. Try another amount or token.")).toBeNull();
     expect(quoteRetryMs(1, "Amount is more than the balance.")).toBeNull();
+    expect(quoteRetryMs(1, "Your upgrade is still finishing. Wait for it, then try again.")).toBeNull();
     expect(isPermanentQuoteError("The swap service is rate limited (AVNU 429).")).toBe(false);
+    expect(isPermanentQuoteError("Choose Upgrade first, or confirm ECDSA only.")).toBe(true);
+    expect(isPermanentQuoteError("this account is upgraded to hybrid")).toBe(true);
+  });
+
+  it("shrinks the amount field only after 9, 13 and 17 characters", () => {
+    expect(swapInputSize("")).toBe("");
+    expect(swapInputSize("123456789")).toBe("");
+    expect(swapInputSize("1234567890")).toBe("swap-input--md");
+    expect(swapInputSize("1234567890123")).toBe("swap-input--md");
+    expect(swapInputSize("12345678901234")).toBe("swap-input--sm");
+    expect(swapInputSize("12345678901234567")).toBe("swap-input--sm");
+    expect(swapInputSize("123456789012345678")).toBe("swap-input--xs");
+    expect(swapInputSize("4444577.900000000000000000")).toBe("swap-input--xs");
   });
 
   it("price impact falls back to the USD difference", () => {
@@ -152,5 +167,14 @@ describe("swap quote rules", () => {
     expect(restoreSlippage("0.9", 0.01)).toBe(0.01);
     expect(restoreSlippage(null, 0.01)).toBe(0.01);
     expect(restoreSlippage("junk", 0.01)).toBe(0.01);
+  });
+});
+
+describe("quote header", () => {
+  it("spins only while the first quote is loading", () => {
+    expect(quoteHeaderBusy(true, false)).toBe(true);
+    expect(quoteHeaderBusy(true, true)).toBe(false);
+    expect(quoteHeaderBusy(false, false)).toBe(false);
+    expect(quoteHeaderBusy(false, true)).toBe(false);
   });
 });

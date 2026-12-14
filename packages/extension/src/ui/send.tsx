@@ -4,7 +4,8 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { rpc } from "./rpc.js";
-import { AddressGroups, AddressQr, Btn, Copy, Err, FeeBox, Field, Header, More, SkyDot, Steps, TokenIcon, TokenLogo, TokenMark, usdText } from "./components.js";
+import { AddressGroups, AddressQr, Btn, Copy, Err, FeeBox, Field, Header, More, SigningChoice, SkyDot, Steps, TokenIcon, TokenLogo, TokenMark, usdText } from "./components.js";
+import { HOLD_SEND, JUST_UPGRADED, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
 import { looksIncompleteAddress, padAddress, parseSendAmount } from "../shared/input.js";
@@ -54,8 +55,9 @@ type SendState = "pending" | "succeeded" | "reverted" | "rejected" | "unknown";
 /** A token this account can send, for the picker. */
 interface Choice { token: string; symbol: string; logo?: string; balance?: string; decimals: number }
 
-export function Send({ account, onBack }: { account: AccountView; onBack: () => void }) {
+export function Send({ account, onBack, onUpgrade, onRefresh }: { account: AccountView; onBack: () => void; onUpgrade?: () => void; onRefresh?: () => void }) {
   const hybrid = account.status === "hybrid";
+  const gate = signingGate(account);
   // "STRK", "ETH", or the address of another token this account holds (fresh read below).
   const [token, setToken] = useState<string>("STRK");
   const [others, setOthers] = useState<TokenBalance[]>([]);
@@ -94,6 +96,9 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
   const [sending, setSending] = useState(false);
   // The last send attempt failed: the background forgot that quote, so the way on is a new review.
   const [stale, setStale] = useState(false);
+  // Review opened while an upgrade is still finishing: the line, and Edit, and no signing button.
+  const [holdReview, setHoldReview] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [picking, setPicking] = useState(false);
   // Remembered balances only paint the home screen; sending always works from a fresh read.
   const bal = other ? (other.raw ? undefined : other.balance) : token === "STRK" || token === "ETH" ? (account.balancesCachedAt ? undefined : account.balances?.[token]) : undefined;
@@ -143,13 +148,14 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
     setStep("to");
   };
   const max = async () => {
-    setErr(null); setMaxNote(null);
+    setErr(null);
+    setMaxNote("Checking the fee…");
     try {
       const m = await rpc<{ max: string; balance: string; feeReserve: string }>("maxSendable", { id: account.id, token });
-      if (BigInt(m.max) <= 0n) return setErr(token === "STRK" ? "Not enough STRK to cover the network fee." : "Nothing to send.");
+      if (BigInt(m.max) <= 0n) { setMaxNote(null); return setErr(token === "STRK" ? "Not enough STRK to cover the network fee." : "Nothing to send."); }
       setAmount(formatUnits(m.max, decimals, decimals).replace(/,/g, ""));
-      if (BigInt(m.feeReserve) > 0n) setMaxNote(`Leaves about ${formatUnits(m.feeReserve, 18, 4)} STRK for the network fee.`);
-    } catch (e) { setErr(errMsg(e)); }
+      setMaxNote(BigInt(m.feeReserve) > 0n ? `Leaves about ${formatUnits(m.feeReserve, 18, 4)} STRK for the fee limit.` : null);
+    } catch (e) { setMaxNote(null); setErr(errMsg(e)); }
   };
   const review = async () => {
     setErr(null);
@@ -160,30 +166,48 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
     if (incomplete && !incompleteOk) return setErr("This address looks incomplete. Paste the full address, or confirm it below.");
     if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
     if (over) return setErr(`Amount is more than your balance (${formatUnits(bal!, decimals)} ${symbol}).`);
+    if (signingGate(account).kind === "hold-upgrading") { setHoldReview(true); setErr(null); return; }
+    setReviewing(true);
     try {
       if (quote) rpc("drop", { prepId: quote.prepId }).catch(() => {});
       setQuote(await rpc("prepareSend", { id: account.id, token, to: recipient, amountWei: amountWei.toString(), decimals }));
       setStale(false);
-    } catch (e) { setQuote(null); setErr(errMsg(e)); }
+      setHoldReview(false);
+    } catch (e) {
+      const m = errMsg(e);
+      setQuote(null);
+      if (/still finishing/i.test(m)) { setHoldReview(true); setErr(null); return; }
+      setErr(m);
+    } finally { setReviewing(false); }
   };
-  const sign = async () => {
+  const sign = async (ecdsaOnly = false) => {
     if (!quote || sending) return;
     setSending(true); setErr(null);
     try {
       // Asked once more right before signing (the background refuses token contracts too).
       const c = await rpc<RecipientCheck>("checkRecipient", { id: account.id, to: recipient }).catch(() => null);
       if (c?.kind === "token") { rpc("drop", { prepId: quote.prepId }).catch(() => {}); setQuote(null); return setErr(tokenBlock(c)); }
-      const hash = await rpc<string>("send", { prepId: quote.prepId });
+      const hash = await rpc<string>("send", { prepId: quote.prepId, ...(ecdsaOnly ? { ecdsaOnly: true } : {}) });
       setTx({ hash, at: Date.now() });
-    } catch (e) { setErr(errMsg(e)); setStale(true); }
+    } catch (e) {
+      const m = errMsg(e);
+      if (upgradedDuringReview(m)) {
+        rpc("drop", { prepId: quote.prepId }).catch(() => {});
+        setQuote(null); setStale(false); setErr(JUST_UPGRADED);
+        onRefresh?.();
+        return;
+      }
+      setErr(m); setStale(true);
+    }
     finally { setSending(false); }
   };
-  const edit = () => { if (sending) return; if (quote) rpc("drop", { prepId: quote.prepId }).catch(() => {}); setQuote(null); setErr(null); setStale(false); };
+  const edit = () => { if (sending) return; if (quote) rpc("drop", { prepId: quote.prepId }).catch(() => {}); setQuote(null); setErr(null); setStale(false); setHoldReview(false); };
+  const upgradeFirst = () => { if (quote) rpc("drop", { prepId: quote.prepId }).catch(() => {}); onUpgrade?.(); };
   const backOne = () => {
     if (tx) return onBack();
     if (sending) return;
     if (picking) return setPicking(false);
-    if (quote) return edit();
+    if (quote || holdReview) return edit();
     if (step === "to") { setErr(null); return setStep("amount"); }
     onBack();
   };
@@ -221,33 +245,43 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
   return (
     <main>
       <Header title="Send" onBack={backOne} />
-      {!tx && <Steps total={3} at={quote ? 3 : step === "to" ? 2 : 1} />}
+      {!tx && <Steps total={3} at={quote || holdReview ? 3 : step === "to" ? 2 : 1} />}
       {tx ? (
         <SendResult account={account} tx={tx} hybrid={hybrid} what={<><b class="num">{shownAmount} {symbol}</b> to <code title={padAddress(recipient)}>{shortAddr(padAddress(recipient))}</code></>} onDone={onBack} />
-      ) : quote ? (
+      ) : quote || holdReview ? (
         <section class="stack">
-          <div class="summary">
-            <span class="summary__token"><TokenMark token={token} symbol={symbol} logo={other?.logo} size={40} /></span>
-            <b class="summary__amount num">{shownAmount} <span>{symbol}</span></b>
-            {usd && <span class="summary__usd num">≈ {usd}</span>}
-            <dl class="summary__rows">
-              <dt>To</dt><dd><span class={`badge${known ? "" : " badge--warn"}`}>{known ? "Sent before" : "New address"}</span></dd>
-              <dt>From</dt><dd>{account.label} · <code>{shortAddr(padAddress(account.address))}</code></dd>
-              <dt>Network</dt><dd>Starknet {NETWORK_LABEL}</dd>
-              {total !== null && <><dt>Total with fee</dt><dd class="num">about {formatUnits(total, 18, 6)} STRK{prices?.STRK ? <small class="summary__sub"> ≈ {usdText(total, 18, prices.STRK)}</small> : null}</dd></>}
-            </dl>
-          </div>
-          <div class="review-to">
-            <span class="label">Check the whole address</span>
-            <AddressGroups address={recipient} />
-          </div>
-          {verdict.level === "warn" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{verdict.text}</span></p>}
-          {check && check !== "loading" && (check.kind === "undeployed" || check.kind === "contract") && <RecipientNote check={check} />}
-          <FeeBox quote={quote} strkUsd={prices?.STRK} />
+          {quote && (
+            <>
+              <div class="summary">
+                <span class="summary__token"><TokenMark token={token} symbol={symbol} logo={other?.logo} size={40} /></span>
+                <b class="summary__amount num">{shownAmount} <span>{symbol}</span></b>
+                {usd && <span class="summary__usd num">≈ {usd}</span>}
+                <dl class="summary__rows">
+                  <dt>To</dt><dd><span class={`badge${known ? "" : " badge--warn"}`}>{known ? "Sent before" : "New address"}</span></dd>
+                  <dt>From</dt><dd>{account.label} · <code>{shortAddr(padAddress(account.address))}</code></dd>
+                  <dt>Network</dt><dd>Starknet {NETWORK_LABEL}</dd>
+                  {total !== null && <><dt>Total with fee</dt><dd class="num">about {formatUnits(total, 18, 6)} STRK{prices?.STRK ? <small class="summary__sub"> ≈ {usdText(total, 18, prices.STRK)}</small> : null}</dd></>}
+                </dl>
+              </div>
+              <div class="review-to">
+                <span class="label">Check the whole address</span>
+                <AddressGroups address={recipient} />
+              </div>
+              {verdict.level === "warn" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{verdict.text}</span></p>}
+              {check && check !== "loading" && (check.kind === "undeployed" || check.kind === "contract") && <RecipientNote check={check} />}
+              <FeeBox quote={quote} strkUsd={prices?.STRK} />
+            </>
+          )}
           <Err msg={err} />
-          {stale
-            ? <Btn onClick={review}>Review again</Btn>
-            : <Btn disabled={sending} onClick={sign}>{hybrid ? "Sign with ECDSA + Falcon and send" : "Sign with ECDSA and send"}</Btn>}
+          {holdReview || gate.kind === "hold-upgrading" ? (
+            <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{HOLD_SEND}</span></p>
+          ) : stale ? (
+            <Btn keepLabel onClick={review}>{reviewing ? "Checking the account and estimating the fee…" : "Review again"}</Btn>
+          ) : gate.kind === "ecdsa-warn" ? (
+            <SigningChoice verb="send" ecdsaLabel={ecdsaOnlyLabel("send")} busy={sending} onUpgrade={onUpgrade ? upgradeFirst : undefined} onEcdsa={() => sign(true)} />
+          ) : (
+            <Btn keepLabel disabled={sending} onClick={() => sign(false)}>{sending ? "Sending…" : "Sign with ECDSA + Falcon and send"}</Btn>
+          )}
           <Btn kind="ghost" disabled={sending} onClick={edit}>Edit</Btn>
         </section>
       ) : step === "amount" ? (
@@ -275,7 +309,7 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
           {amount.trim() && !parsed.ok && <p class="hint hint--bad center-text" role="status">{parsed.error}</p>}
           <div class="amount-aux">
             <span class="num amount-aux__usd">{usd ? `≈ ${usd}` : price === undefined ? "" : " "}</span>
-            <Btn kind="ghost" disabled={decState === "loading" || decState === "failed"} onClick={max}>Max</Btn>
+            <Btn kind="ghost" keepLabel disabled={decState === "loading" || decState === "failed"} onClick={max}>Max</Btn>
           </div>
           {maxNote && <p class="hint center-text">{maxNote}</p>}
           {decState === "failed" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>This token's decimals could not be read from its contract, so the wallet cannot tell how much an amount is. It cannot be sent from here.</span></p>}
@@ -320,8 +354,8 @@ export function Send({ account, onBack }: { account: AccountView; onBack: () => 
             </section>
           )}
           <Err msg={err} />
-          <Btn type="submit" disabled={verdict.level === "block" || !!chainBlock || verdict.level === "empty" || !checked || (incomplete && !incompleteOk)} onClick={review}>
-            {verdict.level === "ok" && !checked ? "Checking address…" : "Review"}
+          <Btn keepLabel type="submit" disabled={verdict.level === "block" || !!chainBlock || verdict.level === "empty" || !checked || (incomplete && !incompleteOk) || reviewing} onClick={review}>
+            {reviewing ? "Checking the account and estimating the fee…" : verdict.level === "ok" && !checked ? "Checking address…" : "Review"}
           </Btn>
         </form>
       )}
@@ -363,7 +397,7 @@ function SendResult({ account, tx, hybrid, what, onDone }: { account: AccountVie
     <section class="result">
       <span class={`result__icon${bad ? " result__icon--bad" : st.state === "succeeded" ? "" : " result__icon--wait"}`}><Icon name={bad ? "alert" : "check"} size={28} /></span>
       <h2 class="result__title">{title}</h2>
-      <p class="muted">{what}, signed with {hybrid ? "ECDSA + Falcon-512" : "your ECDSA key"}.</p>
+      <p class="muted">{what}, signed with {hybrid ? "ECDSA + Falcon-512" : "your ECDSA key only"}.</p>
       <p class={`tx-state${bad ? " tx-state--bad" : ""}`} role="status">
         {st.state === "succeeded" ? <><Icon name="check" size={14} />Confirmed on Starknet</>
           : st.state === "reverted" ? <><Icon name="alert" size={14} />It reverted: nothing was transferred, only the network fee was paid. Voyager shows the reason.</>
