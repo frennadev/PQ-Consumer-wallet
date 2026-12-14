@@ -3,9 +3,12 @@ import {
   AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction,
   TransactionInstruction, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
-import { inspect, MAX_INIT_LAMPORTS, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
+import { inspect, MAX_COMPUTE_UNITS, MAX_INIT_LAMPORTS, MAX_LOADED_ACCOUNTS_DATA, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
 import { RateLimits } from "../src/limits.js";
 import { createServer } from "../src/server.js";
+import { parseV1 } from "../src/v1.js";
+import { compileV1 } from "../../extension/src/shared/solana-v1.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import http from "node:http";
 
 const program = new PublicKey(VAULT_PROGRAM_ID);
@@ -306,6 +309,16 @@ describe("rpc proxy", () => {
     expect(batch.status).toBe(200);
     const sent = JSON.parse(rpc.forwarded[2]) as { method: string }[];
     expect(sent.map((call) => call.method)).toEqual(["getLatestBlockhash", "simulateTransaction"]);
+    const v1 = Buffer.from(Uint8Array.of(0x81, 1, 2, 3)).toString("base64");
+    const simulated = await rpc.post({
+      jsonrpc: "2.0", id: 3, method: "simulateTransaction",
+      params: [v1, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true }],
+    });
+    expect(simulated.status).toBe(200);
+    const forwarded = JSON.parse(rpc.forwarded[3]) as { method: string; params: [string, { encoding: string }] };
+    expect(forwarded.method).toBe("simulateTransaction");
+    expect(forwarded.params[0]).toBe(v1);
+    expect(forwarded.params[1].encoding).toBe("base64");
     rpc.close();
   });
 
@@ -388,6 +401,82 @@ describe("rpc proxy", () => {
     expect(evil.status).toBe(403);
     expect(calls).toBe(1);
     rpc.close();
+  });
+});
+
+function v1Init(payer: Keypair, vault: PublicKey, extra?: { computeUnitLimit?: number; loadedAccountsDataSizeLimit?: number; priorityFeeLamports?: number; program?: Uint8Array }) {
+  const data = new Uint8Array(1010);
+  data[0] = 0;
+  const view = new DataView(data.buffer);
+  view.setBigUint64(938, BigInt(VAULT_RENT), true);
+  const programId = extra?.program ?? program.toBytes();
+  return compileV1({
+    signers: [payer.publicKey.toBytes()],
+    writableUnsigned: [vault.toBytes()],
+    readonlyUnsigned: [SystemProgram.programId.toBytes(), programId],
+    blockhash: Keypair.generate().publicKey.toBytes(),
+    instructions: [{
+      program: programId,
+      accounts: [payer.publicKey.toBytes(), vault.toBytes(), SystemProgram.programId.toBytes()],
+      data,
+    }],
+    computeUnitLimit: extra?.computeUnitLimit ?? 200_000,
+    loadedAccountsDataSizeLimit: extra?.loadedAccountsDataSizeLimit ?? 512 * 1024,
+    priorityFeeLamports: extra?.priorityFeeLamports,
+  });
+}
+
+describe("v1 transactions", () => {
+  const payer = Keypair.generate();
+  const vault = Keypair.generate().publicKey;
+
+  it("reads a v1 create, caps its config, and co-signs without changing the message", async () => {
+    const raw = v1Init(payer, vault);
+    expect(raw[0]).toBe(0x81);
+    expect(raw.length).toBeLessThanOrEqual(4096);
+    const seen = await inspect(raw, payer.publicKey);
+    expect(seen.vaults).toEqual([vault.toBase58()]);
+    expect(seen.initLamports).toBe(VAULT_RENT);
+    const parsed = parseV1(raw);
+    expect(parsed.computeUnitLimit).toBe(200_000);
+    expect(parsed.loadedAccountsDataSizeLimit).toBe(512 * 1024);
+    expect(parsed.priorityFeeLamports).toBeNull();
+    expect(parsed.instructions[0].data.length).toBe(1010);
+    expect(parsed.instructions[0].programId.toBase58()).toBe(VAULT_PROGRAM_ID);
+
+    const sent: Uint8Array[] = [];
+    const server = createServer({
+      cluster: "mainnet-beta",
+      programId: VAULT_PROGRAM_ID,
+      feePayer: payer,
+      rpcUrl: "http://127.0.0.1:9",
+      limits: new RateLimits(),
+      send: async (bytes) => { sent.push(bytes); return "sig"; },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const res = await fetch(`http://127.0.0.1:${address.port}/v1/relay`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ transaction: Buffer.from(raw).toString("base64") }),
+    });
+    expect(res.status).toBe(200);
+    expect(sent[0][0]).toBe(0x81);
+    expect(Buffer.from(sent[0].subarray(0, parsed.message.length))).toEqual(Buffer.from(parsed.message));
+    const signature = sent[0].subarray(parsed.message.length);
+    expect(ed25519.verify(signature, parsed.message, payer.publicKey.toBytes())).toBe(true);
+    server.close();
+  });
+
+  it("still refuses a program outside the vault allowlist, and a config over the cap", async () => {
+    const other = Keypair.generate().publicKey;
+    await expect(inspect(v1Init(payer, vault, { program: other.toBytes() }), payer.publicKey)).rejects.toThrow(/only the vault program/);
+    await expect(inspect(v1Init(payer, vault, { computeUnitLimit: MAX_COMPUTE_UNITS + 1 }), payer.publicKey)).rejects.toThrow(/compute unit limit is too high/);
+    await expect(inspect(v1Init(payer, vault, { loadedAccountsDataSizeLimit: MAX_LOADED_ACCOUNTS_DATA + 1 }), payer.publicKey)).rejects.toThrow(/loaded accounts data size is too high/);
+    await expect(inspect(v1Init(payer, vault, { priorityFeeLamports: 2_000_000 }), payer.publicKey)).rejects.toThrow(/compute budget is too high/);
+    const wrongPayer = Keypair.generate();
+    await expect(inspect(v1Init(wrongPayer, vault), payer.publicKey)).rejects.toThrow(/not the fee payer/);
   });
 });
 

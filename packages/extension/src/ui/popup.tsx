@@ -17,7 +17,7 @@ import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
 import { Receive, Send, TestTransfer } from "./send.js";
-import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TxPreview, type ChainView, type SolanaPreview } from "./multichain.js";
+import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
 import { configuredRelayerUrl } from "../shared/solana-net.js";
 
 type Screen =
@@ -734,6 +734,7 @@ function AccountTray({ state, selected, onClose, onPick, onAdd }: { state: Publi
     (document.querySelector(".tray__sheet") as HTMLElement | null)?.focus();
     return () => document.removeEventListener("keydown", onKey);
   }, []);
+  const addresses = useSolanaAddresses(state.accounts, true);
   return (
     <div class="tray" onClick={onClose}>
       <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Accounts" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
@@ -746,7 +747,10 @@ function AccountTray({ state, selected, onClose, onPick, onAdd }: { state: Publi
             <li key={a.id}>
               <button class={`acct-row${a.id === selected.id ? " is-on" : ""}`} aria-current={a.id === selected.id || undefined} onClick={() => onPick(a.id)}>
                 <SkyDot seed={a.address} size={32} />
-                <span class="acct-row__name">{a.label}<small><code>{shortAddr(a.address)}</code> · {statusText(a)}</small></span>
+                <span class="acct-row__name">{a.label}<small>
+                  {addresses[a.id] ? <>Solana <code>{shortAddr(addresses[a.id])}</code> · </> : null}
+                  Starknet <code>{shortAddr(a.address)}</code> · {statusText(a)}
+                </small></span>
                 {a.id === selected.id && <Icon name="check" size={16} />}
               </button>
             </li>
@@ -1016,6 +1020,7 @@ function SetRow(props: { icon: IconName; title: string; sub?: ComponentChildren;
 
 function SolanaVaultKeys({ accountId, index }: { accountId: string; index: number }) {
   const [keys, setKeys] = useState<{ signingIndex: number; recoveryIndex: number | null; pending: { role: string; index: number } | null; nextIndex: number; address: string } | null>(null);
+  const [onChain, setOnChain] = useState<boolean | null>(null);
   const [open, setOpen] = useState<"rotate" | "recover" | "close" | null>(null);
   const [delay, setDelay] = useState("150");
   const [err, setErr] = useState<string | null>(null);
@@ -1023,6 +1028,19 @@ function SolanaVaultKeys({ accountId, index }: { accountId: string; index: numbe
   const [job, setJob] = useState<{ preview: SolanaPreview; label: string; remember?: { kind: string; role?: string; index?: number; hash?: string } } | null>(null);
   const load = () => rpc<NonNullable<typeof keys>>("solanaKeyState", { accountId, index }).then(setKeys).catch((e) => setErr(errMsg(e)));
   useEffect(() => { load(); }, [accountId, index]);
+  useEffect(() => {
+    let live = true;
+    rpc<{ exists: boolean }>("solanaOverview", { accountId, index }).then((o) => { if (live) setOnChain(o.exists); }).catch(() => { if (live) setOnChain(false); });
+    return () => { live = false; };
+  }, [accountId, index]);
+  if (onChain !== true) {
+    return (
+      <section class="set-section">
+        <h2>Solana vault</h2>
+        {onChain === false && <p class="muted small">Create the vault on the home screen before rotating keys, setting up recovery, or closing it.</p>}
+      </section>
+    );
+  }
   if (job) {
     return <TxPreview preview={job.preview} confirmLabel={job.label} onBack={() => { if (job.preview.holdId) rpc("solanaDrop", { holdId: job.preview.holdId }); setJob(null); }} onSend={async () => {
       const sig = await rpc<string>("solanaSend", { holdId: job.preview.holdId });

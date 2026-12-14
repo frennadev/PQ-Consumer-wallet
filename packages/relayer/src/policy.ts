@@ -2,13 +2,16 @@
 // TODO(owner): whether this relayer charges, and how a charge would be collected,
 // is undecided (Dec 14, 2026). Do not add a fee, a treasury account, or a payout.
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
+import { parseV1 } from "./v1.js";
 
 export const VAULT_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 export const VAULT_LEN = 3300;
 /** Falcon verify plus a swap CPI. Above this, the relayer will not sign. */
 export const MAX_COMPUTE_UNITS = 1_400_000;
-/** price * units / 1_000_000, in lamports. An abuse cap, not a charge. */
+/** price * units / 1_000_000, in lamports. An abuse cap, not a charge. On v1 this is the total priority fee. */
 export const MAX_PRIORITY_LAMPORTS = 1_000_000n;
+/** v1 has to name this limit. One mebibyte covers the vault program with room to spare. */
+export const MAX_LOADED_ACCOUNTS_DATA = 1_048_576;
 /** Same rent formula as the program: (128 + size) * 6960. */
 export const VAULT_RENT = (128 + VAULT_LEN) * 6960;
 /** An init may ask the relayer for the rent, with a little room if the cluster's rent moves. Not a fee. */
@@ -115,14 +118,47 @@ export async function inspect(
   loadTable?: TableLoader,
   tokenAccounts?: TokenAccountLoader,
 ): Promise<Inspected> {
+  if (bytes[0] === 0x81) return inspectV1(bytes, feePayer, programId, tokenAccounts);
   const ixs = await instructionsOf(bytes, feePayer, loadTable);
+  return applyInstructions(ixs, feePayer, programId, tokenAccounts, false);
+}
+
+function inspectV1(
+  bytes: Uint8Array,
+  feePayer: PublicKey,
+  programId: PublicKey,
+  tokenAccounts?: TokenAccountLoader,
+): Promise<Inspected> {
+  const parsed = parseV1(bytes);
+  if (parsed.numRequiredSignatures !== 1) throw new RelayRefuse("the fee payer must be the only signer");
+  if (!parsed.addresses[0]?.equals(feePayer)) throw new RelayRefuse("this relayer is not the fee payer");
+  if (parsed.computeUnitLimit == null || parsed.computeUnitLimit < 1) throw new RelayRefuse("compute unit limit is not set");
+  if (parsed.computeUnitLimit > MAX_COMPUTE_UNITS) throw new RelayRefuse("compute unit limit is too high");
+  if (parsed.loadedAccountsDataSizeLimit == null || parsed.loadedAccountsDataSizeLimit < 1) {
+    throw new RelayRefuse("loaded accounts data size is not set");
+  }
+  if (parsed.loadedAccountsDataSizeLimit > MAX_LOADED_ACCOUNTS_DATA) throw new RelayRefuse("loaded accounts data size is too high");
+  if (parsed.priorityFeeLamports != null && parsed.priorityFeeLamports > MAX_PRIORITY_LAMPORTS) {
+    throw new RelayRefuse("compute budget is too high");
+  }
+  return applyInstructions(parsed.instructions, feePayer, programId, tokenAccounts, true);
+}
+
+async function applyInstructions(
+  ixs: Ix[],
+  feePayer: PublicKey,
+  programId: PublicKey,
+  tokenAccounts: TokenAccountLoader | undefined,
+  v1: boolean,
+): Promise<Inspected> {
   if (!ixs.length) throw new RelayRefuse("empty transaction");
   const out: Inspected = { vaults: [], inits: [], initLamports: 0 };
   const budget = { limit: 0, price: 0n };
   for (const ix of ixs) {
     const id = ix.programId.toBase58();
     if (id === COMPUTE) {
-      noteCompute(ix.data, budget);
+      // v1 ignores ComputeBudget instructions. The message config is the budget.
+      if (!v1) noteCompute(ix.data, budget);
       continue;
     }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
@@ -152,7 +188,7 @@ export async function inspect(
       throw new RelayRefuse("unknown vault instruction");
     }
   }
-  if (budget.price > 0n) {
+  if (!v1 && budget.price > 0n) {
     const units = BigInt(budget.limit || MAX_COMPUTE_UNITS);
     if (budget.price * units / 1_000_000n > MAX_PRIORITY_LAMPORTS) throw new RelayRefuse("compute budget is too high");
   }
