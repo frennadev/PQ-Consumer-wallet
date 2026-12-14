@@ -1,6 +1,6 @@
 // Turns a Jupiter swap-instructions response into one vault CPI. Compute-budget
 // instructions stay outside the vault. The vault is the only signer of the route.
-import { COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, WSOL } from "./solana-net.js";
+import { COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
 
@@ -126,33 +126,90 @@ export function compileVaultSwap(args: {
   });
 }
 
+/** Mainnet mints Jupiter may charge, in the order the wallet prefers. */
+export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+const FEE_MINTS = [WSOL, USDC_MINT, USDT_MINT] as const;
+
+export type FeeSide = "input" | "output";
+
 /**
- * Quote URL. `feeBps` is omitted when the fee wallet is unset, so Jupiter charges nothing.
- * Exact-in swaps take the platform fee from the output mint.
+ * Which mint pays the 0.8% fee. Wrapped SOL wins, then USDC, then USDT, on
+ * whichever side of the pair that mint is. Anything else uses the output mint.
  */
-export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null): string {
+export function feeMintForSwap(inputMint: string, outputMint: string): { mint: string; side: FeeSide } {
+  for (const mint of FEE_MINTS) {
+    if (inputMint === mint) return { mint, side: "input" };
+    if (outputMint === mint) return { mint, side: "output" };
+  }
+  return { mint: outputMint, side: "output" };
+}
+
+export function feeMintDisplay(mint: string, decimals?: number): { symbol: string; decimals: number } | null {
+  if (mint === WSOL) return { symbol: "SOL", decimals: 9 };
+  if (mint === USDC_MINT) return { symbol: "USDC", decimals: 6 };
+  if (mint === USDT_MINT) return { symbol: "USDT", decimals: 6 };
+  if (typeof decimals === "number" && decimals >= 0 && decimals <= 18) return { symbol: "token", decimals };
+  return null;
+}
+
+/**
+ * Quote URL. `feeBps` is omitted when no fee account will be passed, so Jupiter
+ * charges nothing. `instructionVersion=V2` is added only with a fee, and only
+ * for a Token-2022 fee mint.
+ */
+export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null): string {
   const fee = feeBps && feeBps > 0 ? `&platformFeeBps=${feeBps}` : "";
-  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=50&onlyDirectRoutes=true&maxAccounts=32${fee}`;
+  const version = fee && instructionVersion === "V2" ? "&instructionVersion=V2" : "";
+  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=50&onlyDirectRoutes=true&maxAccounts=32${fee}${version}`;
 }
 
 /**
- * Token account that receives the platform fee. Jupiter requires one associated
- * account of the fee wallet for the mint it charges (the output mint on an exact-in swap).
+ * Fee token account. `tokenProgram` is the mint's owner: classic SPL Token or
+ * Token-2022. The default is classic SPL Token.
  */
-export function swapFeeAccount(feeWallet: string, mint: string): string {
-  return b58encode(associatedTokenAddress(b58decode(feeWallet), b58decode(mint)));
+export function swapFeeAccount(feeWallet: string, mint: string, tokenProgram = TOKEN_PROGRAM): string {
+  return b58encode(associatedTokenAddress(b58decode(feeWallet), b58decode(mint), b58decode(tokenProgram)));
 }
 
 /**
- * Fee in raw token units. Jupiter's `outAmount` is what the user receives after the fee,
- * so the fee is `out * bps / (10000 - bps)`. A reported `platformFee.amount` wins when present.
+ * Charge the fee only when the derived account already exists and its program
+ * is SPL Token or Token-2022. A missing account returns null so the swap can
+ * proceed with no fee.
  */
-export function swapFeeRaw(outAmount: string, reported?: string, bps = SWAP_FEE_BPS): string {
-  if (reported && /^[0-9]+$/.test(reported) && reported !== "0") return reported;
-  const out = BigInt(outAmount);
+export function feeCharge(args: {
+  inputMint: string;
+  outputMint: string;
+  feeWallet: string;
+  tokenProgram: string;
+  ataExists: boolean;
+}): { mint: string; side: FeeSide; account: string; tokenProgram: string; instructionVersion: "V2" | null } | null {
+  if (!args.feeWallet || !args.ataExists) return null;
+  if (args.tokenProgram !== TOKEN_PROGRAM && args.tokenProgram !== TOKEN_2022_PROGRAM) return null;
+  const picked = feeMintForSwap(args.inputMint, args.outputMint);
+  return {
+    mint: picked.mint,
+    side: picked.side,
+    account: swapFeeAccount(args.feeWallet, picked.mint, args.tokenProgram),
+    tokenProgram: args.tokenProgram,
+    instructionVersion: args.tokenProgram === TOKEN_2022_PROGRAM ? "V2" : null,
+  };
+}
+
+/**
+ * Fee in raw units of the mint being charged.
+ * An output-side fee is taken from the amount the user receives, so
+ * `out * bps / (10000 - bps)`. Jupiter's `platformFee.amount` wins for that side.
+ * An input-side fee is `inAmount * bps / 10000`. The reported quote amount is
+ * not used for that side, because the quote does not say which mint it is in.
+ */
+export function swapFeeRaw(amount: string, reported?: string, bps = SWAP_FEE_BPS, side: FeeSide = "output"): string {
+  if (side === "output" && reported && /^[0-9]+$/.test(reported) && reported !== "0") return reported;
+  const n = BigInt(amount);
+  if (side === "input") return (n * BigInt(bps) / 10_000n).toString();
   const den = 10_000n - BigInt(bps);
   if (den <= 0n) return "0";
-  return (out * BigInt(bps) / den).toString();
+  return (n * BigInt(bps) / den).toString();
 }
 
 export function aetherFeeLine(amountRaw: string, decimals: number, symbol: string): { label: string; value: string } {

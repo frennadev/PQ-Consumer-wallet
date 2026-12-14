@@ -68,7 +68,7 @@ interface SolanaOverview {
 interface Quote {
   inAmount: string;
   outAmount: string;
-  aetherFee?: { amount: string; mint: string } | null;
+  aetherFee?: { amount: string; mint: string; decimals: number; symbol: string } | null;
 }
 
 function AssetLine({ symbol, note, amount, chain }: { symbol: string; note: string; amount: string; chain?: IconName }) {
@@ -360,7 +360,7 @@ export function SolanaSwap({ index, accountId = "", onBack }: { index: number; a
   }
   const quoted = quote && Number(quote.inAmount) > 0;
   const rate = quoted ? (Number(quote.outAmount) / 1e6) / (Number(quote.inAmount) / 1e9) : 0;
-  const fee = quote?.aetherFee ? aetherFeeLine(quote.aetherFee.amount, 6, "USDC") : null;
+  const fee = quote?.aetherFee ? aetherFeeLine(quote.aetherFee.amount, quote.aetherFee.decimals, quote.aetherFee.symbol) : null;
   return (
     <main>
       <Header title="Swap" onBack={onBack} />

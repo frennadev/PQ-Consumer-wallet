@@ -199,15 +199,17 @@ The process pays the network fee and, for a new vault, the rent. It does not cha
 | `PQ_VOYAGER_API_KEY` | Optional Voyager key for Starknet token lists | a single token string |
 | `AETHER_SWAP_FEE_WALLET` | Public key that receives the 0.8% swap fee. Empty uses the default below. Set another base58 address to override it. | `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG` |
 
-5. Jupiter takes the platform fee in the output mint of an exact-in swap. The fee wallet's associated token account for that mint has to exist before a swap can pay it. The vault does not create these accounts. The default fee wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. These are the accounts for the common output mints. SOL and wSOL share the wrapped-SOL mint.
+5. Jupiter's Swap API v1 charges the platform fee in the mint of `feeAccount`. On an exact-in quote that mint may be the input mint or the output mint ([Add fees](https://developers.jup.ag/docs/swap/v1/add-fees-to-swap), [swap-instructions](https://developers.jup.ag/docs/api-reference/swap/v1/swap-instructions)). The wallet picks wrapped SOL, then USDC, then USDT, on whichever side of the pair that mint is. When neither side is one of those, it uses the output mint. It reads the mint account's owner and derives the associated token account with that program, SPL Token or Token-2022. If the account is not on chain, the quote omits `platformFeeBps` and the swap still runs.
 
-| Output | Mint | Fee token account |
-|---|---|---|
-| SOL / wSOL | `So11111111111111111111111111111111111111112` | `BtjezxYtPDFxmEbLBXRxZngLoSjw9rvq5MyEAc1KPcCH` |
-| USDC | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | `9XguCjdcWdeXoqqcjKxgHz3BP1a95wAps8LrxNaRZmqZ` |
-| USDT | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | `3NBqN9385VGjsawXw25V9xeSa2b2H1RKjq4641FwHJhf` |
+The default fee wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. It already holds the wrapped SOL, USDC, and USDT accounts below, and further accounts for other mints, including Token-2022 mints such as PYUSD, CASH, and PUMP. The wallet derives each account from the mint and that mint's token program. It does not keep a fixed list. SOL and wSOL share the wrapped-SOL mint. These are the three a SOL, USDC, or USDT swap uses:
 
-Create each one once, from a funded account. Do not run these until you mean to. They are transactions.
+| Mint | Fee token account |
+|---|---|
+| SOL / wSOL `So11111111111111111111111111111111111111112` | `BtjezxYtPDFxmEbLBXRxZngLoSjw9rvq5MyEAc1KPcCH` |
+| USDC `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | `9XguCjdcWdeXoqqcjKxgHz3BP1a95wAps8LrxNaRZmqZ` |
+| USDT `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | `3NBqN9385VGjsawXw25V9xeSa2b2H1RKjq4641FwHJhf` |
+
+Do not run the commands below for this wallet. The accounts already exist, and each command is a transaction. They are only for a different fee wallet.
 
 ```bash
 spl-token create-account So11111111111111111111111111111111111111112 --owner BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG --fee-payer solana-deployer.json
@@ -215,7 +217,7 @@ spl-token create-account EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v --owner Bt
 spl-token create-account Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB --owner BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG --fee-payer solana-deployer.json
 ```
 
-If `AETHER_SWAP_FEE_WALLET` is set to a different address, create the same three accounts for that address instead. A swap whose output mint has no fee account cannot collect the fee.
+If `AETHER_SWAP_FEE_WALLET` is set to a different address, that address needs an associated token account for the mint the swap will charge. A missing account skips the fee for that swap. It does not fail the swap. A Token-2022 mint needs its account derived with the Token-2022 program.
 
 6. Confirm the service is live. `/health` returns 200 even before the secrets are saved. `/v1/info` returns 503 until the fee payer and RPC URL are set, then 200 with the public fee payer and the program id.
 
@@ -243,7 +245,7 @@ Settings defaults to Solana mainnet. Devnet is a switch in Settings, for testing
 
 Reads use `https://solana-rpc.publicnode.com` on mainnet when `PQ_SOLANA_RPC` is empty, and then the token list is USDC only, because that public RPC blocks `getTokenAccountsByOwner`. Set `PQ_SOLANA_RPC` to an https full node (Helius or similar) to list every SPL token. The value is a build env var and is not committed. Devnet reads use `https://api.devnet.solana.com`. Jupiter quotes use `https://lite-api.jup.ag` and only on mainnet, so a swap is compiled and signed here and checked on the local SVM. It is not sent. None of these default URLs embed an API key.
 
-Mainnet swaps add `platformFeeBps=80` and name the fee wallet's associated token account for the output mint. The default wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. Setting `AETHER_SWAP_FEE_WALLET` to another base58 address replaces it. The quote card and the review show `Aetherbase fee 0.8%` with the amount. The relayer still does not charge.
+Mainnet swaps add `platformFeeBps=80` only when the chosen fee account already exists, and they pass that account as `feeAccount` on `/swap/v1/swap-instructions`. The account's mint selects the side: wrapped SOL, then USDC, then USDT, otherwise the output mint. A Token-2022 fee mint also sends `instructionVersion=V2` on the quote. The default wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. Setting `AETHER_SWAP_FEE_WALLET` to another base58 address replaces it. The quote card and the review show `Aetherbase fee 0.8%` with the amount in the fee mint. The relayer still does not charge.
 
 Rotate, recovery, and close are in Settings, under Solana vault. Stage the new key, then confirm it. The vault address stays the one derived from the original Ed25519 key. Close asks for both signatures and returns the rent to the account that paid it.
 

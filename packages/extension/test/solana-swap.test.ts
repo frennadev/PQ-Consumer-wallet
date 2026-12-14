@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
-import { COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
+import { COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { aetherFeeLine, compileVaultSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -163,6 +163,78 @@ describe("Solana swap transaction", () => {
       2,
     );
     expect(plain.some((line) => /fee/i.test(line.label))).toBe(false);
+    expect(jupiterQuotePath(WSOL, usdc, "1", 80, "V2")).toContain("instructionVersion=V2");
+    expect(jupiterQuotePath(WSOL, usdc, "1", 80)).not.toContain("instructionVersion");
+    expect(jupiterQuotePath(WSOL, usdc, "1", null, "V2")).not.toContain("instructionVersion");
+    expect(swapFeeRaw("1000000000", "999", 80, "input")).toBe("8000000");
+  });
+
+  it("charges SOL, then USDC, then USDT, and skips a missing fee account", () => {
+    const other = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+    const otherOut = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
+    expect(feeMintForSwap(WSOL, USDC_MINT)).toEqual({ mint: WSOL, side: "input" });
+    expect(feeMintForSwap(USDC_MINT, WSOL)).toEqual({ mint: WSOL, side: "output" });
+    expect(feeMintForSwap(WSOL, USDT_MINT)).toEqual({ mint: WSOL, side: "input" });
+    expect(feeMintForSwap(USDT_MINT, USDC_MINT)).toEqual({ mint: USDC_MINT, side: "output" });
+    expect(feeMintForSwap(USDC_MINT, USDT_MINT)).toEqual({ mint: USDC_MINT, side: "input" });
+    expect(feeMintForSwap(USDT_MINT, other)).toEqual({ mint: USDT_MINT, side: "input" });
+    expect(feeMintForSwap(other, USDT_MINT)).toEqual({ mint: USDT_MINT, side: "output" });
+    expect(feeMintForSwap(other, otherOut)).toEqual({ mint: otherOut, side: "output" });
+
+    const wallet = Keypair.generate().publicKey;
+    const mint = new PublicKey(otherOut);
+    const [token2022Ata] = PublicKey.findProgramAddressSync(
+      [wallet.toBuffer(), new PublicKey(TOKEN_2022_PROGRAM).toBuffer(), mint.toBuffer()],
+      new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"),
+    );
+    const [classicAta] = PublicKey.findProgramAddressSync(
+      [wallet.toBuffer(), new PublicKey(TOKEN_PROGRAM).toBuffer(), mint.toBuffer()],
+      new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"),
+    );
+    expect(swapFeeAccount(wallet.toBase58(), otherOut, TOKEN_2022_PROGRAM)).toBe(token2022Ata.toBase58());
+    expect(swapFeeAccount(wallet.toBase58(), otherOut)).toBe(classicAta.toBase58());
+    expect(token2022Ata.toBase58()).not.toBe(classicAta.toBase58());
+
+    const present = feeCharge({
+      inputMint: other,
+      outputMint: otherOut,
+      feeWallet: wallet.toBase58(),
+      tokenProgram: TOKEN_2022_PROGRAM,
+      ataExists: true,
+    });
+    expect(present).toMatchObject({
+      mint: otherOut,
+      side: "output",
+      account: token2022Ata.toBase58(),
+      tokenProgram: TOKEN_2022_PROGRAM,
+      instructionVersion: "V2",
+    });
+    expect(feeCharge({
+      inputMint: WSOL,
+      outputMint: USDC_MINT,
+      feeWallet: DEFAULT_SWAP_FEE_WALLET,
+      tokenProgram: TOKEN_PROGRAM,
+      ataExists: true,
+    })).toMatchObject({
+      mint: WSOL,
+      side: "input",
+      account: "BtjezxYtPDFxmEbLBXRxZngLoSjw9rvq5MyEAc1KPcCH",
+      instructionVersion: null,
+    });
+    expect(feeCharge({
+      inputMint: WSOL,
+      outputMint: USDC_MINT,
+      feeWallet: DEFAULT_SWAP_FEE_WALLET,
+      tokenProgram: TOKEN_PROGRAM,
+      ataExists: false,
+    })).toBeNull();
+    expect(feeCharge({
+      inputMint: other,
+      outputMint: otherOut,
+      feeWallet: wallet.toBase58(),
+      tokenProgram: "11111111111111111111111111111111",
+      ataExists: true,
+    })).toBeNull();
   });
 
   it("reads the rent payer from the end of the vault and describes a close", () => {

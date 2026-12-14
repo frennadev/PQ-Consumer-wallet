@@ -105,9 +105,9 @@ export function findVaultPda(identity: Uint8Array, programId = b58decode(SOLANA_
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 
-/** Associated token account for owner + mint. Read with getAccountInfo; the scan method is blocked on the public RPC. */
-export function associatedTokenAddress(owner: Uint8Array, mint: Uint8Array): Uint8Array {
-  return findProgramAddress([owner, b58decode(TOKEN_PROGRAM), mint], b58decode(ATA_PROGRAM)).address;
+/** Associated token account for owner + mint. The token program defaults to classic SPL Token; pass Token-2022 when that program owns the mint. */
+export function associatedTokenAddress(owner: Uint8Array, mint: Uint8Array, tokenProgram?: Uint8Array): Uint8Array {
+  return findProgramAddress([owner, tokenProgram ?? b58decode(TOKEN_PROGRAM), mint], b58decode(ATA_PROGRAM)).address;
 }
 
 export function spendMessage(vault: Uint8Array, tag: number, nonce: bigint, expiry: bigint, action: Uint8Array): Uint8Array {
