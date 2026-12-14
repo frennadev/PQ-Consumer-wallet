@@ -1,6 +1,6 @@
 # Solana vault: mainnet runbook
 
-The wallet's Solana cluster defaults to mainnet. Nothing in this repository has been deployed there, and no mainnet transaction has been sent. Deploy only after a separate go-ahead.
+The wallet's Solana cluster defaults to mainnet. The vault program is deployed there and is upgradeable. This repository does not send transactions.
 
 ## Program
 
@@ -12,15 +12,34 @@ The wallet's Solana cluster defaults to mainnet. Nothing in this repository has 
 | Deployer keypair file | `solana-deployer.json` (outside git) |
 | Relayer fee payer | `D5661mMz9jxv93g22qDXLiELeCkf57EdgXfyYM2QaGpG` |
 | Crate | `solana/vault` (`aether_vault.so`) |
-| Built with | cargo-build-sbf 4.5.0, platform-tools v1.57, SBF Rust 1.95.0 |
-| ELF size (this build) | 151,904 bytes |
-| Status | Not deployed. The same id is intended on devnet and mainnet. |
+| Built with | Agave 4.5.0 (`cargo-build-sbf` 4.5.0, platform-tools v1.57, SBF Rust 1.95.0) |
+| ELF size | 151,904 bytes |
+| ELF sha256 | `041fccaf82eab60e68325fcbba3441160141e645553cbf01e013d966b9369a50` |
+| Source commit | `fff25d6` |
+| Status | On mainnet. Upgradeable. |
 
 The two keypair files stay outside the repo. `solana/deploy/mainnet.sh` refuses to run unless `AETHER_DEPLOY_CONFIRM=mainnet`. It defaults to those filenames, reads `SOLANA_RPC_URL` from the environment, and does not print a secret.
 
+### Deployment
+
+The program is on mainnet. The authority is still the deployer key.
+
+| | |
+|---|---|
+| Program id | `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK` |
+| Program data account | `9VARpr9Kh6mrJP6ZAB3A4L2eaci4GcnxUdapuN2PTYjs` |
+| Deploy transaction | `4JWWaU2QHjrTpozGGBcMzSUN9TPXmuYFsjJA326u5An2CaZkJC4xPAwsU3pr9Lm8pdnzYAFG4abbdHApj7EUF3rf` |
+| ELF | 151,904 bytes, sha256 `041fccaf82eab60e68325fcbba3441160141e645553cbf01e013d966b9369a50` |
+| Built from | `fff25d6` with Agave 4.5.0 |
+| Upgradeable | yes |
+
 ### Mainnet deploy
 
-Do not run this until there is a separate go-ahead. It does not pass `--final`.
+`solana/deploy/mainnet.sh` refuses to run unless `AETHER_DEPLOY_CONFIRM=mainnet`. It does not pass `--final`.
+
+`cargo-build-sbf -- -p aether-vault` fails because the workspace also builds the test probe and the tool then looks for `aether_cpi_probe.so`. Build the vault manifest on its own. The working directory is `solana/`, and the ELF is written to `target/deploy/aether_vault.so`.
+
+The deploy that landed was sent with `--use-rpc`, `--with-compute-unit-price`, and `--max-sign-attempts`. `COMPUTE_UNIT_PRICE` is micro-lamports per compute unit. `MAX_SIGN_ATTEMPTS` defaults to 5, which is also the CLI default.
 
 From the directory that holds the two keypair files:
 
@@ -35,20 +54,36 @@ export AETHER_DEPLOY_CONFIRM=mainnet
 export SOLANA_RPC_URL='https://your-mainnet-rpc.example'
 export PROGRAM_KEYPAIR=solana-vault-program.json
 export UPGRADE_AUTHORITY=solana-deployer.json
+export COMPUTE_UNIT_PRICE=<micro-lamports>
+export MAX_SIGN_ATTEMPTS=5
 ./solana/deploy/mainnet.sh
 ```
 
-That script builds `aether-vault` and runs:
+That script builds with `cargo-build-sbf --manifest-path vault/Cargo.toml` and runs:
 
 ```bash
 solana program deploy \
   --program-id solana-vault-program.json \
   --upgrade-authority solana-deployer.json \
   --url "$SOLANA_RPC_URL" \
+  --use-rpc \
+  --with-compute-unit-price "$COMPUTE_UNIT_PRICE" \
+  --max-sign-attempts "$MAX_SIGN_ATTEMPTS" \
   target/deploy/aether_vault.so
 ```
 
-The working directory of that command is `solana/`. Do not add `--final`.
+Do not add `--final`.
+
+### Upgrading to a larger binary
+
+The program data account is allocated for this 151,904-byte ELF. An upgrade whose ELF is longer has to grow that account first. `ADDITIONAL_BYTES` is the new length minus 151,904.
+
+```bash
+solana program extend FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK "$ADDITIONAL_BYTES" \
+  --url "$SOLANA_RPC_URL"
+```
+
+Then deploy the new ELF with the same flags as above, still without `--final`. Extending charges rent for the extra bytes. A shorter ELF does not need this step.
 
 ### Upgrade authority
 
@@ -88,21 +123,20 @@ The published binary should match a build anyone can repeat. With Docker:
 solana-verify build --library-name aether_vault -- -- -p aether-vault
 ```
 
-Pin the same platform-tools (v1.57) the binary was built with. `solana-verify` compares the ELF against the repo at a commit. Record that commit next to the program id when the deploy actually happens.
+Pin the same platform-tools (v1.57) the binary was built with. `solana-verify` compares the ELF against the repo at a commit. The deployed ELF was built from `fff25d6`.
 
 ### What it costs
 
-Rent follows the current formula `(128 + data_len) * 6960` lamports. The upgradeable program-data account is the ELF plus 45 bytes.
+Live mainnet rent for this deploy, not the old `(128 + data_len) * 6960` estimate.
 
-| Account | Bytes | Lamports | SOL |
-|---|---:|---:|---:|
-| Program data (151,904 + 45) | 151,949 | 1,058,455,920 | 1.05845592 |
-| Program account | 36 | 1,141,440 | 0.00114144 |
-| **Net, after the buffer is closed** | | **1,059,597,360** | **1.05959736** |
+| | SOL |
+|---|---:|
+| Program data, 151,904 bytes | about 0.3916 |
+| **Total spent on the deploy** | **0.3928** |
 
-The deploy also opens a buffer of the same size as the program data. That rent comes back when the buffer closes, so the deployer wallet needs about **2.11805328 SOL** plus a few signature costs (5,000 lamports each). Keep a little over **2.12 SOL** in the deployer. The program then holds about **1.060 SOL**, which comes back to the recipient when the upgrade authority closes the program.
+The buffer rent comes back when the buffer closes. What stays on the program is the program-data rent. Closing the program later returns that rent to the recipient named by the upgrade authority. An upgrade that needs `solana program extend` pays rent for the extra bytes at the same live rate.
 
-A vault account is 3,300 bytes. That is the pending Ed25519 key, a prepared Falcon key, a 32-byte hash, and the 32-byte account that paid the rent. Rotation and recovery can be staged without putting an 897-byte key in the same packet as a 666-byte signature. Rent is **23,858,880 lamports (0.02385888 SOL)**. The relayer will not fund an init above twice that (0.04771776 SOL). Close sends that rent back to the stored payer.
+A vault account is 3,300 bytes. That is the pending Ed25519 key, a prepared Falcon key, a 32-byte hash, and the 32-byte account that paid the rent. Rotation and recovery can be staged without putting an 897-byte key in the same packet as a 666-byte signature. The vault rent below is the old per-byte schedule, not a live mainnet measurement: **23,858,880 lamports (0.02385888 SOL)**. The relayer will not fund an init above twice that (0.04771776 SOL). Close sends that rent back to the stored payer.
 
 ### Compute
 
@@ -221,8 +255,7 @@ Rotate, recovery, and close are in Settings, under Solana vault. Stage the new k
 4. After the window, stop creating vaults. Sponsor closes until the remaining vaults are gone.
 5. The upgrade authority then closes the program to the chosen recipient, as above. Do not close the program while vaults still hold funds.
 
-## What this run did not do
+## What this repository does not do
 
-- No `solana program deploy` on mainnet or devnet.
-- No transaction sent to mainnet.
-- No airdrop, and no key with a balance was created for a live cluster.
+- It does not send a transaction. The mainnet deploy above was run by the owner, outside this tree.
+- It does not print or store a keypair.
