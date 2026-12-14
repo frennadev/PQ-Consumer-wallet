@@ -776,6 +776,9 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .swap-input:disabled { opacity: 0.6; }
 .swap-card__main { display: flex; align-items: center; gap: 10px; }
 .swap-input { flex: 1; min-width: 0; min-height: 44px; padding: 0; border: 0; background: transparent; font-size: 30px; font-weight: 800; letter-spacing: -0.03em; color: var(--text); outline: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swap-input--md { font-size: 24px; }
+.swap-input--sm { font-size: 20px; }
+.swap-input--xs { font-size: 16px; }
 .swap-input:focus-visible { outline: none; }
 .swap-input::placeholder { color: var(--subtle); }
 .swap-input.is-bad { color: var(--danger); }

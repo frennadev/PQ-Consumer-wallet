@@ -5,7 +5,8 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren } from "preact";
 import { rpc } from "./rpc.js";
-import { Btn, Err, FeeBox, Header, SkyDot, TokenEffects, TokenIcon, fmtUsd } from "./components.js";
+import { Btn, Err, FeeBox, Header, SigningChoice, SkyDot, TokenEffects, TokenIcon, fmtUsd } from "./components.js";
+import { HOLD_STAKE, JUST_UPGRADED, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import {
   ENDUR_VAULTS, STAKING_TOKEN_ORDER, aprAfterCommission, commissionText, rateText, tokenById, vaultById, waitText,
@@ -124,7 +125,8 @@ function ReadProblem({ children, action, onAction }: { children: ComponentChildr
   );
 }
 
-export function Stake({ account, onBack }: { account: AccountView; onBack: () => void }) {
+export function Stake({ account, onBack, onUpgrade, onRefresh }: { account: AccountView; onBack: () => void; onUpgrade?: () => void; onRefresh?: () => void }) {
+  const gate = signingGate(account);
   const [view, setView] = useState<View>({ name: "home" });
   const [ov, setOv] = useState<StakingOverview | null>(null);
   /** The overview shown is the saved one from the last visit (a fresh read is on its way or failed). */
@@ -205,6 +207,7 @@ export function Stake({ account, onBack }: { account: AccountView; onBack: () =>
   /** Prepare (simulate) an action and open the review. `r` may use the quote (e.g. its release date). */
   const review = async (action: StakingAction, r: Omit<Extract<View, { name: "review" }>, "name" | "quote"> | ((q: Quote) => Omit<Extract<View, { name: "review" }>, "name" | "quote">)) => {
     setErr(null);
+    if (signingGate(account).kind === "hold-upgrading") { setErr(HOLD_STAKE); return; }
     try {
       const quote = await rpc<Quote>("prepareStaking", { id: account.id, action });
       go({ name: "review", quote, ...(typeof r === "function" ? r(quote) : r) });
@@ -236,6 +239,24 @@ export function Stake({ account, onBack }: { account: AccountView; onBack: () =>
 
   if (view.name === "review") {
     const back = () => { rpc("drop", { prepId: view.quote.prepId }).catch(() => {}); setErr(null); setView(view.back); };
+    const signStake = async (ecdsaOnly: boolean) => {
+      setErr(null);
+      try {
+        const tx = await rpc<string>("send", { prepId: view.quote.prepId, ...(ecdsaOnly ? { ecdsaOnly: true } : {}) });
+        setPending({ tx, target: view.quote.target ?? "", state: "pending" });
+        go({ name: "sent", tx, title: view.cta.replace(/^Sign and /, "").replace(/^./, (c) => c.toUpperCase()) + " sent", note: view.note ?? "The Stake screen updates once the network includes it, usually within seconds." });
+      } catch (e) {
+        const m = errMsg(e);
+        if (upgradedDuringReview(m)) {
+          rpc("drop", { prepId: view.quote.prepId }).catch(() => {});
+          setView(view.back);
+          setErr(JUST_UPGRADED);
+          onRefresh?.();
+          return;
+        }
+        setErr(/still finishing/i.test(m) ? HOLD_STAKE : m);
+      }
+    };
     return (
       <main>
         <Header title="Review" onBack={back} />
@@ -247,15 +268,14 @@ export function Stake({ account, onBack }: { account: AccountView; onBack: () =>
           <TokenEffects quote={view.quote} />
           {view.note && <p class="stk-wait"><Icon name="history" size={16} /><span>{view.note}</span></p>}
           <FeeBox quote={view.quote} strkUsd={ov?.prices.STRK} />
-          <Btn onClick={async () => {
-            setErr(null);
-            try {
-              const tx = await rpc<string>("send", { prepId: view.quote.prepId });
-              setPending({ tx, target: view.quote.target ?? "", state: "pending" });
-              go({ name: "sent", tx, title: view.cta.replace(/^Sign and /, "").replace(/^./, (c) => c.toUpperCase()) + " sent", note: view.note ?? "The Stake screen updates once the network includes it, usually within seconds." });
-            } catch (e) { setErr(errMsg(e)); }
-          }}>{view.cta}</Btn>
-          <p class="hint center-text">Signed on this device with your account's keys. The wallet simulated it first: the token changes above are what it does.</p>
+          {gate.kind === "hold-upgrading" ? (
+            <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{HOLD_STAKE}</span></p>
+          ) : gate.kind === "ecdsa-warn" ? (
+            <SigningChoice verb="stake" ecdsaLabel={ecdsaOnlyLabel("stake", view.cta)} onUpgrade={onUpgrade ? () => { rpc("drop", { prepId: view.quote.prepId }).catch(() => {}); onUpgrade(); } : undefined} onEcdsa={() => signStake(true)} />
+          ) : (
+            <Btn onClick={() => signStake(false)}>{view.cta}</Btn>
+          )}
+          <p class="hint center-text">{gate.kind === "ecdsa-warn" ? "The wallet simulated it first: the token changes above are what it does." : "Signed on this device with your account's keys. The wallet simulated it first: the token changes above are what it does."}</p>
           <Err msg={err} />
         </section>
       </main>

@@ -271,6 +271,7 @@ async function flow() {
     await popup.getByLabel("To", { exact: true }).fill(s.address);
     await click(popup, "Review");
     await popup.getByRole("button", { name: /Sign with ECDSA \+ Falcon/ }).waitFor({ timeout: 120_000 });
+    check("hybrid: review has no ECDSA-only button", !(await popup.getByRole("button", { name: /ECDSA only/ }).isVisible().catch(() => false)));
     // Gate 8 compares against the fee limit (Details row), not the "about …" estimate.
     const sendQuote = (await popup.locator(".fee .fee__rows dd").first().textContent()).replace(/[^\d.]/g, "");
     await shot(popup, "04-send-review");
@@ -333,10 +334,23 @@ async function classicFlow(ctx, popup, s, keys) {
   await click(popup, "Next");
   await popup.getByLabel("To", { exact: true }).fill(s.address);
   await click(popup, "Review");
-  await popup.getByRole("button", { name: "Sign with ECDSA and send" }).waitFor({ timeout: 120_000 });
+  await popup.getByRole("button", { name: "Send with ECDSA only" }).waitFor({ timeout: 120_000 });
+  check("classic: review says the send is not quantum-safe", await popup.getByText(/not quantum-safe/).isVisible());
+  check("classic: Upgrade first is the primary choice", await popup.getByRole("button", { name: "Upgrade first" }).isVisible());
   check("classic: review offers an ECDSA signature (no Falcon)", !(await popup.getByRole("button", { name: /Falcon/ }).isVisible().catch(() => false)));
   await shot(popup, "02b-classic-send-review");
-  await click(popup, "Sign with ECDSA and send");
+  // Upgrade first leaves the quote and opens the upgrade screen. Back returns home; the amount is entered again.
+  await click(popup, "Upgrade first");
+  await popup.getByRole("heading", { name: "Upgrade to hybrid" }).waitFor({ timeout: 30_000 });
+  await shot(popup, "02c-upgrade-from-send");
+  await click(popup, "Back");
+  await click(popup, "Send");
+  await popup.getByLabel(/^Amount/).fill("0.01");
+  await click(popup, "Next");
+  await popup.getByLabel("To", { exact: true }).fill(s.address);
+  await click(popup, "Review");
+  await popup.getByRole("button", { name: "Send with ECDSA only" }).waitFor({ timeout: 120_000 });
+  await click(popup, "Send with ECDSA only");
   const link = popup.getByRole("link", { name: "View on Voyager" });
   await link.waitFor({ timeout: 120_000 });
   const tx = (await link.getAttribute("href")).split("/tx/")[1];
@@ -388,7 +402,7 @@ async function dappFlow(ctx, s, keys, { classic = false } = {}) {
       domain: { name: "e2e", version: "1", chainId: MAINNET ? "SN_MAIN" : "SN_SEPOLIA", revision: "1" },
       message: { contents: classic ? "hello classic" : "hello pq" },
     };
-    const sig = await approve("Sign", (t) => run("wallet_signTypedData", t), td);
+    const sig = await approve(classic ? "Sign with ECDSA only" : "Sign", (t) => run("wallet_signTypedData", t), td);
     if (classic) check("classic dapp: typed-data signature is 2 felts (ECDSA [r, s])", Array.isArray(sig) && sig.length === 2 && sig.every((x) => typeof x === "string"), `${sig?.length} felts`);
     else check("dapp: typed-data signature is 62 felts (ECDSA + Falcon)", Array.isArray(sig) && sig.length === 62, `${sig?.length} felts`);
     const { typedData } = await import("starknet");
@@ -405,7 +419,7 @@ async function dappFlow(ctx, s, keys, { classic = false } = {}) {
     }
 
     const call = transferCall(s.address, 1n);
-    const inv = await approve("Sign and send", (c) => run("wallet_addInvokeTransaction", { calls: [{ contract_address: c.contractAddress, entry_point: c.entrypoint, calldata: c.calldata }] }), call);
+    const inv = await approve(classic ? "Approve with ECDSA only" : "Sign and send", (c) => run("wallet_addInvokeTransaction", { calls: [{ contract_address: c.contractAddress, entry_point: c.entrypoint, calldata: c.calldata }] }), call);
     check(`${tag}: invoke returns a transaction hash`, typeof inv?.transaction_hash === "string", inv?.transaction_hash);
     await waitTx(inv.transaction_hash, classic ? "classic dapp invoke (ECDSA-signed)" : "dapp invoke (hybrid-signed)");
     const invTx = await provider.getTransactionByHash(inv.transaction_hash);

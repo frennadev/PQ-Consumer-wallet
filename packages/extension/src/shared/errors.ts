@@ -1,6 +1,7 @@
 // Turns raw RPC / starknet.js / contract errors into one plain sentence for the user. The raw
 // text stays available behind "Details" (see ui/components.tsx Err).
 import { NETWORK_LABEL } from "./network.js";
+import { JUST_UPGRADED_REOPEN } from "./signing-policy.js";
 
 export interface FriendlyError {
   /** What happened and what to do, in plain words. */
@@ -23,6 +24,8 @@ const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
   [/^locked$/, () => "The wallet locked itself after a while without use. Unlock to continue; what you entered is kept."],
   [/^wrong password$/i, () => "Incorrect password. Try again."],
   [/^no response from the wallet background$/, () => "The wallet did not answer. Try again; if it keeps happening, close the wallet and open it again."],
+  // Stored status was still classical, but the chain class is already hybrid (the upgrade just landed).
+  [/refusing to sign: this account is upgraded to hybrid/i, () => JUST_UPGRADED_REOPEN],
   // Before the balance rules: these are the transfer itself, not the fee.
   [/ERC20: insufficient balance|u256_sub Overflow/i, () =>
     `You don't have enough of this token for this. ${NOT_SENT}`],

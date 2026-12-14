@@ -44,6 +44,7 @@ describe("friendly error messages", () => {
     ["Insufficient max L2Gas price: max price 1, actual 2", /fees rose/],
     ["Insufficient max fee: max_fee: 1, actual_fee: 2", /fees rose/],
     ["RPC: starknet_addInvokeTransaction {...} 54: Account balance is smaller than the transaction's maximal fee", /Not enough STRK.*Add STRK/],
+    ["refusing to sign: this account is upgraded to hybrid, so it needs ECDSA and Falcon signatures. Remove it and add it again.", /just upgraded. Close this screen and open the wallet again/],
     ["RPC: starknet_getClassHashAt {...} 20: Contract not found", /No account is deployed at this address on Starknet/],
     ["RPC: starknet_call {...} Requested entrypoint does not exist in the contract", /isn't a token contract/],
   ])("%s", (raw, want) => {

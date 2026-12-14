@@ -2,7 +2,8 @@
 import { Fragment, render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { LOCKED_EVENT, rpc } from "./rpc.js";
-import { Addr, Btn, CallsList, Err, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, SkyDot, TokenEffects, lightsOf, statusText } from "./components.js";
+import { Addr, Btn, CallsList, Err, FeeBox, Field, Header, LightBars, More, SigningChoice, SiteIcon, Skeleton, SkyDot, TokenEffects, lightsOf, statusText } from "./components.js";
+import { CONNECT_CLASSICAL, HOLD_APPROVE, REGISTER_FIRST, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
 import { shortAddr } from "../shared/format.js";
@@ -26,7 +27,12 @@ function App() {
     const r = await rpc<ApprovalRequest | null>("getApproval", { id });
     setReq(r);
     if (s.unlocked && r?.kind === "invoke") {
-      try { setQuote(await rpc<FeeQuote>("approvalQuote", { id })); } catch (e) { setErr(errMsg(e)); }
+      const acc = s.accounts.find((a) => a.id === r.accountId);
+      const g = acc ? signingGate(acc) : null;
+      // A hold or a missing key registration is not quoted: there is nothing to sign.
+      if (!g || g.kind === "hybrid" || g.kind === "ecdsa-warn") {
+        try { setQuote(await rpc<FeeQuote>("approvalQuote", { id })); } catch (e) { setErr(errMsg(e)); }
+      }
     }
   };
   useEffect(() => { load().catch((e) => setErr(errMsg(e))); }, []);
@@ -47,10 +53,13 @@ function App() {
   const approve = async (extra: Record<string, unknown> = {}) => {
     try { await rpc("approvalConfirm", { id, prepId: quote?.prepId, ...extra }); window.close(); }
     catch (e) {
-      setErr(errMsg(e));
+      const m = errMsg(e);
+      setErr(m);
+      // The account was upgraded while this window was open: re-read it and quote again as hybrid.
+      if (upgradedDuringReview(m)) { setQuote(null); load().catch((e2) => setErr(errMsg(e2))); return; }
       // That quote is used up (the background forgot it): the request stays open with a fresh
       // review, so pressing the button again never resends an old one.
-      if (req.kind === "invoke" && errMsg(e) !== "locked") {
+      if (req.kind === "invoke" && m !== "locked") {
         setQuote(null);
         rpc<FeeQuote>("approvalQuote", { id }).then(setQuote).catch((e2) => setErr(errMsg(e2)));
       }
@@ -76,7 +85,16 @@ function App() {
   // The account that will sign: the one the request is bound to (connect: the one selected now).
   const selected = state.accounts.find((a) => a.id === ("accountId" in req && req.accountId ? req.accountId : state.selectedId));
   const hybrid = selected?.status === "hybrid";
+  const gate = selected ? signingGate(selected) : null;
   const canSign = hybrid || selected?.status === "classical";
+  const upgradeFirst = async () => {
+    try { await rpc("approvalReject", { id, prepId: quote?.prepId }); } catch { /* the dapp is refused either way once this window closes */ }
+    const url = chrome.runtime.getURL("popup.html#upgrade");
+    try { await chrome.windows.create({ url, type: "popup", width: 400, height: 660, focused: true }); }
+    catch { window.open(url, "_blank", "noopener"); }
+    window.close();
+  };
+  const blocked = gate?.kind === "hold-upgrading" || gate?.kind === "register-keys";
 
   return (
     <main class="approval">
@@ -94,6 +112,7 @@ function App() {
           {canSign ? (
             <>
               <p class="lede">Share <b>{selected!.label}</b> with this site? It can see your address and ask for signatures. Every transaction still needs your approval here.</p>
+              {gate?.kind === "ecdsa-warn" && <p class="muted small">{CONNECT_CLASSICAL}</p>}
               {hybrid && <div class="muted small">Hybrid signatures are 62 felts (ECDSA + Falcon-512). Sites that expect a 2-felt signature or check the ECDSA key themselves may not work.</div>}
               {selected!.cannotSign && <div class="warn small">{selected!.cannotSign}</div>}
             </>
@@ -116,7 +135,17 @@ function App() {
           <CallsList calls={req.calls} tokens={quote?.tokens} review />
           {quote ? <FeeBox quote={quote} /> : !err && <div class="fee fee--loading"><span class="muted small">Estimating the fee…</span><Skeleton w="40%" /></div>}
           <Err msg={err} />
-          <InvokeActions needsCare={!!quote && (!!quote.effectsUnknown || callsNeedCare(req.calls, quote.tokens ?? {}))} ready={!!quote} onReject={reject} onSign={() => approve()} />
+          {blocked ? (
+            <BlockedNotice kind={gate!.kind === "register-keys" ? "register-keys" : "hold-upgrading"} onReject={reject} />
+          ) : (
+            <InvokeActions
+              needsCare={!!quote && (!!quote.effectsUnknown || callsNeedCare(req.calls, quote.tokens ?? {}))}
+              ready={!!quote}
+              onReject={reject}
+              onSign={() => approve(gate?.kind === "ecdsa-warn" ? { ecdsaOnly: true } : {})}
+              choice={gate?.kind === "ecdsa-warn" ? { onUpgrade: upgradeFirst, ecdsaLabel: ecdsaOnlyLabel("approve") } : undefined}
+            />
+          )}
         </section>
       )}
       {req.kind === "signTypedData" && (
@@ -130,10 +159,16 @@ function App() {
             <pre class="typed">{JSON.stringify(req.typedData, null, 2)}</pre>
           </More>
           <Err msg={err} />
-          <div class="action-bar">
-            <Btn kind="ghost" onClick={reject}>Reject</Btn>
-            <Btn onClick={() => approve()}>Sign</Btn>
-          </div>
+          {blocked ? (
+            <BlockedNotice kind={gate!.kind === "register-keys" ? "register-keys" : "hold-upgrading"} onReject={reject} />
+          ) : gate?.kind === "ecdsa-warn" ? (
+            <SigningChoice verb="sign" ecdsaLabel={ecdsaOnlyLabel("sign")} onUpgrade={upgradeFirst} onEcdsa={() => approve({ ecdsaOnly: true })} onReject={reject} />
+          ) : (
+            <div class="action-bar">
+              <Btn kind="ghost" onClick={reject}>Reject</Btn>
+              <Btn onClick={() => approve()}>Sign</Btn>
+            </div>
+          )}
         </section>
       )}
     </main>
@@ -166,20 +201,42 @@ function ProvidersWarning({ urls }: { urls: string[] }) {
   return <div class="warn small">Only one RPC provider is set up, so the account checks before signing trust a single provider. Add a second provider in Settings.</div>;
 }
 
-/** Sign and Reject. A transaction that could not be simulated or grants a dangerous permission needs a tick first. */
-function InvokeActions({ needsCare, ready, onReject, onSign }: { needsCare: boolean; ready: boolean; onReject: () => unknown; onSign: () => unknown }) {
-  const [ok, setOk] = useState(false);
+/** An upgrade in flight, or keys not registered: one line and Reject. Nothing is signed. */
+function BlockedNotice({ kind, onReject }: { kind: "hold-upgrading" | "register-keys"; onReject: () => unknown }) {
   return (
     <>
-      {needsCare && (
-        <label class="care-check">
-          <input type="checkbox" checked={ok} onChange={(e) => setOk((e.target as HTMLInputElement).checked)} />
-          <span>I checked the calls above and trust this site with them.</span>
-        </label>
-      )}
+      <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{kind === "register-keys" ? REGISTER_FIRST : HOLD_APPROVE}</span></p>
+      <div class="action-bar"><Btn kind="ghost" onClick={onReject}>Reject</Btn></div>
+    </>
+  );
+}
+
+/** Sign and Reject. A transaction that could not be simulated or grants a dangerous permission needs a tick first. */
+function InvokeActions({ needsCare, ready, onReject, onSign, choice }: {
+  needsCare: boolean; ready: boolean; onReject: () => unknown; onSign: () => unknown;
+  choice?: { onUpgrade: () => void; ecdsaLabel: string };
+}) {
+  const [ok, setOk] = useState(false);
+  const blocked = !ready || (needsCare && !ok);
+  const tick = needsCare && (
+    <label class="care-check">
+      <input type="checkbox" checked={ok} onChange={(e) => setOk((e.target as HTMLInputElement).checked)} />
+      <span>I checked the calls above and trust this site with them.</span>
+    </label>
+  );
+  if (choice) {
+    return (
+      <SigningChoice verb="approve" ecdsaLabel={choice.ecdsaLabel} ecdsaDisabled={blocked} onUpgrade={choice.onUpgrade} onEcdsa={() => { void onSign(); }} onReject={onReject}>
+        {tick}
+      </SigningChoice>
+    );
+  }
+  return (
+    <>
+      {tick}
       <div class="action-bar">
         <Btn kind="ghost" onClick={onReject}>Reject</Btn>
-        <Btn kind={needsCare ? "danger" : "primary"} disabled={!ready || (needsCare && !ok)} onClick={onSign}>Sign and send</Btn>
+        <Btn kind={needsCare ? "danger" : "primary"} disabled={blocked} onClick={onSign}>Sign and send</Btn>
       </div>
     </>
   );

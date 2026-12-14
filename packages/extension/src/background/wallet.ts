@@ -20,6 +20,7 @@ import { formatUnits, isAddress } from "../shared/format.js";
 import { addrKey } from "../shared/calls.js";
 import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
+import { ECDSA_ACK_REQUIRED, JUST_UPGRADED, UPGRADE_HOLD, signingGate, upgradeInFlight } from "../shared/signing-policy.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -653,8 +654,13 @@ export async function balancesOf(address: string): Promise<{ STRK: string; ETH: 
   });
 }
 
+async function upgradeFlag(accountId: string) {
+  return upgradeInFlight(accountId, await store.getLocal("migration"));
+}
+
 export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
-  const view: AccountView = { ...acc, problems: [] };
+  const upgrade = await upgradeFlag(acc.id);
+  const view: AccountView = { ...acc, problems: [], ...(upgrade ? { upgrade } : {}) };
   const startedAt = Date.now();
   try {
     await withProvider(async (p) => {
@@ -707,10 +713,16 @@ async function refreshAll(accounts: StoredAccount[]) {
 
 /** Accounts with their last balances from the cache (marked so), for an instant first paint. */
 async function withCachedBalances(accounts: StoredAccount[]): Promise<AccountView[]> {
-  if (!(await isUnlocked())) return accounts;
+  const migration = await store.getLocal("migration");
+  const withUpgrade = <T extends { id: string }>(a: T): T & { upgrade?: "in-flight" } => {
+    const upgrade = upgradeInFlight(a.id, migration);
+    return upgrade ? { ...a, upgrade } : a;
+  };
+  if (!(await isUnlocked())) return accounts.map(withUpgrade);
   return Promise.all(accounts.map(async (a) => {
     const c = await store.cachedBalances(a.id, a.address).catch(() => null);
-    return c ? { ...a, balances: { STRK: c.STRK, ETH: c.ETH }, balancesCachedAt: c.at } : a;
+    const base = c ? { ...a, balances: { STRK: c.STRK, ETH: c.ETH }, balancesCachedAt: c.at } : a;
+    return withUpgrade(base);
   }));
 }
 
@@ -851,12 +863,20 @@ export async function warmSend(accountId: string) {
 export type SignerKind = "hybrid" | "classical";
 
 /**
- * Which signature an account gets: hybrid (ECDSA + Falcon) once upgraded, otherwise the account's
- * own ECDSA key ("classic"). The checks before signing read the chain either way.
+ * Which signature an account gets. Hybrid once upgraded. A classical account may still sign with
+ * ECDSA, but only after the user chooses it (sendPrepared / signTypedData). An upgrade in flight,
+ * a missing key registration and an account this wallet cannot sign for are refused here.
  */
-export function signerFor(acc: StoredAccount): SignerKind {
-  if (acc.status === "undeployed") throw new Error("Deploy this account first.");
-  return acc.status === "hybrid" ? "hybrid" : "classical";
+export function signerFor(acc: Pick<AccountView, "status" | "emergency" | "cannotSign" | "upgrade">): SignerKind {
+  const gate = signingGate(acc);
+  switch (gate.kind) {
+    case "hybrid": return "hybrid";
+    case "ecdsa-warn": return "classical";
+    case "undeployed": throw new Error("Deploy this account first.");
+    case "hold-upgrading": throw new Error(UPGRADE_HOLD);
+    case "register-keys": throw new Error(acc.emergency || "Register your keys first. Open the wallet and press Register keys now.");
+    case "cannot-sign": throw new Error(gate.why);
+  }
 }
 
 /** The C3 rescue: `migrate` alone on the account itself. The only ECDSA-signed call a pinned hybrid class gets. */
@@ -898,7 +918,7 @@ async function checkBeforeSigning(acc: StoredAccount, signer: SignerKind, calls:
 /** Transaction version of simulations: v3 with the query bit (starknet.js ETransactionVersion3.F3). */
 export const SIMULATION_VERSION = "0x100000000000000000000000000000003";
 
-interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number }
+interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number; purpose?: "upgrade" }
 const prepared = new Map<string, Prepared>();
 
 /**
@@ -920,10 +940,13 @@ const toPlainCalls = (calls: Call[]): FeeQuote["calls"] =>
 
 /**
  * Checks, simulates (with signature validation) and holds a transaction for the confirmed send.
- * `signer` defaults to the account's own (signerFor); the wallet's upgrade flows name it.
+ * `signer` defaults to the account's own (signerFor); the wallet's upgrade flows name it and pass
+ * purpose "upgrade" so the migration can be signed with ECDSA without the pre-upgrade ack.
  */
-export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind): Promise<FeeQuote> {
-  const acc = await getAccount(accountId);
+export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind, purpose?: "upgrade"): Promise<FeeQuote> {
+  const stored = await getAccount(accountId);
+  const upgrade = await upgradeFlag(stored.id);
+  const acc = upgrade ? { ...stored, upgrade } : stored;
   signer ??= signerFor(acc);
   // Reads that do not depend on the check run alongside it; nothing is signed before it passes
   // (the simulation below carries a signature, so it waits for the check).
@@ -948,7 +971,7 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer?: S
     );
   }
   const prepId = newId();
-  prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000 });
+  prepared.set(prepId, { accountId, calls, resourceBounds: sim.resourceBounds, tip: t, signer, classHash, expires: Date.now() + 5 * 60_000, ...(purpose ? { purpose } : {}) });
   const [effects, tokens] = await Promise.all([
     tokenEffects(acc.address, calls, sim).catch(() => null),
     callTokens(calls).catch(() => ({})),
@@ -1155,7 +1178,7 @@ const refusedByNode = (e: unknown) => { const c = rpcCode(e); return c !== undef
  * follows it; it turns "dropped" if no node knows it after a few minutes. A failure before
  * submitting, or a refusal by the node, forgets the prepId: the caller reviews again.
  */
-export function sendPrepared(prepId: string, onSigned?: OnSigned): Promise<string> {
+export function sendPrepared(prepId: string, onSigned?: OnSigned, opts?: { ecdsaOnly?: boolean }): Promise<string> {
   const now = Date.now();
   for (const [k, v] of sending) if (now - v.at > SENT_KEEP_MS) sending.delete(k);
   const known = sending.get(prepId);
@@ -1163,7 +1186,7 @@ export function sendPrepared(prepId: string, onSigned?: OnSigned): Promise<strin
   const p = prepared.get(prepId);
   prepared.delete(prepId);
   if (!p || p.expires < now) return Promise.reject(new Error("this quote expired: review the transaction again"));
-  const run = signAndSend(p, onSigned);
+  const run = signAndSend(p, onSigned, opts);
   sending.set(prepId, { at: now, run });
   // Nothing was submitted (or the node refused it): a retry must not get this old error back.
   run.catch(() => { if (sending.get(prepId)?.run === run) sending.delete(prepId); });
@@ -1174,8 +1197,16 @@ export function sendPrepared(prepId: string, onSigned?: OnSigned): Promise<strin
 const unconfirmed = new Set<string>();
 export const wasUnconfirmed = (txHash: string) => unconfirmed.has(normHash(txHash));
 
-async function signAndSend(p: Prepared, onSigned?: OnSigned): Promise<string> {
+async function signAndSend(p: Prepared, onSigned?: OnSigned, opts?: { ecdsaOnly?: boolean }): Promise<string> {
   const acc = await getAccount(p.accountId);
+  // A quote made before the upgrade must never be signed with ECDSA after the account is hybrid.
+  // purpose "upgrade" stays allowed: that is the upgrade itself, or the key-registration rescue
+  // (checkBeforeSigning still limits a hybrid class to `migrate` alone).
+  if (acc.status === "hybrid" && p.signer === "classical" && p.purpose !== "upgrade") throw new Error(JUST_UPGRADED);
+  if (p.signer === "classical" && p.purpose !== "upgrade") {
+    if (await upgradeFlag(acc.id)) throw new Error(UPGRADE_HOLD);
+    if (opts?.ecdsaOnly !== true) throw new Error(ECDSA_ACK_REQUIRED);
+  }
   let signed: string | null = null;
   const record: OnSigned = async (h) => { signed = h; await onSigned?.(h).catch(() => {}); };
   const account = p.signer === "hybrid" ? await hybridAccount(acc, record) : await classicalAccount(acc, record);
@@ -1652,9 +1683,13 @@ export async function waitTx(txHash: string) {
  * SNIP-12 signature for a dapp: 62 felts (ECDSA + Falcon) for a hybrid account, the plain [r, s]
  * that the account's own wallet would give for a classic one. Checked on chain first, like a send.
  */
-export async function signTypedData(accountId: string, typedData: TypedData) {
-  const acc = await getAccount(accountId);
+export async function signTypedData(accountId: string, typedData: TypedData, opts?: { ecdsaOnly?: boolean }) {
+  const stored = await getAccount(accountId);
+  const upgrade = await upgradeFlag(stored.id);
+  const acc = upgrade ? { ...stored, upgrade } : stored;
   const signer = signerFor(acc);
+  // Hybrid ignores the flag: there is no ECDSA fallback after the upgrade.
+  if (signer === "classical" && opts?.ecdsaOnly !== true) throw new Error(ECDSA_ACK_REQUIRED);
   const account = signer === "hybrid" ? await hybridAccount(acc) : await classicalAccount(acc);
   const classHash = await checkBeforeSigning(acc, signer, []);
   const why = signer === "classical" ? classicMessageRefusal(classHash) : null;
@@ -1689,7 +1724,7 @@ export async function prepareMigration(accountId: string, acceptDroppedProtectio
     if (acc.status !== "classical") throw new Error("only classical accounts can be upgraded");
     calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], acceptDroppedProtections });
   }
-  const quote = await prepareInvoke(accountId, calls, "classical");
+  const quote = await prepareInvoke(accountId, calls, "classical", "upgrade");
   return { ...quote, info };
 }
 

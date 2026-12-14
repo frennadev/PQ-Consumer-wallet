@@ -24,7 +24,8 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function App() {
   const [state, setState] = useState<PublicState | null>(null);
-  const [screen, setScreen] = useState<Screen>({ name: "home" });
+  // #upgrade is how "Upgrade first" on a dapp request opens this page on the upgrade screen.
+  const [screen, setScreen] = useState<Screen>(location.hash === "#upgrade" ? { name: "migrate" } : { name: "home" });
   const [loadErr, setLoadErr] = useState<string | null>(null);
   // Auto-lock while a screen was open: Unlock goes over it, and the screen (with what was typed)
   // stays mounted underneath until the password is back.
@@ -111,9 +112,9 @@ function App() {
     case "add-token": return selected ? <AddToken account={selected} onBack={() => { document.body.dataset.dir = "back"; setScreen({ name: "tokens" }); }} /> : null;
     case "tokens": return selected ? <TokenList account={selected} onBack={back} onAdd={() => go("add-token")} /> : null;
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
-    case "swap": return selected ? <Swap account={selected} onBack={back} /> : null;
-    case "stake": return selected ? <Stake account={selected} onBack={back} /> : null;
-    case "send": return selected ? <Send account={selected} onBack={back} /> : null;
+    case "swap": return selected ? <Swap account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
+    case "stake": return selected ? <Stake account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
+    case "send": return selected ? <Send account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;

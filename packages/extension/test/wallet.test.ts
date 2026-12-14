@@ -239,11 +239,11 @@ describe("checks right before signing (threat model E4)", () => {
     chain.classHash = kit.OZ_ACCOUNT_CLASS;
     let q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
     chain.classHash = ARGENT_040; // another allowlisted class, same key
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/class changed since the quote/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, { ecdsaOnly: true })).rejects.toThrow(/class changed since the quote/);
     chain.classHash = kit.OZ_ACCOUNT_CLASS;
     q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
     chain.classHash = pinned; // upgraded meanwhile: no ECDSA-only signature for it
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/refusing to sign: this account is upgraded to hybrid/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, { ecdsaOnly: true })).rejects.toThrow(/refusing to sign: this account is upgraded to hybrid/);
     expect(chain.executed).toHaveLength(0);
   });
 
@@ -256,11 +256,12 @@ describe("checks right before signing (threat model E4)", () => {
 describe("classic accounts: ECDSA signing without the upgrade", () => {
   const classic = (over: Record<string, unknown> = {}) => { local.accounts = [account({ status: "classical", verified: false, ...over })]; };
   const transfer = () => wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)]);
+  const ack = { ecdsaOnly: true as const };
   beforeEach(() => { chain.classHash = kit.OZ_ACCOUNT_CLASS; classic(); });
 
   it("a classic OpenZeppelin account sends with its ECDSA key, checked and simulated first", async () => {
     const q = await transfer();
-    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
     // The plain key ([r, s], no Falcon), wrapped only to learn the transaction hash before submitting.
     expect(chain.lastSigner).not.toBeInstanceOf(kit.HybridSigner);
     expect((chain.lastSigner as any).pk).toBe(keys.ecdsaPrivateKey);
@@ -268,7 +269,7 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
 
   it.each([["Argent 0.4.0", ARGENT_040], ["Argent 0.5.0", ARGENT_050], ["Braavos 1.2.0", BRAAVOS_120]])("%s without extra signers is signed too", async (_, cls) => {
     chain.classHash = cls;
-    expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
+    expect(await wallet.sendPrepared((await transfer()).prepId, undefined, ack)).toBe("0xfeed");
   });
 
   it("an undeployed account must be deployed first", async () => {
@@ -287,7 +288,7 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     chain.classHash = ARGENT_050;
     const q = await transfer();
     chain.classic = { guardian: true };
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/has a guardian/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, ack)).rejects.toThrow(/has a guardian/);
     expect(chain.executed).toHaveLength(0);
   });
 
@@ -318,7 +319,7 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     chain.classic = {};
     const q = await transfer();
     chain.classic = { starkKeys: ["0x123"] };
-    await expect(wallet.sendPrepared(q.prepId)).rejects.toThrow(/not the key from your recovery words/);
+    await expect(wallet.sendPrepared(q.prepId, undefined, ack)).rejects.toThrow(/not the key from your recovery words/);
     expect(chain.executed).toHaveLength(0);
   });
 
@@ -338,21 +339,21 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     await expect(transfer()).rejects.toThrow(/upgraded to hybrid/);
     const migrate = { contractAddress: "0xabc", entrypoint: "migrate", calldata: ["0x1"] };
     await expect(wallet.prepareInvoke("a1", [migrate, migrate])).rejects.toThrow(/upgraded to hybrid/);
-    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/upgraded to hybrid/);
+    await expect(wallet.signTypedData("a1", {} as any, ack)).rejects.toThrow(/upgraded to hybrid/);
   });
 
   it("typed data: the plain [r, s] felts, after the same checks", async () => {
-    expect(await wallet.signTypedData("a1", {} as any)).toEqual(["0x1", "0x2"]);
+    expect(await wallet.signTypedData("a1", {} as any, ack)).toEqual(["0x1", "0x2"]);
     expect(chain.lastSigner).toBe(keys.ecdsaPrivateKey);
     chain.classHash = ARGENT_040;
     chain.classic = { guardian: true };
-    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/has a guardian/);
+    await expect(wallet.signTypedData("a1", {} as any, ack)).rejects.toThrow(/has a guardian/);
   });
 
   it("typed data for an OKX account is refused (its own check rejects [r, s]); its transactions are signed", async () => {
     chain.classHash = "0x1c0bb51e2ce73dc007601a1e7725453627254016c28f118251a71bbb0507fcb";
-    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/OKX accounts do not accept message signatures/);
-    expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
+    await expect(wallet.signTypedData("a1", {} as any, ack)).rejects.toThrow(/OKX accounts do not accept message signatures/);
+    expect(await wallet.sendPrepared((await transfer()).prepId, undefined, ack)).toBe("0xfeed");
   });
 
   it("the home screen says up front when the wallet cannot sign for an account", async () => {
@@ -368,6 +369,102 @@ describe("classic accounts: ECDSA signing without the upgrade", () => {
     expect(await wallet.sendPrepared((await transfer()).prepId)).toBe("0xfeed");
     expect(chain.lastSigner).not.toBe(keys.ecdsaPrivateKey);
     expect(chain.lastSigner).toBeInstanceOf(kit.HybridSigner);
+  });
+});
+
+describe("pre-upgrade ECDSA needs an explicit choice", () => {
+  const ack = { ecdsaOnly: true as const };
+  const transfer = () => wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)]);
+  beforeEach(() => {
+    local.accounts = [account({ status: "classical", verified: false })];
+    chain.classHash = kit.OZ_ACCOUNT_CLASS;
+  });
+
+  it("refuses a classical quote with no ecdsaOnly ack, and sends when the user chose it", async () => {
+    const refused = await transfer();
+    await expect(wallet.sendPrepared(refused.prepId)).rejects.toThrow(/Choose Upgrade first, or confirm ECDSA only/);
+    expect(chain.executed).toHaveLength(0);
+    expect(chain.lastSigner).toBeNull();
+    const q = await transfer();
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
+    expect((chain.lastSigner as any).pk).toBe(keys.ecdsaPrivateKey);
+  });
+
+  it("refuses a classical quote once the account is stored as hybrid, with or without the ack", async () => {
+    const quiet = await transfer();
+    const acked = await transfer();
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    chain.state = goodState();
+    await expect(wallet.sendPrepared(quiet.prepId)).rejects.toThrow(/just upgraded/);
+    await expect(wallet.sendPrepared(acked.prepId, undefined, ack)).rejects.toThrow(/just upgraded/);
+    expect(chain.executed).toHaveLength(0);
+    expect(chain.lastSigner).toBeNull();
+  });
+
+  it("holds signing while an upgrade is in flight, and a failure before send does not", async () => {
+    local.migration = { accountId: "a1", step: 1 };
+    await expect(transfer()).rejects.toThrow(/still finishing/);
+    local.migration = { accountId: "a1", step: 1, error: "stopped before send" };
+    const q = await transfer();
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
+    const held = await transfer();
+    local.migration = { accountId: "a1", step: 2, txHash: "0xabc", error: "could not read keys back" };
+    await expect(wallet.sendPrepared(held.prepId, undefined, ack)).rejects.toThrow(/still finishing/);
+    expect(chain.executed).toHaveLength(1);
+  });
+
+  it("an upgrade-purpose quote sends without the ack", async () => {
+    local.accounts = [account({ status: "classical", kind: "pq-hybrid", verified: false })];
+    chain.classHash = pinned;
+    chain.state = { ...goodState(), registered: false, falconFelts: [], verifierClassHash: "0x0" };
+    const q = await wallet.prepareMigration("a1", false);
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xfeed");
+    expect(chain.lastSigner).not.toBeInstanceOf(kit.HybridSigner);
+  });
+
+  it("a hybrid quote ignores ecdsaOnly and never produces a classical signature", async () => {
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    chain.state = goodState();
+    const q = await transfer();
+    expect(await wallet.sendPrepared(q.prepId, undefined, ack)).toBe("0xfeed");
+    expect(chain.lastSigner).toBeInstanceOf(kit.HybridSigner);
+    await expect(wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical")).rejects.toThrow(/upgraded to hybrid/);
+    expect(chain.executed).toHaveLength(1);
+  });
+
+  it("typed data follows the same ack, and a hybrid account ignores it", async () => {
+    await expect(wallet.signTypedData("a1", {} as any)).rejects.toThrow(/Choose Upgrade first/);
+    expect(await wallet.signTypedData("a1", {} as any, ack)).toEqual(["0x1", "0x2"]);
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    chain.state = goodState();
+    await wallet.signTypedData("a1", {} as any, ack);
+    expect(chain.lastSigner).toBeInstanceOf(kit.HybridSigner);
+  });
+
+  it("signerFor follows the gate, including hold, emergency and cannot-sign", () => {
+    expect(wallet.signerFor({ status: "hybrid" })).toBe("hybrid");
+    expect(wallet.signerFor({ status: "classical" })).toBe("classical");
+    expect(wallet.signerFor({ status: "hybrid", upgrade: "in-flight" })).toBe("hybrid");
+    expect(() => wallet.signerFor({ status: "undeployed" })).toThrow(/Deploy this account first/);
+    expect(() => wallet.signerFor({ status: "classical", upgrade: "in-flight" })).toThrow(/still finishing/);
+    expect(() => wallet.signerFor({ status: "hybrid", emergency: "Emergency: register keys" })).toThrow(/Emergency: register keys/);
+    expect(() => wallet.signerFor({ status: "classical", cannotSign: "This wallet cannot sign for this account: guardian." })).toThrow(/guardian/);
+  });
+
+  it("the account view is in-flight only while the upgrade can still land", async () => {
+    local.accounts = [account()];
+    chain.classHash = pinned;
+    local.migration = { accountId: "a1", step: 1 };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBe("in-flight");
+    local.migration = { accountId: "a1", step: 1, error: "no tx" };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBeUndefined();
+    local.migration = { accountId: "a1", step: 2, txHash: "0x1", error: "verify failed" };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBe("in-flight");
+    local.migration = { accountId: "other", step: 1 };
+    expect((await wallet.refreshAccount(local.accounts[0])).upgrade).toBeUndefined();
   });
 });
 
@@ -723,7 +820,7 @@ describe("post-upgrade test transfer: reviewed, then sent once", () => {
     local.accounts = [account({ status: "classical", verified: false })];
     chain.classHash = kit.OZ_ACCOUNT_CLASS;
     chain.kind = "openzeppelin";
-    const q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical");
+    const q = await wallet.prepareInvoke("a1", [wallet.transferCall("STRK", "0x1", 1n)], "classical", "upgrade");
     chain.onExecute = () => { chain.classHash = pinned; };
     const p = await wallet.runMigration("a1", q.prepId);
     expect(chain.executed).toHaveLength(1);

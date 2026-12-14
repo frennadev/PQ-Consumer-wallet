@@ -5,14 +5,16 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const ui = ["popup.tsx", "approve.tsx", "components.tsx", "send.tsx", "activity.tsx"].map((f) => readFileSync(resolve(__dirname, "../src/ui", f), "utf8")).join("\n");
+const ui = ["popup.tsx", "approve.tsx", "components.tsx", "send.tsx", "activity.tsx", "swap.tsx", "stake.tsx"].map((f) => readFileSync(resolve(__dirname, "../src/ui", f), "utf8")).join("\n")
+  + readFileSync(resolve(__dirname, "../src/shared/signing-policy.ts"), "utf8");
 const e2e = ["run.mjs", "emergency.mjs"].map((f) => readFileSync(resolve(__dirname, "../../../e2e", f), "utf8")).join("\n");
 
 const texts = [
   // buttons
   "Create a new vault account", "Continue", "Check", "Create wallet", "Unlock", "Deploy account",
   "Upgrade to hybrid", "Review upgrade", "Upgrade now", "Done", "Send", "Next", "Review",
-  "Sign with ECDSA + Falcon and send", "Sign with ECDSA and send", "Review rotation", "Rotate now", "Register my keys now",
+  "Sign with ECDSA + Falcon and send", "Upgrade first", "Send with ECDSA only", "Swap with ECDSA only",
+  "Approve with ECDSA only", "Sign with ECDSA only", "Review rotation", "Rotate now", "Register my keys now",
   "Review key registration", "Register keys now", "Remove Falcon from this account",
   "Review return to classical", "Return to classical now", "Connect", "Sign and send", "Reject",
   'aria-label="Settings"',
