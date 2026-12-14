@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
-import { COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, configuredRelayerUrl, configuredSolanaRpc } from "../src/shared/solana-net.js";
+import { COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { compileVaultSwap, formatAmount, innerSwapInstructions, swapCpiAction, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { aetherFeeLine, compileVaultSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -129,6 +129,40 @@ describe("Solana swap transaction", () => {
     expect(pendingHash(new Uint8Array(32), new Uint8Array(4)).length).toBe(32);
     expect(configuredSolanaRpc()).toBe("");
     expect(configuredRelayerUrl()).toBe("");
+    expect(configuredSwapFeeWallet()).toBe(DEFAULT_SWAP_FEE_WALLET);
+  });
+
+  it("adds an 80 bps platform fee only when a fee wallet is configured", () => {
+    const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const withFee = jupiterQuotePath(WSOL, usdc, "1000000000", 80);
+    expect(withFee).toContain("platformFeeBps=80");
+    expect(jupiterQuotePath(WSOL, usdc, "1000000000", null)).not.toContain("platformFee");
+    expect(swapFeeRaw("9920")).toBe("80");
+    expect(swapFeeRaw("100", "42")).toBe("42");
+    const wallet = Keypair.generate().publicKey;
+    const mint = new PublicKey(usdc);
+    const [ata] = PublicKey.findProgramAddressSync(
+      [wallet.toBuffer(), new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA").toBuffer(), mint.toBuffer()],
+      new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"),
+    );
+    expect(swapFeeAccount(wallet.toBase58(), usdc)).toBe(ata.toBase58());
+    expect(swapFeeAccount(DEFAULT_SWAP_FEE_WALLET, "So11111111111111111111111111111111111111112")).toBe("BtjezxYtPDFxmEbLBXRxZngLoSjw9rvq5MyEAc1KPcCH");
+    expect(swapFeeAccount(DEFAULT_SWAP_FEE_WALLET, usdc)).toBe("9XguCjdcWdeXoqqcjKxgHz3BP1a95wAps8LrxNaRZmqZ");
+    expect(swapFeeAccount(DEFAULT_SWAP_FEE_WALLET, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB")).toBe("3NBqN9385VGjsawXw25V9xeSa2b2H1RKjq4641FwHJhf");
+    const lines = swapPreviewLines(
+      { symbol: "SOL", amount: "1000000000", decimals: 9, mint: WSOL },
+      { symbol: "USDC", amount: "99200000", decimals: 6, mint: usdc },
+      2,
+      { amount: "800000", decimals: 6, symbol: "USDC" },
+    );
+    expect(lines.find((line) => line.label === "Aetherbase fee 0.8%")?.value).toBe("0.8 USDC");
+    expect(aetherFeeLine("800000", 6, "USDC").label).toBe("Aetherbase fee 0.8%");
+    const plain = swapPreviewLines(
+      { symbol: "SOL", amount: "1000000000", decimals: 9, mint: WSOL },
+      { symbol: "USDC", amount: "100000000", decimals: 6, mint: usdc },
+      2,
+    );
+    expect(plain.some((line) => /fee/i.test(line.label))).toBe(false);
   });
 
   it("reads the rent payer from the end of the vault and describes a close", () => {

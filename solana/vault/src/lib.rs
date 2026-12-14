@@ -67,11 +67,11 @@ pinocchio::no_allocator!();
 pinocchio::nostd_panic_handler!();
 
 pub const ID_BYTES: [u8; 32] = [
-    129, 217, 161, 66, 20, 211, 68, 1, 7, 25, 167, 160, 188, 123, 72, 217, 186, 155, 139, 242, 53,
-    12, 246, 138, 11, 134, 119, 242, 109, 236, 86, 63,
+    215, 1, 246, 213, 215, 243, 171, 251, 231, 221, 182, 127, 137, 229, 104, 196, 144, 15, 60, 77,
+    153, 241, 28, 149, 96, 33, 95, 5, 225, 139, 161, 216,
 ];
-/// `9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk`
-pub const ID_BASE58: &str = "9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk";
+/// `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK`
+pub const ID_BASE58: &str = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 
 pub const SCHEME_FALCON_512: u8 = 1;
 /// Reserved. `verify_pq` returns [`E_SCHEME`] until a v2 verifier is wired in.
@@ -829,13 +829,13 @@ mod host_tests {
     fn pda_matches_a_fixed_identity() {
         let id = [1u8; 32];
         let (pda, bump) = find_vault_pda(&ID_BYTES, &id).unwrap();
-        // Shared with packages/kit and the extension. Bump 254 is off-curve; 255 is on-curve.
-        assert_eq!(bump, 254);
+        // Shared with the extension. Bump 255 is off-curve for this program id.
+        assert_eq!(bump, 255);
         assert_eq!(
             pda,
             [
-                0x1e, 0xac, 0x54, 0x77, 0xb3, 0xb9, 0x50, 0x1d, 0x79, 0x99, 0x10, 0x99, 0x38, 0x8d, 0x2d, 0x07,
-                0x5c, 0x3b, 0xca, 0xdc, 0x7c, 0x3b, 0x98, 0xe0, 0xb5, 0x66, 0xf1, 0xcf, 0xd5, 0x6d, 0x13, 0x77,
+                0x04, 0x32, 0xa6, 0x8b, 0x0d, 0x33, 0x98, 0x91, 0x9e, 0xb1, 0xf6, 0x2b, 0x74, 0xf6, 0x80, 0x0d,
+                0xbe, 0x12, 0xd2, 0x8d, 0x82, 0x5f, 0x11, 0x3e, 0xf6, 0xb1, 0xac, 0xdd, 0xc8, 0xa0, 0xfb, 0xcf,
             ]
         );
     }

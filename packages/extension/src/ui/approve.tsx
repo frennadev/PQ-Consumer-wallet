@@ -170,7 +170,7 @@ function App() {
       )}
       {req.kind === "solanaTx" && (
         <section class="stack">
-          <div class="warn small">{req.note}</div>
+          <div class="sim sim--unknown"><Icon name="simUnknown" size={16} /><span>{req.note}</span></div>
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
           </div>

@@ -1,12 +1,15 @@
 // Solana home, the chain switcher, and the transaction preview. Starknet's own
 // home stays in popup.tsx. Colours and the logo are the existing ones.
 import { useEffect, useState } from "preact/hooks";
-import { Brand, Btn, Copy, Err, Header, Sky } from "./components.js";
-import { Icon } from "./icons.js";
+import { Brand, Btn, Copy, Err, ErrDetails, Header, More, Skeleton, Sky, SkyDot, TokenMark } from "./components.js";
+import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
+import { friendlyError } from "../shared/errors.js";
 import { shortAddr } from "../shared/format.js";
 import type { AccountView, PublicState } from "../shared/types.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
+import { VAULT_RENT } from "../shared/solana-vault.js";
+import { aetherFeeLine, formatAmount } from "../shared/solana-swap.js";
 
 export type ChainView = "all" | "solana" | "starknet";
 
@@ -22,12 +25,20 @@ export interface SolanaPreview {
   holdId: string;
 }
 
+const CHAINS: [ChainView, string, IconName][] = [
+  ["all", "All", "chainAll"],
+  ["solana", "Solana", "chainSolana"],
+  ["starknet", "Starknet", "chainStarknet"],
+];
+
 export function ChainSwitcher({ view, onChange }: { view: ChainView; onChange: (v: ChainView) => void }) {
-  const items: [ChainView, string][] = [["all", "All"], ["solana", "Solana"], ["starknet", "Starknet"]];
   return (
     <div class="chain-switch" role="tablist" aria-label="Network">
-      {items.map(([id, label]) => (
-        <button type="button" role="tab" aria-pressed={view === id} key={id} onClick={() => onChange(id)}>{label}</button>
+      {CHAINS.map(([id, label, icon]) => (
+        <button type="button" role="tab" aria-selected={view === id} key={id} onClick={() => onChange(id)}>
+          <Icon name={icon} size={15} />
+          {label}
+        </button>
       ))}
     </div>
   );
@@ -39,6 +50,12 @@ function solText(lamports: string): string {
   return (n / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
+function tokenText(amount: string, decimals: number): string {
+  const n = Number(amount) / 10 ** decimals;
+  if (!Number.isFinite(n)) return "—";
+  return n.toLocaleString("en-US", { maximumFractionDigits: Math.min(decimals, 6) });
+}
+
 interface SolanaOverview {
   clusterLabel: string;
   address: string;
@@ -48,17 +65,40 @@ interface SolanaOverview {
   error?: string;
 }
 
+interface Quote {
+  inAmount: string;
+  outAmount: string;
+  aetherFee?: { amount: string; mint: string } | null;
+}
+
+function AssetLine({ symbol, note, amount, chain }: { symbol: string; note: string; amount: string; chain?: IconName }) {
+  return (
+    <li class="asset">
+      <span class="asset__mark">
+        {symbol === "STRK" ? <TokenMark token="STRK" symbol="STRK" size={36} /> : <span class="token" aria-hidden="true">{symbol.slice(0, 1)}</span>}
+        {chain && <span class="asset__chain"><Icon name={chain} size={10} /></span>}
+      </span>
+      <span class="asset__name"><span>{symbol}</span><small>{note}</small></span>
+      <span class="asset__value"><b class="num">{amount}</b></span>
+    </li>
+  );
+}
+
 export function SolanaHome({
-  state, selected, view, onView, go,
+  state, selected, view, onView, go, reload,
 }: {
   state: PublicState;
   selected: AccountView | null;
   view: ChainView;
   onView: (v: ChainView) => void;
-  go: (name: "sol-send" | "sol-swap" | "settings") => void;
+  go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
+  reload: (b?: boolean) => Promise<void>;
 }) {
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [preview, setPreview] = useState<SolanaPreview | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [tray, setTray] = useState(false);
   const index = selected?.keyIndex ?? 0;
   useEffect(() => {
     let live = true;
@@ -67,22 +107,82 @@ export function SolanaHome({
   }, [index, selected?.id, state.settings.solanaCluster]);
 
   const strk = selected?.balances?.STRK;
+  const strkText = strk ? (Number(strk) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "0";
+  const cluster = overview?.clusterLabel ?? "Mainnet";
+  const create = async () => {
+    setErr(null);
+    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "" })); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
+  if (preview) {
+    return (
+      <TxPreview
+        preview={preview}
+        confirmLabel="Sign with Ed25519"
+        onBack={() => setPreview(null)}
+        onSend={() => rpc("solanaSend", { holdId: preview.holdId })}
+      />
+    );
+  }
+  const showSol = view !== "starknet";
+  const showStrk = view === "all";
+  const rows = (showSol && overview ? 1 + overview.tokens.length : 0) + (showStrk && selected ? 1 : 0);
   return (
     <main class="home solana-home">
       <header class="topbar">
-        <Brand />
+        {selected ? (
+          <button class="acct-pill" aria-haspopup="dialog" aria-expanded={tray} onClick={() => setTray(true)}>
+            <SkyDot seed={selected.address} />
+            <span class="acct-pill__name">{selected.label}</span>
+            <Icon name="chevron" size={14} />
+          </button>
+        ) : <Brand />}
         <div class="hdr-right">
           <button class="icon-btn icon-btn--round" title="Settings" aria-label="Settings" onClick={() => go("settings")}><Icon name="settings" /></button>
+          <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
       <ChainSwitcher view={view} onChange={onView} />
+      {tray && selected && (
+        <div class="tray" onClick={() => setTray(false)}>
+          <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Accounts" onClick={(e) => e.stopPropagation()}>
+            <div class="tray__head">
+              <h2>Accounts</h2>
+              <button class="icon-btn" aria-label="Close" onClick={() => setTray(false)}><Icon name="x" /></button>
+            </div>
+            <ul class="tray__list">
+              {state.accounts.map((a) => (
+                <li key={a.id}>
+                  <button class={`acct-row${a.id === selected.id ? " is-on" : ""}`} aria-current={a.id === selected.id || undefined} onClick={async () => {
+                    setTray(false);
+                    if (a.id !== selected.id) { await rpc("select", { id: a.id }); reload(); }
+                  }}>
+                    <SkyDot seed={a.address} size={32} />
+                    <span class="acct-row__name">{a.label}<small><code>{shortAddr(a.address)}</code></small></span>
+                    {a.id === selected.id && <Icon name="check" size={16} />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <Btn kind="ghost" icon="plus" onClick={() => { setTray(false); go("add"); }}>Add account</Btn>
+          </div>
+        </div>
+      )}
       <Sky seed={overview?.address || "solana"} lights="two">
-        <span class="muted small">{overview?.clusterLabel ?? "Solana"} · primary</span>
+        <span class="sky__chain">
+          <b>{view === "all" ? "All networks" : view === "solana" ? "Solana" : "Starknet"}</b>
+          <span class="sky__chain-note">{view === "solana" ? `${cluster} · primary` : cluster}</span>
+        </span>
         <div class="sky__balance">
-          <b class="num">{!overview ? "" : overview.error ? "—" : solText(overview.sol)}</b>
-          {!overview && !err && <span class="spinner" />}
+          {!overview && !err ? <Skeleton w="3ch" /> : <b class="num">{overview?.error ? "—" : solText(overview?.sol ?? "0")}</b>}
           <span>SOL</span>
         </div>
+        {view === "all" && (
+          <div class="sky__split">
+            <span class="sky__split-item"><Icon name="chainSolana" size={12} /><b>{overview ? solText(overview.sol) : "0"}</b><span>SOL</span></span>
+            <span class="sky__split-item"><Icon name="chainStarknet" size={12} /><b>{strkText}</b><span>STRK</span></span>
+          </div>
+        )}
         {overview?.address && (
           <span class="sky__addr">
             <code>{shortAddr(overview.address)}</code>
@@ -91,131 +191,217 @@ export function SolanaHome({
         )}
       </Sky>
       {overview && !overview.exists && !overview.error && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
-      {overview && !overview.exists && <Btn onClick={() => go("sol-send")}>Create vault</Btn>}
+      {overview && !overview.exists && <Btn onClick={create}>Create vault</Btn>}
       {overview && (
         <nav class="tiles" aria-label="Actions">
-          <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}><Icon name="send" /><span>Send</span></button>
-          <button type="button" class="tile" onClick={() => go("sol-swap")}><Icon name="swap" /><span>Swap</span></button>
-          <button type="button" class="tile" onClick={() => navigator.clipboard?.writeText(overview.address)}><Icon name="receive" /><span>Receive</span></button>
+          <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
+            <span class="tile__icon"><Icon name="send" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Send</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => go("sol-swap")}>
+            <span class="tile__icon"><Icon name="swap" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Swap</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => {
+            navigator.clipboard?.writeText(overview.address);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1200);
+          }}>
+            <span class="tile__icon"><Icon name={copied ? "check" : "receive"} size={20} /></span>
+            <span class="tile__text"><span class="tile__label">{copied ? "Copied" : "Receive"}</span></span>
+          </button>
         </nav>
       )}
-      <ul class="assets" aria-label="Assets">
-        {(view === "all" || view === "solana") && overview?.tokens.map((t) => (
-          <li class="asset" key={t.mint}>
-            <span><b>{t.symbol}</b><span class="muted small">{shortAddr(t.mint)}</span></span>
-            <b class="num">{(Number(t.amount) / 10 ** t.decimals).toLocaleString("en-US", { maximumFractionDigits: t.decimals })}</b>
-          </li>
-        ))}
-        {view === "all" && selected && (
-          <li class="asset">
-            <span><b>STRK</b><span class="muted small">Starknet</span></span>
-            <b class="num">{strk ? (Number(strk) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "—"}</b>
-          </li>
-        )}
-      </ul>
-      {overview?.error && overview.error !== "locked" && <div class="warn small">{overview.error}</div>}
+      {rows > 0 && (
+        <ul class="assets" aria-label="Assets">
+          {showSol && overview && <AssetLine symbol="SOL" note="Solana" amount={overview.error ? "—" : solText(overview.sol)} chain="chainSolana" />}
+          {showSol && overview?.tokens.map((t) => (
+            <AssetLine key={t.mint} symbol={t.symbol} note={shortAddr(t.mint)} amount={tokenText(t.amount, t.decimals)} chain="chainSolana" />
+          ))}
+          {showStrk && selected && <AssetLine symbol="STRK" note="Starknet" amount={strkText} chain="chainStarknet" />}
+        </ul>
+      )}
+      {overview?.error && overview.error !== "locked" && <div class="warn small">{friendlyError(overview.error).text}</div>}
       <Err msg={err} />
     </main>
   );
 }
 
+const HIDDEN_LINES = new Set(["Action", "Amount", "You pay", "You receive", "To"]);
+
 export function TxPreview({ preview, onSend, onBack, confirmLabel = "Sign with Ed25519 + Falcon" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; confirmLabel?: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const amount = preview.lines.find((line) => line.label === "Amount" || line.label === "You pay");
+  const to = preview.lines.find((line) => line.label === "To");
+  const rest = preview.lines.filter((line) => !HIDDEN_LINES.has(line.label));
+  const swap = preview.lines.some((line) => line.label === "You receive");
+  const creating = preview.lines.some((line) => line.value === "Create the hybrid vault");
+  const summary = creating ? "Create the hybrid vault" : swap ? "Swap through the vault" : "Send SOL from the vault";
+  const sim = preview.simulation ?? "";
+  const simKind = sim.startsWith("Simulation succeeded") ? "ok" : sim.startsWith("Simulation:") ? "bad" : "unknown";
+  const simFriendly = sim ? friendlyError(sim) : null;
+  const simText = simKind === "ok" ? "Simulation succeeded" : simFriendly?.text || "This cannot be sent yet.";
+  const reject = () => { if (preview.holdId) rpc("solanaDrop", { holdId: preview.holdId }); onBack(); };
   return (
     <main>
-      <Header title="Review" onBack={onBack} />
+      <Header title="Review" onBack={reject} right={<span class="preview__cluster">Solana {preview.cluster}</span>} />
+      {amount && (
+        <div class="summary summary--small">
+          <b class="summary__amount num">−{amount.value.replace(/^-/, "")}</b>
+          <span class="summary__usd">{summary}</span>
+        </div>
+      )}
+      {!amount && <div class="summary summary--small"><span class="summary__usd">{summary}</span></div>}
+      <div class={`sim sim--${simKind}`}>
+        <Icon name={simKind === "ok" ? "simOk" : simKind === "bad" ? "simFailed" : "simUnknown"} size={16} />
+        <span>
+          {simText}
+          {simKind === "bad" && simFriendly?.details && <ErrDetails raw={simFriendly.details} />}
+        </span>
+      </div>
       <section class="preview">
-        <p class="preview__cluster">{preview.cluster}</p>
-        {preview.lines.map((line) => (
+        {to && <div class="preview__row"><span>To</span><b><code title={to.value}>{shortAddr(to.value)}</code></b></div>}
+        <div class="preview__row"><span>From vault</span><b><code title={preview.address}>{shortAddr(preview.address)}</code></b></div>
+        <div class="preview__row"><span>Fee payer</span><b>{preview.feePayer}</b></div>
+        <div class="preview__row"><span>Nonce</span><b>{preview.nonce}</b></div>
+        {rest.map((line) => (
           <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
         ))}
-        <div class="preview__row"><span>Vault</span><b>{shortAddr(preview.address)}</b></div>
-        <div class="preview__row"><span>Nonce</span><b>{preview.nonce}</b></div>
         <div class="preview__sigs">
           {preview.signatures.map((name) => <span key={name}>{name}</span>)}
         </div>
-        <p class="muted small">{preview.feePayer}</p>
-        {preview.simulation && <p class={preview.simulation.startsWith("Simulation succeeded") ? "ok-line" : "warn small"}>{preview.simulation}</p>}
       </section>
       <Err msg={err} />
       {done && <p class="ok-line">Sent {shortAddr(done)}</p>}
-      <Btn disabled={!preview.holdId || !!done} onClick={async () => {
-        try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-      }}>{confirmLabel}</Btn>
+      <div class="preview-actions">
+        <Btn kind="ghost" onClick={reject}>Reject</Btn>
+        <Btn disabled={!preview.holdId || !!done} onClick={async () => {
+          try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+        }}>{confirmLabel}</Btn>
+      </div>
     </main>
   );
+}
+
+function FieldError({ msg }: { msg: string | null }) {
+  if (!msg) return null;
+  const f = friendlyError(msg);
+  return <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{f.text}{f.details && <ErrDetails raw={f.details} />}</span></p>;
 }
 
 export function SolanaSend({ index, accountId = "", onBack }: { index: number; accountId?: string; onBack: () => void }) {
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
+  const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    let live = true;
+    rpc<SolanaOverview>("solanaOverview", { index, accountId }).then((o) => { if (live) setOverview(o); }).catch(() => {});
+    return () => { live = false; };
+  }, [index, accountId]);
   if (preview) {
-    return <TxPreview preview={preview} onBack={() => { if (preview.holdId) rpc("solanaDrop", { holdId: preview.holdId }); setPreview(null); }} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} onBack={() => setPreview(null)} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
+  const field = err && /address|amount/i.test(err) ? err : null;
+  const screen = err && !field ? err : null;
+  const missing = overview?.exists === false;
+  const max = () => {
+    if (!overview) return;
+    const bal = BigInt(overview.sol || "0");
+    const spendable = bal > BigInt(VAULT_RENT) ? bal - BigInt(VAULT_RENT) : 0n;
+    setAmount(formatAmount(spendable.toString(), 9));
+  };
+  const create = async () => {
+    setCreating(true); setErr(null);
+    try { setPreview(await rpc("solanaCreate", { index, accountId })); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setCreating(false); }
+  };
   return (
     <main>
       <Header title="Send SOL" onBack={onBack} />
       <p class="muted small">Leaves the vault only when both Ed25519 and Falcon-512 sign. There is no Ed25519-only send.</p>
+      <div class="sol-amount">
+        <div class="sol-amount__top"><span class="label">Amount</span><button type="button" class="btn btn--ghost" onClick={max}>Max</button></div>
+        <input id="sol-amt" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
+        <span class="muted small">Balance: {overview ? solText(overview.sol) : "—"} SOL</span>
+      </div>
       <label class="label" for="sol-to">To</label>
-      <input id="sol-to" class="field" value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} spellcheck={false} />
-      <label class="label" for="sol-amt">Amount</label>
-      <input id="sol-amt" class="field" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
-      <Err msg={err} />
-      <Btn onClick={async () => {
-        setErr(null);
-        try { setPreview(await rpc("solanaPrepare", { index, accountId, to: to.trim(), sol: amount })); }
-        catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-      }}>Review</Btn>
-      <Btn kind="ghost" disabled={creating} onClick={async () => {
-        setCreating(true); setErr(null);
-        try { setPreview(await rpc("solanaCreate", { index })); }
-        catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-        finally { setCreating(false); }
-      }}>Create vault</Btn>
+      <input id="sol-to" class={`field input--mono${field && /address/i.test(field) ? " input--bad" : ""}`} value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} spellcheck={false} autoCapitalize="off" />
+      <FieldError msg={field} />
+      <Err msg={screen} />
+      {missing ? (
+        <>
+          <Btn disabled={creating} onClick={create}>Create vault</Btn>
+          <Btn kind="ghost" onClick={() => setErr("this vault is not on chain yet")}>Review</Btn>
+        </>
+      ) : (
+        <Btn onClick={async () => {
+          setErr(null);
+          try { setPreview(await rpc("solanaPrepare", { index, accountId, to: to.trim(), sol: amount })); }
+          catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+        }}>Review</Btn>
+      )}
     </main>
   );
 }
 
 export function SolanaSwap({ index, accountId = "", onBack }: { index: number; accountId?: string; onBack: () => void }) {
-  const [amount, setAmount] = useState("0.1");
-  const [quote, setQuote] = useState<{ inAmount: string; outAmount: string } | null>(null);
+  const [amount, setAmount] = useState("");
+  const [quote, setQuote] = useState<Quote | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const usdc = SOLANA_CLUSTERS["mainnet-beta"].usdc;
   if (preview) {
-    return <TxPreview preview={preview} onBack={() => { if (preview.holdId) rpc("solanaDrop", { holdId: preview.holdId }); setPreview(null); }} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} onBack={() => setPreview(null)} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
+  const quoted = quote && Number(quote.inAmount) > 0;
+  const rate = quoted ? (Number(quote.outAmount) / 1e6) / (Number(quote.inAmount) / 1e9) : 0;
+  const fee = quote?.aetherFee ? aetherFeeLine(quote.aetherFee.amount, 6, "USDC") : null;
   return (
     <main>
       <Header title="Swap" onBack={onBack} />
-      <p class="muted small">SOL to USDC through the vault. Both Ed25519 and Falcon-512 sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
-      <label class="label" for="sol-swap">SOL to USDC</label>
-      <input id="sol-swap" class="field" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
-      <Btn kind="ghost" onClick={async () => {
-        setErr(null);
-        try {
-          const lamports = Math.round(Number(amount) * 1e9);
-          setQuote(await rpc("jupiterQuote", { inputMint: WSOL, outputMint: usdc, amount: String(lamports) }));
-        } catch (e) { setQuote(null); setErr(e instanceof Error ? e.message : String(e)); }
-      }}>Get quote</Btn>
-      {quote && (
-        <section class="preview">
-          <div class="preview__row"><span>You pay</span><b>{Number(quote.inAmount) / 1e9} SOL</b></div>
-          <div class="preview__row"><span>You receive</span><b>{Number(quote.outAmount) / 1e6} USDC</b></div>
+      <div class="sol-amount">
+        <span class="label">SOL to USDC</span>
+        <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => { setAmount((e.target as HTMLInputElement).value); setQuote(null); }} placeholder="0" />
+      </div>
+      {quoted && (
+        <section class="sol-quote">
+          <div class="preview__row"><span>You pay</span><b>{formatAmount(quote.inAmount, 9)} SOL</b></div>
+          <div class="preview__row sol-quote__receive"><span>You receive</span><b>{formatAmount(quote.outAmount, 6)} USDC</b></div>
+          {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
+          <p class="sol-rate">1 SOL ≈ {rate.toLocaleString("en-US", { maximumFractionDigits: 4 })} USDC</p>
         </section>
       )}
+      <More summary="Details">
+        <p class="muted small">Both Ed25519 and Falcon-512 sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
+      </More>
       <Err msg={err} />
-      <Btn onClick={async () => {
-        setErr(null);
-        try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount })); }
-        catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-      }}>Review</Btn>
+      {quoted ? (
+        <>
+          <Btn onClick={async () => {
+            setErr(null);
+            try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount })); }
+            catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+          }}>Review</Btn>
+          <Btn kind="ghost" onClick={() => quoteNow()}>Get quote</Btn>
+        </>
+      ) : (
+        <Btn disabled={!amount} onClick={() => quoteNow()}>Get quote</Btn>
+      )}
     </main>
   );
+
+  async function quoteNow() {
+    setErr(null);
+    try {
+      const lamports = Math.round(Number(amount) * 1e9);
+      setQuote(await rpc("jupiterQuote", { inputMint: WSOL, outputMint: usdc, amount: String(lamports) }));
+    } catch (e) { setQuote(null); setErr(e instanceof Error ? e.message : String(e)); }
+  }
 }
 
 export function clusterLabel(cluster: SolanaCluster | undefined): string {

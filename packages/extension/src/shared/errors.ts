@@ -19,6 +19,12 @@ const NOT_SENT = "Nothing was sent and no fee was charged.";
 const FEES_ROSE = `Network fees rose since your review. Review again to get a new fee. ${NOT_SENT}`;
 
 const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
+  [/^this vault is not on chain yet\.?$/i, () => "This vault is not on chain yet. Create it first."],
+  [/^No relayer set, so this cannot be sent\.?$/i, () => "No relayer is set, so this cannot be sent."],
+  [/^a relayer has to pay the rent/i, () => "A relayer has to pay the rent for a new vault, and none is set."],
+  [/^Simulation:/i, () => "The simulation failed, so nothing was signed."],
+  [/^RPC error$/i, () => "The network did not answer. Try again."],
+  [/blockhash not found|Blockhash not found/i, () => "The network's recent blockhash expired. Review again."],
   // The background answers "locked" to every call after auto-lock (index.ts); the popup routes to
   // Unlock and keeps what was typed (ui/rpc.ts).
   [/^locked$/, () => "The wallet locked itself after a while without use. Unlock to continue; what you entered is kept."],
@@ -50,8 +56,10 @@ const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
     "The swap price service is busy (too many quotes for now). Wait a minute and try again."],
   [/\b429\b|too many requests|rate limit|cu limit|too fast/i, () =>
     "The network service is busy (rate limited). Wait a few seconds and try again, or add your own RPC URL in Settings."],
-  [/fetch failed|Failed to fetch|NetworkError|ECONN|ETIMEDOUT|timeout|\b50[234]\b/i, () =>
-    "Could not reach the Starknet network. Check your connection and try again."],
+  [/fetch failed|Failed to fetch|NetworkError|ECONN|ETIMEDOUT|timeout|\b50[234]\b/i, (_m, raw) =>
+    /jupiter|solana/i.test(raw)
+      ? "Could not reach Solana. Check your connection and try again."
+      : "Could not reach the Starknet network. Check your connection and try again."],
   [/Class hash .* not (found|declared)|ClassHashNotFound|is not declared/i, () =>
     "A contract this step needs is not available on this network yet."],
 ];
@@ -71,7 +79,13 @@ export function friendlyError(raw: string): FriendlyError {
   }
   // Already a sentence written by this wallet (no RPC dump): show as is.
   const technical = /RPC:|starknet_|\{|0x[0-9a-f]{20,}|Error in the called contract|execution failed/i.test(msg);
-  if (!technical) return { text: msg, details: null };
+  if (!technical) {
+    if (/^[a-z]/.test(msg)) {
+      const text = msg.charAt(0).toUpperCase() + msg.slice(1);
+      return { text: /[.!?]$/.test(text) ? text : `${text}.`, details: msg };
+    }
+    return { text: msg, details: null };
+  }
   const reason = revertReason(msg);
   if (reason) return { text: `The contract refused this transaction: ${reason}. Nothing changed.`, details: msg };
   return { text: "The network refused this request. Open Details for the technical message.", details: msg };

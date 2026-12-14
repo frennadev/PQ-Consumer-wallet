@@ -46,6 +46,12 @@ services:
       # token. Leave empty for the USDC-only view. Set it in the dashboard. Never commit it.
       - key: PQ_SOLANA_RPC
         sync: false
+      # Public key that receives the 0.8% Jupiter fee on Solana swaps.
+      # The wallet code uses this address when the variable is empty. Set another
+      # base58 address here to override it. Not a secret.
+      - key: AETHER_SWAP_FEE_WALLET
+        value: BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG
+        sync: false
     headers:
       - path: /*
         name: Content-Security-Policy
@@ -105,6 +111,12 @@ services:
       # token. Leave empty for the USDC-only view. Set it in the dashboard. Never commit it.
       - key: PQ_SOLANA_RPC
         sync: false
+      # Public key that receives the 0.8% Jupiter fee on Solana swaps.
+      # The wallet code uses this address when the variable is empty. Set another
+      # base58 address here to override it. Not a secret.
+      - key: AETHER_SWAP_FEE_WALLET
+        value: BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG
+        sync: false
     headers:
       - path: /*
         name: Content-Security-Policy
@@ -128,7 +140,7 @@ services:
         value: noindex, nofollow
 
   # Fee-paying relayer for the Solana vault. It signs as the fee payer only.
-  # Whether users are charged is undecided: this service does not charge.
+  # This service does not charge. The 0.8% swap fee is Jupiter's platform fee in the wallet.
   # starter stays awake. The free plan sleeps after 15 minutes, which drops the
   # in-memory rate limits and makes the first request after idle wait for a boot.
   - type: web

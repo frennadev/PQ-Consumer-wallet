@@ -51,6 +51,22 @@ describe("friendly error messages", () => {
     expect(friendlyError(raw).text).toMatch(want);
   });
 
+  it("solana messages become a sentence, and the raw text stays in details", () => {
+    expect(friendlyError("this vault is not on chain yet")).toEqual({
+      text: "This vault is not on chain yet. Create it first.",
+      details: "this vault is not on chain yet",
+    });
+    expect(friendlyError("enter an amount")).toEqual({ text: "Enter an amount.", details: "enter an amount" });
+    expect(friendlyError("that is not a Solana address")).toEqual({
+      text: "That is not a Solana address.",
+      details: "that is not a Solana address",
+    });
+    const sim = 'Simulation: {"InstructionError":[0,"Custom"]}';
+    expect(friendlyError(sim).text).toBe("The simulation failed, so nothing was signed.");
+    expect(friendlyError(sim).details).toBe(sim);
+    expect(friendlyError("Jupiter quote fetch failed").text).toMatch(/Could not reach Solana/);
+  });
+
   it("status codes inside hex do not count as HTTP errors", () => {
     const raw = "RPC: starknet_call {\"calldata\": [\"0xab4291\", \"0x5021\"]} 40: Contract error";
     expect(friendlyError(raw).text).not.toMatch(/rate limited|Could not reach/);

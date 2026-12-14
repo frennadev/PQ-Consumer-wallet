@@ -7,8 +7,8 @@ import { associatedTokenAddress, b58decode, b58encode, findVaultPda, isVaultDoma
 describe("Solana vault codec", () => {
   it("derives the frozen program address for a fixed identity", () => {
     const found = findVaultPda(new Uint8Array(32).fill(1));
-    expect(found.bump).toBe(254);
-    expect(bytesToHex(found.address)).toBe("1eac5477b3b9501d79991099388d2d075c3bcadc7c3b98e0b566f1cfd56d1377");
+    expect(found.bump).toBe(255);
+    expect(bytesToHex(found.address)).toBe("0432a68b0d3398919eb1f62b74f6800dbe12d28d825f113ef6b1acddc8a0fbcf");
   });
 
   it("binds a spend to the vault domain, so an Ed25519 signature alone is not a spend", () => {
@@ -37,6 +37,6 @@ describe("Solana vault codec", () => {
     expect(DEFAULT_SOLANA_CLUSTER).toBe("mainnet-beta");
     expect(solanaClusterOf(undefined)).toBe("mainnet-beta");
     expect(solanaClusterOf("devnet")).toBe("devnet");
-    expect(SOLANA_PROGRAM_ID).toBe("9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk");
+    expect(SOLANA_PROGRAM_ID).toBe("FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK");
   });
 });

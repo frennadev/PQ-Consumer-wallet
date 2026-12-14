@@ -3,7 +3,7 @@
 // is undecided (Dec 14, 2026). Do not add a fee, a treasury account, or a payout.
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 
-export const VAULT_PROGRAM_ID = "9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk";
+export const VAULT_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 export const VAULT_LEN = 3300;
 /** Falcon verify plus a swap CPI. Above this, the relayer will not sign. */
 export const MAX_COMPUTE_UNITS = 1_400_000;

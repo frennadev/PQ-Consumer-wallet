@@ -11,9 +11,16 @@ if [[ "${AETHER_DEPLOY_CONFIRM:-}" != "mainnet" ]]; then
   exit 1
 fi
 
-: "${PROGRAM_KEYPAIR:?path to the program keypair, kept outside the repo}"
-: "${UPGRADE_AUTHORITY:?upgrade authority keypair path, or a pubkey if the authority signs another way}"
+# Default filenames. Keep both files outside git. The program pubkey is
+# FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK and the deployer pubkey is
+# FELEZByJchYDpUbvedvoiVXYVtfgKtFS3u1FShpyxjAT.
+PROGRAM_KEYPAIR="${PROGRAM_KEYPAIR:-solana-vault-program.json}"
+UPGRADE_AUTHORITY="${UPGRADE_AUTHORITY:-solana-deployer.json}"
 : "${SOLANA_RPC_URL:?mainnet RPC URL}"
+if [[ ! -f "$PROGRAM_KEYPAIR" || ! -f "$UPGRADE_AUTHORITY" ]]; then
+  echo "Need solana-vault-program.json and solana-deployer.json (or PROGRAM_KEYPAIR and UPGRADE_AUTHORITY)." >&2
+  exit 1
+fi
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT/solana"

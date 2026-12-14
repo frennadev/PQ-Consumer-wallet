@@ -1,7 +1,7 @@
 // Turns a Jupiter swap-instructions response into one vault CPI. Compute-budget
 // instructions stay outside the vault. The vault is the only signer of the route.
-import { COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, WSOL } from "./solana-net.js";
-import { b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
+import { COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, WSOL } from "./solana-net.js";
+import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
 
 export const SWAP_CU_LIMIT = 1_400_000;
@@ -126,12 +126,47 @@ export function compileVaultSwap(args: {
   });
 }
 
-export function swapPreviewLines(pay: SwapLeg, receive: SwapLeg, instructions: number): { label: string; value: string }[] {
+/**
+ * Quote URL. `feeBps` is omitted when the fee wallet is unset, so Jupiter charges nothing.
+ * Exact-in swaps take the platform fee from the output mint.
+ */
+export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null): string {
+  const fee = feeBps && feeBps > 0 ? `&platformFeeBps=${feeBps}` : "";
+  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=50&onlyDirectRoutes=true&maxAccounts=32${fee}`;
+}
+
+/**
+ * Token account that receives the platform fee. Jupiter requires one associated
+ * account of the fee wallet for the mint it charges (the output mint on an exact-in swap).
+ */
+export function swapFeeAccount(feeWallet: string, mint: string): string {
+  return b58encode(associatedTokenAddress(b58decode(feeWallet), b58decode(mint)));
+}
+
+/**
+ * Fee in raw token units. Jupiter's `outAmount` is what the user receives after the fee,
+ * so the fee is `out * bps / (10000 - bps)`. A reported `platformFee.amount` wins when present.
+ */
+export function swapFeeRaw(outAmount: string, reported?: string, bps = SWAP_FEE_BPS): string {
+  if (reported && /^[0-9]+$/.test(reported) && reported !== "0") return reported;
+  const out = BigInt(outAmount);
+  const den = 10_000n - BigInt(bps);
+  if (den <= 0n) return "0";
+  return (out * BigInt(bps) / den).toString();
+}
+
+export function aetherFeeLine(amountRaw: string, decimals: number, symbol: string): { label: string; value: string } {
+  return { label: "Aetherbase fee 0.8%", value: `${formatAmount(amountRaw, decimals)} ${symbol}` };
+}
+
+export function swapPreviewLines(pay: SwapLeg, receive: SwapLeg, instructions: number, fee?: { amount: string; decimals: number; symbol: string }): { label: string; value: string }[] {
   const paySymbol = pay.mint === WSOL ? "SOL" : pay.symbol;
   const receiveSymbol = receive.mint === WSOL ? "SOL" : receive.symbol;
-  return [
+  const lines = [
     { label: "You pay", value: `${formatAmount(pay.amount, pay.decimals)} ${paySymbol}` },
     { label: "You receive", value: `at least ${formatAmount(receive.amount, receive.decimals)} ${receiveSymbol}` },
-    { label: "Route", value: `${instructions} instruction${instructions === 1 ? "" : "s"} inside the vault` },
   ];
+  if (fee) lines.push(aetherFeeLine(fee.amount, fee.decimals, fee.symbol));
+  lines.push({ label: "Route", value: `${instructions} instruction${instructions === 1 ? "" : "s"} inside the vault` });
+  return lines;
 }

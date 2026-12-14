@@ -6,13 +6,49 @@ The wallet's Solana cluster defaults to mainnet. Nothing in this repository has 
 
 | | |
 |---|---|
-| Program id | `9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk` |
+| Program id | `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK` |
+| Program keypair file | `solana-vault-program.json` (outside git; we hold it) |
+| Deployer / upgrade authority | `FELEZByJchYDpUbvedvoiVXYVtfgKtFS3u1FShpyxjAT` |
+| Deployer keypair file | `solana-deployer.json` (outside git) |
+| Relayer fee payer | `D5661mMz9jxv93g22qDXLiELeCkf57EdgXfyYM2QaGpG` |
 | Crate | `solana/vault` (`aether_vault.so`) |
 | Built with | cargo-build-sbf 4.5.0, platform-tools v1.57, SBF Rust 1.95.0 |
 | ELF size (this build) | 151,904 bytes |
 | Status | Not deployed. The same id is intended on devnet and mainnet. |
 
-The program keypair stays outside the repo. `solana/deploy/mainnet.sh` refuses to run unless `AETHER_DEPLOY_CONFIRM=mainnet`. It reads `PROGRAM_KEYPAIR`, `UPGRADE_AUTHORITY`, and `SOLANA_RPC_URL` from the environment and does not print the secret.
+The two keypair files stay outside the repo. `solana/deploy/mainnet.sh` refuses to run unless `AETHER_DEPLOY_CONFIRM=mainnet`. It defaults to those filenames, reads `SOLANA_RPC_URL` from the environment, and does not print a secret.
+
+### Mainnet deploy
+
+Do not run this until there is a separate go-ahead. It does not pass `--final`.
+
+From the directory that holds the two keypair files:
+
+```bash
+solana-keygen pubkey solana-vault-program.json
+# FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK
+
+solana-keygen pubkey solana-deployer.json
+# FELEZByJchYDpUbvedvoiVXYVtfgKtFS3u1FShpyxjAT
+
+export AETHER_DEPLOY_CONFIRM=mainnet
+export SOLANA_RPC_URL='https://your-mainnet-rpc.example'
+export PROGRAM_KEYPAIR=solana-vault-program.json
+export UPGRADE_AUTHORITY=solana-deployer.json
+./solana/deploy/mainnet.sh
+```
+
+That script builds `aether-vault` and runs:
+
+```bash
+solana program deploy \
+  --program-id solana-vault-program.json \
+  --upgrade-authority solana-deployer.json \
+  --url "$SOLANA_RPC_URL" \
+  target/deploy/aether_vault.so
+```
+
+The working directory of that command is `solana/`. Do not add `--final`.
 
 ### Upgrade authority
 
@@ -21,7 +57,7 @@ The program stays upgradeable. `solana/deploy/mainnet.sh` deploys with `--upgrad
 After the program is on mainnet, move the authority off the hot key that paid for the deploy, onto a Squads multisig or a hardware wallet:
 
 ```bash
-solana program set-upgrade-authority 9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk \
+solana program set-upgrade-authority FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK \
   --new-upgrade-authority <SQUADS_OR_LEDGER_PUBKEY> \
   --upgrade-authority <CURRENT_AUTHORITY>
 ```
@@ -33,7 +69,7 @@ Keep that authority. It is what closes the program later and returns the rent.
 When the program itself should go away, the upgrade authority closes it and names who receives the rent. This is separate from closing a user's vault.
 
 ```bash
-solana program close 9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk \
+solana program close FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK \
   --recipient <RECIPIENT_PUBKEY> \
   --authority <UPGRADE_AUTHORITY_KEYPAIR> \
   --bypass-warning \
@@ -74,10 +110,10 @@ Measured on the local SVM (Mollusk), one run of the current binary. Falcon verif
 
 | Instruction | Compute units |
 |---|---:|
-| Falcon-512 verify only | 296,117 |
-| Vault SOL spend | 314,702 |
-| Vault SPL spend | 305,885 |
-| Vault CPI spend | 315,638 |
+| Falcon-512 verify only | 296,064 |
+| Vault SOL spend | 304,267 |
+| Vault SPL spend | 315,744 |
+| Vault CPI spend | 315,573 |
 
 The transaction requests a 1,400,000 CU limit. A swap's compute-budget instructions stay outside the vault. The relayer refuses a limit above 1,400,000 and a priority budget above 0.001 SOL. That cap is abuse protection.
 
@@ -103,7 +139,59 @@ Secrets are `sync: false` and are entered in the Render dashboard, not in git:
 
 `/health` returns 200 even when those are missing, so the first deploy can finish before the secrets are saved. `/v1/relay` returns 503 until both the key and the RPC URL are set.
 
-The process pays the network fee and, for a new vault, the rent. It does not charge the user, and it has no treasury. Whether it should charge is still an open decision.
+The process pays the network fee and, for a new vault, the rent. It does not charge the user, and it has no treasury. The only charge in the product is the 0.8% Jupiter platform fee on Solana swaps. Sends, staking, dapp calls, and vault actions stay free.
+
+### Hosting the relayer on Render
+
+1. Push `render.yaml` on `main`. In the Render dashboard choose **New → Blueprint**, connect this GitHub repository, and apply the Blueprint. Render creates `aether-relayer` plus the two preview sites.
+2. Open the `aether-relayer` service. The health check path is `/health`. The start command is `npm start -w packages/relayer`, which binds `0.0.0.0:$PORT`.
+3. Set the secret env vars in the dashboard. They are `sync: false`, so the Blueprint does not store the values.
+
+| Variable | What it is | Example format |
+|---|---|---|
+| `NODE_VERSION` | Node used to build and run | `24` |
+| `SOLANA_CLUSTER` | Cluster name reported by `/health` | `mainnet-beta` |
+| `VAULT_PROGRAM_ID` | Program the relayer will sponsor. Leave empty to use the default. | `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK` |
+| `SOLANA_RPC_URL` | HTTPS JSON-RPC the relayer uses to load lookup tables and token accounts | `https://mainnet.helius-rpc.com/?api-key=YOUR_KEY` |
+| `RELAYER_FEE_PAYER` | Secret key of the fee payer. The public key must be `D5661mMz9jxv93g22qDXLiELeCkf57EdgXfyYM2QaGpG`. Never commit this value. | a base58 64-byte secret, or a JSON array of 64 bytes such as `[1,2,3]` |
+
+4. The preview sites also take these. `PQ_RELAYER_URL` is filled from the relayer's public URL. Set the others in each site's environment before the next build.
+
+| Variable | What it is | Example format |
+|---|---|---|
+| `PQ_NETWORK` | Which Starknet network the preview builds | `SN_SEPOLIA` or `SN_MAIN` |
+| `PQ_RELAYER_URL` | Public origin of `aether-relayer` | `https://aether-relayer.onrender.com` |
+| `PQ_SOLANA_RPC` | Optional full node so the wallet can list every SPL token. Empty means USDC only. | `https://mainnet.helius-rpc.com/?api-key=YOUR_KEY` |
+| `PQ_VOYAGER_API_KEY` | Optional Voyager key for Starknet token lists | a single token string |
+| `AETHER_SWAP_FEE_WALLET` | Public key that receives the 0.8% swap fee. Empty uses the default below. Set another base58 address to override it. | `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG` |
+
+5. Jupiter takes the platform fee in the output mint of an exact-in swap. The fee wallet's associated token account for that mint has to exist before a swap can pay it. The vault does not create these accounts. The default fee wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. These are the accounts for the common output mints. SOL and wSOL share the wrapped-SOL mint.
+
+| Output | Mint | Fee token account |
+|---|---|---|
+| SOL / wSOL | `So11111111111111111111111111111111111111112` | `BtjezxYtPDFxmEbLBXRxZngLoSjw9rvq5MyEAc1KPcCH` |
+| USDC | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | `9XguCjdcWdeXoqqcjKxgHz3BP1a95wAps8LrxNaRZmqZ` |
+| USDT | `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | `3NBqN9385VGjsawXw25V9xeSa2b2H1RKjq4641FwHJhf` |
+
+Create each one once, from a funded account. Do not run these until you mean to. They are transactions.
+
+```bash
+spl-token create-account So11111111111111111111111111111111111111112 --owner BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG --fee-payer solana-deployer.json
+spl-token create-account EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v --owner BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG --fee-payer solana-deployer.json
+spl-token create-account Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB --owner BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG --fee-payer solana-deployer.json
+```
+
+If `AETHER_SWAP_FEE_WALLET` is set to a different address, create the same three accounts for that address instead. A swap whose output mint has no fee account cannot collect the fee.
+
+6. Confirm the service is live. `/health` returns 200 even before the secrets are saved. `/v1/info` returns 503 until the fee payer and RPC URL are set, then 200 with the public fee payer and the program id.
+
+```bash
+curl -fsS https://aether-relayer.onrender.com/health
+# {"ok":true,"cluster":"mainnet-beta","programId":"FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK","configured":true}
+
+curl -fsS https://aether-relayer.onrender.com/v1/info
+# {"feePayer":"D5661mMz9jxv93g22qDXLiELeCkf57EdgXfyYM2QaGpG","programId":"FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK","cluster":"mainnet-beta"}
+```
 
 It only signs a transaction whose instructions are the vault program or the compute-budget program, and whose only signer is the fee payer. A versioned transaction may use up to three address lookup tables. The relayer loads those tables from `SOLANA_RPC_URL` and still refuses any program other than the vault and the compute budget. A close (tag 6) is sponsored only when the rent destination is the fee payer, which is the account that paid the rent, and only when `getTokenAccountsByOwner` shows no remaining token balance. Every token account that still exists must be in the instruction so it can be closed too. A vault is limited to 6 relays a minute, the process to 60 a minute, and one Ed25519 identity to 3 new vaults an hour. Those counters are in memory: a second instance would not share them.
 
@@ -120,6 +208,8 @@ Put **5 SOL** on the fee payer before announcing the relayer.
 Settings defaults to Solana mainnet. Devnet is a switch in Settings, for testing. `PQ_RELAYER_URL` is inlined at build time. On Render, both preview sites take it from the `aether-relayer` service (`RENDER_EXTERNAL_URL`). A URL saved in Settings replaces it. With neither set, the wallet can simulate and will not broadcast.
 
 Reads use `https://solana-rpc.publicnode.com` on mainnet when `PQ_SOLANA_RPC` is empty, and then the token list is USDC only, because that public RPC blocks `getTokenAccountsByOwner`. Set `PQ_SOLANA_RPC` to an https full node (Helius or similar) to list every SPL token. The value is a build env var and is not committed. Devnet reads use `https://api.devnet.solana.com`. Jupiter quotes use `https://lite-api.jup.ag` and only on mainnet, so a swap is compiled and signed here and checked on the local SVM. It is not sent. None of these default URLs embed an API key.
+
+Mainnet swaps add `platformFeeBps=80` and name the fee wallet's associated token account for the output mint. The default wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. Setting `AETHER_SWAP_FEE_WALLET` to another base58 address replaces it. The quote card and the review show `Aetherbase fee 0.8%` with the amount. The relayer still does not charge.
 
 Rotate, recovery, and close are in Settings, under Solana vault. Stage the new key, then confirm it. The vault address stays the one derived from the original Ed25519 key. Close asks for both signatures and returns the rent to the account that paid it.
 

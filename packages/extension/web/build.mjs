@@ -37,10 +37,12 @@ await esbuild.build({
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
     __PQ_SOLANA_RPC__: JSON.stringify(process.env.PQ_SOLANA_RPC ?? ""),
     __PQ_RELAYER_URL__: JSON.stringify(process.env.PQ_RELAYER_URL ?? ""),
+    __AETHER_SWAP_FEE_WALLET__: JSON.stringify(process.env.AETHER_SWAP_FEE_WALLET ?? ""),
   },
 });
 writeFileSync(resolve(out, "index.html"), page(network));
 copyFileSync(resolve(here, "../static/styles.css"), resolve(out, "styles.css"));
+copyFileSync(resolve(here, "../static/tokens-polish.css"), resolve(out, "tokens-polish.css"));
 cpSync(resolve(here, "../static/brand"), resolve(out, "brand"), { recursive: true });
 cpSync(resolve(here, "../static/tokens"), resolve(out, "tokens"), { recursive: true });
 console.log(`web preview (${network}) built in ${out}`);

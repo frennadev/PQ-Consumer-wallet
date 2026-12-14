@@ -18,6 +18,8 @@ if (BUILTIN_RPC && !/^https:\/\/[^\s"']+$/.test(BUILTIN_RPC)) throw new Error("P
 // Full-node RPC (getTokenAccountsByOwner) and the relayer. Empty is valid. Never print the values.
 const SOLANA_RPC = (process.env.PQ_SOLANA_RPC ?? "").trim();
 const RELAYER_URL = (process.env.PQ_RELAYER_URL ?? "").trim();
+const SWAP_FEE_WALLET = (process.env.AETHER_SWAP_FEE_WALLET ?? "").trim();
+if (SWAP_FEE_WALLET && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(SWAP_FEE_WALLET)) throw new Error("AETHER_SWAP_FEE_WALLET must be a base58 public key");
 function originOf(url, name) {
   if (!url) return "";
   let parsed;
@@ -76,6 +78,7 @@ const common = {
     __PQ_BUILTIN_RPC__: JSON.stringify(MAINNET ? BUILTIN_RPC : ""),
     __PQ_SOLANA_RPC__: JSON.stringify(SOLANA_RPC),
     __PQ_RELAYER_URL__: JSON.stringify(RELAYER_URL),
+    __AETHER_SWAP_FEE_WALLET__: JSON.stringify(SWAP_FEE_WALLET),
   },
 };
 

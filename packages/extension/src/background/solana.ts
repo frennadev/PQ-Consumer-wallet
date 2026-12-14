@@ -7,8 +7,8 @@ import * as store from "./store.js";
 import type { SolanaVaultRecord } from "./store.js";
 import { keysFor, isUnlocked, sessionSeed } from "./wallet.js";
 import {
-  DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
-  configuredRelayerUrl, configuredSolanaRpc, solanaClusterOf, type SolanaCluster,
+  DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
+  configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
@@ -16,7 +16,7 @@ import {
   spendMessage, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import { lookupAddresses } from "../shared/solana-tx.js";
-import { compileVaultSwap, innerSwapInstructions, swapCpiAction, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { compileVaultSwap, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -314,7 +314,23 @@ export async function createVault(index: number): Promise<SolanaPreview & { hold
   id.ed.secretKey.fill(0);
   const data = concatBytes(Uint8Array.of(0), id.ed.publicKey, id.falconPublic, u64(0n), u64(lamports), edSig);
   const info = await relayerInfo();
-  if (!info) throw new Error("a relayer has to pay the rent for a new vault, and none is set");
+  const preview: SolanaPreview = {
+    cluster: SOLANA_CLUSTERS[await cluster()].label,
+    address: b58encode(id.pda.address),
+    nonce: "0",
+    lines: [
+      { label: "Action", value: "Create the hybrid vault" },
+      { label: "Rent", value: `${VAULT_RENT / 1e9} SOL, paid by the relayer` },
+      { label: "Signatures", value: "Ed25519 now. Falcon is required on the first spend." },
+    ],
+    signatures: ["Ed25519"],
+    feePayer: info ? "Relayer submits this and covers the rent" : "No relayer set, so this cannot be sent",
+    relayer: info?.url,
+  };
+  if (!info) {
+    preview.simulation = "No relayer set, so this cannot be sent";
+    return { ...preview, holdId: "" };
+  }
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const bytes = compileLegacy({
     signers: [b58decode(info.feePayer)],
@@ -327,22 +343,7 @@ export async function createVault(index: number): Promise<SolanaPreview & { hold
       data,
     }],
   });
-  const preview: SolanaPreview = {
-    cluster: SOLANA_CLUSTERS[await cluster()].label,
-    address: b58encode(id.pda.address),
-    nonce: "0",
-    lines: [
-      { label: "Action", value: "Create the hybrid vault" },
-      { label: "Rent", value: `${VAULT_RENT / 1e9} SOL, paid by the relayer` },
-      { label: "Signatures", value: "Ed25519 now. Falcon is required on the first spend." },
-    ],
-    signatures: ["Ed25519"],
-    feePayer: "Relayer submits this and covers the rent",
-    relayer: info.url,
-  };
-  const holdId = crypto.randomUUID();
-  held.set(holdId, { bytes, preview });
-  return { ...preview, holdId };
+  return finishHold(preview, bytes, info);
 }
 
 /** A dapp message. Vault-domain bytes are refused so this cannot become a spend. */
@@ -377,10 +378,18 @@ export async function jupiterQuote(inputMint: string, outputMint: string, amount
   const c = await cluster();
   const base = SOLANA_CLUSTERS[c].jupiter;
   if (!base) throw new Error("Jupiter quotes run on Solana mainnet");
-  const url = `${base}/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=50&onlyDirectRoutes=true&maxAccounts=32`;
+  const feeWallet = configuredSwapFeeWallet();
+  const url = `${base}${jupiterQuotePath(inputMint, outputMint, amount, feeWallet ? SWAP_FEE_BPS : null)}`;
   const res = await fetch(url);
   if (!res.ok) throw new Error("Jupiter did not return a quote");
-  return res.json() as Promise<{ inAmount: string; outAmount: string; inputMint: string; outputMint: string; otherAmountThreshold?: string }>;
+  const quote = await res.json() as {
+    inAmount: string; outAmount: string; inputMint: string; outputMint: string; otherAmountThreshold?: string;
+    platformFee?: { amount?: string; feeBps?: number };
+  };
+  const fee = feeWallet
+    ? { bps: SWAP_FEE_BPS, amount: swapFeeRaw(quote.outAmount, quote.platformFee?.amount), mint: outputMint, account: swapFeeAccount(feeWallet, outputMint) }
+    : null;
+  return { ...quote, aetherFee: fee };
 }
 
 export async function prepareSolSwap(index: number, accountId: string, sol: string): Promise<SolanaPreview & { holdId: string }> {
@@ -393,16 +402,19 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
   const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
   const quote = await jupiterQuote(WSOL, meta.usdc, lamports.toString());
+  const { aetherFee, ...quoteResponse } = quote;
+  const ixBody: Record<string, unknown> = {
+    quoteResponse,
+    userPublicKey: overview.address,
+    wrapAndUnwrapSol: true,
+    dynamicComputeUnitLimit: false,
+    skipUserAccountsRpcCalls: true,
+  };
+  if (aetherFee) ixBody.feeAccount = aetherFee.account;
   const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      quoteResponse: quote,
-      userPublicKey: overview.address,
-      wrapAndUnwrapSol: true,
-      dynamicComputeUnitLimit: false,
-      skipUserAccountsRpcCalls: true,
-    }),
+    body: JSON.stringify(ixBody),
   });
   if (!ixRes.ok) throw new Error("Jupiter did not return a route");
   const route = await ixRes.json() as JupiterSwapInstructions;
@@ -434,6 +446,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
       { symbol: "SOL", amount: quote.inAmount, decimals: 9, mint: WSOL },
       { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
       inner.length,
+      aetherFee ? { amount: aetherFee.amount, decimals: 6, symbol: "USDC" } : undefined,
     ),
     signatures: ["Ed25519", "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",

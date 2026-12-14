@@ -133,7 +133,7 @@ function App() {
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;
     default: return chainView === "starknet"
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} reload={reload} />;
   }
   }
 }

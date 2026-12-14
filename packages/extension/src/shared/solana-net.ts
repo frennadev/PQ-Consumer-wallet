@@ -6,7 +6,9 @@ export type SolanaCluster = "mainnet-beta" | "devnet";
 export type ChainName = "solana" | "starknet";
 
 /** The vault program id. The same key is used on every cluster; mainnet is not deployed until the owner says so. */
-export const SOLANA_PROGRAM_ID = "9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk";
+export const SOLANA_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
+/** Jupiter platform fee on Solana swaps only. 80 basis points is 0.8%. Sends and vault actions are not charged. */
+export const SWAP_FEE_BPS = 80;
 
 export const SOLANA_CLUSTERS: Record<SolanaCluster, {
   label: string;
@@ -50,9 +52,12 @@ export const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 export const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
 export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+/** Mainnet wallet that receives the 0.8% Jupiter fee. A build can replace it with AETHER_SWAP_FEE_WALLET. */
+export const DEFAULT_SWAP_FEE_WALLET = "BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG";
 
 declare const __PQ_SOLANA_RPC__: string | undefined;
 declare const __PQ_RELAYER_URL__: string | undefined;
+declare const __AETHER_SWAP_FEE_WALLET__: string | undefined;
 
 /** HTTPS RPC that can answer getTokenAccountsByOwner. Empty uses the public RPC and a USDC-only balance. Never committed. */
 export function configuredSolanaRpc(): string {
@@ -69,4 +74,13 @@ export function configuredRelayerUrl(): string {
   if (/^https:\/\/\S+$/.test(raw)) return raw;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(raw)) return raw;
   return "";
+}
+
+/**
+ * Public key that receives the 0.8% Jupiter platform fee on Solana swaps.
+ * A base58 value in the build replaces the mainnet default. Never a secret.
+ */
+export function configuredSwapFeeWallet(): string {
+  const raw = typeof __AETHER_SWAP_FEE_WALLET__ !== "undefined" ? __AETHER_SWAP_FEE_WALLET__.trim() : "";
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(raw) ? raw : DEFAULT_SWAP_FEE_WALLET;
 }
