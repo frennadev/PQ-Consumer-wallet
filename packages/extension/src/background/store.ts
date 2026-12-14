@@ -46,6 +46,15 @@ interface LocalShape {
   testTransfers?: Record<string, { hash: string; at: number; address: string }>;
   /** Origin -> the chain that site last spoke. Used to open the wallet on that chain. */
   dappChains?: Record<string, "solana" | "starknet">;
+  /** Solana vault identity stays put when the signing key rotates. */
+  solanaVaults?: Record<string, SolanaVaultRecord>;
+}
+
+export interface SolanaVaultRecord {
+  identityIndex: number;
+  signingIndex: number;
+  recoveryIndex?: number;
+  pending?: { role: "rotate" | "recover"; index: number; hash: string };
 }
 
 export interface PendingKeyChange {

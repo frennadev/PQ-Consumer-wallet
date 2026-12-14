@@ -47,3 +47,26 @@ export function chainOf(value: unknown): ChainName {
 
 export const WSOL = "So11111111111111111111111111111111111111112";
 export const SYSTEM_PROGRAM = "11111111111111111111111111111111";
+export const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
+export const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
+declare const __PQ_SOLANA_RPC__: string | undefined;
+declare const __PQ_RELAYER_URL__: string | undefined;
+
+/** HTTPS RPC that can answer getTokenAccountsByOwner. Empty uses the public RPC and a USDC-only balance. Never committed. */
+export function configuredSolanaRpc(): string {
+  const raw = typeof __PQ_SOLANA_RPC__ !== "undefined" ? __PQ_SOLANA_RPC__.trim() : "";
+  return /^https:\/\/\S+$/.test(raw) ? raw : "";
+}
+
+/**
+ * Relayer origin from the build. On Render this is the aether-relayer service URL.
+ * A URL saved in settings replaces it. Empty in local builds until PQ_RELAYER_URL is set.
+ */
+export function configuredRelayerUrl(): string {
+  const raw = typeof __PQ_RELAYER_URL__ !== "undefined" ? __PQ_RELAYER_URL__.trim().replace(/\/$/, "") : "";
+  if (/^https:\/\/\S+$/.test(raw)) return raw;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(raw)) return raw;
+  return "";
+}

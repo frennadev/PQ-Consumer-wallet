@@ -21,10 +21,21 @@
 //! ```
 //!
 //! Tags: 0 init, 1 execute, 2 start recovery, 3 finish recovery, 4 falcon-only
-//! measure (no fund movement).
+//! measure (no fund movement), 5 stage a key (Ed25519 only, no Falcon signature),
+//! 6 close the vault (both signatures). Close returns the rent to the account
+//! that paid it at init.
 //!
-//! Execute actions: 0 transfer SOL, 1 transfer SPL, 2 arbitrary CPI, 3 rotate,
-//! 4 set recovery, 5 cancel recovery.
+//! A Falcon signature is 666 bytes and a Falcon public key is 897. They do not
+//! fit in one 1232-byte packet, so rotation and recovery stage the new key first
+//! (tag 5, current Ed25519 only) and the both-signature step only commits a
+//! 32-byte hash of that staged key.
+//!
+//! Execute actions: 0 transfer SOL, 1 transfer SPL, 2 arbitrary CPI (account
+//! indexes, at most 8 instructions), 3 rotate, 4 set recovery, 5 cancel recovery.
+//! Finish recovery (tag 3) promotes the backup key. Its action is the byte 7.
+//! Close (tag 6) uses action byte 8. The vault must hold exactly its rent, and
+//! every token account passed in must already be empty. Those token accounts
+//! are closed in the same instruction. Their rent goes to the same payer.
 //!
 //! The signed bytes are `domain || sha256(vault || tag || nonce || expiry || action)`.
 //! Init uses a different domain and is signed only by Ed25519, over the Falcon
@@ -76,9 +87,12 @@ pub const E_CPI: u32 = 7;
 pub const E_TAMPER: u32 = 8;
 pub const E_PDA: u32 = 9;
 pub const E_RENT: u32 = 10;
+/// A token account still holds tokens, so the vault cannot be closed.
+pub const E_CLOSE: u32 = 11;
 
 pub const SIGN_DOMAIN: &[u8] = b"aetherbase-vault-v1";
 pub const INIT_DOMAIN: &[u8] = b"aetherbase-vault-init-v1";
+pub const STAGE_DOMAIN: &[u8] = b"aetherbase-vault-stage-v1";
 pub const START_ACTION: &[u8] = &[6];
 
 const DISC: &[u8; 8] = b"AETHRVT1";
@@ -93,7 +107,13 @@ const OFF_DELAY: usize = 1108;
 const OFF_READY: usize = 1116;
 const OFF_BACKUP_ED: usize = 1124;
 const OFF_BACKUP_FALCON: usize = 1156;
-pub const VAULT_LEN: usize = 2180;
+/// Staged key. Written by tag 5. Rotate and set-recovery commit it, then clear the hash.
+const OFF_PENDING_ED: usize = 2180;
+const OFF_PENDING_FALCON: usize = 2212;
+const OFF_PENDING_HASH: usize = 3236;
+/// Account that paid the vault's rent at init. Close refunds here and nowhere else.
+pub const OFF_RENT_PAYER: usize = 3268;
+pub const VAULT_LEN: usize = 3300;
 
 const SYSTEM: Address = Address::new_from_array([0u8; 32]);
 const TOKEN: Address = Address::new_from_array([
@@ -106,7 +126,7 @@ const TOKEN_2022: Address = Address::new_from_array([
 ]);
 
 const HEADER: usize = 1 + 8 + 8 + 64 + FALCON_512_SIGNATURE_LEN;
-const MAX_CPI_IX: usize = 4;
+const MAX_CPI_IX: usize = 8;
 const MAX_CPI_ACCOUNTS: usize = 32;
 
 pub fn pq_scheme_supported(scheme: u8) -> bool {
@@ -148,6 +168,16 @@ pub fn spend_digest(vault: &[u8; 32], tag: u8, nonce: u64, expiry: u64, action: 
     hashv(&[vault, &[tag], &nonce.to_le_bytes(), &expiry.to_le_bytes(), action])
 }
 
+/// sha256(new ed25519 || falcon wire). The both-signature step commits this, not the key bytes.
+pub fn pending_hash(ed: &[u8; 32], wire: &[u8]) -> [u8; 32] {
+    hashv(&[ed, wire])
+}
+
+/// sha256(vault || current ed25519 || new ed25519 || falcon wire), then [`STAGE_DOMAIN`].
+pub fn stage_digest(vault: &[u8; 32], current_ed: &[u8; 32], new_ed: &[u8; 32], wire: &[u8]) -> [u8; 32] {
+    hashv(&[vault, current_ed, new_ed, wire])
+}
+
 pub fn init_digest(
     program_id: &[u8; 32],
     ed25519: &[u8; 32],
@@ -172,8 +202,9 @@ pub fn process_instruction(
     let tag = *data.first().ok_or(ProgramError::InvalidInstructionData)?;
     match tag {
         0 => init(program_id, accounts, data),
-        1 | 2 | 3 => spend(program_id, accounts, data, tag),
+        1 | 2 | 3 | 6 => spend(program_id, accounts, data, tag),
         4 => measure(accounts, data),
+        5 => stage(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -216,6 +247,7 @@ fn init(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
         return Err(ProgramError::AccountAlreadyInitialized);
     }
 
+    let payer_key = *payer.address().as_array();
     let bump_seed = [bump];
     let seeds = [
         Seed::from(b"vault".as_slice()),
@@ -241,6 +273,7 @@ fn init(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
         body[OFF_ID..OFF_ID + 32].copy_from_slice(&ed);
         body[OFF_ED..OFF_ED + 32].copy_from_slice(&ed);
         body[OFF_DELAY..OFF_DELAY + 8].copy_from_slice(&delay.to_le_bytes());
+        body[OFF_RENT_PAYER..OFF_RENT_PAYER + 32].copy_from_slice(&payer_key);
         prepare_into(wire, &mut body[OFF_FALCON..OFF_FALCON + 1024])?;
     }
     Ok(())
@@ -350,6 +383,7 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
         1 => execute(accounts, &auth),
         2 => start_recovery(accounts, &auth),
         3 => finish_recovery(accounts, &auth),
+        6 => close_vault(accounts, &auth),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -366,6 +400,83 @@ fn execute(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         5 => cancel_recovery(accounts, auth),
         _ => Err(ProgramError::InvalidInstructionData),
     }
+}
+
+/// Tag 6. Both signatures. The vault must hold exactly its rent, and every
+/// token account in the remaining pairs must be empty. Rent goes to the
+/// account stored at init, which is whoever paid it (the relayer, when the
+/// relayer paid).
+#[inline(never)]
+fn close_vault(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+    if auth.action != [8] {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    if accounts.len() < 2 || (accounts.len() - 2) % 2 != 0 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let rent_payer = {
+        let body = accounts[0].try_borrow()?;
+        expect_disc(&body)?;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&body[OFF_RENT_PAYER..OFF_RENT_PAYER + 32]);
+        key
+    };
+    if !accounts[0].is_writable()
+        || !accounts[1].is_writable()
+        || accounts[1].address().as_array() != &rent_payer
+    {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let min = Rent::get()?.try_minimum_balance(VAULT_LEN).map_err(|_| ProgramError::InvalidArgument)?;
+    if accounts[0].lamports() != min {
+        return Err(ProgramError::Custom(E_RENT));
+    }
+    let pairs = (accounts.len() - 2) / 2;
+    for i in 0..pairs {
+        close_empty_token(accounts, auth, 2 + i * 2)?;
+    }
+    let refund = accounts[0].lamports();
+    let next = accounts[1].lamports().checked_add(refund).ok_or(ProgramError::ArithmeticOverflow)?;
+    accounts[1].set_lamports(next);
+    accounts[0].set_lamports(0);
+    accounts[0].close()
+}
+
+/// One pair: token program, then the token account. Amount must be zero.
+/// CloseAccount (opcode 9) sends that account's rent to the stored payer.
+#[inline(never)]
+fn close_empty_token(accounts: &mut [AccountView], auth: &Auth, at: usize) -> ProgramResult {
+    let program = Address::new_from_array(*accounts[at].address().as_array());
+    if program != TOKEN && program != TOKEN_2022 {
+        return Err(ProgramError::Custom(E_CPI));
+    }
+    let vault_key = *accounts[0].address().as_array();
+    let payer_key = *accounts[1].address().as_array();
+    let token_key = *accounts[at + 1].address().as_array();
+    if token_key == vault_key || token_key == payer_key || !accounts[at + 1].is_writable() || !accounts[at + 1].owned_by(&program) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    {
+        let data = accounts[at + 1].try_borrow()?;
+        if data.len() < 72 || data[32..64] != vault_key {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let amount = u64::from_le_bytes(data[64..72].try_into().unwrap());
+        if amount != 0 {
+            return Err(ProgramError::Custom(E_CLOSE));
+        }
+    }
+    let ix_data = [9u8];
+    let metas = [
+        InstructionAccount::writable(accounts[at + 1].address()),
+        InstructionAccount::writable(accounts[1].address()),
+        InstructionAccount::readonly_signer(accounts[0].address()),
+    ];
+    let ix = InstructionView { program_id: &program, data: &ix_data, accounts: &metas };
+    let views: [&AccountView; 3] = [&accounts[at + 1], &accounts[1], &accounts[0]];
+    with_signer(&auth.id, auth.bump, |signers| {
+        invoke_signed_with_bounds::<3, &AccountView>(&ix, &views, signers)
+    })
 }
 
 fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
@@ -444,12 +555,17 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         return Err(ProgramError::InvalidInstructionData);
     }
     let before = snapshot(&accounts[0])?;
+    let vault_key = *accounts[0].address().as_array();
+    let owner = *accounts[0].owner().as_array();
     for _ in 0..n_ix {
-        let program = Address::new_from_array(take(&mut rest, 32)?.try_into().unwrap());
-        if program.as_array() == accounts[0].owner().as_array() || program == *accounts[0].address() {
+        // Indexes are positions in this instruction's account list, not raw keys.
+        // A Jupiter route's pool accounts then live in an address lookup table.
+        let program_index = take(&mut rest, 1)?[0] as usize;
+        let program_account = accounts.get(program_index).ok_or(ProgramError::NotEnoughAccountKeys)?;
+        let program = Address::new_from_array(*program_account.address().as_array());
+        if program.as_array() == &owner || program.as_array() == &vault_key {
             return Err(ProgramError::Custom(E_CPI));
         }
-        // Our own program id is the vault owner.
         let n_acc = take(&mut rest, 1)?[0] as usize;
         if n_acc == 0 || n_acc > MAX_CPI_ACCOUNTS {
             return Err(ProgramError::InvalidInstructionData);
@@ -459,18 +575,19 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         let mut idxs = [0usize; MAX_CPI_ACCOUNTS];
         let mut vault_writable = false;
         for i in 0..n_acc {
-            let key: [u8; 32] = take(&mut rest, 32)?.try_into().unwrap();
+            let idx = take(&mut rest, 1)?[0] as usize;
             let flags = take(&mut rest, 1)?[0];
-            let idx = accounts.iter().position(|a| a.address().as_array() == &key).ok_or(ProgramError::NotEnoughAccountKeys)?;
+            let acc = accounts.get(idx).ok_or(ProgramError::NotEnoughAccountKeys)?;
+            let key = *acc.address().as_array();
             let is_signer = flags & 1 == 1;
             let is_writable = flags & 2 == 2;
-            if is_signer && key != *accounts[0].address().as_array() && !accounts[idx].is_signer() {
+            if is_signer && key != vault_key && !acc.is_signer() {
                 return Err(ProgramError::MissingRequiredSignature);
             }
-            if key == *accounts[0].address().as_array() && is_writable {
+            if key == vault_key && is_writable {
                 vault_writable = true;
             }
-            metas[i].write(InstructionAccount::new(accounts[idx].address(), is_writable, is_signer));
+            metas[i].write(InstructionAccount::new(acc.address(), is_writable, is_signer));
             idxs[i] = idx;
         }
         // SAFETY: the first n_acc slots were written in the loop above.
@@ -480,7 +597,7 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         if program == SYSTEM {
             // Assign / allocate would let a signed CPI hand the vault to another program.
             let not_transfer = ix_data.len() < 4 || u32::from_le_bytes(ix_data[..4].try_into().unwrap()) != 2;
-            let vault_not_source = vault_writable && metas[0].address.as_array() != accounts[0].address().as_array();
+            let vault_not_source = vault_writable && metas[0].address.as_array() != &vault_key;
             if not_transfer || vault_not_source {
                 return Err(ProgramError::Custom(E_CPI));
             }
@@ -500,36 +617,78 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     ensure_unchanged(&accounts[0], &before)
 }
 
+/// Tag 5. Current Ed25519 signs the new key into the pending slots. Falcon signs later, on the hash.
 #[inline(never)]
-fn rotate(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    if auth.action.len() != 1 + 32 + FALCON_512_PUBKEY_LEN {
+fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    if data.len() != 1 + 32 + FALCON_512_PUBKEY_LEN + 64 {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let new_ed: [u8; 32] = auth.action[1..33].try_into().unwrap();
-    let wire = &auth.action[33..];
+    let new_ed: [u8; 32] = data[1..33].try_into().unwrap();
+    let wire = &data[33..33 + FALCON_512_PUBKEY_LEN];
+    let sig: [u8; 64] = data[930..994].try_into().unwrap();
+    if new_ed == [0u8; 32] {
+        return Err(ProgramError::Custom(E_RECOVERY));
+    }
+    let _ = Falcon512Pubkey::<false>::try_from(wire)?;
+    let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    if !vault.is_writable() || !vault.owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let vault_key = *vault.address().as_array();
+    let current_ed = {
+        let body = vault.try_borrow()?;
+        expect_disc(&body)?;
+        let mut ed = [0u8; 32];
+        ed.copy_from_slice(&body[OFF_ED..OFF_ED + 32]);
+        ed
+    };
+    let digest = stage_digest(&vault_key, &current_ed, &new_ed, wire);
+    let mut msg = [0u8; 64];
+    let n = bind_message(STAGE_DOMAIN, &digest, &mut msg);
+    verify_ed25519(&current_ed, &sig, &msg[..n])?;
+    let mut body = vault.try_borrow_mut()?;
+    body[OFF_PENDING_ED..OFF_PENDING_ED + 32].copy_from_slice(&new_ed);
+    prepare_into(wire, &mut body[OFF_PENDING_FALCON..OFF_PENDING_FALCON + 1024])?;
+    let hash = pending_hash(&new_ed, wire);
+    body[OFF_PENDING_HASH..OFF_PENDING_HASH + 32].copy_from_slice(&hash);
+    Ok(())
+}
+
+#[inline(never)]
+fn rotate(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+    if auth.action.len() != 1 + 32 || auth.action[0] != 3 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
     let mut body = accounts[0].try_borrow_mut()?;
-    body[OFF_ED..OFF_ED + 32].copy_from_slice(&new_ed);
-    prepare_into(wire, &mut body[OFF_FALCON..OFF_FALCON + 1024])?;
-    let _ = auth;
+    require_pending(&body, &auth.action[1..33])?;
+    copy_bytes(&mut body, OFF_PENDING_ED, OFF_ED, 32);
+    copy_bytes(&mut body, OFF_PENDING_FALCON, OFF_FALCON, 1024);
+    body[OFF_PENDING_HASH..OFF_PENDING_HASH + 32].fill(0);
+    body[OFF_READY..OFF_READY + 8].fill(0);
     Ok(())
 }
 
 #[inline(never)]
 fn set_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    if auth.action.len() != 1 + 32 + FALCON_512_PUBKEY_LEN + 8 {
+    if auth.action.len() != 1 + 8 + 32 || auth.action[0] != 4 {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let backup_ed: [u8; 32] = auth.action[1..33].try_into().unwrap();
-    let wire = &auth.action[33..33 + FALCON_512_PUBKEY_LEN];
-    let delay = u64::from_le_bytes(auth.action[930..938].try_into().unwrap());
-    if backup_ed == [0u8; 32] {
+    let delay = u64::from_le_bytes(auth.action[1..9].try_into().unwrap());
+    let mut body = accounts[0].try_borrow_mut()?;
+    require_pending(&body, &auth.action[9..41])?;
+    let pending_ed = {
+        let mut ed = [0u8; 32];
+        ed.copy_from_slice(&body[OFF_PENDING_ED..OFF_PENDING_ED + 32]);
+        ed
+    };
+    if pending_ed == [0u8; 32] {
         return Err(ProgramError::Custom(E_RECOVERY));
     }
-    let mut body = accounts[0].try_borrow_mut()?;
-    body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32].copy_from_slice(&backup_ed);
-    prepare_into(wire, &mut body[OFF_BACKUP_FALCON..OFF_BACKUP_FALCON + 1024])?;
+    copy_bytes(&mut body, OFF_PENDING_ED, OFF_BACKUP_ED, 32);
+    copy_bytes(&mut body, OFF_PENDING_FALCON, OFF_BACKUP_FALCON, 1024);
     body[OFF_DELAY..OFF_DELAY + 8].copy_from_slice(&delay.to_le_bytes());
     body[OFF_READY..OFF_READY + 8].fill(0);
+    body[OFF_PENDING_HASH..OFF_PENDING_HASH + 32].fill(0);
     Ok(())
 }
 
@@ -556,11 +715,9 @@ fn start_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 
 #[inline(never)]
 fn finish_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    if auth.action.len() != 1 + 32 + FALCON_512_PUBKEY_LEN || auth.action[0] != 7 {
+    if auth.action != [7] {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let new_ed: [u8; 32] = auth.action[1..33].try_into().unwrap();
-    let wire = &auth.action[33..];
     let slot = Clock::get()?.slot;
     let mut body = accounts[0].try_borrow_mut()?;
     let ready = u64::from_le_bytes(body[OFF_READY..OFF_READY + 8].try_into().unwrap());
@@ -569,10 +726,41 @@ fn finish_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if ready == 0 || slot < ready {
         return Err(ProgramError::Custom(E_RECOVERY));
     }
-    body[OFF_ED..OFF_ED + 32].copy_from_slice(&new_ed);
-    prepare_into(wire, &mut body[OFF_FALCON..OFF_FALCON + 1024])?;
+    let backup_ed = {
+        let mut ed = [0u8; 32];
+        ed.copy_from_slice(&body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32]);
+        ed
+    };
+    if backup_ed == [0u8; 32] {
+        return Err(ProgramError::Custom(E_RECOVERY));
+    }
+    copy_bytes(&mut body, OFF_BACKUP_ED, OFF_ED, 32);
+    copy_bytes(&mut body, OFF_BACKUP_FALCON, OFF_FALCON, 1024);
     body[OFF_READY..OFF_READY + 8].fill(0);
     Ok(())
+}
+
+fn require_pending(body: &[u8], hash: &[u8]) -> ProgramResult {
+    if hash == [0u8; 32] || &body[OFF_PENDING_HASH..OFF_PENDING_HASH + 32] != hash {
+        Err(ProgramError::Custom(E_RECOVERY))
+    } else {
+        Ok(())
+    }
+}
+
+fn copy_bytes(body: &mut [u8], src: usize, dst: usize, len: usize) {
+    if src == dst {
+        return;
+    }
+    if dst < src {
+        for i in 0..len {
+            body[dst + i] = body[src + i];
+        }
+    } else {
+        for i in (0..len).rev() {
+            body[dst + i] = body[src + i];
+        }
+    }
 }
 
 #[inline(never)]

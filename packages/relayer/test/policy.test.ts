@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
+import {
+  AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction,
+  TransactionInstruction, TransactionMessage, VersionedTransaction,
+} from "@solana/web3.js";
 import { inspect, MAX_INIT_LAMPORTS, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
 import { RateLimits } from "../src/limits.js";
 import { createServer } from "../src/server.js";
@@ -16,28 +19,28 @@ function bytesOf(tx: Transaction, payer: Keypair): Uint8Array {
 describe("relayer policy", () => {
   const payer = Keypair.generate();
 
-  it("sponsors a vault spend and nothing else", () => {
+  it("sponsors a vault spend and nothing else", async () => {
     const vault = Keypair.generate().publicKey;
     const tx = new Transaction().add(new TransactionInstruction({
       programId: program,
       keys: [{ pubkey: vault, isSigner: false, isWritable: true }],
       data: Buffer.from([1, 0]),
     }));
-    const seen = inspect(bytesOf(tx, payer), payer.publicKey);
+    const seen = await inspect(bytesOf(tx, payer), payer.publicKey);
     expect(seen.vaults).toEqual([vault.toBase58()]);
     expect(seen.inits).toEqual([]);
   });
 
-  it("refuses a transfer that is not the vault program", () => {
+  it("refuses a transfer that is not the vault program", async () => {
     const tx = new Transaction().add(SystemProgram.transfer({
       fromPubkey: payer.publicKey,
       toPubkey: Keypair.generate().publicKey,
       lamports: 1,
     }));
-    expect(() => inspect(bytesOf(tx, payer), payer.publicKey)).toThrow(RelayRefuse);
+    await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toBeInstanceOf(RelayRefuse);
   });
 
-  it("refuses an init that asks for more than rent", () => {
+  it("refuses an init that asks for more than rent", async () => {
     const data = Buffer.alloc(1010);
     data[0] = 0;
     data.writeBigUInt64LE(BigInt(MAX_INIT_LAMPORTS + 1), 938);
@@ -49,10 +52,10 @@ describe("relayer policy", () => {
       ],
       data,
     }));
-    expect(() => inspect(bytesOf(tx, payer), payer.publicKey)).toThrow(/more than vault rent/);
+    await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toThrow(/more than vault rent/);
   });
 
-  it("allows an init at the rent amount", () => {
+  it("allows an init at the rent amount", async () => {
     const data = Buffer.alloc(1010);
     data[0] = 0;
     data[1] = 7;
@@ -66,11 +69,69 @@ describe("relayer policy", () => {
       ],
       data,
     }));
-    const seen = inspect(bytesOf(tx, payer), payer.publicKey);
+    const seen = await inspect(bytesOf(tx, payer), payer.publicKey);
     expect(seen.initLamports).toBe(VAULT_RENT);
     expect(seen.vaults).toEqual([vault.toBase58()]);
   });
+
+  it("sponsors a versioned swap once the lookup table is loaded, and caps compute", async () => {
+    const vault = Keypair.generate().publicKey;
+    const pooled = Keypair.generate().publicKey;
+    const tableKey = Keypair.generate().publicKey;
+    const table = new AddressLookupTableAccount({
+      key: tableKey,
+      state: {
+        deactivationSlot: BigInt("0xffffffffffffffff"),
+        lastExtendedSlot: 0,
+        lastExtendedSlotStartIndex: 0,
+        authority: undefined,
+        addresses: [pooled],
+      },
+    });
+    const message = new TransactionMessage({
+      payerKey: payer.publicKey,
+      recentBlockhash: Keypair.generate().publicKey.toBase58(),
+      instructions: [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000 }),
+        new TransactionInstruction({
+          programId: program,
+          keys: [
+            { pubkey: vault, isSigner: false, isWritable: true },
+            { pubkey: pooled, isSigner: false, isWritable: true },
+          ],
+          data: Buffer.from([1, 2]),
+        }),
+      ],
+    }).compileToV0Message([table]);
+    const bytes = new VersionedTransaction(message).serialize();
+    const data = lookupTableData([pooled]);
+    const seen = await inspect(bytes, payer.publicKey, program, async (key) => key.equals(tableKey) ? data : null);
+    expect(seen.vaults).toEqual([vault.toBase58()]);
+
+    const huge = new TransactionMessage({
+      payerKey: payer.publicKey,
+      recentBlockhash: Keypair.generate().publicKey.toBase58(),
+      instructions: [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_001 }),
+        new TransactionInstruction({
+          programId: program,
+          keys: [{ pubkey: vault, isSigner: false, isWritable: true }],
+          data: Buffer.from([5]),
+        }),
+      ],
+    }).compileToV0Message();
+    await expect(inspect(new VersionedTransaction(huge).serialize(), payer.publicKey)).rejects.toThrow(/compute unit limit/);
+  });
 });
+
+function lookupTableData(addresses: PublicKey[]): Uint8Array {
+  const data = Buffer.alloc(56 + addresses.length * 32);
+  data.writeUInt32LE(1, 0);
+  data.writeBigUInt64LE(BigInt("0xffffffffffffffff"), 4);
+  addresses.forEach((key, i) => data.set(key.toBytes(), 56 + i * 32));
+  return data;
+}
 
 describe("rate limits", () => {
   it("stops a vault after its budget and still allows another vault", () => {
@@ -123,6 +184,39 @@ describe("http", () => {
     expect(signed.instructions[0].programId.toBase58()).toBe(VAULT_PROGRAM_ID);
     expect(signed.instructions[0].data[0]).toBe(4);
     server.close();
+  });
+
+  it("sponsors a close only when the rent returns to the fee payer and token accounts are empty", async () => {
+    const payer = Keypair.generate();
+    const vault = Keypair.generate().publicKey;
+    const token = Keypair.generate().publicKey;
+    const close = (dest: PublicKey, extra: PublicKey[] = []) => new Transaction().add(new TransactionInstruction({
+      programId: program,
+      keys: [
+        { pubkey: vault, isSigner: false, isWritable: true },
+        { pubkey: dest, isSigner: false, isWritable: true },
+        ...extra.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })),
+      ],
+      data: Buffer.from([6]),
+    }));
+    await expect(inspect(bytesOf(close(Keypair.generate().publicKey), payer), payer.publicKey)).rejects.toThrow(/account that paid it/);
+    const open = [{ address: token, amount: 0n }];
+    await expect(inspect(bytesOf(close(payer.publicKey), payer), payer.publicKey, program, undefined, async () => open)).rejects.toThrow(/still open/);
+    const withToken = await inspect(
+      bytesOf(close(payer.publicKey, [token]), payer),
+      payer.publicKey,
+      program,
+      undefined,
+      async () => open,
+    );
+    expect(withToken.vaults).toEqual([vault.toBase58()]);
+    await expect(inspect(
+      bytesOf(close(payer.publicKey, [token]), payer),
+      payer.publicKey,
+      program,
+      undefined,
+      async () => [{ address: token, amount: 1n }],
+    )).rejects.toThrow(/withdraw tokens/);
   });
 
   it("health stays up when the key is missing", async () => {

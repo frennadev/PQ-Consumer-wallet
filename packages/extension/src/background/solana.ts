@@ -1,18 +1,22 @@
 // Solana reads and vault spends. Spends are hybrid only: Ed25519 and Falcon-512,
-// both over the vault message, then the relayer pays the network fee. This file
+// both over the vault message, then the relayer submits the transaction. This file
 // never signs a Starknet transaction and never sends a transaction itself when
 // the relayer URL is empty.
 import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-vault/kit";
 import * as store from "./store.js";
+import type { SolanaVaultRecord } from "./store.js";
 import { keysFor, isUnlocked, sessionSeed } from "./wallet.js";
 import {
-  DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, WSOL,
-  solanaClusterOf, type SolanaCluster,
+  DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
+  configuredRelayerUrl, configuredSolanaRpc, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
-  FALCON_SIG, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode, describeAction, findVaultPda,
-  initMessage, isVaultDomain, readNonce, solTransferAction, spendMessage,
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
+  describeAction, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction,
+  spendMessage, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
+import { lookupAddresses } from "../shared/solana-tx.js";
+import { compileVaultSwap, innerSwapInstructions, swapCpiAction, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -31,8 +35,16 @@ async function cluster(): Promise<SolanaCluster> {
   return solanaClusterOf((await store.getSettings()).solanaCluster);
 }
 
+async function rpcUrl(): Promise<string> {
+  const c = await cluster();
+  const configured = configuredSolanaRpc();
+  // The configured URL is a mainnet full node (Helius or similar). Devnet keeps its public URL.
+  if (c === "mainnet-beta" && configured) return configured;
+  return SOLANA_CLUSTERS[c].rpc;
+}
+
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
-  const url = SOLANA_CLUSTERS[await cluster()].rpc;
+  const url = await rpcUrl();
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -43,19 +55,73 @@ async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   return body.result as T;
 }
 
-async function identity(index: number) {
+async function pair(identityIndex: number, signingIndex: number) {
   const seedBytes = await seedFromWallet();
-  const ed = solanaEd25519(seedBytes, index);
-  const keys = await keysFor("pq", index);
-  const pda = findVaultPda(ed.publicKey);
-  return { ed, falconPublic: keys.falconPublicKey, falconSecret: keys.falconSecretKey, pda };
+  const idEd = solanaEd25519(seedBytes, identityIndex);
+  const signEd = signingIndex === identityIndex ? idEd : solanaEd25519(seedBytes, signingIndex);
+  const pda = findVaultPda(idEd.publicKey);
+  const keys = await keysFor("pq", signingIndex);
+  if (signingIndex !== identityIndex) idEd.secretKey.fill(0);
+  return { ed: signEd, falconPublic: keys.falconPublicKey, falconSecret: keys.falconSecretKey, pda, identityPublic: idEd.publicKey };
+}
+
+async function identity(index: number) {
+  return pair(index, index);
+}
+
+async function vaultRecord(accountId: string, fallback: number): Promise<SolanaVaultRecord> {
+  if (!accountId) return { identityIndex: fallback, signingIndex: fallback };
+  const all = (await store.getLocal("solanaVaults")) ?? {};
+  return all[accountId] ?? { identityIndex: fallback, signingIndex: fallback };
+}
+
+async function saveVaultRecord(accountId: string, rec: SolanaVaultRecord) {
+  if (!accountId) throw new Error("no account");
+  const all = { ...((await store.getLocal("solanaVaults")) ?? {}), [accountId]: rec };
+  await store.setLocal("solanaVaults", all);
+}
+
+function symbolFor(mint: string): string {
+  if (mint === SOLANA_CLUSTERS["mainnet-beta"].usdc || mint === SOLANA_CLUSTERS.devnet.usdc) return "USDC";
+  if (mint === WSOL) return "SOL";
+  return mint.slice(0, 4);
+}
+
+async function usdcBalance(owner: Uint8Array, usdcMint: string): Promise<SolanaToken[]> {
+  const ata = b58encode(associatedTokenAddress(owner, b58decode(usdcMint)));
+  const usdc = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [ata, { encoding: "base64" }]).catch(() => ({ value: null }));
+  if (!usdc.value) return [];
+  const raw = Uint8Array.from(atob(usdc.value.data[0]), (ch) => ch.charCodeAt(0));
+  if (raw.length < 72) return [];
+  const amount = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getBigUint64(64, true);
+  if (amount === 0n) return [];
+  return [{ mint: usdcMint, amount: amount.toString(), decimals: 6, symbol: "USDC" }];
+}
+
+/** Full token list when a getTokenAccountsByOwner RPC is configured. Otherwise USDC only. */
+async function tokenBalances(owner: Uint8Array, usdcMint: string): Promise<SolanaToken[]> {
+  if ((await cluster()) !== "mainnet-beta" || !configuredSolanaRpc()) return usdcBalance(owner, usdcMint);
+  const tokens: SolanaToken[] = [];
+  for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+    const page = await rpc<{ value: { account: { data: { parsed?: { info?: { mint?: string; tokenAmount?: { amount?: string; decimals?: number } } } } } }[] }>(
+      "getTokenAccountsByOwner",
+      [b58encode(owner), { programId }, { encoding: "jsonParsed" }],
+    );
+    for (const row of page.value ?? []) {
+      const info = row.account?.data?.parsed?.info;
+      const amount = info?.tokenAmount?.amount;
+      if (!info?.mint || !amount || amount === "0") continue;
+      tokens.push({ mint: info.mint, amount, decimals: info.tokenAmount?.decimals ?? 0, symbol: symbolFor(info.mint) });
+    }
+  }
+  return tokens;
 }
 
 async function seedFromWallet(): Promise<Uint8Array> {
   return sessionSeed();
 }
 
-export async function solanaOverview(index = 0): Promise<SolanaOverview> {
+export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaOverview> {
   const c = await cluster();
   const meta = SOLANA_CLUSTERS[c];
   const base: SolanaOverview = {
@@ -64,28 +130,18 @@ export async function solanaOverview(index = 0): Promise<SolanaOverview> {
   };
   if (!(await isUnlocked())) return { ...base, error: "locked" };
   try {
-    const id = await identity(index);
+    const rec = await vaultRecord(accountId, index);
+    const id = await identity(rec.identityIndex);
     id.ed.secretKey.fill(0);
     base.address = b58encode(id.pda.address);
-    const usdcAta = b58encode(associatedTokenAddress(id.pda.address, b58decode(meta.usdc)));
-    const [info, usdc] = await Promise.all([
-      rpc<{ value: { lamports: number; data: [string, string] } | null }>("getAccountInfo", [base.address, { encoding: "base64" }]),
-      rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [usdcAta, { encoding: "base64" }]).catch(() => ({ value: null })),
-    ]);
+    const info = await rpc<{ value: { lamports: number; data: [string, string] } | null }>("getAccountInfo", [base.address, { encoding: "base64" }]);
     if (info.value) {
       base.exists = true;
       base.sol = String(info.value.lamports);
       const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
       if (raw.length >= VAULT_LEN) base.nonce = readNonce(raw).toString();
     }
-    // getTokenAccountsByOwner is blocked on the public RPC. USDC is read from its own account.
-    if (usdc.value) {
-      const raw = Uint8Array.from(atob(usdc.value.data[0]), (ch) => ch.charCodeAt(0));
-      if (raw.length >= 72) {
-        const amount = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getBigUint64(64, true);
-        if (amount > 0n) base.tokens = [{ mint: meta.usdc, amount: amount.toString(), decimals: 6, symbol: "USDC" }];
-      }
-    }
+    base.tokens = await tokenBalances(id.pda.address, meta.usdc);
     return base;
   } catch (e) {
     return { ...base, error: e instanceof Error ? e.message : String(e) };
@@ -111,7 +167,8 @@ interface Held {
 const held = new Map<string, Held>();
 
 async function relayerInfo(): Promise<{ url: string; feePayer: string } | null> {
-  const url = (await store.getSettings()).relayerUrl?.replace(/\/$/, "");
+  const saved = (await store.getSettings()).relayerUrl?.replace(/\/$/, "") ?? "";
+  const url = saved || configuredRelayerUrl();
   if (!url) return null;
   const res = await fetch(`${url}/v1/info`);
   if (!res.ok) throw new Error("the relayer did not answer");
@@ -177,26 +234,27 @@ function u64(n: bigint): Uint8Array {
   return out;
 }
 
-async function signBoth(index: number, message: Uint8Array) {
+async function signBoth(identityIndex: number, signingIndex: number, message: Uint8Array) {
   if (isVaultDomain(message) && message.length < 20) throw new Error("refusing a bare vault domain");
-  const id = await identity(index);
+  const id = await pair(identityIndex, signingIndex);
   const edSig = signEd25519(message, id.ed.secretKey);
   id.ed.secretKey.fill(0);
   const falcon = padFalconSignature(falconSign(message, id.falconSecret));
   return { edSig, falcon, pda: id.pda.address, edPublic: id.ed.publicKey, falconPublic: id.falconPublic };
 }
 
-export async function prepareSolTransfer(index: number, to: string, sol: string): Promise<SolanaPreview & { holdId: string }> {
+export async function prepareSolTransfer(index: number, to: string, sol: string, accountId = ""): Promise<SolanaPreview & { holdId: string }> {
   const dest = b58decode(to);
   if (dest.length !== 32) throw new Error("that is not a Solana address");
   const lamports = BigInt(Math.round(Number(sol) * 1e9));
   if (lamports <= 0n) throw new Error("enter an amount");
-  const overview = await solanaOverview(index);
+  const rec = await vaultRecord(accountId, index);
+  const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
   const action = solTransferAction(dest, lamports);
   const nonce = BigInt(overview.nonce);
   const message = spendMessage(b58decode(overview.address), 1, nonce, 0n, action);
-  const signed = await signBoth(index, message);
+  const signed = await signBoth(rec.identityIndex, rec.signingIndex, message);
   const data = concatBytes(
     Uint8Array.of(1), u64(nonce), u64(0n), signed.edSig, signed.falcon, action,
   );
@@ -215,7 +273,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string)
     nonce: overview.nonce,
     lines: describeAction(action),
     signatures: ["Ed25519", "Falcon-512"],
-    feePayer: info ? "Relayer (pays the network fee)" : "No relayer set, so this cannot be sent",
+    feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     simulation: sim.value.err ? `Simulation: ${JSON.stringify(sim.value.err)}` : "Simulation succeeded",
     relayer: info?.url,
   };
@@ -279,7 +337,7 @@ export async function createVault(index: number): Promise<SolanaPreview & { hold
       { label: "Signatures", value: "Ed25519 now. Falcon is required on the first spend." },
     ],
     signatures: ["Ed25519"],
-    feePayer: "Relayer (pays the network fee and the rent)",
+    feePayer: "Relayer submits this and covers the rent",
     relayer: info.url,
   };
   const holdId = crypto.randomUUID();
@@ -288,9 +346,10 @@ export async function createVault(index: number): Promise<SolanaPreview & { hold
 }
 
 /** A dapp message. Vault-domain bytes are refused so this cannot become a spend. */
-export async function signSolanaMessage(index: number, message: Uint8Array): Promise<Uint8Array> {
+export async function signSolanaMessage(index: number, message: Uint8Array, accountId = ""): Promise<Uint8Array> {
   if (isVaultDomain(message)) throw new Error("this message is a vault authorization, so it is not signed here");
-  const id = await identity(index);
+  const rec = await vaultRecord(accountId, index);
+  const id = await pair(rec.identityIndex, rec.signingIndex);
   const sig = signEd25519(message, id.ed.secretKey);
   id.ed.secretKey.fill(0);
   return sig;
@@ -318,10 +377,329 @@ export async function jupiterQuote(inputMint: string, outputMint: string, amount
   const c = await cluster();
   const base = SOLANA_CLUSTERS[c].jupiter;
   if (!base) throw new Error("Jupiter quotes run on Solana mainnet");
-  const url = `${base}/swap/v1/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amount}&slippageBps=50`;
+  const url = `${base}/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=50&onlyDirectRoutes=true&maxAccounts=32`;
   const res = await fetch(url);
   if (!res.ok) throw new Error("Jupiter did not return a quote");
-  return res.json() as Promise<{ inAmount: string; outAmount: string; inputMint: string; outputMint: string }>;
+  return res.json() as Promise<{ inAmount: string; outAmount: string; inputMint: string; outputMint: string; otherAmountThreshold?: string }>;
+}
+
+export async function prepareSolSwap(index: number, accountId: string, sol: string): Promise<SolanaPreview & { holdId: string }> {
+  const c = await cluster();
+  const meta = SOLANA_CLUSTERS[c];
+  if (!meta.jupiter) throw new Error("Swaps run on Solana mainnet");
+  const lamports = BigInt(Math.round(Number(sol) * 1e9));
+  if (lamports <= 0n) throw new Error("enter an amount");
+  const rec = await vaultRecord(accountId, index);
+  const overview = await solanaOverview(rec.identityIndex, accountId);
+  if (!overview.exists) throw new Error("this vault is not on chain yet");
+  const quote = await jupiterQuote(WSOL, meta.usdc, lamports.toString());
+  const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      quoteResponse: quote,
+      userPublicKey: overview.address,
+      wrapAndUnwrapSol: true,
+      dynamicComputeUnitLimit: false,
+      skipUserAccountsRpcCalls: true,
+    }),
+  });
+  if (!ixRes.ok) throw new Error("Jupiter did not return a route");
+  const route = await ixRes.json() as JupiterSwapInstructions;
+  const inner = innerSwapInstructions(route);
+  const lookups = [];
+  for (const table of route.addressLookupTableAddresses ?? []) {
+    const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [table, { encoding: "base64" }]);
+    if (!info.value) throw new Error("could not load an address lookup table");
+    const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+    lookups.push({ key: b58decode(table), addresses: lookupAddresses(raw) });
+  }
+  const vault = b58decode(overview.address);
+  const action = swapCpiAction(vault, inner);
+  const nonce = BigInt(overview.nonce);
+  const message = spendMessage(vault, 1, nonce, 0n, action);
+  const signed = await signBoth(rec.identityIndex, rec.signingIndex, message);
+  const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
+  const info = await relayerInfo();
+  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
+  const bytes = compileVaultSwap({
+    feePayer, vault, blockhash: b58decode(blockhash.value.blockhash), spendData: data, inner, lookups,
+  });
+  const preview: SolanaPreview = {
+    cluster: meta.label,
+    address: overview.address,
+    nonce: overview.nonce,
+    lines: swapPreviewLines(
+      { symbol: "SOL", amount: quote.inAmount, decimals: 9, mint: WSOL },
+      { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
+      inner.length,
+    ),
+    signatures: ["Ed25519", "Falcon-512"],
+    feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
+    relayer: info?.url,
+  };
+  return finishHold(preview, bytes, info);
+}
+
+async function finishHold(preview: SolanaPreview, bytes: Uint8Array, info: { url: string } | null): Promise<SolanaPreview & { holdId: string }> {
+  const err = await simulate(bytes);
+  preview.simulation = err ? `Simulation: ${typeof err === "string" ? err : JSON.stringify(err)}` : "Simulation succeeded";
+  if (err || !info) return { ...preview, holdId: "" };
+  const holdId = crypto.randomUUID();
+  held.set(holdId, { bytes, preview });
+  return { ...preview, holdId };
+}
+
+async function simulate(bytes: Uint8Array): Promise<unknown> {
+  const sim = await rpc<{ value: { err: unknown } }>("simulateTransaction", [
+    bytesToBase64(bytes),
+    { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true },
+  ]).catch((e: Error) => ({ value: { err: e.message } }));
+  return sim.value.err;
+}
+
+interface CloseToken { address: Uint8Array; program: Uint8Array; amount: bigint }
+
+/** Every token account the vault still owns, including empty ones, so close can reclaim their rent. */
+async function tokenAccountsForClose(owner: Uint8Array): Promise<CloseToken[]> {
+  const c = await cluster();
+  const meta = SOLANA_CLUSTERS[c];
+  if (c === "mainnet-beta" && configuredSolanaRpc()) {
+    const out: CloseToken[] = [];
+    for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+      const page = await rpc<{ value: { pubkey: string; account: { data: { parsed?: { info?: { tokenAmount?: { amount?: string } } } } } }[] }>(
+        "getTokenAccountsByOwner",
+        [b58encode(owner), { programId }, { encoding: "jsonParsed" }],
+      );
+      for (const row of page.value ?? []) {
+        out.push({
+          address: b58decode(row.pubkey),
+          program: b58decode(programId),
+          amount: BigInt(row.account?.data?.parsed?.info?.tokenAmount?.amount ?? "0"),
+        });
+      }
+    }
+    return out;
+  }
+  const ata = associatedTokenAddress(owner, b58decode(meta.usdc));
+  const usdc = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(ata), { encoding: "base64" }]).catch(() => ({ value: null }));
+  if (!usdc.value) return [];
+  const raw = Uint8Array.from(atob(usdc.value.data[0]), (ch) => ch.charCodeAt(0));
+  if (raw.length < 72) return [];
+  const amount = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getBigUint64(64, true);
+  return [{ address: ata, program: b58decode(TOKEN_PROGRAM), amount }];
+}
+
+function sameKey(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function closeTx(
+  feePayer: Uint8Array,
+  vault: Uint8Array,
+  rentPayer: Uint8Array,
+  tokens: CloseToken[],
+  data: Uint8Array,
+  blockhash: Uint8Array,
+): Uint8Array {
+  const writable = [vault, ...tokens.map((row) => row.address)];
+  if (!sameKey(rentPayer, feePayer)) writable.splice(1, 0, rentPayer);
+  const programs: Uint8Array[] = [];
+  for (const row of tokens) {
+    if (!programs.some((program) => sameKey(program, row.program))) programs.push(row.program);
+  }
+  const accounts = [vault, rentPayer];
+  for (const row of tokens) accounts.push(row.program, row.address);
+  const bytes = compileLegacy({
+    signers: [feePayer],
+    writableUnsigned: writable,
+    readonlyUnsigned: [b58decode(SOLANA_PROGRAM_ID), ...programs],
+    blockhash,
+    instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts, data }],
+  });
+  if (bytes.length > 1232) throw new Error("this transaction is over the 1232-byte packet limit");
+  return bytes;
+}
+
+function vaultOnlyTx(feePayer: Uint8Array, vault: Uint8Array, data: Uint8Array, blockhash: Uint8Array): Uint8Array {
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const bytes = compileLegacy({
+    signers: [feePayer],
+    writableUnsigned: [vault],
+    readonlyUnsigned: [program],
+    blockhash,
+    instructions: [{ program, accounts: [vault], data }],
+  });
+  if (bytes.length > 1232) throw new Error("this transaction is over the 1232-byte packet limit");
+  return bytes;
+}
+
+export interface SolanaKeyState {
+  address: string;
+  identityIndex: number;
+  signingIndex: number;
+  recoveryIndex: number | null;
+  pending: { role: "rotate" | "recover"; index: number; hash: string } | null;
+  nextIndex: number;
+}
+
+export async function solanaKeyState(accountId: string, fallback: number): Promise<SolanaKeyState> {
+  const rec = await vaultRecord(accountId, fallback);
+  const id = await identity(rec.identityIndex);
+  id.ed.secretKey.fill(0);
+  const used = new Set([rec.signingIndex, rec.identityIndex]);
+  if (rec.recoveryIndex != null) used.add(rec.recoveryIndex);
+  if (rec.pending) used.add(rec.pending.index);
+  let nextIndex = rec.signingIndex + 1;
+  while (used.has(nextIndex)) nextIndex++;
+  return {
+    address: b58encode(id.pda.address),
+    identityIndex: rec.identityIndex,
+    signingIndex: rec.signingIndex,
+    recoveryIndex: rec.recoveryIndex ?? null,
+    pending: rec.pending ?? null,
+    nextIndex,
+  };
+}
+
+export async function prepareSolanaKey(
+  accountId: string,
+  fallback: number,
+  step: { kind: "stage"; role: "rotate" | "recover"; index: number } | { kind: "rotate" } | { kind: "setRecovery"; delaySlots: number } | { kind: "startRecovery" } | { kind: "finishRecovery" } | { kind: "cancelRecovery" } | { kind: "close" },
+): Promise<SolanaPreview & { holdId: string; hash?: string; index?: number }> {
+  const rec = await vaultRecord(accountId, fallback);
+  const overview = await solanaOverview(rec.identityIndex, accountId);
+  if (!overview.exists) throw new Error("this vault is not on chain yet");
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  const vault = b58decode(overview.address);
+  const info = await relayerInfo();
+  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const hashBytes = b58decode(blockhash.value.blockhash);
+  const unsignedPayer = await (async () => {
+    if (info) return b58decode(info.feePayer);
+    const tmp = await pair(rec.identityIndex, rec.signingIndex);
+    const pub = tmp.ed.publicKey;
+    tmp.ed.secretKey.fill(0);
+    return pub;
+  })();
+
+  if (step.kind === "stage") {
+    if (step.index === rec.signingIndex) throw new Error("pick a different key");
+    const current = await pair(rec.identityIndex, rec.signingIndex);
+    const next = await pair(rec.identityIndex, step.index);
+    const message = stageMessage(vault, current.ed.publicKey, next.ed.publicKey, next.falconPublic);
+    const edSig = signEd25519(message, current.ed.secretKey);
+    current.ed.secretKey.fill(0);
+    next.ed.secretKey.fill(0);
+    const data = stageInstruction(next.ed.publicKey, next.falconPublic, edSig);
+    const hash = b58encode(pendingHash(next.ed.publicKey, next.falconPublic));
+    const bytes = vaultOnlyTx(unsignedPayer, vault, data, hashBytes);
+    const preview = keyPreview(meta.label, overview, [
+      { label: "Action", value: step.role === "rotate" ? "Stage a new signing key" : "Stage a recovery key" },
+      { label: "Key", value: `${rec.signingIndex} → ${step.index}` },
+    ], ["Ed25519"], info?.url);
+    const heldPreview = await finishHold(preview, bytes, info);
+    return { ...heldPreview, hash, index: step.index };
+  }
+
+  if (step.kind === "close") {
+    const infoAccount = await rpc<{ value: { lamports: number; data: [string, string] } | null }>("getAccountInfo", [overview.address, { encoding: "base64" }]);
+    if (!infoAccount.value) throw new Error("this vault is not on chain yet");
+    const raw = Uint8Array.from(atob(infoAccount.value.data[0]), (ch) => ch.charCodeAt(0));
+    const rentPayer = readRentPayer(raw);
+    const held = BigInt(infoAccount.value.lamports);
+    if (held > BigInt(VAULT_RENT)) throw new Error("withdraw the SOL above rent before closing the vault");
+    if (held < BigInt(VAULT_RENT)) throw new Error("the vault is below rent");
+    const tokenAccounts = await tokenAccountsForClose(vault);
+    if (tokenAccounts.some((row) => row.amount > 0n)) throw new Error("withdraw every token before closing the vault");
+    const nonce = BigInt(overview.nonce);
+    const message = spendMessage(vault, 6, nonce, 0n, CLOSE_VAULT);
+    const signed = await signBoth(rec.identityIndex, rec.signingIndex, message);
+    const data = concatBytes(Uint8Array.of(6), u64(nonce), u64(0n), signed.edSig, signed.falcon, CLOSE_VAULT);
+    const bytes = closeTx(unsignedPayer, vault, rentPayer, tokenAccounts, data, hashBytes);
+    const preview = keyPreview(meta.label, overview, [
+      { label: "Action", value: "Close the vault" },
+      { label: "Rent returns to", value: b58encode(rentPayer) },
+      { label: "Token accounts closed", value: String(tokenAccounts.length) },
+    ], ["Ed25519", "Falcon-512"], info?.url);
+    return finishHold(preview, bytes, info);
+  }
+
+  const nonce = BigInt(overview.nonce);
+  let action: Uint8Array;
+  let signingIndex = rec.signingIndex;
+  let tag = 1;
+  let lines: { label: string; value: string }[];
+  if (step.kind === "rotate") {
+    if (!rec.pending || rec.pending.role !== "rotate") throw new Error("stage a new key first");
+    action = rotateAction(b58decode(rec.pending.hash));
+    lines = [{ label: "Action", value: "Install the staged key" }, { label: "Key", value: `${rec.signingIndex} → ${rec.pending.index}` }];
+  } else if (step.kind === "setRecovery") {
+    if (!rec.pending || rec.pending.role !== "recover") throw new Error("stage a recovery key first");
+    const delay = BigInt(Math.max(0, Math.floor(step.delaySlots)));
+    action = setRecoveryAction(delay, b58decode(rec.pending.hash));
+    lines = [{ label: "Action", value: "Arm recovery" }, { label: "Delay", value: `${delay} slots` }, { label: "Key", value: String(rec.pending.index) }];
+  } else if (step.kind === "startRecovery") {
+    if (rec.recoveryIndex == null) throw new Error("arm recovery first");
+    signingIndex = rec.recoveryIndex;
+    tag = 2;
+    action = START_RECOVERY;
+    lines = [{ label: "Action", value: "Start recovery" }, { label: "Recovery key", value: String(rec.recoveryIndex) }];
+  } else if (step.kind === "finishRecovery") {
+    if (rec.recoveryIndex == null) throw new Error("arm recovery first");
+    signingIndex = rec.recoveryIndex;
+    tag = 3;
+    action = FINISH_RECOVERY;
+    lines = [{ label: "Action", value: "Finish recovery" }, { label: "Key", value: `${rec.signingIndex} → ${rec.recoveryIndex}` }];
+  } else {
+    action = CANCEL_RECOVERY;
+    lines = [{ label: "Action", value: "Cancel recovery" }];
+  }
+  const message = spendMessage(vault, tag, nonce, 0n, action);
+  const signed = await signBoth(rec.identityIndex, signingIndex, message);
+  const data = concatBytes(Uint8Array.of(tag), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
+  const bytes = vaultOnlyTx(unsignedPayer, vault, data, hashBytes);
+  const preview = keyPreview(meta.label, overview, lines, ["Ed25519", "Falcon-512"], info?.url);
+  return finishHold(preview, bytes, info);
+}
+
+function keyPreview(clusterLabel: string, overview: SolanaOverview, lines: { label: string; value: string }[], signatures: string[], relayer?: string): SolanaPreview {
+  return {
+    cluster: clusterLabel,
+    address: overview.address,
+    nonce: overview.nonce,
+    lines,
+    signatures,
+    feePayer: relayer ? "Relayer submits this" : "No relayer set, so this cannot be sent",
+    relayer,
+  };
+}
+
+export async function rememberSolanaKey(
+  accountId: string,
+  fallback: number,
+  step: { kind: "stage"; role: "rotate" | "recover"; index: number; hash: string } | { kind: "rotate" } | { kind: "setRecovery" } | { kind: "finish" },
+) {
+  const rec = await vaultRecord(accountId, fallback);
+  if (step.kind === "stage") rec.pending = { role: step.role, index: step.index, hash: step.hash };
+  else if (step.kind === "rotate") {
+    if (!rec.pending || rec.pending.role !== "rotate") throw new Error("stage a new key first");
+    rec.signingIndex = rec.pending.index;
+    delete rec.pending;
+  } else if (step.kind === "setRecovery") {
+    if (!rec.pending || rec.pending.role !== "recover") throw new Error("stage a recovery key first");
+    rec.recoveryIndex = rec.pending.index;
+    delete rec.pending;
+  } else if (step.kind === "finish") {
+    if (rec.recoveryIndex == null) throw new Error("no recovery key");
+    rec.signingIndex = rec.recoveryIndex;
+    delete rec.recoveryIndex;
+  }
+  await saveVaultRecord(accountId, rec);
+  return rec;
 }
 
 export { DEFAULT_SOLANA_CLUSTER, WSOL };

@@ -1,8 +1,8 @@
 // HTTP entry. Bind 0.0.0.0:$PORT. The fee-payer secret is only read from the
 // environment and is never written to a response or a log line.
 import http from "node:http";
-import { Keypair, PublicKey, Transaction as LegacyTx, VersionedTransaction } from "@solana/web3.js";
-import { inspect, VAULT_PROGRAM_ID, RelayRefuse } from "./policy.js";
+import { Connection, Keypair, PublicKey, Transaction as LegacyTx, VersionedTransaction } from "@solana/web3.js";
+import { inspect, VAULT_PROGRAM_ID, RelayRefuse, type OpenTokenAccount } from "./policy.js";
 import { RateLimits } from "./limits.js";
 
 export interface RelayerOptions {
@@ -33,6 +33,32 @@ async function readBody(req: http.IncomingMessage, max = 4096): Promise<string> 
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const TOKEN_2022_PROGRAM = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+
+async function loadTokenAccounts(rpcUrl: string, owner: PublicKey): Promise<OpenTokenAccount[]> {
+  const conn = new Connection(rpcUrl, "confirmed");
+  const open: OpenTokenAccount[] = [];
+  try {
+    for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+      const page = await conn.getTokenAccountsByOwner(owner, { programId });
+      for (const row of page.value) {
+        if (row.account.data.length < 72) continue;
+        open.push({ address: row.pubkey, amount: row.account.data.readBigUInt64LE(64) });
+      }
+    }
+  } catch {
+    throw new RelayRefuse("could not check token accounts");
+  }
+  return open;
+}
+
+async function loadTable(rpcUrl: string | null, key: PublicKey): Promise<Uint8Array | null> {
+  if (!rpcUrl) return null;
+  const info = await new Connection(rpcUrl, "confirmed").getAccountInfo(key);
+  return info ? new Uint8Array(info.data) : null;
+}
+
 export function createServer(opts: RelayerOptions) {
   const program = new PublicKey(opts.programId);
   return http.createServer(async (req, res) => {
@@ -52,7 +78,14 @@ export function createServer(opts: RelayerOptions) {
         const payload = JSON.parse(await readBody(req)) as { transaction?: string };
         if (!payload.transaction) throw new RelayRefuse("missing transaction");
         const bytes = Buffer.from(payload.transaction, "base64");
-        const seen = inspect(bytes, opts.feePayer.publicKey, program);
+        const rpcUrl = opts.rpcUrl;
+        const seen = await inspect(
+          bytes,
+          opts.feePayer.publicKey,
+          program,
+          (key) => loadTable(rpcUrl, key),
+          (owner) => loadTokenAccounts(rpcUrl, owner),
+        );
         opts.limits.hit(seen.vaults, seen.inits);
         const txBytes = Uint8Array.from(bytes);
         const signed = signUntouched(txBytes, opts.feePayer);

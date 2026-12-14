@@ -338,7 +338,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
         if (shown !== acc.id) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet changed while the request was open: connect again");
         await grant(origin, acc.address);
       }
-      const overview = await solana.solanaOverview(acc.keyIndex);
+      const overview = await solana.solanaOverview(acc.keyIndex, acc.id);
       if (!overview.address) throw new WalletApiError(ERR.UNKNOWN_ERROR, overview.error || "the vault address is not available");
       return { address: overview.address, publicKey: [...b58decode(overview.address)], cluster: overview.cluster };
     }

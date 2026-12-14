@@ -62,9 +62,9 @@ export function SolanaHome({
   const index = selected?.keyIndex ?? 0;
   useEffect(() => {
     let live = true;
-    rpc<SolanaOverview>("solanaOverview", { index }).then((o) => { if (live) setOverview(o); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    rpc<SolanaOverview>("solanaOverview", { index, accountId: selected?.id ?? "" }).then((o) => { if (live) setOverview(o); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
-  }, [index, state.settings.solanaCluster]);
+  }, [index, selected?.id, state.settings.solanaCluster]);
 
   const strk = selected?.balances?.STRK;
   return (
@@ -119,7 +119,7 @@ export function SolanaHome({
   );
 }
 
-export function TxPreview({ preview, onSend, onBack }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void }) {
+export function TxPreview({ preview, onSend, onBack, confirmLabel = "Sign with Ed25519 + Falcon" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; confirmLabel?: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   return (
@@ -142,12 +142,12 @@ export function TxPreview({ preview, onSend, onBack }: { preview: SolanaPreview;
       {done && <p class="ok-line">Sent {shortAddr(done)}</p>}
       <Btn disabled={!preview.holdId || !!done} onClick={async () => {
         try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-      }}>Sign with Ed25519 + Falcon</Btn>
+      }}>{confirmLabel}</Btn>
     </main>
   );
 }
 
-export function SolanaSend({ index, onBack }: { index: number; onBack: () => void }) {
+export function SolanaSend({ index, accountId = "", onBack }: { index: number; accountId?: string; onBack: () => void }) {
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
@@ -167,7 +167,7 @@ export function SolanaSend({ index, onBack }: { index: number; onBack: () => voi
       <Err msg={err} />
       <Btn onClick={async () => {
         setErr(null);
-        try { setPreview(await rpc("solanaPrepare", { index, to: to.trim(), sol: amount })); }
+        try { setPreview(await rpc("solanaPrepare", { index, accountId, to: to.trim(), sol: amount })); }
         catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
       }}>Review</Btn>
       <Btn kind="ghost" disabled={creating} onClick={async () => {
@@ -180,15 +180,19 @@ export function SolanaSend({ index, onBack }: { index: number; onBack: () => voi
   );
 }
 
-export function SolanaSwap({ onBack }: { onBack: () => void }) {
+export function SolanaSwap({ index, accountId = "", onBack }: { index: number; accountId?: string; onBack: () => void }) {
   const [amount, setAmount] = useState("0.1");
   const [quote, setQuote] = useState<{ inAmount: string; outAmount: string } | null>(null);
+  const [preview, setPreview] = useState<SolanaPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const usdc = SOLANA_CLUSTERS["mainnet-beta"].usdc;
+  if (preview) {
+    return <TxPreview preview={preview} onBack={() => { if (preview.holdId) rpc("solanaDrop", { holdId: preview.holdId }); setPreview(null); }} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+  }
   return (
     <main>
       <Header title="Swap" onBack={onBack} />
-      <p class="muted small">A Jupiter quote on Solana mainnet. The swap runs inside the vault, so both signatures are required. Routes that need more than 4 instructions or 32 accounts do not fit.</p>
+      <p class="muted small">SOL to USDC through the vault. Both Ed25519 and Falcon-512 sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
       <label class="label" for="sol-swap">SOL to USDC</label>
       <input id="sol-swap" class="field" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
       <Btn kind="ghost" onClick={async () => {
@@ -202,10 +206,14 @@ export function SolanaSwap({ onBack }: { onBack: () => void }) {
         <section class="preview">
           <div class="preview__row"><span>You pay</span><b>{Number(quote.inAmount) / 1e9} SOL</b></div>
           <div class="preview__row"><span>You receive</span><b>{Number(quote.outAmount) / 1e6} USDC</b></div>
-          <p class="muted small">Signing the route through the vault is the next step once the program is on mainnet. The quote is not a transaction.</p>
         </section>
       )}
       <Err msg={err} />
+      <Btn onClick={async () => {
+        setErr(null);
+        try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount })); }
+        catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+      }}>Review</Btn>
     </main>
   );
 }

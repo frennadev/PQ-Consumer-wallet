@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aether_vault::{
-    bind_message, find_vault_pda, init_digest, spend_digest, E_ED25519, E_EXPIRED, E_FALCON, E_NONCE,
-    E_RECOVERY, E_SCHEME, ID_BYTES, INIT_DOMAIN, SIGN_DOMAIN, VAULT_LEN,
+    bind_message, find_vault_pda, init_digest, pending_hash, spend_digest, stage_digest, E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON,
+    E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, OFF_RENT_PAYER, SIGN_DOMAIN, STAGE_DOMAIN, VAULT_LEN,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::result::{InstructionResult, ProgramResult};
@@ -158,6 +158,17 @@ fn nonce_of(data: &[u8]) -> u64 {
     u64::from_le_bytes(data[OFF_NONCE..OFF_NONCE + 8].try_into().unwrap())
 }
 
+fn stage_ix(vault: &Pubkey, vault_bytes: &[u8; 32], current_ed: &[u8; 32], current_secret: &[u8; 32], new_ed: &[u8; 32], wire: &[u8]) -> Instruction {
+    let digest = stage_digest(vault_bytes, current_ed, new_ed, wire);
+    let mut msg = [0u8; 64];
+    let n = bind_message(STAGE_DOMAIN, &digest, &mut msg);
+    let mut data = vec![5u8];
+    data.extend_from_slice(new_ed);
+    data.extend_from_slice(wire);
+    data.extend_from_slice(&ed_sign(current_secret, &msg[..n]));
+    Instruction { program_id: program_id(), accounts: vec![meta_vault(*vault)], data }
+}
+
 fn spend_ix(tag: u8, nonce: u64, expiry: u64, ed_sig: [u8; 64], falcon_sig: [u8; 666], action: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
     let mut data = Vec::with_capacity(1 + 8 + 8 + 64 + 666 + action.len());
     data.push(tag);
@@ -218,14 +229,9 @@ fn hybrid_vault_on_local_svm() {
     };
     let probe = Pubkey::new_from_array([7u8; 32]);
     let marker = Pubkey::new_from_array([11u8; 32]);
+    // Account list for this CPI: 0 vault, 1 marker, 2 probe.
     let cpi_action = {
-        let mut a = vec![2u8, 1];
-        a.extend_from_slice(probe.as_array());
-        a.push(2);
-        a.extend_from_slice(marker.as_array());
-        a.push(2); // writable
-        a.extend_from_slice(vault.as_array());
-        a.push(1); // signer
+        let mut a = vec![2u8, 1, 2, 2, 1, 2, 0, 1];
         a.extend_from_slice(&0u16.to_le_bytes());
         a
     };
@@ -250,17 +256,23 @@ fn hybrid_vault_on_local_svm() {
     let falcon1 = first.pubs[&1].clone();
     let falcon2 = first.pubs[&2].clone();
 
+    let backup_hash = pending_hash(&backup_pk, &falcon1);
+    let next_hash = pending_hash(&next_pk, &falcon2);
     let set_action = {
         let mut a = vec![4u8];
-        a.extend_from_slice(&backup_pk);
-        a.extend_from_slice(&falcon1);
         a.extend_from_slice(&2u64.to_le_bytes());
+        a.extend_from_slice(&backup_hash);
         a
     };
-    let finish_action = {
-        let mut a = vec![7u8];
-        a.extend_from_slice(&next_pk);
-        a.extend_from_slice(&falcon2);
+    let finish_action = vec![7u8];
+    let rotate_action = {
+        let mut a = vec![3u8];
+        a.extend_from_slice(&next_hash);
+        a
+    };
+    let bad_rotate = {
+        let mut a = vec![3u8];
+        a.extend_from_slice(&[9u8; 32]);
         a
     };
     let cancel_action = vec![5u8];
@@ -271,20 +283,42 @@ fn hybrid_vault_on_local_svm() {
         a.extend_from_slice(&500u64.to_le_bytes());
         a
     };
-    // Nonces: sol 0, spl 1, cpi 2, set 3, start 4, cancel 5, start 6, finish 7, after 8.
+    // Nonces: sol 0, spl 1, cpi 2, set 3, start 4, cancel 5, start 6, finish 7,
+    // after 8 (backup is now current), rotate 9, post 10.
     let set_msg = message(&vault_bytes, 1, 3, 0, &set_action);
     let start_a = message(&vault_bytes, 2, 4, 0, &start_action);
     let cancel_msg = message(&vault_bytes, 1, 5, 0, &cancel_action);
     let start_b = message(&vault_bytes, 2, 6, 0, &start_action);
     let finish_msg = message(&vault_bytes, 3, 7, 0, &finish_action);
     let after_msg = message(&vault_bytes, 1, 8, 0, &after_action);
+    let rotate_bad_msg = message(&vault_bytes, 1, 9, 0, &bad_rotate);
+    let rotate_msg = message(&vault_bytes, 1, 9, 0, &rotate_action);
+    let post_msg = message(&vault_bytes, 1, 10, 0, &after_action);
+    // 1000 + 500 + 500 left the vault. Close needs the rest withdrawn first.
+    let extra = 2_000_000u64 - 1_000 - 500 - 500;
+    let drain_action = {
+        let mut a = vec![0u8];
+        a.extend_from_slice(dest.as_array());
+        a.extend_from_slice(&extra.to_le_bytes());
+        a
+    };
+    let close_action = vec![8u8];
+    let drain_msg = message(&vault_bytes, 1, 11, 0, &drain_action);
+    let close_early_msg = message(&vault_bytes, 6, 11, 0, &close_action);
+    let close_msg = message(&vault_bytes, 6, 12, 0, &close_action);
     let second = falcon_sign(&[
         ("set", 0, &set_msg),
         ("start-a", 1, &start_a),
         ("cancel", 0, &cancel_msg),
         ("start-b", 1, &start_b),
         ("finish", 1, &finish_msg),
-        ("after", 2, &after_msg),
+        ("after", 1, &after_msg),
+        ("rotate-bad", 1, &rotate_bad_msg),
+        ("rotate", 1, &rotate_msg),
+        ("post", 2, &post_msg),
+        ("drain", 2, &drain_msg),
+        ("close-early", 2, &close_early_msg),
+        ("close", 2, &close_msg),
     ]);
     // Pubkeys are deterministic; the second call only adds signatures.
     let mut sigs = first.sigs;
@@ -336,6 +370,7 @@ fn hybrid_vault_on_local_svm() {
     let vault_account = account(&created, &vault).clone();
     assert_eq!(vault_account.owner, program_id());
     assert_eq!(vault_account.data.len(), VAULT_LEN);
+    assert_eq!(&vault_account.data[OFF_RENT_PAYER..OFF_RENT_PAYER + 32], payer.as_array());
     assert_eq!(&vault_account.data[..8], b"AETHRVT1");
     assert_eq!(vault_account.lamports, lamports);
     assert_eq!(nonce_of(&vault_account.data), 0);
@@ -486,6 +521,13 @@ fn hybrid_vault_on_local_svm() {
     vault_account = account(&cpi, &vault).clone();
     assert_eq!(nonce_of(&vault_account.data), 3);
 
+    let stage_backup = stage_ix(&vault, &vault_bytes, &owner_pk, &owner_ed, &backup_pk, &falcon1);
+    let staged = vm.process_instruction(&stage_backup, &[(vault, vault_account.clone())]);
+    assert_ok(&staged);
+    vault_account = account(&staged, &vault).clone();
+    assert_eq!(&vault_account.data[OFF_ED..OFF_ED + 32], &owner_pk, "staging does not change the current key");
+    assert_eq!(nonce_of(&vault_account.data), 3);
+
     let set = vm.process_instruction(
         &spend_ix(1, 3, 0, ed_sign(&owner_ed, &set_msg), sig_of(&falcon, "set"), &set_action, vec![meta_vault(vault)]),
         &[(vault, vault_account.clone())],
@@ -547,7 +589,7 @@ fn hybrid_vault_on_local_svm() {
     );
     assert_ok(&finished);
     vault_account = account(&finished, &vault).clone();
-    assert_eq!(&vault_account.data[OFF_ED..OFF_ED + 32], &next_pk);
+    assert_eq!(&vault_account.data[OFF_ED..OFF_ED + 32], &backup_pk);
     assert_eq!(vault_account.data[OFF_SCHEME], 1);
 
     let after = vm.process_instruction(
@@ -555,7 +597,7 @@ fn hybrid_vault_on_local_svm() {
             1,
             8,
             0,
-            ed_sign(&next_ed, &after_msg),
+            ed_sign(&backup_ed, &after_msg),
             sig_of(&falcon, "after"),
             &after_action,
             vec![meta_vault(vault), AccountMeta::new(dest, false), AccountMeta::new_readonly(system, false)],
@@ -563,16 +605,176 @@ fn hybrid_vault_on_local_svm() {
         &[
             (vault, vault_account.clone()),
             (dest, account(&sent, &dest).clone()),
-            (system, system_account),
+            (system, system_account.clone()),
         ],
     );
     assert_ok(&after);
     assert_eq!(account(&after, &vault).lamports, vault_account.lamports - 500);
+    vault_account = account(&after, &vault).clone();
 
+    let stage_next = stage_ix(&vault, &vault_bytes, &backup_pk, &backup_ed, &next_pk, &falcon2);
+    let staged_next = vm.process_instruction(&stage_next, &[(vault, vault_account.clone())]);
+    assert_ok(&staged_next);
+    vault_account = account(&staged_next, &vault).clone();
+
+    let wrong = vm.process_instruction(
+        &spend_ix(1, 9, 0, ed_sign(&backup_ed, &rotate_bad_msg), sig_of(&falcon, "rotate-bad"), &bad_rotate, vec![meta_vault(vault)]),
+        &[(vault, vault_account.clone())],
+    );
+    assert_custom(&wrong, E_RECOVERY);
+    assert_eq!(nonce_of(&account(&wrong, &vault).data), 9, "a rejected rotate does not stick");
+
+    let rotated = vm.process_instruction(
+        &spend_ix(1, 9, 0, ed_sign(&backup_ed, &rotate_msg), sig_of(&falcon, "rotate"), &rotate_action, vec![meta_vault(vault)]),
+        &[(vault, vault_account.clone())],
+    );
+    assert_ok(&rotated);
+    vault_account = account(&rotated, &vault).clone();
+    assert_eq!(&vault_account.data[OFF_ED..OFF_ED + 32], &next_pk);
+
+    let post = vm.process_instruction(
+        &spend_ix(
+            1,
+            10,
+            0,
+            ed_sign(&next_ed, &post_msg),
+            sig_of(&falcon, "post"),
+            &after_action,
+            vec![meta_vault(vault), AccountMeta::new(dest, false), AccountMeta::new_readonly(system, false)],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (dest, account(&after, &dest).clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&post);
+    assert_eq!(account(&post, &vault).lamports, vault_account.lamports - 500);
     let mut scheme2 = vault_account.clone();
+    vault_account = account(&post, &vault).clone();
+    assert_eq!(vault_account.lamports, rent(VAULT_LEN) + extra);
+
+    let close_accounts = vec![meta_vault(vault), AccountMeta::new(payer, false)];
+    let redirected_close = vm.process_instruction(
+        &spend_ix(6, 11, 0, ed_sign(&next_ed, &close_early_msg), sig_of(&falcon, "close-early"), &close_action, vec![meta_vault(vault), AccountMeta::new(dest, false)]),
+        &[(vault, vault_account.clone()), (dest, account(&post, &dest).clone())],
+    );
+    match &redirected_close.program_result {
+        ProgramResult::Failure(ProgramError::InvalidInstructionData) => {}
+        other => panic!("close to the wrong account should fail, got {other:?}"),
+    }
+    assert_eq!(nonce_of(&account(&redirected_close, &vault).data), 11);
+
+    let too_much = vm.process_instruction(
+        &spend_ix(6, 11, 0, ed_sign(&next_ed, &close_early_msg), sig_of(&falcon, "close-early"), &close_action, close_accounts.clone()),
+        &[(vault, vault_account.clone()), (payer, account(&created, &payer).clone())],
+    );
+    assert_custom(&too_much, E_RENT);
+    assert_eq!(account(&too_much, &vault).lamports, rent(VAULT_LEN) + extra);
+
+    let drained = vm.process_instruction(
+        &spend_ix(
+            1,
+            11,
+            0,
+            ed_sign(&next_ed, &drain_msg),
+            sig_of(&falcon, "drain"),
+            &drain_action,
+            vec![meta_vault(vault), AccountMeta::new(dest, false), AccountMeta::new_readonly(system, false)],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (dest, account(&post, &dest).clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&drained);
+    vault_account = account(&drained, &vault).clone();
+    assert_eq!(vault_account.lamports, rent(VAULT_LEN));
+
+    let dusty = mollusk_svm_programs_token::token::create_account_for_token_account(TokenAccount {
+        mint,
+        owner: vault,
+        amount: 1,
+        delegate: COption::None,
+        state: AccountState::Initialized,
+        is_native: COption::None,
+        delegated_amount: 0,
+        close_authority: COption::None,
+    });
+    let empty_ta = Pubkey::new_from_array([13u8; 32]);
+    let empty_token = mollusk_svm_programs_token::token::create_account_for_token_account(TokenAccount {
+        mint,
+        owner: vault,
+        amount: 0,
+        delegate: COption::None,
+        state: AccountState::Initialized,
+        is_native: COption::None,
+        delegated_amount: 0,
+        close_authority: COption::None,
+    });
+    let dusty_key = Pubkey::new_from_array([12u8; 32]);
+    let token_program_account = mollusk_svm_programs_token::token::account();
+    let still_open = vm.process_instruction(
+        &spend_ix(
+            6,
+            12,
+            0,
+            ed_sign(&next_ed, &close_msg),
+            sig_of(&falcon, "close"),
+            &close_action,
+            vec![
+                meta_vault(vault),
+                AccountMeta::new(payer, false),
+                AccountMeta::new_readonly(token_program, false),
+                AccountMeta::new(dusty_key, false),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (payer, account(&created, &payer).clone()),
+            (token_program, token_program_account.clone()),
+            (dusty_key, dusty),
+        ],
+    );
+    assert_custom(&still_open, E_CLOSE);
+    assert_eq!(account(&still_open, &vault).lamports, rent(VAULT_LEN));
+
+    let payer_before_close = account(&created, &payer).lamports;
+    let token_rent = empty_token.lamports;
+    let closed = vm.process_instruction(
+        &spend_ix(
+            6,
+            12,
+            0,
+            ed_sign(&next_ed, &close_msg),
+            sig_of(&falcon, "close"),
+            &close_action,
+            vec![
+                meta_vault(vault),
+                AccountMeta::new(payer, false),
+                AccountMeta::new_readonly(token_program, false),
+                AccountMeta::new(empty_ta, false),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (payer, account(&created, &payer).clone()),
+            (token_program, token_program_account),
+            (empty_ta, empty_token),
+        ],
+    );
+    assert_ok(&closed);
+    let closed_vault = account(&closed, &vault);
+    assert_eq!(closed_vault.lamports, 0);
+    assert_eq!(closed_vault.data.len(), 0);
+    assert_eq!(closed_vault.owner, system);
+    assert_eq!(account(&closed, &empty_ta).lamports, 0);
+    assert_eq!(account(&closed, &payer).lamports, payer_before_close + rent(VAULT_LEN) + token_rent);
+
     scheme2.data[OFF_SCHEME] = 2;
     let rejected = vm.process_instruction(
-        &spend_ix(1, 8, 0, [0u8; 64], [0u8; 666], &after_action, vec![meta_vault(vault)]),
+        &spend_ix(1, 10, 0, [0u8; 64], [0u8; 666], &after_action, vec![meta_vault(vault)]),
         &[(vault, scheme2)],
     );
     assert_custom(&rejected, E_SCHEME);

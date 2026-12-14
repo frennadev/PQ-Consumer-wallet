@@ -15,6 +15,19 @@ const watch = process.argv.includes("--watch");
 // Our own mainnet RPC URL (with its key), first in the default provider list. Never commit it.
 const BUILTIN_RPC = (process.env.PQ_RPC_MAINNET ?? "").trim();
 if (BUILTIN_RPC && !/^https:\/\/[^\s"']+$/.test(BUILTIN_RPC)) throw new Error("PQ_RPC_MAINNET must be one https URL");
+// Full-node RPC (getTokenAccountsByOwner) and the relayer. Empty is valid. Never print the values.
+const SOLANA_RPC = (process.env.PQ_SOLANA_RPC ?? "").trim();
+const RELAYER_URL = (process.env.PQ_RELAYER_URL ?? "").trim();
+function originOf(url, name) {
+  if (!url) return "";
+  let parsed;
+  try { parsed = new URL(url); }
+  catch { throw new Error(`${name} must be a URL`); }
+  const local = parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+  if (parsed.protocol !== "https:" && !local) throw new Error(`${name} must be an https URL`);
+  return `${parsed.origin}/*`;
+}
+const extraHosts = [originOf(SOLANA_RPC, "PQ_SOLANA_RPC"), originOf(RELAYER_URL, "PQ_RELAYER_URL")].filter(Boolean);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -27,6 +40,15 @@ if (MAINNET) {
   m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://lite-api.jup.ag/*"];
   if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
+}
+{
+  const manifestPath = resolve(out, "manifest.json");
+  const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+  let changed = false;
+  for (const host of extraHosts) {
+    if (!m.host_permissions.includes(host)) { m.host_permissions.push(host); changed = true; }
+  }
+  if (changed) writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n");
 }
 
 const common = {
@@ -52,6 +74,8 @@ const common = {
     // Inlined at build time. Empty when unset. Never commit the value.
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
     __PQ_BUILTIN_RPC__: JSON.stringify(MAINNET ? BUILTIN_RPC : ""),
+    __PQ_SOLANA_RPC__: JSON.stringify(SOLANA_RPC),
+    __PQ_RELAYER_URL__: JSON.stringify(RELAYER_URL),
   },
 };
 

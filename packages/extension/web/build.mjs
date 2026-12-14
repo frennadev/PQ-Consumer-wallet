@@ -35,6 +35,8 @@ await esbuild.build({
     "process.env.NODE_ENV": '"production"',
     __PQ_NETWORK__: JSON.stringify(network),
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
+    __PQ_SOLANA_RPC__: JSON.stringify(process.env.PQ_SOLANA_RPC ?? ""),
+    __PQ_RELAYER_URL__: JSON.stringify(process.env.PQ_RELAYER_URL ?? ""),
   },
 });
 writeFileSync(resolve(out, "index.html"), page(network));

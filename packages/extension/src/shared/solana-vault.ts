@@ -3,11 +3,16 @@ import { sha256 } from "@noble/hashes/sha2";
 import { ed25519 } from "@noble/curves/ed25519";
 import { SOLANA_PROGRAM_ID } from "./solana-net.js";
 
-export const VAULT_LEN = 2180;
+export const VAULT_LEN = 3300;
+/** Pubkey of the account that paid the vault rent. Close refunds only this account. */
+export const OFF_RENT_PAYER = 3268;
 export const FALCON_WIRE = 897;
 export const FALCON_SIG = 666;
 export const SIGN_DOMAIN = "aetherbase-vault-v1";
 export const INIT_DOMAIN = "aetherbase-vault-init-v1";
+export const STAGE_DOMAIN = "aetherbase-vault-stage-v1";
+export const MAX_CPI_IX = 8;
+export const MAX_CPI_ACCOUNTS = 32;
 /** Rent used by the program: (128 + account size) * 6960 lamports. */
 export const LAMPORTS_PER_BYTE = 6960;
 export function rentExempt(bytes: number): number {
@@ -115,6 +120,74 @@ export function initMessage(programId: Uint8Array, ed: Uint8Array, falconWire: U
   return concat(text(INIT_DOMAIN), digest);
 }
 
+/** Ed25519-only. The Falcon key is committed later, by a both-signature instruction over [`pendingHash`]. */
+export function stageMessage(vault: Uint8Array, currentEd: Uint8Array, newEd: Uint8Array, wire: Uint8Array): Uint8Array {
+  const digest = sha256(concat(vault, currentEd, newEd, wire));
+  return concat(text(STAGE_DOMAIN), digest);
+}
+
+export function pendingHash(ed: Uint8Array, wire: Uint8Array): Uint8Array {
+  return sha256(concat(ed, wire));
+}
+
+export function stageInstruction(newEd: Uint8Array, wire: Uint8Array, edSig: Uint8Array): Uint8Array {
+  if (newEd.length !== 32 || wire.length !== FALCON_WIRE || edSig.length !== 64) throw new Error("bad stage instruction");
+  return concat(u8(5), newEd, wire, edSig);
+}
+
+export function rotateAction(hash: Uint8Array): Uint8Array {
+  if (hash.length !== 32) throw new Error("bad staged key");
+  return concat(u8(3), hash);
+}
+
+export function setRecoveryAction(delaySlots: bigint, hash: Uint8Array): Uint8Array {
+  if (hash.length !== 32) throw new Error("bad staged key");
+  return concat(u8(4), u64(delaySlots), hash);
+}
+
+export const CANCEL_RECOVERY = Uint8Array.of(5);
+export const START_RECOVERY = Uint8Array.of(6);
+export const FINISH_RECOVERY = Uint8Array.of(7);
+/** Tag 6. Both signatures. The account list carries the stored rent payer. */
+export const CLOSE_VAULT = Uint8Array.of(8);
+
+export interface CpiAccount { key: Uint8Array; signer: boolean; writable: boolean }
+export interface CpiIx { program: Uint8Array; accounts: CpiAccount[]; data: Uint8Array }
+
+function same(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** CPI action whose accounts are indexes into `order` (the vault instruction's account list). */
+export function cpiAction(ixs: CpiIx[], order: Uint8Array[]): Uint8Array {
+  if (ixs.length < 1 || ixs.length > MAX_CPI_IX) throw new Error("a route must be 1 to 8 instructions");
+  const indexOf = (k: Uint8Array) => {
+    const i = order.findIndex((a) => same(a, k));
+    if (i < 0) throw new Error("an account in the route is missing from the vault instruction");
+    return i;
+  };
+  const parts: Uint8Array[] = [u8(2), u8(ixs.length)];
+  for (const ix of ixs) {
+    if (ix.accounts.length < 1 || ix.accounts.length > MAX_CPI_ACCOUNTS) throw new Error("each inner instruction can use at most 32 accounts");
+    if (ix.data.length > 65535) throw new Error("an inner instruction is too large");
+    parts.push(u8(indexOf(ix.program)), u8(ix.accounts.length));
+    for (const account of ix.accounts) {
+      parts.push(u8(indexOf(account.key)), u8((account.signer ? 1 : 0) | (account.writable ? 2 : 0)));
+    }
+    const len = new Uint8Array(2);
+    new DataView(len.buffer).setUint16(0, ix.data.length, true);
+    parts.push(len, ix.data);
+  }
+  return concat(...parts);
+}
+
+export function readRentPayer(data: Uint8Array): Uint8Array {
+  if (data.length < VAULT_LEN) throw new Error("vault account is the wrong size");
+  return data.slice(OFF_RENT_PAYER, OFF_RENT_PAYER + 32);
+}
+
 export function readNonce(data: Uint8Array): bigint {
   if (data.length < VAULT_LEN || data[0] !== 0x41) return 0n;
   return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(OFF_NONCE, true);
@@ -131,7 +204,7 @@ export function solTransferAction(dest: Uint8Array, lamports: bigint): Uint8Arra
 /** True when a dapp asked us to sign the vault domain itself. That would be a spend. */
 export function isVaultDomain(message: Uint8Array): boolean {
   const head = new TextDecoder().decode(message.subarray(0, Math.min(message.length, 32)));
-  return head.startsWith(SIGN_DOMAIN) || head.startsWith(INIT_DOMAIN);
+  return head.startsWith(SIGN_DOMAIN) || head.startsWith(INIT_DOMAIN) || head.startsWith(STAGE_DOMAIN);
 }
 
 export interface PreviewLine { label: string; value: string }
@@ -156,5 +229,13 @@ export function describeAction(action: Uint8Array): PreviewLine[] {
     ];
   }
   if (kind === 2) return [{ label: "Action", value: "Run a program from the vault" }, { label: "Inner instructions", value: String(action[1] ?? 0) }];
+  if (kind === 3 && action.length === 33) return [{ label: "Action", value: "Install the staged key" }];
+  if (kind === 4 && action.length === 41) {
+    const delay = new DataView(action.buffer, action.byteOffset + 1, 8).getBigUint64(0, true);
+    return [{ label: "Action", value: "Arm recovery" }, { label: "Delay", value: `${delay} slots` }];
+  }
+  if (kind === 5) return [{ label: "Action", value: "Cancel recovery" }];
+  if (kind === 7) return [{ label: "Action", value: "Finish recovery" }];
+  if (kind === 8) return [{ label: "Action", value: "Close the vault and return its rent" }];
   return [{ label: "Action", value: "Vault instruction" }];
 }

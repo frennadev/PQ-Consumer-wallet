@@ -188,11 +188,15 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return s;
   },
   disconnect: ({ origin }) => dapp.disconnect(origin),
-  solanaOverview: ({ index }) => solana.solanaOverview(Number(index) || 0),
-  solanaPrepare: ({ index, to, sol }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
+  solanaOverview: ({ index, accountId }) => solana.solanaOverview(Number(index) || 0, String(accountId ?? "")),
+  solanaPrepare: ({ index, to, sol, accountId }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? "")),
   solanaCreate: ({ index }) => solana.createVault(Number(index) || 0),
   solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),
   solanaDrop: ({ holdId }) => solana.dropHeld(String(holdId ?? "")),
+  solanaPrepareSwap: ({ index, accountId, sol }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? "")),
+  solanaKeyState: ({ accountId, index }) => solana.solanaKeyState(String(accountId ?? ""), Number(index) || 0),
+  solanaPrepareKey: ({ accountId, index, step }) => solana.prepareSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
+  solanaRememberKey: ({ accountId, index, step }) => solana.rememberSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
   suggestedChain: async () => {
     const chain = await solana.suggestedChain();
     return chain ? { chain } : null;
@@ -219,7 +223,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     if (req.kind === "connect" || req.kind === "solanaConnect") await dapp.confirmConnect(id, accountId);
     else if (req.kind === "solanaMessage") {
       const raw = Uint8Array.from(atob(req.message), (c) => c.charCodeAt(0));
-      const sig = await solana.signSolanaMessage(req.keyIndex, raw);
+      const sig = await solana.signSolanaMessage(req.keyIndex, raw, req.accountId);
       let text = "";
       for (const b of sig) text += String.fromCharCode(b);
       dapp.settleApproval(id, true, btoa(text));

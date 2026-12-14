@@ -25,10 +25,13 @@ echo "Building aether-vault with the installed platform tools."
 cargo-build-sbf -- -p aether-vault
 
 echo "Deploying program id from the keypair file. The secret is not printed."
+# Stays upgradeable. Do not add --final. An immutable program cannot be closed,
+# and the rent in the program account cannot be reclaimed.
 solana program deploy \
   --program-id "$PROGRAM_KEYPAIR" \
   --upgrade-authority "$UPGRADE_AUTHORITY" \
   --url "$SOLANA_RPC_URL" \
   target/deploy/aether_vault.so
 
-echo "Deploy submitted. Move the upgrade authority to a Squads multisig or a hardware wallet before announcing the program id."
+echo "Deploy submitted. The upgrade authority is kept. Move it to a Squads multisig or a hardware wallet before announcing the program id."
+echo "Do not run set-upgrade-authority --final. Close later with solana/deploy/close-program.sh."

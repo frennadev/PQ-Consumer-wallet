@@ -17,7 +17,8 @@ import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
 import { Receive, Send, TestTransfer } from "./send.js";
-import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, type ChainView } from "./multichain.js";
+import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TxPreview, type ChainView, type SolanaPreview } from "./multichain.js";
+import { configuredRelayerUrl } from "../shared/solana-net.js";
 
 type Screen =
   | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" }
@@ -127,8 +128,8 @@ function App() {
     case "send": return selected ? <Send account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
-    case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} onBack={back} />;
-    case "sol-swap": return <SolanaSwap onBack={back} />;
+    case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} />;
+    case "sol-swap": return <SolanaSwap index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} />;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;
     default: return chainView === "starknet"
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
@@ -1013,6 +1014,80 @@ function SetRow(props: { icon: IconName; title: string; sub?: ComponentChildren;
   return <button type="button" class={cls} aria-expanded={props.open} aria-label={props.label} onClick={props.onClick}>{body}</button>;
 }
 
+function SolanaVaultKeys({ accountId, index }: { accountId: string; index: number }) {
+  const [keys, setKeys] = useState<{ signingIndex: number; recoveryIndex: number | null; pending: { role: string; index: number } | null; nextIndex: number; address: string } | null>(null);
+  const [open, setOpen] = useState<"rotate" | "recover" | "close" | null>(null);
+  const [delay, setDelay] = useState("150");
+  const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [job, setJob] = useState<{ preview: SolanaPreview; label: string; remember?: { kind: string; role?: string; index?: number; hash?: string } } | null>(null);
+  const load = () => rpc<NonNullable<typeof keys>>("solanaKeyState", { accountId, index }).then(setKeys).catch((e) => setErr(errMsg(e)));
+  useEffect(() => { load(); }, [accountId, index]);
+  if (job) {
+    return <TxPreview preview={job.preview} confirmLabel={job.label} onBack={() => { if (job.preview.holdId) rpc("solanaDrop", { holdId: job.preview.holdId }); setJob(null); }} onSend={async () => {
+      const sig = await rpc<string>("solanaSend", { holdId: job.preview.holdId });
+      if (job.remember) await rpc("solanaRememberKey", { accountId, index, step: job.remember });
+      setJob(null);
+      setNote("Sent.");
+      await load();
+      return sig;
+    }} />;
+  }
+  const stage = async (role: "rotate" | "recover", keyIndex: number) => {
+    setErr(null);
+    const preview = await rpc<SolanaPreview & { hash?: string; index?: number }>("solanaPrepareKey", { accountId, index, step: { kind: "stage", role, index: keyIndex } });
+    setJob({
+      preview,
+      label: "Sign with Ed25519",
+      remember: preview.hash != null && preview.index != null ? { kind: "stage", role, index: preview.index, hash: preview.hash } : undefined,
+    });
+  };
+  const commit = async (step: { kind: string; delaySlots?: number }, label: string, remember?: { kind: string }) => {
+    setErr(null);
+    const preview = await rpc<SolanaPreview>("solanaPrepareKey", { accountId, index, step });
+    setJob({ preview, label, remember });
+  };
+  return (
+    <section class="set-section">
+      <h2>Solana vault</h2>
+      <div class="set-list">
+        <SetRow icon="rotate" title="Rotate keys" sub={keys ? `key ${keys.signingIndex} → ${keys.nextIndex}` : "Ed25519 + Falcon"} open={open === "rotate"} onClick={() => setOpen(open === "rotate" ? null : "rotate")} />
+        {open === "rotate" && (
+          <div class="set-panel">
+            <p class="muted small">The new Falcon key is staged first. Both signatures then install it. The vault address does not change.</p>
+            <Err msg={err} />
+            {note && <div class="set-note" role="status"><Icon name="check" size={14} /><span>{note}</span></div>}
+            <Btn onClick={() => stage("rotate", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage new keys</Btn>
+            <Btn kind="ghost" disabled={!keys?.pending || keys.pending.role !== "rotate"} onClick={() => commit({ kind: "rotate" }, "Sign with Ed25519 + Falcon", { kind: "rotate" }).catch((e) => setErr(errMsg(e)))}>Rotate now</Btn>
+          </div>
+        )}
+        <SetRow icon="shield" title="Recovery" sub={keys?.recoveryIndex != null ? `backup key ${keys.recoveryIndex}` : "A backup key, after a delay"} open={open === "recover"} onClick={() => setOpen(open === "recover" ? null : "recover")} />
+        {open === "recover" && (
+          <div class="set-panel">
+            <p class="muted small">Stage a backup key, arm it, then start and finish after the delay. Cancel clears a start that has not finished.</p>
+            <label class="label" for="sol-delay">Delay in slots</label>
+            <input id="sol-delay" class="field" inputMode="numeric" value={delay} onInput={(e) => setDelay((e.target as HTMLInputElement).value)} />
+            <Err msg={err} />
+            <Btn onClick={() => stage("recover", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage recovery key</Btn>
+            <Btn kind="ghost" disabled={!keys?.pending || keys.pending.role !== "recover"} onClick={() => commit({ kind: "setRecovery", delaySlots: Number(delay) || 0 }, "Sign with Ed25519 + Falcon", { kind: "setRecovery" }).catch((e) => setErr(errMsg(e)))}>Arm recovery</Btn>
+            <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "startRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Start recovery</Btn>
+            <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "finishRecovery" }, "Sign with Ed25519 + Falcon", { kind: "finish" }).catch((e) => setErr(errMsg(e)))}>Finish recovery</Btn>
+            <Btn kind="ghost" onClick={() => commit({ kind: "cancelRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Cancel recovery</Btn>
+          </div>
+        )}
+        <SetRow icon="x" title="Close vault" sub="Returns the rent to whoever paid it" danger open={open === "close"} onClick={() => setOpen(open === "close" ? null : "close")} />
+        {open === "close" && (
+          <div class="set-panel">
+            <p class="muted small">Withdraw every token and the SOL above rent first. Closing then returns the vault rent to the account that paid it.</p>
+            <Err msg={err} />
+            <Btn kind="danger" onClick={() => commit({ kind: "close" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Close vault</Btn>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Settings({ state, selected, onBack, onReset }: { state: PublicState; selected: AccountView | null; onBack: () => void; onReset: () => void }) {
   const [autoLock, setAutoLock] = useState(state.settings.autoLockMinutes);
   const [rpcs, setRpcs] = useState(state.settings.rpcUrls.join("\n"));
@@ -1139,9 +1214,9 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
                 <option value="devnet">Devnet</option>
               </select>
               <label class="label" for="set-relayer">Relayer</label>
-              <input id="set-relayer" class="field" spellcheck={false} placeholder="https://…" value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />
-              <span class="hint">Pays the Solana network fee. It cannot move funds out of the vault. Leave this empty until one is running.</span>
-              <Btn onClick={async () => { if (await save({ relayerUrl }, relayerUrl.trim() ? "Relayer saved." : "Relayer cleared.")) setRelayerUrl(relayerUrl.trim()); }}>Save relayer</Btn>
+              <input id="set-relayer" class="field" spellcheck={false} placeholder={configuredRelayerUrl() || "https://…"} value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />
+              <span class="hint">{configuredRelayerUrl() ? "Leave this empty to use the built-in relayer, the aether-relayer service. It cannot move funds out of the vault." : "Leave this empty until a relayer is running. It cannot move funds out of the vault."}</span>
+              <Btn onClick={async () => { if (await save({ relayerUrl }, relayerUrl.trim() ? "Relayer saved." : (configuredRelayerUrl() ? "Using the built-in relayer." : "Relayer cleared."))) setRelayerUrl(relayerUrl.trim()); }}>Save relayer</Btn>
             </div>
           )}
           <SetRow icon="plug" title="RPC endpoints" sub={`Starknet ${NETWORK_LABEL} · ${saved.length} ${saved.length === 1 ? "endpoint" : "endpoints"}`} open={open === "rpc"} onClick={() => toggle("rpc")} />
@@ -1173,6 +1248,8 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
           )}
         </div>
       </section>
+
+      <SolanaVaultKeys accountId={selected?.id ?? "solana"} index={selected?.keyIndex ?? 0} />
 
       <section class="set-section">
         <div class="set-list">

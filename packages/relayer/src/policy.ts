@@ -1,10 +1,14 @@
 // What the relayer is willing to sign. It is the fee payer and nothing else.
 // TODO(owner): whether this relayer charges, and how a charge would be collected,
 // is undecided (Dec 14, 2026). Do not add a fee, a treasury account, or a payout.
-import { ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
+import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 
 export const VAULT_PROGRAM_ID = "9jt4q4X3mqF7tF9sWzDwJh72kX1yQ8Bn39NTycZJ3rhk";
-export const VAULT_LEN = 2180;
+export const VAULT_LEN = 3300;
+/** Falcon verify plus a swap CPI. Above this, the relayer will not sign. */
+export const MAX_COMPUTE_UNITS = 1_400_000;
+/** price * units / 1_000_000, in lamports. An abuse cap, not a charge. */
+export const MAX_PRIORITY_LAMPORTS = 1_000_000n;
 /** Same rent formula as the program: (128 + size) * 6960. */
 export const VAULT_RENT = (128 + VAULT_LEN) * 6960;
 /** An init may ask the relayer for the rent, with a little room if the cluster's rent moves. Not a fee. */
@@ -27,24 +31,49 @@ interface Ix {
   data: Uint8Array;
 }
 
-function instructionsOf(bytes: Uint8Array, feePayer: PublicKey): Ix[] {
-  const asVersioned = () => {
-    const tx = VersionedTransaction.deserialize(bytes);
+/** Raw lookup-table account data, or null when the account is missing. */
+export type TableLoader = (key: PublicKey) => Promise<Uint8Array | null>;
+
+/** Token accounts that still exist for a vault. Amount 0 still counts: its rent has not come back. */
+export interface OpenTokenAccount { address: PublicKey; amount: bigint }
+export type TokenAccountLoader = (owner: PublicKey) => Promise<OpenTokenAccount[]>;
+
+function versioned(bytes: Uint8Array): boolean {
+  const sigs = bytes[0] ?? 0;
+  if (sigs < 1 || sigs > 8) return false;
+  return bytes[1 + sigs * 64] === 0x80;
+}
+
+async function instructionsOf(bytes: Uint8Array, feePayer: PublicKey, loadTable?: TableLoader): Promise<Ix[]> {
+  if (versioned(bytes)) {
+    let tx: VersionedTransaction;
+    try { tx = VersionedTransaction.deserialize(bytes); }
+    catch { throw new RelayRefuse("unreadable transaction"); }
     const message = tx.message;
-    if ((message.addressTableLookups?.length ?? 0) > 0) throw new RelayRefuse("address lookup tables are not sponsored");
     if (message.header.numRequiredSignatures !== 1) throw new RelayRefuse("the fee payer must be the only signer");
-    const keys = message.staticAccountKeys;
+    const lookups = message.addressTableLookups ?? [];
+    if (lookups.length > 3) throw new RelayRefuse("too many address lookup tables");
+    const tables: AddressLookupTableAccount[] = [];
+    for (const lookup of lookups) {
+      if (!loadTable) throw new RelayRefuse("address lookup tables need the relayer RPC");
+      const data = await loadTable(lookup.accountKey);
+      if (!data) throw new RelayRefuse("could not load an address lookup table");
+      try {
+        tables.push(new AddressLookupTableAccount({
+          key: lookup.accountKey,
+          state: AddressLookupTableAccount.deserialize(data),
+        }));
+      } catch {
+        throw new RelayRefuse("address lookup table is not valid");
+      }
+    }
+    const keys = message.getAccountKeys({ addressLookupTableAccounts: tables }).keySegments().flat();
     if (!keys[0]?.equals(feePayer)) throw new RelayRefuse("this relayer is not the fee payer");
     return message.compiledInstructions.map((ix) => ({
-      programId: keys[ix.programIdIndex],
-      keys: ix.accountKeyIndexes.map((i) => keys[i]),
+      programId: must(keys[ix.programIdIndex]),
+      keys: ix.accountKeyIndexes.map((i) => must(keys[i])),
       data: Uint8Array.from(ix.data),
     }));
-  };
-  try {
-    return asVersioned();
-  } catch (e) {
-    if (e instanceof RelayRefuse) throw e;
   }
   let tx: Transaction;
   try { tx = Transaction.from(bytes); }
@@ -52,35 +81,80 @@ function instructionsOf(bytes: Uint8Array, feePayer: PublicKey): Ix[] {
   if (tx.signatures.length !== 1) throw new RelayRefuse("the fee payer must be the only signer");
   const message = tx.compileMessage();
   if (!message.accountKeys[0]?.equals(feePayer)) throw new RelayRefuse("this relayer is not the fee payer");
-  return message.instructions.map((ix) => ({
+  return message.compiledInstructions.map((ix) => ({
     programId: message.accountKeys[ix.programIdIndex],
-    keys: ix.accounts.map((i) => message.accountKeys[i]),
-    data: Uint8Array.from(message.serialize().length ? ix.data : ix.data),
+    keys: ix.accountKeyIndexes.map((i) => message.accountKeys[i]),
+    data: Uint8Array.from(ix.data),
   }));
 }
 
-export function inspect(bytes: Uint8Array, feePayer: PublicKey, programId = new PublicKey(VAULT_PROGRAM_ID)): Inspected {
-  const ixs = instructionsOf(bytes, feePayer);
+function must(key: PublicKey | undefined): PublicKey {
+  if (!key) throw new RelayRefuse("transaction account is missing");
+  return key;
+}
+
+function noteCompute(data: Uint8Array, budget: { limit: number; price: bigint }) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  if (data[0] === 2 && data.length === 5) {
+    const limit = view.getUint32(1, true);
+    if (limit > MAX_COMPUTE_UNITS) throw new RelayRefuse("compute unit limit is too high");
+    budget.limit = Math.max(budget.limit, limit);
+    return;
+  }
+  if (data[0] === 3 && data.length === 9) {
+    budget.price = view.getBigUint64(1, true);
+    return;
+  }
+  throw new RelayRefuse("compute budget instruction is not allowed");
+}
+
+export async function inspect(
+  bytes: Uint8Array,
+  feePayer: PublicKey,
+  programId = new PublicKey(VAULT_PROGRAM_ID),
+  loadTable?: TableLoader,
+  tokenAccounts?: TokenAccountLoader,
+): Promise<Inspected> {
+  const ixs = await instructionsOf(bytes, feePayer, loadTable);
   if (!ixs.length) throw new RelayRefuse("empty transaction");
   const out: Inspected = { vaults: [], inits: [], initLamports: 0 };
+  const budget = { limit: 0, price: 0n };
   for (const ix of ixs) {
     const id = ix.programId.toBase58();
-    if (id === COMPUTE) continue;
+    if (id === COMPUTE) {
+      noteCompute(ix.data, budget);
+      continue;
+    }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
     const tag = ix.data[0];
     if (tag === 0) {
       if (ix.data.length < 946 || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
-      const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset + 938, 8).getBigUint64(0, true));
+      const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(938, true));
       if (lamports > MAX_INIT_LAMPORTS) throw new RelayRefuse("init asks for more than vault rent");
       out.initLamports += lamports;
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
       out.vaults.push(ix.keys[1].toBase58());
-    } else if (tag === 1 || tag === 2 || tag === 3 || tag === 4) {
+    } else if (tag === 6) {
+      if (ix.keys.length < 2) throw new RelayRefuse("bad vault close");
+      if (!ix.keys[1].equals(feePayer)) throw new RelayRefuse("vault rent must return to the account that paid it");
+      if (tokenAccounts) {
+        const open = await tokenAccounts(ix.keys[0]);
+        for (const row of open) {
+          if (row.amount > 0n) throw new RelayRefuse("withdraw tokens before closing the vault");
+          if (!ix.keys.some((key) => key.equals(row.address))) throw new RelayRefuse("a token account is still open");
+        }
+      }
+      out.vaults.push(ix.keys[0].toBase58());
+    } else if (tag === 1 || tag === 2 || tag === 3 || tag === 4 || tag === 5) {
       if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
       out.vaults.push(ix.keys[0].toBase58());
     } else {
       throw new RelayRefuse("unknown vault instruction");
     }
+  }
+  if (budget.price > 0n) {
+    const units = BigInt(budget.limit || MAX_COMPUTE_UNITS);
+    if (budget.price * units / 1_000_000n > MAX_PRIORITY_LAMPORTS) throw new RelayRefuse("compute budget is too high");
   }
   if (!out.vaults.length) throw new RelayRefuse("nothing for the vault to do");
   return out;

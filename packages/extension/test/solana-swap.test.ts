@@ -1,0 +1,140 @@
+import { describe, expect, it } from "vitest";
+import {
+  AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, TransactionMessage, VersionedTransaction,
+} from "@solana/web3.js";
+import { COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, configuredRelayerUrl, configuredSolanaRpc } from "../src/shared/solana-net.js";
+import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
+import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
+import { compileVaultSwap, formatAmount, innerSwapInstructions, swapCpiAction, type JupiterInstruction } from "../src/shared/solana-swap.js";
+
+describe("Solana swap transaction", () => {
+  it("compiles a v0 transaction the same way as web3.js", () => {
+    const payer = Keypair.generate();
+    const vault = Keypair.generate().publicKey;
+    const pooled = Array.from({ length: 12 }, () => Keypair.generate().publicKey);
+    const tableKey = Keypair.generate().publicKey;
+    const blockhash = Keypair.generate().publicKey;
+    const data = Uint8Array.from([1, 2, 3, 4]);
+    const table = new AddressLookupTableAccount({
+      key: tableKey,
+      state: {
+        deactivationSlot: BigInt("0xffffffffffffffff"),
+        lastExtendedSlot: 0,
+        lastExtendedSlotStartIndex: 0,
+        authority: undefined,
+        addresses: pooled,
+      },
+    });
+    const message = new TransactionMessage({
+      payerKey: payer.publicKey,
+      recentBlockhash: blockhash.toBase58(),
+      instructions: [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000 }),
+        {
+          programId: new PublicKey(SOLANA_PROGRAM_ID),
+          keys: [
+            { pubkey: vault, isSigner: false, isWritable: true },
+            ...pooled.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })),
+          ],
+          data: Buffer.from(data),
+        },
+      ],
+    }).compileToV0Message([table]);
+    const expected = new VersionedTransaction(message).serialize();
+    const ours = compileV0({
+      payer: payer.publicKey.toBytes(),
+      blockhash: blockhash.toBytes(),
+      lookups: [{ key: tableKey.toBytes(), addresses: pooled.map((k) => k.toBytes()) }],
+      instructions: [
+        { programId: new PublicKey(COMPUTE_BUDGET_PROGRAM).toBytes(), keys: [], data: setComputeUnitLimit(1_400_000) },
+        { programId: new PublicKey(COMPUTE_BUDGET_PROGRAM).toBytes(), keys: [], data: setComputeUnitPrice(1_000n) },
+        {
+          programId: new PublicKey(SOLANA_PROGRAM_ID).toBytes(),
+          data,
+          keys: [
+            { pubkey: vault.toBytes(), isSigner: false, isWritable: true },
+            ...pooled.map((k) => ({ pubkey: k.toBytes(), isSigner: false, isWritable: true })),
+          ],
+        },
+      ],
+    });
+    expect(Buffer.from(ours)).toEqual(Buffer.from(expected));
+    expect(ours.length).toBeLessThanOrEqual(1232);
+  });
+
+  it("wraps a direct route in one vault instruction that fits a packet", () => {
+    const payer = Keypair.generate().publicKey.toBytes();
+    const vault = Keypair.generate().publicKey;
+    const pools = Array.from({ length: 24 }, () => Keypair.generate().publicKey);
+    const programs = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"].map((s) => new PublicKey(s));
+    const accounts = (n: number, writable: boolean) => pools.slice(0, n).map((key) => ({
+      pubkey: key.toBase58(), isSigner: false, isWritable: writable,
+    }));
+    const ix = (program: PublicKey, n: number, data: string): JupiterInstruction => ({
+      programId: program.toBase58(),
+      accounts: [{ pubkey: vault.toBase58(), isSigner: true, isWritable: true }, ...accounts(n, true)],
+      data,
+    });
+    const inner = [
+      ix(programs[1], 4, "AQ=="),
+      ix(programs[0], 2, "AQ=="),
+      ix(programs[2], 24, Buffer.from(new Uint8Array(36)).toString("base64")),
+      ix(programs[0], 2, "AQ=="),
+      ix(programs[1], 4, "AQ=="),
+      ix(programs[0], 1, "AQ=="),
+    ];
+    expect(innerSwapInstructions({ swapInstruction: inner[2], setupInstructions: inner.slice(0, 2), cleanupInstruction: inner[3], otherInstructions: inner.slice(4) })).toHaveLength(6);
+    const tableKey = Keypair.generate().publicKey;
+    const lookups = [{ key: tableKey.toBytes(), addresses: [...pools, ...programs, vault].map((k) => k.toBytes()) }];
+    const action = swapCpiAction(vault.toBytes(), inner);
+    const spend = new Uint8Array(747 + action.length);
+    spend[0] = 1;
+    spend.set(action, 747);
+    const bytes = compileVaultSwap({
+      feePayer: payer,
+      vault: vault.toBytes(),
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      spendData: spend,
+      inner,
+      lookups,
+    });
+    expect(bytes.length).toBeLessThanOrEqual(1232);
+    expect(bytes[0]).toBe(1);
+    expect(bytes[1 + 64]).toBe(0x80);
+  });
+
+  it("refuses a route with too many instructions", () => {
+    const ix = { programId: SOLANA_PROGRAM_ID, accounts: [{ pubkey: Keypair.generate().publicKey.toBase58(), isSigner: false, isWritable: true }], data: "AQ==" };
+    expect(() => innerSwapInstructions({
+      swapInstruction: ix,
+      setupInstructions: [ix, ix, ix, ix],
+      otherInstructions: [ix, ix, ix, ix],
+    })).toThrow(/8 instructions/);
+  });
+
+  it("reads lookup-table addresses from byte 56 and describes the amounts", () => {
+    const key = Keypair.generate().publicKey.toBytes();
+    const data = new Uint8Array(56 + 32);
+    data.set(key, 56);
+    expect(Array.from(lookupAddresses(data)[0])).toEqual(Array.from(key));
+    expect(formatAmount("5646580", 6)).toBe("5.64658");
+    expect(formatAmount("100000000", 9)).toBe("0.1");
+  });
+
+  it("keeps the stage message on its own domain and leaves RPC config empty", () => {
+    const message = stageMessage(new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), new Uint8Array(32).fill(3), new Uint8Array(897));
+    expect(new TextDecoder().decode(message.subarray(0, STAGE_DOMAIN.length))).toBe(STAGE_DOMAIN);
+    expect(isVaultDomain(message)).toBe(true);
+    expect(pendingHash(new Uint8Array(32), new Uint8Array(4)).length).toBe(32);
+    expect(configuredSolanaRpc()).toBe("");
+    expect(configuredRelayerUrl()).toBe("");
+  });
+
+  it("reads the rent payer from the end of the vault and describes a close", () => {
+    const data = new Uint8Array(VAULT_LEN);
+    data.set([9], OFF_RENT_PAYER);
+    expect(readRentPayer(data)[0]).toBe(9);
+    expect(describeAction(CLOSE_VAULT)[0]?.value).toBe("Close the vault and return its rent");
+  });
+});
