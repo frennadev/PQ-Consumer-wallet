@@ -98,7 +98,7 @@ function App() {
 
   return (
     <main class="approval">
-      <Header title={req.kind === "connect" ? "Connect" : req.kind === "invoke" ? "Approve transaction" : "Sign message"} right={<NetworkBadge />} />
+      <Header title={req.kind === "connect" || req.kind === "solanaConnect" ? "Connect" : req.kind === "invoke" ? "Approve transaction" : req.kind === "solanaTx" ? "Review" : "Sign message"} right={<NetworkBadge />} />
       <Origin origin={req.origin} />
       {selected && (
         <div class="signer">
@@ -146,6 +146,34 @@ function App() {
               choice={gate?.kind === "ecdsa-warn" ? { onUpgrade: upgradeFirst, ecdsaLabel: ecdsaOnlyLabel("approve") } : undefined}
             />
           )}
+        </section>
+      )}
+      {req.kind === "solanaConnect" && (
+        <section class="stack">
+          <p class="lede">Share this wallet's Solana vault with this site? It can see the vault address and ask you to approve messages. A spend still needs both an Ed25519 signature and a Falcon-512 signature.</p>
+          <div class="action-bar">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn onClick={() => approve({ accountId: selected?.id })}>Connect</Btn>
+          </div>
+        </section>
+      )}
+      {req.kind === "solanaMessage" && (
+        <section class="stack">
+          <p class="lede">This site wants a signature on a message. It is not a transaction and it cannot move funds.</p>
+          <pre class="typed">{req.message}</pre>
+          <Err msg={err} />
+          <div class="action-bar">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn onClick={() => approve()}>Sign</Btn>
+          </div>
+        </section>
+      )}
+      {req.kind === "solanaTx" && (
+        <section class="stack">
+          <div class="warn small">{req.note}</div>
+          <div class="action-bar">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+          </div>
         </section>
       )}
       {req.kind === "signTypedData" && (

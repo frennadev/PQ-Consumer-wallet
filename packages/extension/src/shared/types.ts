@@ -23,6 +23,12 @@ export interface StoredAccount {
 export interface Settings {
   autoLockMinutes: number;
   rpcUrls: string[];
+  /** Which chain the wallet opens on. Solana is the default. */
+  activeChain?: "solana" | "starknet";
+  /** Solana cluster. Mainnet is the default. Devnet is for testing. */
+  solanaCluster?: "mainnet-beta" | "devnet";
+  /** Fee-paying relayer. Empty until one is deployed. https, or http on localhost. */
+  relayerUrl?: string;
 }
 
 // Our own mainnet RPC (with its key), set at build time by PQ_RPC_MAINNET (build.mjs). Empty when
@@ -36,6 +42,9 @@ export const OLD_MAINNET_DEFAULTS = ["https://api.zan.top/public/starknet-mainne
 
 export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
+  activeChain: "solana",
+  solanaCluster: "mainnet-beta",
+  relayerUrl: "",
   // Spec s6: at least two providers with failover. Three, so the agreement check before signing
   // (two must answer, all answers must agree) still passes while one is down or rate-limiting.
   // Mainnet reads go to the first that answers: publicnode (fastest, and it scans events in one
@@ -130,7 +139,10 @@ export interface PublicState {
 export type ApprovalRequest =
   | { id: string; origin: string; kind: "connect" }
   | { id: string; origin: string; kind: "invoke"; calls: FeeQuote["calls"]; accountId: string }
-  | { id: string; origin: string; kind: "signTypedData"; typedData: unknown; accountId: string };
+  | { id: string; origin: string; kind: "signTypedData"; typedData: unknown; accountId: string }
+  | { id: string; origin: string; kind: "solanaConnect"; accountId: string }
+  | { id: string; origin: string; kind: "solanaMessage"; accountId: string; keyIndex: number; message: string }
+  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string };
 
 export const MIGRATION_STEPS = ["Check the account", "Send upgrade + migrate", "Read keys back from chain", "Hybrid test transfer"] as const;
 

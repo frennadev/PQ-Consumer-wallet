@@ -1,6 +1,9 @@
-# Render Blueprint: the PQ Vault web preview as two static sites (Sepolia and mainnet), for the
-# team to look at and test the wallet without installing the extension.
-# Deploy: Render dashboard -> New -> Blueprint -> pick this repository. Redeploys on push to main.
+# Render Blueprint: the PQ Vault web preview as two static sites (Sepolia and mainnet), plus
+# the Solana fee-paying relayer. Deploy: Render dashboard -> New -> Blueprint -> this repository.
+# Redeploys on push to main.
+#
+# The relayer's fee-payer key and RPC URL are sync:false. Set them in the dashboard when the
+# service is first created. They are not in this file and must never be committed.
 #
 # The preview runs the real popup and background in one page (packages/extension/web). It is NOT
 # the extension's security model. Sepolia site: test words only. Mainnet site: real funds,
@@ -101,3 +104,38 @@ services:
       - path: /*
         name: X-Robots-Tag
         value: noindex, nofollow
+
+  # Fee-paying relayer for the Solana vault. It signs as the fee payer only.
+  # Whether users are charged is undecided: this service does not charge.
+  # starter stays awake. The free plan sleeps after 15 minutes, which drops the
+  # in-memory rate limits and makes the first request after idle wait for a boot.
+  - type: web
+    runtime: node
+    name: aether-relayer
+    plan: starter
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci && npm run build -w packages/relayer
+    startCommand: npm start -w packages/relayer
+    healthCheckPath: /health
+    buildFilter:
+      paths:
+        - packages/relayer/**
+        - package.json
+        - package-lock.json
+        - render.yaml
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: SOLANA_CLUSTER
+        value: mainnet-beta
+      # Public program id. Override only if a different build is deployed.
+      - key: VAULT_PROGRAM_ID
+        sync: false
+      # HTTPS JSON-RPC URL. Set in the dashboard. Never commit the value.
+      - key: SOLANA_RPC_URL
+        sync: false
+      # Fee-payer secret key: a base58 64-byte secret, or a JSON byte array.
+      # Set in the dashboard. Never commit the value. Never print it.
+      - key: RELAYER_FEE_PAYER
+        sync: false

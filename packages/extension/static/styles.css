@@ -1032,3 +1032,15 @@ button.asset--pick:focus-visible { outline: 2px solid var(--focus); outline-offs
 .words-count { display: flex; align-items: center; gap: 6px; margin: -4px 2px 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .words-count--ok { color: var(--success); }
 .words-count--bad { color: var(--danger); }
+
+.chain-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; margin: 0 0 8px; border-radius: 12px; background: var(--raised); }
+.chain-switch button { min-height: 32px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.chain-switch button[aria-pressed="true"] { background: var(--surface); color: var(--text); }
+.preview { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 16px; }
+.preview__cluster { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.preview__row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.preview__row b { text-align: right; overflow-wrap: anywhere; }
+.preview__sigs { display: flex; gap: 6px; }
+.preview__sigs span { padding: 2px 8px; border-radius: 999px; background: var(--raised); font-size: 12px; font-weight: 700; }
+.ok-line { color: var(--success); font-size: 13px; }
+.solana-home .asset { justify-content: space-between; }

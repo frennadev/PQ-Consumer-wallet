@@ -44,6 +44,8 @@ interface LocalShape {
   txNotes?: TxNote[];
   /** The post-upgrade test transfer each account sent, so a retry follows it instead of sending another. */
   testTransfers?: Record<string, { hash: string; at: number; address: string }>;
+  /** Origin -> the chain that site last spoke. Used to open the wallet on that chain. */
+  dappChains?: Record<string, "solana" | "starknet">;
 }
 
 export interface PendingKeyChange {
@@ -96,9 +98,22 @@ export const getSettings = async () => {
   return s;
 };
 /** Settings checked before they are saved (the Settings screen sends a partial object). */
+function cleanRelayerUrl(value: string | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "";
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new Error("Relayer URL must start with https://"); }
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new Error("Relayer URL must start with https://");
+  return url.origin;
+}
+
 export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
   const s = { ...(await getSettings()), ...patch };
   s.autoLockMinutes = Math.min(240, Math.max(1, Number(s.autoLockMinutes) || 15));
+  s.activeChain = s.activeChain === "starknet" ? "starknet" : "solana";
+  s.solanaCluster = s.solanaCluster === "devnet" ? "devnet" : "mainnet-beta";
+  s.relayerUrl = cleanRelayerUrl(s.relayerUrl);
   s.rpcUrls = normalizeRpcUrls(s.rpcUrls);
   if (!s.rpcUrls.length) throw new Error("Add at least one RPC URL that starts with https://");
   await setLocal("settings", s);

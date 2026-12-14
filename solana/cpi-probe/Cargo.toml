@@ -1,0 +1,13 @@
+[package]
+name = "aether-cpi-probe"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Test-only program: records that its caller PDA signed."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pinocchio = "0.11.0"

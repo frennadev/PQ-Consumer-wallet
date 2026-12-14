@@ -11,6 +11,7 @@ import { formatUnits } from "../shared/format.js";
 import { IS_MAINNET } from "../shared/types.js";
 import { findTokens } from "./discover.js";
 import * as staking from "./staking-chain.js";
+import * as solana from "./solana.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -187,6 +188,16 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return s;
   },
   disconnect: ({ origin }) => dapp.disconnect(origin),
+  solanaOverview: ({ index }) => solana.solanaOverview(Number(index) || 0),
+  solanaPrepare: ({ index, to, sol }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
+  solanaCreate: ({ index }) => solana.createVault(Number(index) || 0),
+  solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),
+  solanaDrop: ({ holdId }) => solana.dropHeld(String(holdId ?? "")),
+  suggestedChain: async () => {
+    const chain = await solana.suggestedChain();
+    return chain ? { chain } : null;
+  },
+  jupiterQuote: ({ inputMint, outputMint, amount }) => solana.jupiterQuote(String(inputMint ?? ""), String(outputMint ?? ""), String(amount ?? "")),
 
   // approval window
   getApproval: ({ id }) => dapp.getApproval(id),
@@ -205,7 +216,17 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   approvalConfirm: async ({ id, prepId, accountId, ecdsaOnly }) => {
     const req = dapp.getApproval(id);
     if (!req) throw new Error("no such request");
-    if (req.kind === "connect") await dapp.confirmConnect(id, accountId);
+    if (req.kind === "connect" || req.kind === "solanaConnect") await dapp.confirmConnect(id, accountId);
+    else if (req.kind === "solanaMessage") {
+      const raw = Uint8Array.from(atob(req.message), (c) => c.charCodeAt(0));
+      const sig = await solana.signSolanaMessage(req.keyIndex, raw);
+      let text = "";
+      for (const b of sig) text += String.fromCharCode(b);
+      dapp.settleApproval(id, true, btoa(text));
+    }
+    else if (req.kind === "solanaTx") {
+      throw new Error("Solana spends go through the hybrid vault. There is no Ed25519-only path.");
+    }
     else if (req.kind === "invoke") {
       // Only the quote made for this request (same account, same calls) can be sent for it.
       if (!prepId || approvalQuotes.get(id) !== prepId) throw new Error("this quote does not belong to this request: review it again");

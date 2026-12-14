@@ -121,10 +121,13 @@ describe("Wallet Standard (get-starknet v5+)", () => {
   const announce = () => page.dispatchEvent(Object.assign(new Event("wallet-standard:app-ready"), { detail: { register: (w: unknown) => late.push(w) } }));
 
   it("registers with apps that listen before and after it loads", () => {
-    expect(early).toHaveLength(1);
+    expect(early).toHaveLength(2);
     announce();
-    expect(late).toHaveLength(1);
+    expect(late).toHaveLength(2);
     expect(late[0]).toBe(early[0]);
+    expect(early[0].chains).toEqual([`starknet:${CHAIN_ID}`]);
+    expect(early[1].chains).toContain("solana:mainnet");
+    expect(early[1].name).not.toBe(early[0].name);
   });
 
   it("has the required Starknet features, this build's chain, and the injected name (get-starknet dedupes by name)", () => {

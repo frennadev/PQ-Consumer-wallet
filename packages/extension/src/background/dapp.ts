@@ -6,6 +6,8 @@ import * as wallet from "./wallet.js";
 import { CallRefusedError, assertDappCallsAllowed } from "./policy.js";
 import type { ApprovalRequest } from "../shared/types.js";
 import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
+import * as solana from "./solana.js";
+import { isVaultDomain, b58decode } from "../shared/solana-vault.js";
 
 // Wallet API error codes (starknet-io/types-js).
 export const ERR = {
@@ -85,7 +87,17 @@ chrome.windows.onRemoved.addListener((windowId) => {
  */
 export async function confirmConnect(id: string, accountId: unknown) {
   const req = pending.get(id)?.req;
-  if (!req || req.kind !== "connect") throw new Error("no such request");
+  if (!req || (req.kind !== "connect" && req.kind !== "solanaConnect")) throw new Error("no such request");
+  if (req.kind === "solanaConnect") {
+    const accounts = await store.getAccounts();
+    const selectedId = (await store.getLocal("selectedId")) ?? accounts[0]?.id;
+    const sel = accounts.find((a) => a.id === selectedId);
+    if (!sel || typeof accountId !== "string" || sel.id !== accountId) {
+      throw new Error("The selected account changed while this window was open. Close it and connect again.");
+    }
+    settleApproval(id, true, accountId);
+    return;
+  }
   const acc = await selectedSigningAccount();
   if (!acc || typeof accountId !== "string" || acc.id !== accountId) {
     throw new Error("The selected account changed while this window was open. Close it and connect again.");
@@ -138,6 +150,12 @@ async function grant(origin: string, address: string) {
  * The selected account, when it can sign: hybrid, or classic (ECDSA only; the upgrade is optional).
  * Not an undeployed one. Every signature is still checked against the chain first (wallet.ts).
  */
+async function selectedAccount() {
+  const accounts = await store.getAccounts();
+  const id = (await store.getLocal("selectedId")) ?? accounts[0]?.id;
+  return accounts.find((a) => a.id === id) ?? null;
+}
+
 async function selectedSigningAccount() {
   const accounts = await store.getAccounts();
   const id = (await store.getLocal("selectedId")) ?? accounts[0]?.id;
@@ -261,6 +279,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
       throw new WalletApiError(ERR.ACCOUNT_ALREADY_DEPLOYED, "account is already deployed");
 
     case "wallet_requestAccounts": {
+      await solana.rememberChain(origin, "starknet");
       const accounts = await connectedAccounts(origin);
       if (accounts.length) return accounts;
       if (params?.silent_mode) return [];
@@ -283,6 +302,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
     }
 
     case "wallet_addInvokeTransaction": {
+      await solana.rememberChain(origin, "starknet");
       const acc = await requireAccount(origin);
       const calls = parseCalls(params);
       try {
@@ -306,6 +326,51 @@ export async function handleRequest(origin: string, type: string, params: any): 
         throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, `invalid typed data: ${e?.message ?? e}`);
       }
       return askUser<string[]>({ id: newId(), origin, kind: "signTypedData", typedData: params, accountId: acc.id });
+    }
+
+    case "solana_connect": {
+      await solana.rememberChain(origin, "solana");
+      const acc = await selectedAccount();
+      if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "create an account in the wallet first");
+      if (!(await hasGrant(origin))) {
+        if (params?.silent) return { address: null };
+        const shown = await askUser<string>({ id: newId(), origin, kind: "solanaConnect", accountId: acc.id });
+        if (shown !== acc.id) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet changed while the request was open: connect again");
+        await grant(origin, acc.address);
+      }
+      const overview = await solana.solanaOverview(acc.keyIndex);
+      if (!overview.address) throw new WalletApiError(ERR.UNKNOWN_ERROR, overview.error || "the vault address is not available");
+      return { address: overview.address, publicKey: [...b58decode(overview.address)], cluster: overview.cluster };
+    }
+
+    case "solana_signMessage": {
+      await solana.rememberChain(origin, "solana");
+      if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
+      const acc = await selectedAccount();
+      if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no account selected");
+      const message = String(params?.message ?? "");
+      let bytes: Uint8Array;
+      try { bytes = Uint8Array.from(atob(message), (c) => c.charCodeAt(0)); }
+      catch { throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "message must be base64"); }
+      if (isVaultDomain(bytes)) throw new WalletApiError(ERR.USER_REFUSED_OP, "this message is a vault authorization, so it is not signed here");
+      return askUser<string>({ id: newId(), origin, kind: "solanaMessage", accountId: acc.id, keyIndex: acc.keyIndex, message });
+    }
+
+    case "solana_signTransaction": {
+      await solana.rememberChain(origin, "solana");
+      if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
+      const acc = await selectedAccount();
+      if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no account selected");
+      // A site cannot ask for an Ed25519 signature on its own transaction. A spend is built
+      // by the wallet, signed by both keys, and reviewed here. This request can only be rejected.
+      await askUser({
+        id: newId(),
+        origin,
+        kind: "solanaTx",
+        accountId: acc.id,
+        note: "This site asked the wallet to sign its own transaction. Solana spends go through the hybrid vault and need both an Ed25519 signature and a Falcon-512 signature. There is no Ed25519-only path, so this request cannot be signed.",
+      });
+      throw new WalletApiError(ERR.USER_REFUSED_OP, "Solana spends go through the hybrid vault");
     }
 
     default:

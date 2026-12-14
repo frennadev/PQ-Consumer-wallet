@@ -4,10 +4,11 @@
   "description": "Quantum-safe vault for Starknet (working name TBD). Experimental, unaudited, Sepolia only.",
   "workspaces": [
     "packages/kit",
-    "packages/extension"
+    "packages/extension",
+    "packages/relayer"
   ],
   "scripts": {
-    "test": "npm test -w packages/kit && npm test -w packages/extension",
+    "test": "npm test -w packages/kit && npm test -w packages/extension && npm test -w packages/relayer",
     "build": "npm run build -w packages/extension",
     "typecheck": "tsc -p packages/kit && tsc -p packages/extension --noEmit",
     "test:contracts": "cd contracts && scarb build && snforge test",

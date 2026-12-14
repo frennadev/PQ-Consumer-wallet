@@ -144,7 +144,79 @@ const standardWallet = Object.freeze({
 
 // The Wallet Standard handshake (as @wallet-standard/wallet's registerWallet does it): announce
 // now, and to every app that starts listening later.
-const registerWith = (api: { register?: (w: unknown) => unknown } | undefined) => { try { api?.register?.(standardWallet); } catch { /* app error */ } };
+function b58(text: string): Uint8Array {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const out = [0];
+  for (const ch of text) {
+    const val = alphabet.indexOf(ch);
+    if (val < 0) throw new Error("base58");
+    let carry = val;
+    for (let i = 0; i < out.length; i++) {
+      carry += out[i] * 58;
+      out[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry) { out.push(carry & 0xff); carry >>= 8; }
+  }
+  for (let i = 0; text[i] === "1" && i < text.length - 1; i++) out.push(0);
+  return Uint8Array.from(out.reverse());
+}
+
+let solanaAccount: StdAccount | null = null;
+const solanaListeners = new Set<(change: Change) => void>();
+
+const solanaWallet = Object.freeze({
+  version: "1.0.0" as const,
+  name: `${WALLET_NAME} Solana`,
+  icon: ICON,
+  chains: Object.freeze(["solana:mainnet", "solana:devnet"]),
+  get accounts() { return solanaAccount ? [solanaAccount] : []; },
+  features: Object.freeze({
+    "standard:connect": Object.freeze({
+      version: "1.0.0",
+      async connect() {
+        const result = await request({ type: "solana_connect" }) as { address?: string | null; cluster?: string };
+        if (!result?.address) return { accounts: [] };
+        const chain = result.cluster === "devnet" ? "solana:devnet" : "solana:mainnet";
+        solanaAccount = Object.freeze({ address: result.address, publicKey: b58(result.address), chains: Object.freeze([chain]), features: Object.freeze(["aetherbase:vault"]) });
+        const change = Object.freeze({ accounts: [solanaAccount] });
+        solanaListeners.forEach((l) => { try { l(change); } catch { /* listener error */ } });
+        return { accounts: [solanaAccount] };
+      },
+    }),
+    "standard:events": Object.freeze({
+      version: "1.0.0",
+      on(event: string, listener: (change: Change) => void) {
+        if (event !== "change" || typeof listener !== "function") return () => {};
+        solanaListeners.add(listener);
+        return () => { solanaListeners.delete(listener); };
+      },
+    }),
+    // A message is signed with Ed25519 only, and never if it is a vault spend.
+    "solana:signMessage": Object.freeze({
+      version: "1.0.0",
+      async signMessage({ message }: { message: Uint8Array }) {
+        let text = "";
+        for (const b of message) text += String.fromCharCode(b);
+        const signature = await request({ type: "solana_signMessage", params: { message: btoa(text) } });
+        return { signature: Uint8Array.from(atob(String(signature)), (c) => c.charCodeAt(0)) };
+      },
+    }),
+    // Spends are not signed here. The vault needs both keys, and the wallet builds that transaction.
+    "solana:signTransaction": Object.freeze({
+      version: "1.0.0",
+      async signTransaction() {
+        await request({ type: "solana_signTransaction" });
+        throw new Error("Solana spends go through the hybrid vault");
+      },
+    }),
+  }),
+});
+
+const registerWith = (api: { register?: (w: unknown) => unknown } | undefined) => {
+  try { api?.register?.(standardWallet); } catch { /* app error */ }
+  try { api?.register?.(solanaWallet); } catch { /* app error */ }
+};
 window.addEventListener("wallet-standard:app-ready", (e) => registerWith((e as CustomEvent).detail));
 try {
   window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: registerWith, bubbles: false, cancelable: false, composed: false }));

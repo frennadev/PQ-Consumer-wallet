@@ -17,9 +17,11 @@ import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
 import { Receive, Send, TestTransfer } from "./send.js";
+import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, type ChainView } from "./multichain.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" };
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" }
+  | { name: "sol-send" } | { name: "sol-swap" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -31,6 +33,7 @@ function App() {
   // Auto-lock while a screen was open: Unlock goes over it, and the screen (with what was typed)
   // stays mounted underneath until the password is back.
   const [relocked, setRelocked] = useState(false);
+  const [chainView, setChainView] = useState<ChainView>("solana");
   useEffect(() => {
     const on = () => setRelocked(true);
     window.addEventListener(LOCKED_EVENT, on);
@@ -63,6 +66,12 @@ function App() {
     }) };
   };
   useEffect(() => { reload(); }, []);
+  useEffect(() => {
+    if (!state?.unlocked) return;
+    rpc<{ chain?: ChainView } | null>("suggestedChain").then((s) => {
+      if (s?.chain === "solana" || s?.chain === "starknet") setChainView(s.chain);
+    }).catch(() => {});
+  }, [state?.unlocked]);
   // Keep balances current while the home screen is open (the web preview page stays open for
   // hours; the extension popup is reopened often): every 15 s while visible, and on return.
   const onHome = screen.name === "home" && !!state?.unlocked;
@@ -118,8 +127,12 @@ function App() {
     case "send": return selected ? <Send account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
+    case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} onBack={back} />;
+    case "sol-swap": return <SolanaSwap onBack={back} />;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} />;
-    default: return <Home state={state} selected={selected} go={go} reload={reload} />;
+    default: return chainView === "starknet"
+      ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} />;
   }
   }
 }
@@ -294,7 +307,7 @@ function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
 
 // ---------------------------------------------------------------- home
 
-function Home({ state, selected, go, reload }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void> }) {
+function Home({ state, selected, go, reload, onView }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void>; onView: (v: ChainView) => void }) {
   const { rows: others, cached: othersCached } = useOtherTokens(selected);
   const prices = useCorePrices(selected && !selected.balancesCachedAt ? selected : null);
   const total = selected ? totalUsd(selected, prices, others) : null;
@@ -329,6 +342,7 @@ function Home({ state, selected, go, reload }: { state: PublicState; selected: A
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
+      <ChainSwitcher view="starknet" onChange={onView} />
       {tray && selected && (
         <AccountTray
           state={state}
@@ -1014,8 +1028,10 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
   const [connections, setConnections] = useState(state.connections);
   const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" ? "devnet" : "mainnet-beta");
+  const [relayerUrl, setRelayerUrl] = useState(state.settings.relayerUrl ?? "");
   const toggle = (k: string) => { setErr(null); setOpen(open === k ? null : k); };
-  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[] }, note: string) => {
+  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet"; relayerUrl?: string }, note: string) => {
     try { await rpc("setSettings", { settings }); setErr(null); setMsg(note); return true; } catch (e) { setErr(errMsg(e)); return false; }
   };
   const lockChoices = LOCK_CHOICES.includes(autoLock) ? LOCK_CHOICES : [...LOCK_CHOICES, autoLock].sort((x, y) => x - y);
@@ -1111,6 +1127,23 @@ function Settings({ state, selected, onBack, onReset }: { state: PublicState; se
       <section class="set-section">
         <h2>Network</h2>
         <div class="set-list">
+          <SetRow icon="plug" title="Solana" sub={solanaCluster === "devnet" ? "Devnet · for testing" : "Mainnet"} open={open === "solana"} onClick={() => toggle("solana")} />
+          {open === "solana" && (
+            <div class="set-panel">
+              <label class="label" for="set-solana">Cluster</label>
+              <select id="set-solana" class="set-select" value={solanaCluster} onChange={async (e) => {
+                const next = (e.target as HTMLSelectElement).value === "devnet" ? "devnet" : "mainnet-beta";
+                if (await save({ solanaCluster: next }, next === "devnet" ? "Solana set to Devnet." : "Solana set to Mainnet.")) setSolanaCluster(next);
+              }}>
+                <option value="mainnet-beta">Mainnet</option>
+                <option value="devnet">Devnet</option>
+              </select>
+              <label class="label" for="set-relayer">Relayer</label>
+              <input id="set-relayer" class="field" spellcheck={false} placeholder="https://…" value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />
+              <span class="hint">Pays the Solana network fee. It cannot move funds out of the vault. Leave this empty until one is running.</span>
+              <Btn onClick={async () => { if (await save({ relayerUrl }, relayerUrl.trim() ? "Relayer saved." : "Relayer cleared.")) setRelayerUrl(relayerUrl.trim()); }}>Save relayer</Btn>
+            </div>
+          )}
           <SetRow icon="plug" title="RPC endpoints" sub={`Starknet ${NETWORK_LABEL} · ${saved.length} ${saved.length === 1 ? "endpoint" : "endpoints"}`} open={open === "rpc"} onClick={() => toggle("rpc")} />
           {open === "rpc" && (
             <div class="set-panel">

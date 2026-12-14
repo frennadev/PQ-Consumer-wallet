@@ -4,6 +4,9 @@ import type { AccountView, MigrationProgress } from "./types.js";
 
 export type TxVerb = "send" | "swap" | "stake" | "approve" | "sign";
 
+/** Solana spends have no classical path. Both signatures are required, every time. */
+export const SOLANA_SPEND = "hybrid-vault" as const;
+
 export type SigningGate =
   | { kind: "hybrid" }
   | { kind: "ecdsa-warn" }

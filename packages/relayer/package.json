@@ -1,0 +1,15 @@
+{
+  "name": "@pq-vault/relayer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fee-paying relayer for the AetherBase Solana vault. No fee is charged.",
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --outfile=dist/main.js --packages=external",
+    "start": "node dist/main.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@solana/web3.js": "1.98.4"
+  }
+}

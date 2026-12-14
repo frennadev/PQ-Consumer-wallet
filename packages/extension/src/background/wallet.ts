@@ -38,6 +38,11 @@ export async function isUnlocked() {
   return (await store.getSessionMnemonic()) !== null;
 }
 
+/** The unlocked BIP39 seed. Callers that derive from it must not keep a copy. */
+export async function sessionSeed(): Promise<Uint8Array> {
+  return seed();
+}
+
 async function seed(): Promise<Uint8Array> {
   if (seedCache) return seedCache;
   const epoch = lockEpoch;
