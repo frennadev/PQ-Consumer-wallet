@@ -23,6 +23,7 @@ const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
   [/^No relayer set, so this cannot be sent\.?$/i, () => "No relayer is set, so this cannot be sent."],
   [/^a relayer has to pay the rent/i, () => "A relayer has to pay the rent for a new vault, and none is set."],
   [/^Simulation:/i, () => "The simulation failed, so nothing was signed."],
+  [/base64 encoded data too large|1232-byte packet limit|4096-byte packet limit/i, () => "This transaction is too large for the network, so nothing was signed."],
   [/^RPC error$/i, () => "The network did not answer. Try again."],
   [/blockhash not found|Blockhash not found/i, () => "The network's recent blockhash expired. Review again."],
   // The background answers "locked" to every call after auto-lock (index.ts); the popup routes to

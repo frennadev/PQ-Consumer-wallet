@@ -4,6 +4,7 @@ import http from "node:http";
 import { Connection, Keypair, PublicKey, Transaction as LegacyTx, VersionedTransaction } from "@solana/web3.js";
 import { inspect, VAULT_PROGRAM_ID, RelayRefuse, type OpenTokenAccount } from "./policy.js";
 import { RateLimits } from "./limits.js";
+import { signV1Untouched } from "./v1.js";
 
 export interface RelayerOptions {
   cluster: string;
@@ -214,7 +215,8 @@ export function createServer(opts: RelayerOptions) {
       }
       if (req.method === "POST" && url === "/v1/relay") {
         if (!opts.feePayer || !opts.rpcUrl) return json(res, 503, { error: "relayer is not configured" });
-        const payload = JSON.parse(await readBody(req)) as { transaction?: string };
+        // A 4,096-byte v1 transaction is 5,464 characters of base64, plus the JSON wrapper.
+        const payload = JSON.parse(await readBody(req, 8192)) as { transaction?: string };
         if (!payload.transaction) throw new RelayRefuse("missing transaction");
         const bytes = Buffer.from(payload.transaction, "base64");
         const rpcUrl = opts.rpcUrl;
@@ -243,6 +245,7 @@ export function createServer(opts: RelayerOptions) {
 
 /** Adds the fee-payer signature and does not change the message. */
 function signUntouched(bytes: Uint8Array, feePayer: Keypair): Uint8Array {
+  if (bytes[0] === 0x81) return signV1Untouched(bytes, feePayer);
   try {
     const tx = VersionedTransaction.deserialize(bytes);
     const before = Buffer.from(tx.message.serialize());

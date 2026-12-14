@@ -15,7 +15,8 @@ import {
   describeAction, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction,
   spendMessage, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
-import { lookupAddresses } from "../shared/solana-tx.js";
+import { compileLegacy, lookupAddresses } from "../shared/solana-tx.js";
+import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
 import { compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
@@ -187,40 +188,12 @@ function legacyTransfer(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Arra
   });
 }
 
-function compileLegacy(tx: {
-  signers: Uint8Array[];
-  writableUnsigned: Uint8Array[];
-  readonlyUnsigned: Uint8Array[];
-  blockhash: Uint8Array;
-  instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[];
-}): Uint8Array {
-  const keys = [...tx.signers, ...tx.writableUnsigned, ...tx.readonlyUnsigned];
-  const index = (k: Uint8Array) => keys.findIndex((a) => a.every((b, i) => b === k[i]));
-  const header = Uint8Array.of(tx.signers.length, 0, tx.readonlyUnsigned.length);
-  const accounts = concatBytes(compact(keys.length), ...keys);
-  const ixs = tx.instructions.map((ix) => concatBytes(
-    u8b(index(ix.program)),
-    compact(ix.accounts.length),
-    Uint8Array.from(ix.accounts.map(index)),
-    compact(ix.data.length),
-    ix.data,
-  ));
-  const message = concatBytes(header, accounts, tx.blockhash, compact(ixs.length), ...ixs);
-  const sigs = concatBytes(compact(tx.signers.length), ...tx.signers.map(() => new Uint8Array(64)));
-  return concatBytes(sigs, message);
-}
-
 function bytesToBase64(bytes: Uint8Array): string {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s);
 }
 
-function compact(n: number): Uint8Array {
-  if (n < 128) return Uint8Array.of(n);
-  return Uint8Array.of((n & 0x7f) | 0x80, n >> 7);
-}
-const u8b = (n: number) => Uint8Array.of(n);
 function concatBytes(...parts: Uint8Array[]): Uint8Array {
   const n = parts.reduce((s, p) => s + p.length, 0);
   const out = new Uint8Array(n);
@@ -332,16 +305,16 @@ export async function createVault(index: number): Promise<SolanaPreview & { hold
     return { ...preview, holdId: "" };
   }
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
-  const bytes = compileLegacy({
-    signers: [b58decode(info.feePayer)],
+  const feePayer = b58decode(info.feePayer);
+  const system = b58decode(SYSTEM_PROGRAM);
+  const bytes = compileV1({
+    signers: [feePayer],
     writableUnsigned: [id.pda.address],
-    readonlyUnsigned: [b58decode(SYSTEM_PROGRAM), program],
+    readonlyUnsigned: [system, program],
     blockhash: b58decode(blockhash.value.blockhash),
-    instructions: [{
-      program,
-      accounts: [b58decode(info.feePayer), id.pda.address, b58decode(SYSTEM_PROGRAM)],
-      data,
-    }],
+    instructions: [{ program, accounts: [feePayer, id.pda.address, system], data }],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
   });
   return finishHold(preview, bytes, info);
 }
@@ -610,28 +583,28 @@ function closeTx(
   }
   const accounts = [vault, rentPayer];
   for (const row of tokens) accounts.push(row.program, row.address);
-  const bytes = compileLegacy({
+  return compileFitting({
     signers: [feePayer],
     writableUnsigned: writable,
     readonlyUnsigned: [b58decode(SOLANA_PROGRAM_ID), ...programs],
     blockhash,
     instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts, data }],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
   });
-  if (bytes.length > 1232) throw new Error("this transaction is over the 1232-byte packet limit");
-  return bytes;
 }
 
 function vaultOnlyTx(feePayer: Uint8Array, vault: Uint8Array, data: Uint8Array, blockhash: Uint8Array): Uint8Array {
   const program = b58decode(SOLANA_PROGRAM_ID);
-  const bytes = compileLegacy({
+  return compileFitting({
     signers: [feePayer],
     writableUnsigned: [vault],
     readonlyUnsigned: [program],
     blockhash,
     instructions: [{ program, accounts: [vault], data }],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
   });
-  if (bytes.length > 1232) throw new Error("this transaction is over the 1232-byte packet limit");
-  return bytes;
 }
 
 export interface SolanaKeyState {

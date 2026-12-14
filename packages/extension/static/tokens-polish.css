@@ -105,9 +105,7 @@
 /* Empty asset list must not paint an empty card. */
 .assets:empty { display: none; }
 
-/* Asset rows on the Solana / All home: same structure as AssetRow (popup.tsx). */
-.solana-home .asset > span:first-child { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
-.solana-home .asset > span:first-child > .muted { font-size: var(--fs-small); font-weight: 500; color: var(--subtle); }
+/* Asset rows on the Solana / All home: mark, then name, then amount. The mark must not shrink. */
 .asset__chain { position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--raised); color: var(--muted); box-shadow: 0 0 0 2px var(--surface); }
 .asset__chain .ico { width: 10px; height: 10px; }
 .asset__mark { position: relative; flex: none; display: inline-grid; }

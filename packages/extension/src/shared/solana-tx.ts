@@ -152,6 +152,39 @@ export function compileV0(args: {
   return tx;
 }
 
+/**
+ * Legacy transaction. The fee payer is the only signer. This does not enforce the
+ * packet limit: a 1010-byte init is 1247 bytes, which the cluster rejects.
+ * Create, and any other vault transaction near that limit, uses `compileV1`.
+ */
+export function compileLegacy(tx: {
+  signers: Uint8Array[];
+  writableUnsigned: Uint8Array[];
+  readonlyUnsigned: Uint8Array[];
+  blockhash: Uint8Array;
+  instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[];
+}): Uint8Array {
+  if (tx.blockhash.length !== 32 || !tx.signers.length) throw new Error("bad transaction header");
+  const keys = [...tx.signers, ...tx.writableUnsigned, ...tx.readonlyUnsigned];
+  const indexOf = (key: Uint8Array) => {
+    const i = keys.findIndex((item) => same(item, key));
+    if (i < 0) throw new Error("an instruction account was lost while compiling");
+    return i;
+  };
+  const body: number[] = [tx.signers.length, 0, tx.readonlyUnsigned.length, ...compact(keys.length)];
+  for (const key of keys) body.push(...key);
+  body.push(...tx.blockhash, ...compact(tx.instructions.length));
+  for (const ix of tx.instructions) {
+    body.push(indexOf(ix.program), ...compact(ix.accounts.length));
+    for (const account of ix.accounts) body.push(indexOf(account));
+    body.push(...compact(ix.data.length), ...ix.data);
+  }
+  const out = new Uint8Array(1 + tx.signers.length * 64 + body.length);
+  out[0] = tx.signers.length;
+  out.set(body, 1 + tx.signers.length * 64);
+  return out;
+}
+
 function findKey(name: string, args: { payer: Uint8Array; instructions: TxInstruction[]; lookups?: AddressLookup[] }): Uint8Array | null {
   if (id(args.payer) === name) return args.payer;
   for (const ix of args.instructions) {

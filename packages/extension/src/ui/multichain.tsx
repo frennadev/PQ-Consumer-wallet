@@ -1,7 +1,7 @@
 // Solana home, the chain switcher, and the transaction preview. Starknet's own
 // home stays in popup.tsx. Colours and the logo are the existing ones.
 import { useEffect, useState } from "preact/hooks";
-import { Brand, Btn, Copy, Err, ErrDetails, Header, More, Skeleton, Sky, SkyDot, TokenMark } from "./components.js";
+import { AddressQr, Brand, Btn, Copy, Err, ErrDetails, Header, More, Sky, SkyDot, TokenLogo, TokenMark } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
@@ -75,13 +75,33 @@ function AssetLine({ symbol, note, amount, chain }: { symbol: string; note: stri
   return (
     <li class="asset">
       <span class="asset__mark">
-        {symbol === "STRK" ? <TokenMark token="STRK" symbol="STRK" size={36} /> : <span class="token" aria-hidden="true">{symbol.slice(0, 1)}</span>}
+        {symbol === "STRK" ? <TokenMark token="STRK" symbol="STRK" size={36} /> : <TokenLogo t={{ symbol }} size={36} />}
         {chain && <span class="asset__chain"><Icon name={chain} size={10} /></span>}
       </span>
       <span class="asset__name"><span>{symbol}</span><small>{note}</small></span>
       <span class="asset__value"><b class="num">{amount}</b></span>
     </li>
   );
+}
+
+/** Solana vault addresses for the account sheet. Derived locally; no transaction. */
+export function useSolanaAddresses(accounts: { id: string; keyIndex: number }[], active: boolean): Record<string, string> {
+  const [map, setMap] = useState<Record<string, string>>({});
+  const ids = accounts.map((a) => `${a.id}:${a.keyIndex}`).join("|");
+  useEffect(() => {
+    if (!active || !ids) return;
+    let live = true;
+    Promise.all(accounts.map(async (a) => {
+      try {
+        const row = await rpc<{ address: string }>("solanaKeyState", { accountId: a.id, index: a.keyIndex });
+        return [a.id, row.address] as const;
+      } catch {
+        return [a.id, ""] as const;
+      }
+    })).then((rows) => { if (live) setMap(Object.fromEntries(rows)); });
+    return () => { live = false; };
+  }, [active, ids]);
+  return map;
 }
 
 export function SolanaHome({
@@ -97,8 +117,10 @@ export function SolanaHome({
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [receiving, setReceiving] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [tray, setTray] = useState(false);
+  const addresses = useSolanaAddresses(state.accounts, tray);
   const index = selected?.keyIndex ?? 0;
   useEffect(() => {
     let live = true;
@@ -110,10 +132,15 @@ export function SolanaHome({
   const strkText = strk ? (Number(strk) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "0";
   const cluster = overview?.clusterLabel ?? "Mainnet";
   const create = async () => {
+    setCreating(true);
     setErr(null);
     try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "" })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setCreating(false); }
   };
+  if (receiving && overview?.address) {
+    return <SolanaReceive address={overview.address} label={selected?.label ?? "Vault"} cluster={cluster} onBack={() => setReceiving(false)} />;
+  }
   if (preview) {
     return (
       <TxPreview
@@ -126,7 +153,8 @@ export function SolanaHome({
   }
   const showSol = view !== "starknet";
   const showStrk = view === "all";
-  const rows = (showSol && overview ? 1 + overview.tokens.length : 0) + (showStrk && selected ? 1 : 0);
+  const solAmount = overview?.error ? "—" : solText(overview?.sol ?? "0");
+  const rows = (showSol ? 1 + (overview?.tokens.length ?? 0) : 0) + (showStrk && selected ? 1 : 0);
   return (
     <main class="home solana-home">
       <header class="topbar">
@@ -151,18 +179,24 @@ export function SolanaHome({
               <button class="icon-btn" aria-label="Close" onClick={() => setTray(false)}><Icon name="x" /></button>
             </div>
             <ul class="tray__list">
-              {state.accounts.map((a) => (
+              {state.accounts.map((a) => {
+                const solana = addresses[a.id] || (a.id === selected.id ? overview?.address : "") || "";
+                return (
                 <li key={a.id}>
                   <button class={`acct-row${a.id === selected.id ? " is-on" : ""}`} aria-current={a.id === selected.id || undefined} onClick={async () => {
                     setTray(false);
                     if (a.id !== selected.id) { await rpc("select", { id: a.id }); reload(); }
                   }}>
                     <SkyDot seed={a.address} size={32} />
-                    <span class="acct-row__name">{a.label}<small><code>{shortAddr(a.address)}</code></small></span>
+                    <span class="acct-row__name">{a.label}<small>
+                      {solana ? <>Solana <code>{shortAddr(solana)}</code> · </> : null}
+                      Starknet <code>{shortAddr(a.address)}</code>
+                    </small></span>
                     {a.id === selected.id && <Icon name="check" size={16} />}
                   </button>
                 </li>
-              ))}
+                );
+              })}
             </ul>
             <Btn kind="ghost" icon="plus" onClick={() => { setTray(false); go("add"); }}>Add account</Btn>
           </div>
@@ -174,12 +208,12 @@ export function SolanaHome({
           <span class="sky__chain-note">{view === "solana" ? `${cluster} · primary` : cluster}</span>
         </span>
         <div class="sky__balance">
-          {!overview && !err ? <Skeleton w="3ch" /> : <b class="num">{overview?.error ? "—" : solText(overview?.sol ?? "0")}</b>}
+          <b class="num">{solAmount}</b>
           <span>SOL</span>
         </div>
         {view === "all" && (
           <div class="sky__split">
-            <span class="sky__split-item"><Icon name="chainSolana" size={12} /><b>{overview ? solText(overview.sol) : "0"}</b><span>SOL</span></span>
+            <span class="sky__split-item"><Icon name="chainSolana" size={12} /><b>{solAmount}</b><span>SOL</span></span>
             <span class="sky__split-item"><Icon name="chainStarknet" size={12} /><b>{strkText}</b><span>STRK</span></span>
           </div>
         )}
@@ -191,7 +225,7 @@ export function SolanaHome({
         )}
       </Sky>
       {overview && !overview.exists && !overview.error && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
-      {overview && !overview.exists && <Btn onClick={create}>Create vault</Btn>}
+      {overview && !overview.exists && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
       {overview && (
         <nav class="tiles" aria-label="Actions">
           <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
@@ -202,19 +236,15 @@ export function SolanaHome({
             <span class="tile__icon"><Icon name="swap" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Swap</span></span>
           </button>
-          <button type="button" class="tile" onClick={() => {
-            navigator.clipboard?.writeText(overview.address);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1200);
-          }}>
-            <span class="tile__icon"><Icon name={copied ? "check" : "receive"} size={20} /></span>
-            <span class="tile__text"><span class="tile__label">{copied ? "Copied" : "Receive"}</span></span>
+          <button type="button" class="tile" onClick={() => setReceiving(true)}>
+            <span class="tile__icon"><Icon name="receive" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Receive</span></span>
           </button>
         </nav>
       )}
       {rows > 0 && (
         <ul class="assets" aria-label="Assets">
-          {showSol && overview && <AssetLine symbol="SOL" note="Solana" amount={overview.error ? "—" : solText(overview.sol)} chain="chainSolana" />}
+          {showSol && <AssetLine symbol="SOL" note="Solana" amount={solAmount} chain="chainSolana" />}
           {showSol && overview?.tokens.map((t) => (
             <AssetLine key={t.mint} symbol={t.symbol} note={shortAddr(t.mint)} amount={tokenText(t.amount, t.decimals)} chain="chainSolana" />
           ))}
@@ -307,7 +337,8 @@ export function SolanaSend({ index, accountId = "", onBack }: { index: number; a
   }
   const field = err && /address|amount/i.test(err) ? err : null;
   const screen = err && !field ? err : null;
-  const missing = overview?.exists === false;
+  const missing = overview?.exists === false && !overview.error;
+  const balance = overview?.error ? "—" : overview?.exists ? solText(overview.sol) : "0";
   const max = () => {
     if (!overview) return;
     const bal = BigInt(overview.sol || "0");
@@ -324,20 +355,18 @@ export function SolanaSend({ index, accountId = "", onBack }: { index: number; a
     <main>
       <Header title="Send SOL" onBack={onBack} />
       <p class="muted small">Leaves the vault only when both Ed25519 and Falcon-512 sign. There is no Ed25519-only send.</p>
+      {missing && <p class="notice" role="status"><Icon name="info" size={16} /><span>This vault is not on chain yet. Create it first.</span></p>}
       <div class="sol-amount">
         <div class="sol-amount__top"><span class="label">Amount</span><button type="button" class="btn btn--ghost" onClick={max}>Max</button></div>
         <input id="sol-amt" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-        <span class="muted small">Balance: {overview ? solText(overview.sol) : "—"} SOL</span>
+        <span class="muted small">Balance: {balance} SOL</span>
       </div>
       <label class="label" for="sol-to">To</label>
-      <input id="sol-to" class={`field input--mono${field && /address/i.test(field) ? " input--bad" : ""}`} value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} spellcheck={false} autoCapitalize="off" />
+      <input id="sol-to" class={`field input--mono${field && /address/i.test(field) ? " input--bad" : ""}`} value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} placeholder="Solana address" spellcheck={false} autoCapitalize="off" />
       <FieldError msg={field} />
       <Err msg={screen} />
       {missing ? (
-        <>
-          <Btn disabled={creating} onClick={create}>Create vault</Btn>
-          <Btn kind="ghost" onClick={() => setErr("this vault is not on chain yet")}>Review</Btn>
-        </>
+        <Btn disabled={creating} onClick={create}>Create vault</Btn>
       ) : (
         <Btn onClick={async () => {
           setErr(null);
@@ -373,7 +402,7 @@ export function SolanaSwap({ index, accountId = "", onBack }: { index: number; a
           <div class="preview__row"><span>You pay</span><b>{formatAmount(quote.inAmount, 9)} SOL</b></div>
           <div class="preview__row sol-quote__receive"><span>You receive</span><b>{formatAmount(quote.outAmount, 6)} USDC</b></div>
           {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
-          <p class="sol-rate">1 SOL ≈ {rate.toLocaleString("en-US", { maximumFractionDigits: 4 })} USDC</p>
+          <p class="sol-rate">{`1 SOL ≈ ${rate.toLocaleString("en-US", { maximumFractionDigits: 4 })} USDC`}</p>
         </section>
       )}
       <More summary="Details">
@@ -402,6 +431,24 @@ export function SolanaSwap({ index, accountId = "", onBack }: { index: number; a
       setQuote(await rpc("jupiterQuote", { inputMint: WSOL, outputMint: usdc, amount: String(lamports) }));
     } catch (e) { setQuote(null); setErr(e instanceof Error ? e.message : String(e)); }
   }
+}
+
+function SolanaReceive({ address, label, cluster, onBack }: { address: string; label: string; cluster: string; onBack: () => void }) {
+  const groups = address.match(/.{1,4}/g) ?? [address];
+  return (
+    <main>
+      <Header title="Receive" onBack={onBack} />
+      <section class="stack receive">
+        <div class="receive__plate">
+          <AddressQr value={address} />
+          <div class="receive__who"><strong>{label}</strong><span class="badge">Solana {cluster}</span></div>
+        </div>
+        <code class="addr-full" aria-label={address}>{groups.map((group, i) => <span key={i}>{group}</span>)}</code>
+        <Copy text={address} label="Copy address" />
+        <p class="notice"><Icon name="info" size={16} /><span>Only send tokens on <b>Solana {cluster}</b> to this address. Tokens sent from another network do not arrive here.</span></p>
+      </section>
+    </main>
+  );
 }
 
 export function clusterLabel(cluster: SolanaCluster | undefined): string {
