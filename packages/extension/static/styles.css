@@ -148,6 +148,7 @@ main { padding: 12px 12px 14px; display: flex; flex-direction: column; gap: 12px
 .center-x { align-items: center; text-align: center; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .stack.tight { gap: 8px; }
+.add-split { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
 .spaced { margin-top: 4px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .action-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

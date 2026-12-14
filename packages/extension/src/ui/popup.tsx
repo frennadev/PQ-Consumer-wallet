@@ -791,10 +791,29 @@ function AddAccount({ onBack }: { onBack: () => void }) {
   const [label, setLabel] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<any>(null);
+  const [createErr, setCreateErr] = useState<string | null>(null);
+  const [scanNote, setScanNote] = useState<string | null>(null);
   return (
     <main>
       <Header title="Add account" onBack={onBack} />
       <section class="stack">
+        <h2>New account</h2>
+        <p class="small muted">Another account from these recovery words. It starts not deployed: add STRK to deploy it. The upgrade to hybrid is optional. You can rename it in Settings.</p>
+        <Btn onClick={async () => {
+          try { setCreateErr(null); await rpc("createAccount"); onBack(); }
+          catch (e) { setCreateErr(errMsg(e)); }
+        }}>Create new account</Btn>
+        <Btn kind="ghost" onClick={async () => {
+          try {
+            setCreateErr(null); setScanNote(null);
+            const found = await rpc<{ id: string }[]>("discover");
+            if (found[0]) { await rpc("select", { id: found[0].id }); onBack(); }
+            else setScanNote("No other account from these words is on chain yet. If you created one and never sent it funds, Create new account brings back that same address.");
+          } catch (e) { setCreateErr(errMsg(e)); }
+        }}>Find more accounts</Btn>
+        {scanNote && <p class="small muted">{scanNote}</p>}
+        <Err msg={createErr} />
+        <h2 class="add-split">Import an existing account</h2>
         <Field label="Account address"><input spellcheck={false} placeholder="0x…" value={address} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} /></Field>
         <Field label="Which wallet created it?" hint="Decides how the existing key is derived from your words. The wallet checks the result against the chain.">
           <select value={profile} onChange={(e) => setProfile((e.target as HTMLSelectElement).value)}>
