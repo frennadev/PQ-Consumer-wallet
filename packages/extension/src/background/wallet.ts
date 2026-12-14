@@ -21,7 +21,7 @@ import { addrKey } from "../shared/calls.js";
 import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 import { ECDSA_ACK_REQUIRED, JUST_UPGRADED, UPGRADE_HOLD, signingGate, upgradeInFlight } from "../shared/signing-policy.js";
-import { keepForFee, swapFeeLimit } from "../shared/fee-reserve.js";
+import { keepForFee } from "../shared/fee-reserve.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -963,7 +963,7 @@ const toPlainCalls = (calls: Call[]): FeeQuote["calls"] =>
  * `signer` defaults to the account's own (signerFor); the wallet's upgrade flows name it and pass
  * purpose "upgrade" so the migration can be signed with ECDSA without the pre-upgrade ack.
  */
-export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind, purpose?: "upgrade"): Promise<FeeQuote> {
+export async function prepareInvoke(accountId: string, calls: Call[], signer?: SignerKind, purpose?: "upgrade", opts?: { estimate?: boolean }): Promise<FeeQuote> {
   const stored = await getAccount(accountId);
   const upgrade = await upgradeFlag(stored.id);
   const acc = upgrade ? { ...stored, upgrade } : stored;
@@ -997,6 +997,19 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer?: S
   // charges far less. Say so in plain words instead of a raw RPC error.
   const most = maxFee(sim.resourceBounds, t);
   const have = BigInt(await balanceRead);
+  // Max asks for the fee of an amount that may not fit yet. Return the limit and hold nothing
+  // that could be signed. A real review still refuses a fee the balance cannot cover.
+  if (opts?.estimate) {
+    return {
+      prepId: "",
+      overallFee: likelyFee(sim.resourceBounds, t).toString(),
+      maxFee: most.toString(),
+      tipFee: (BigInt(sim.resourceBounds?.l2_gas?.max_amount ?? 0) * t).toString(),
+      balance: have.toString(),
+      unit: String(sim.unit ?? "FRI"),
+      calls: toPlainCalls(calls),
+    };
+  }
   if (most > have) {
     throw new Error(
       `Not enough STRK for this transaction's fee limit: the network requires a balance of at least ${strk(most)} STRK ` +
@@ -1536,23 +1549,21 @@ function holdSwap(quoteId: string, h: HeldSwap) {
   for (const [k, v] of heldSwaps) if (v.at + SWAP_QUOTE_MS < now) heldSwaps.delete(k);
   heldSwaps.set(quoteId, h);
 }
-/** The fee limit of this account's last prepared swap: what Max keeps back the next time. */
+/** Fee limit of this account's last prepared swap. Raises the "too little STRK for gas" floor after a review. */
 const lastSwapFee = new Map<string, bigint>();
 type SwapFeeReserve = { reserve: string; min: string; likely: string; lastLimit: string; short: boolean };
 const feeReserveCache = new Map<string, { at: number; v: SwapFeeReserve }>();
 
 function reserveFrom(min: bigint, likely: bigint, last: bigint, short: boolean): SwapFeeReserve {
-  const limit = short ? 0n : swapFeeLimit(min, likely, 0n, last);
+  const limit = short ? 0n : (last > min ? last : min);
   return { reserve: keepForFee(limit).toString(), min: min.toString(), likely: likely.toString(), lastLimit: last.toString(), short };
 }
 
 /**
- * STRK to keep back for a swap's network fee. `min` is the fee limit of a plain transfer and
- * `likely` is that transfer's expected fee (the same simulation a send review uses). `reserve`
- * is 10% over the higher of that limit and this account's last simulated swap. The screen scales
- * `likely` by the quote's gas estimate when it has one, so Max tracks the fee limit the review
- * enforces. `short` when the balance does not even cover a transfer.
- * prepareSwap checks the real number before anything is signed; this is only for Max and hints.
+ * Whether this account has enough STRK to pay a swap's network fee at all. `min` is the fee
+ * limit of a plain transfer (a floor: a swap costs at least that). `short` when the balance
+ * does not cover even that. This is not the Max amount. Max simulates the swap calls
+ * (`maxSwap`) and holds back that fee limit plus 10%.
  */
 export async function swapFeeReserve(accountId: string): Promise<SwapFeeReserve> {
   const hit = feeReserveCache.get(accountId);
@@ -1706,6 +1717,85 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
     buyToken: held.quote.buyToken,
     historyLabel: `Swapped ${formatUnits(held.quote.sellAmount, held.sellInfo.decimals, 4)} ${held.sellInfo.symbol} for ${held.buyInfo.symbol}`,
   };
+}
+
+/** Fee limit of the swap calls for this STRK amount. The quote is dropped; nothing is left to sign. */
+async function feeForSwapAmount(accountId: string, buyToken: string, sellAmount: bigint, slippage: number): Promise<bigint> {
+  const view = await quoteSwap(accountId, "STRK", buyToken, sellAmount.toString(), slippage);
+  try {
+    const held = heldSwaps.get(view.quoteId);
+    if (!held) throw new Error("This quote expired. Get a new one.");
+    const acc = await getAccount(accountId);
+    const minOut = minReceived(held.quote.buyAmount, slippage);
+    const built = await fetchAvnuBuild({
+      network: IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA",
+      chainId: CHAIN_ID,
+      quoteId: view.quoteId,
+      taker: num.toHex(acc.address),
+      slippage,
+      sellToken: held.quote.sellToken,
+      buyToken: held.quote.buyToken,
+      sellAmount: held.quote.sellAmount,
+      minOut,
+      account: acc.address,
+    });
+    const fee = await prepareInvoke(
+      accountId,
+      built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata })),
+      undefined,
+      undefined,
+      { estimate: true },
+    );
+    return BigInt(fee.maxFee);
+  } finally {
+    heldSwaps.delete(view.quoteId);
+  }
+}
+
+/**
+ * Largest STRK this account can sell for `buyToken`. The reserve is the fee limit of those swap
+ * calls plus 10%, the same limit the swap review enforces. An upgraded account is simulated with
+ * its hybrid signature. `max` and `reserve` add up to the STRK balance.
+ */
+export async function maxSwap(accountId: string, buyToken: string, slippage: number): Promise<{ max: string; reserve: string; feeLimit: string }> {
+  const acc = await getAccount(accountId);
+  signerFor(acc);
+  if (same(tokenAddress(buyToken), TOKENS.STRK.address)) throw new Error("Choose two different tokens.");
+  const balance = BigInt(await withProvider((p) => balanceOf(p, TOKENS.STRK.address, acc.address)));
+  const none = { max: "0", reserve: "0", feeLimit: "0" };
+  if (balance <= 0n) return none;
+
+  let sell = balance > 1n ? balance - 1n : balance;
+  let fee = 0n;
+  let measured = 0n;
+  for (let pass = 0; pass < 4 && sell > 0n; pass++) {
+    try {
+      fee = await feeForSwapAmount(accountId, buyToken, sell, slippage);
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (!/transaction would fail/i.test(msg) || sell <= 1n) throw e;
+      // A larger try reverted. Keep the last amount whose fee already fits.
+      if (measured > 0n && measured + fee <= balance) {
+        return { max: measured.toString(), reserve: (balance - measured).toString(), feeLimit: fee.toString() };
+      }
+      sell = sell / 2n;
+      continue;
+    }
+    measured = sell;
+    const reserve = keepForFee(fee);
+    const room = balance > reserve ? balance - reserve : 0n;
+    if (room === 0n) return { max: "0", reserve: reserve.toString(), feeLimit: fee.toString() };
+    if (measured + fee <= balance && measured <= room) {
+      if (measured === room) return { max: room.toString(), reserve: reserve.toString(), feeLimit: fee.toString() };
+      sell = room;
+      continue;
+    }
+    sell = room > 0n ? room : 0n;
+  }
+  if (measured > 0n && measured + fee <= balance) {
+    return { max: measured.toString(), reserve: (balance - measured).toString(), feeLimit: fee.toString() };
+  }
+  return none;
 }
 
 export function transferCall(token: "STRK" | "ETH" | string, to: string, amountWei: bigint): Call {

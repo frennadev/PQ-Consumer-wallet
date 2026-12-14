@@ -86,6 +86,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return findTokens(String(query ?? ""), kind === "community" ? "community" : "popular");
   },
   swapFeeReserve: ({ id }) => wallet.swapFeeReserve(String(id)),
+  maxSwap: ({ id, buyToken, slippage }) => wallet.maxSwap(String(id), String(buyToken), Number(slippage)),
   quoteSwap: ({ id, sellToken, buyToken, sellAmountWei, slippage }) =>
     wallet.quoteSwap(String(id), String(sellToken), String(buyToken), String(sellAmountWei), Number(slippage)),
   prepareSwap: async ({ id, quoteId, slippage }) => {

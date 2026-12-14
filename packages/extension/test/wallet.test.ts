@@ -33,7 +33,7 @@ const chain = {
   executed: [] as any[],
   kind: "openzeppelin",
   liar: null as string | null, // this RPC URL reports a foreign Falcon key and class
-  fees: { bounds: {} as any, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null as any },
+  fees: { bounds: {} as any, swapBounds: null as any, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null as any },
   down: null as string | null, // this RPC URL fails
   hang: null as string | null, // this RPC URL never answers
   flaky: { url: null as string | null, failures: 0 }, // this RPC URL rate-limits this many times first
@@ -42,6 +42,7 @@ const chain = {
   onExecute: null as null | (() => void), // what the chain looks like after a sent tx lands
   classic: {} as Record<string, unknown>, // signer setup readClassicSigner reports, over the class defaults
   lastSigner: null as unknown, // signer the last executed/signed Account was built with
+  simSigner: null as unknown, // signer the last simulation's Account was built with (not a send)
   slow: null as null | { url: string; ms: number; liar?: boolean }, // this RPC URL answers late (and maybe wrong)
   txStatus: {} as Record<string, any>, // getTransactionStatus answers by hash; missing = not found
   waitFails: false, // waitForTransaction throws (a node hiccup while waiting)
@@ -95,9 +96,24 @@ vi.mock("starknet", async (orig) => {
   }
   class Account {
     constructor(public opts: any) {}
-    async simulateTransaction(_tx: any, opts: any) {
+    async simulateTransaction(tx: any, opts: any) {
       chain.simOpts = opts;
-      return { simulated_transactions: [{ transaction_trace: {}, resourceBounds: chain.fees.bounds, overall_fee: 1n, unit: "FRI" }] };
+      chain.simSigner = this.opts.signer;
+      const calls = tx?.[0]?.payload ?? [];
+      const swap = calls.find((c: any) => c?.entrypoint === "multi_route_swap");
+      const bounds = swap && chain.fees.swapBounds ? chain.fees.swapBounds : chain.fees.bounds;
+      // A swap review reads the trace. A transfer simulation stays empty, as before.
+      let trace: any = {};
+      if (swap) {
+        const data = swap.calldata ?? [];
+        const ev = (token: string, from: string, to: string, amt: bigint) => ({
+          contract_address: token,
+          events: [{ keys: ["0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9", from, to], data: ["0x" + amt.toString(16), "0x0"] }],
+          calls: [],
+        });
+        trace = { execute_invocation: { calls: [ev(String(data[0]), "0xabc", "0x1", BigInt(data[1] ?? 0)), ev(String(data[3]), "0x1", "0xabc", BigInt(data[4] ?? 0))] } };
+      }
+      return { simulated_transactions: [{ transaction_trace: trace, resourceBounds: bounds, overall_fee: 1n, unit: "FRI" }] };
     }
     async execute(calls: any, details?: any) {
       chain.lastSigner = this.opts.signer;
@@ -152,6 +168,8 @@ vi.mock("@pq-vault/kit", async (orig) => {
 
 const kit = await import("@pq-vault/kit");
 const wallet = await import("../src/background/wallet.js");
+const { AVNU_EXCHANGE, assertStrkLeftForFee } = await import("../src/background/swap.js");
+const { CHAIN_ID, IS_MAINNET } = await import("../src/shared/network.js");
 const store = await import("../src/background/store.js");
 const { encryptVault } = await import("../src/background/vault.js");
 const { hash } = await import("starknet");
@@ -180,7 +198,7 @@ beforeEach(async () => {
   chain.kind = "pq-hybrid";
   chain.state = goodState();
   chain.liar = chain.down = null;
-  chain.fees = { bounds: {}, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null };
+  chain.fees = { bounds: {}, swapBounds: null, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null };
   wallet.resetTipCache();
   chain.flaky = { url: null, failures: 0 };
   chain.declared = new Set();
@@ -188,6 +206,7 @@ beforeEach(async () => {
   chain.onExecute = null;
   chain.classic = {};
   chain.lastSigner = null;
+  chain.simSigner = null;
   chain.slow = null;
   chain.hang = null;
   wallet.rpcTimeout.ms = 15_000;
@@ -956,7 +975,7 @@ describe("send: obviously wrong recipients and Max", () => {
     expect(BigInt(m.max)).toBe(10n ** 18n - (fee * 11n) / 10n);
   });
 
-  it("a swap Max reserve is that transfer's fee limit plus 10%, not three times it", async () => {
+  it("the STRK-for-gas floor is a transfer's fee limit plus 10%, not three times it", async () => {
     const bounds = { l2_gas: { max_amount: "0x" + (1_000_000n).toString(16), max_price_per_unit: "0x" + (1_000_000_000n).toString(16) } };
     Object.assign(chain.fees, { bounds, balance: 10n ** 22n });
     const limit = wallet.maxFee(bounds, 1_000_000n);
@@ -966,6 +985,82 @@ describe("send: obviously wrong recipients and Max", () => {
     expect(BigInt(r.reserve)).toBe((limit * 11n) / 10n);
     expect(BigInt(r.reserve)).toBeLessThan((limit * 3n * 11n) / 10n);
     expect(r.short).toBe(false);
+  });
+
+  // The Max button used to hold back a transfer's fee. The review simulates the swap multicall,
+  // which costs more, and then refused the amount. Both account types go through that review check.
+  it.each(["hybrid", "classical"] as const)("swap Max holds back the swap fee limit plus 10% on a %s account", async (kind) => {
+    if (kind === "classical") {
+      local.accounts = [account({ status: "classical", verified: false })];
+      chain.classHash = kit.OZ_ACCOUNT_CLASS;
+    }
+    const transferBounds = { l2_gas: { max_amount: "0x3e8", max_price_per_unit: "0x3e8" } };
+    const swapBounds = { l2_gas: { max_amount: "0x" + (500_000_000n).toString(16), max_price_per_unit: "0x" + (1_000_000_000n).toString(16) } };
+    const balance = 3n * 10n ** 18n;
+    Object.assign(chain.fees, { bounds: transferBounds, swapBounds, balance });
+    const transferLimit = wallet.maxFee(transferBounds, chain.fees.tip);
+    const swapLimit = wallet.maxFee(swapBounds, chain.fees.tip);
+    expect(swapLimit).toBeGreaterThan((transferLimit * 11n) / 10n);
+
+    const network = IS_MAINNET ? "SN_MAIN" : "SN_SEPOLIA";
+    const buy = 10n ** 18n;
+    const u256 = (n: bigint) => ["0x" + (n & ((1n << 128n) - 1n)).toString(16), "0x" + (n >> 128n).toString(16)];
+    let lastSell = 0n;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.includes("api.avnu.fi")) return realFetch(input);
+      const body = (payload: unknown) => new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.includes("/quotes")) {
+        lastSell = BigInt(new URL(url).searchParams.get("sellAmount") || "0");
+        return body([{
+          quoteId: "04194b20-3a1e-42ef-814b-28d64eb18301",
+          chainId: CHAIN_ID,
+          sellTokenAddress: kit.TOKENS.STRK.address,
+          buyTokenAddress: kit.TOKENS.ETH.address,
+          sellAmount: "0x" + lastSell.toString(16),
+          buyAmount: "0x" + buy.toString(16),
+          gasFees: "0x1",
+          routes: [{ name: "Ekubo", percent: 1 }],
+        }]);
+      }
+      return body({
+        chainId: CHAIN_ID,
+        calls: [{
+          contractAddress: AVNU_EXCHANGE[network],
+          entrypoint: "multi_route_swap",
+          calldata: [
+            kit.TOKENS.STRK.address, ...u256(lastSell),
+            kit.TOKENS.ETH.address, ...u256(buy), ...u256(buy),
+            "0xabc", "0x0", "0x0", "0x1",
+          ],
+        }],
+      });
+    }) as typeof fetch;
+    try {
+      const m = await wallet.maxSwap("a1", "ETH", 0.01);
+      expect(BigInt(m.feeLimit)).toBe(swapLimit);
+      expect(BigInt(m.reserve)).toBe((swapLimit * 11n) / 10n);
+      expect(BigInt(m.max) + BigInt(m.reserve)).toBe(balance);
+      expect(BigInt(m.reserve)).toBeGreaterThan((transferLimit * 11n) / 10n);
+      if (kind === "hybrid") expect(chain.simSigner).toBeInstanceOf(kit.HybridSigner);
+      else expect(chain.simSigner).toBe(keys.ecdsaPrivateKey);
+      expect(chain.simOpts.skipValidate).toBe(false);
+
+      const view = await wallet.quoteSwap("a1", "STRK", "ETH", m.max, 0.01);
+      const prepared = await wallet.prepareSwap("a1", view.quoteId, 0.01);
+      expect(BigInt(prepared.maxFee)).toBe(swapLimit);
+      expect(() => assertStrkLeftForFee(BigInt(m.max), BigInt(prepared.maxFee), balance)).not.toThrow();
+
+      // The amount a transfer-shaped Max would have filled does not pass the review.
+      const transferMax = (balance - (transferLimit * 11n) / 10n).toString();
+      const bad = await wallet.quoteSwap("a1", "STRK", "ETH", transferMax, 0.01);
+      await expect(wallet.prepareSwap("a1", bad.quoteId, 0.01)).rejects.toThrow(/Not enough STRK left for the network fee/);
+      expect(chain.executed).toHaveLength(0);
+      expect(chain.lastSigner).toBeNull();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it("refuses a token contract only the chain can recognise (not STRK/ETH, not the token sent)", async () => {

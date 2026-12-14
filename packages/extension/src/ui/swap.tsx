@@ -10,7 +10,6 @@ import { Btn, Err, FeeBox, Header, SigningChoice, TokenIcon, TokenLogo, fmtUsd }
 import { HOLD_STAKE, JUST_UPGRADED, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import { IMPACT_WARN_BPS } from "../background/swap.js";
-import { keepForFee, swapFeeLimit } from "../shared/fee-reserve.js";
 import { fitDecimals, formatUnits, isAddress, parseAmountInput, parseUnits, shortAddr } from "../shared/format.js";
 import type { FoundToken } from "../background/discover.js";
 import { AETHER_TOKEN, isFeatured } from "../shared/featured.js";
@@ -67,15 +66,6 @@ interface SwapView extends QuoteKey {
 type PreparedSwap = FeeQuote & { minReceived: string; sellAmount: string; sellToken: string; buyToken: string; historyLabel: string };
 type TxState = "pending" | "succeeded" | "reverted" | "rejected" | "unknown";
 interface FeeReserve { reserve: string; min: string; likely?: string; lastLimit?: string; short: boolean }
-
-/** Fee limit plus 10%, scaled by this quote's gas estimate when the transfer simulation measured one. */
-function heldForSwap(r: FeeReserve, gasFees?: string): bigint {
-  if (r.short) return 0n;
-  if (r.likely == null && r.lastLimit == null) return BigInt(r.reserve);
-  let gas = 0n;
-  try { gas = gasFees ? BigInt(gasFees) : 0n; } catch { gas = 0n; }
-  return keepForFee(swapFeeLimit(BigInt(r.min), BigInt(r.likely || "0"), gas, BigInt(r.lastLimit || "0")));
-}
 
 const STRK: Tok = { id: "STRK", token: STRK_ADDR, symbol: "STRK", name: "Starknet", decimals: 18, verified: true };
 const ETH: Tok = { id: "ETH", token: ETH_ADDR, symbol: "ETH", name: "Ether", decimals: 18, verified: true };
@@ -156,6 +146,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
   const [txState, setTxState] = useState<TxState>("pending");
   const [err, setErr] = useState<string | null>(null);
   const [maxNote, setMaxNote] = useState<string | null>(null);
+  const [maxing, setMaxing] = useState(false);
   const [feeRes, setFeeRes] = useState<FeeReserve | null>(null);
   const [strkUsd, setStrkUsd] = useState<number | null>(null);
   const [announce, setAnnounce] = useState("");
@@ -302,20 +293,30 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
     setAmountText((a) => refit(a, buy.decimals));
   };
   const max = async () => {
-    if (balWei == null || locked) return;
-    setErr(null); setMaxNote(null);
-    let w = balWei;
-    if (pay.id === "STRK") {
-      let r = feeRes;
-      try { r ??= await loadFeeReserve(); } catch (e) { return setErr(errMsg(e)); }
-      if (!r) return;
-      const gas = quote && get && samePair(quote, pay.token, get.token) ? quote.gasFees : undefined;
-      const reserve = heldForSwap(r, gas);
-      w = !r.short && balWei > reserve ? balWei - reserve : 0n;
-      if (w <= 0n) return setErr("Not enough STRK to cover the network fee.");
-      setMaxNote(`Leaves about ${formatUnits(reserve, 18, 4)} STRK for the fee limit.`);
+    if (balWei == null || locked || maxing) return;
+    setErr(null);
+    if (pay.id !== "STRK") {
+      setMaxNote(null);
+      setAmountText(formatUnits(balWei, pay.decimals, pay.decimals).replace(/,/g, ""));
+      return;
     }
-    setAmountText(w > 0n ? formatUnits(w, pay.decimals, pay.decimals).replace(/,/g, "") : "");
+    if (!get) return setErr("Select a token.");
+    setMaxNote("Checking the fee…");
+    setMaxing(true);
+    try {
+      // One simulation of the swap calls. The amount and the note both come from it.
+      const m = await rpc<{ max: string; reserve: string }>("maxSwap", { id: account.id, buyToken: get.id, slippage });
+      if (!alive.current) return;
+      const room = BigInt(m.max);
+      const reserve = BigInt(m.reserve);
+      if (room <= 0n) { setMaxNote(null); return setErr("Not enough STRK to cover the network fee."); }
+      setAmountText(formatUnits(room, pay.decimals, pay.decimals).replace(/,/g, ""));
+      setMaxNote(`Leaves about ${formatUnits(reserve, 18, 4)} STRK for the fee limit.`);
+    } catch (e) {
+      if (alive.current) { setMaxNote(null); setErr(errMsg(e)); }
+    } finally {
+      if (alive.current) setMaxing(false);
+    }
   };
   const setCustom = (text: string) => {
     setCustomPct(text);
@@ -491,9 +492,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
   const routes = q ? q.routes.filter((r) => r.name).map((r) => `${r.name}${q.routes.length > 1 ? ` ${Math.round(r.percent * 100)}%` : ""}`).join(" · ") : "";
   const impactClass = impact != null ? (impact <= IMPACT_WARN_BPS ? "is-bad" : impact <= -100 ? "is-warn" : "") : "";
   const shownQuote = q ?? (sameShape ? quote : null);
-  const reserveWei = feeRes && !feeRes.short ? heldForSwap(feeRes, shownQuote?.gasFees) : null;
   const headerBusy = quoteHeaderBusy(quoting, !!shownQuote);
-  const strkFeeHint = pay.id === "STRK" && amountWei != null && balWei != null && !tooMuch && reserveWei != null && amountWei + reserveWei > balWei;
   let outText = "";
   let outView: ComponentChildren;
   if (q) { outText = fmtAmount(q.buyAmount, q.buyDecimals); outView = outText; }
@@ -548,7 +547,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
             <div class="swap-card__top"><span class="label">You pay</span>
               {pay.balance != null && (
                 <span class="swap-card__bal">Balance <span class="num">{fmtAmount(pay.balance, pay.decimals)}</span>
-                  {balWei != null && balWei > 0n && <button type="button" class="link-btn" onClick={max} disabled={locked}>Max</button>}
+                  {balWei != null && balWei > 0n && <button type="button" class="link-btn" onClick={max} disabled={locked || maxing}>{maxing ? "…" : "Max"}</button>}
                 </span>
               )}
             </div>
@@ -583,7 +582,6 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
 
         {inputErr && <p class="swap-field-err" id="amount-err">{inputErr}</p>}
         {maxNote && <p class="hint">{maxNote}</p>}
-        {strkFeeHint && <p class="hint">Leave {formatUnits(reserveWei!, 18, 4)} STRK for the fee limit. You can swap up to {formatUnits(balWei! > reserveWei! ? balWei! - reserveWei! : 0n, 18, 4)} STRK.</p>}
         {gasShort && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>Swaps pay the network fee in STRK, and this account has too little. Add STRK first.</span></p>}
 
         {needAck && get && (
