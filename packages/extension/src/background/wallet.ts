@@ -321,13 +321,24 @@ export async function resetWallet() {
   await chrome.storage.local.clear();
 }
 
+/** Create and the restore scan both write the account list. One runs at a time so neither overwrites the other. */
+let accountWrites: Promise<unknown> = Promise.resolve();
+function withAccountWrites<T>(fn: () => Promise<T>): Promise<T> {
+  const run = accountWrites.then(fn, fn);
+  accountWrites = run.then(() => {}, () => {});
+  return run;
+}
+
 /**
  * A brand-new account: plain OpenZeppelin account address for the "pq" ECDSA key (counterfactual,
  * salt = public key), deployed and migrated in place by `activate` once it holds STRK for gas.
  * This reuses the upstream-tested path instead of deploying a hybrid class directly.
+ * The next index is the lowest one these words have not already handed out, for both the ECDSA
+ * key and the Falcon key (`keysFor`). No new recovery words. The account stays classic until the
+ * user deploys it and, later, chooses the hybrid upgrade.
  */
 export function createNewAccount() {
-  return once("create-account", async () => {
+  return once("create-account", () => withAccountWrites(async () => {
     const used = await usedKeyIndices("pq");
     for (let index = 0; index < KEY_INDEX_LIMIT; index++) {
       if (used.has(index)) continue;
@@ -344,7 +355,7 @@ export function createNewAccount() {
       return acc;
     }
     throw new Error(`this wallet already used all ${KEY_INDEX_LIMIT} key indices that restoring from the words finds`);
-  });
+  }));
 }
 
 /** The OpenZeppelin counterfactual address a vault account gets for its first ECDSA key. */
@@ -439,7 +450,16 @@ export async function importAccount(address: string, profile: EcdsaProfile, labe
 /**
  * Restore helper (test gate 5): finds accounts this wallet created from the words alone. For
  * "pq" index i the original address is the OZ counterfactual address of key i; it stays the same
- * after migration and rotation. Checks indices 0..9 and adds every deployed one not yet listed.
+ * after migration and rotation.
+ *
+ * Walks every index below KEY_INDEX_LIMIT. It does not stop at the first undeployed empty
+ * address: a key rotation leaves that index's counterfactual address empty while a later index
+ * is a real second account, and stopping there would hide it. Adds what the chain can prove:
+ *  - every deployed account not yet listed;
+ *  - an undeployed address that already holds STRK or ETH (funded, waiting to deploy).
+ * An undeployed address with an empty balance is not an account yet. Nothing on chain records
+ * that it was created. Create new account derives the lowest free index, which is that same
+ * address, so pressing it after a restore brings the unfunded account back.
  */
 let discovering: Promise<StoredAccount[]> | null = null;
 /** One scan at a time: the popup runs it unasked whenever the list is empty, so two windows can overlap. */
@@ -448,41 +468,62 @@ export function discoverCreatedAccounts() {
   return discovering;
 }
 
-async function scanCreatedAccounts() {
-  const accounts = await store.getAccounts();
-  const added: StoredAccount[] = [];
-  const seen: number[] = [];
-  for (let i = 0; i < KEY_INDEX_LIMIT; i++) {
-    const keys = await keysFor("pq", i);
-    const address = vaultAddress(keys.ecdsaPublicKey);
-    if (accounts.some((a) => BigInt(a.address) === BigInt(address))) { seen.push(i); continue; }
-    const info = await withProvider((p) => inspectAccount(p, address));
-    if (info.kind === "not-deployed") continue;
-    // Deployed at this index's address: the index is taken whether or not the account is added.
-    seen.push(i);
-    let keyIndex = i;
-    let status: StoredAccount["status"] = "classical";
-    if (info.kind === "pq-hybrid") {
-      const state = await withProvider((p) => readHybridState(p, address));
-      if (isBootstrapExposed(state)) {
-        if (!same(state.ecdsaPublicKey, keys.ecdsaPublicKey)) continue;
-        // keyIndex = i, status classical: the account view raises the emergency.
-      } else {
-        status = "hybrid";
-        keyIndex = await findKeyIndex("pq", state);
-        if (keyIndex < 0) continue;
-      }
-    }
-    if (keyIndex !== i) seen.push(keyIndex);
-    added.push({ id: newId(), label: `Vault ${accounts.length + added.length + 1}`, address, profile: "pq", keyIndex, status, kind: info.kind, verified: false, createdHere: true });
+/** True when STRK or ETH already sits at this address. A failed read counts as empty so one index cannot hide the rest of the scan. */
+async function counterfactualFunded(address: string): Promise<boolean> {
+  try {
+    const { STRK, ETH } = await balancesOf(address);
+    return BigInt(STRK) > 0n || BigInt(ETH) > 0n;
+  } catch {
+    return false;
   }
-  if (seen.length) await markKeyIndicesUsed("pq", seen);
-  if (!added.length) return added;
-  // The scan makes network calls; re-read so an account added meanwhile is kept, not overwritten.
-  const now = await store.getAccounts();
-  const fresh = added.filter((a) => !now.some((b) => BigInt(b.address) === BigInt(a.address)));
-  if (fresh.length) await store.setAccounts([...now, ...fresh]);
-  return fresh;
+}
+
+async function scanCreatedAccounts() {
+  return withAccountWrites(async () => {
+    const accounts = await store.getAccounts();
+    // Retired indexes (rotated away, handed over) must not come back as a fresh account just because
+    // their counterfactual address was never deployed. Captured once; `seen` covers indexes this pass learns.
+    const reserved = await usedKeyIndices("pq");
+    const added: StoredAccount[] = [];
+    const seen: number[] = [];
+    for (let i = 0; i < KEY_INDEX_LIMIT; i++) {
+      const keys = await keysFor("pq", i);
+      const address = vaultAddress(keys.ecdsaPublicKey);
+      if (accounts.some((a) => BigInt(a.address) === BigInt(address))) { seen.push(i); continue; }
+      const info = await withProvider((p) => inspectAccount(p, address));
+      if (info.kind === "not-deployed") {
+        if (reserved.has(i) || seen.includes(i)) continue;
+        if (!(await counterfactualFunded(address))) continue;
+        seen.push(i);
+        added.push({ id: newId(), label: `Vault ${accounts.length + added.length + 1}`, address, profile: "pq", keyIndex: i, status: "undeployed", verified: false, createdHere: true });
+        continue;
+      }
+      // Deployed at this index's address: the index is taken whether or not the account is added.
+      seen.push(i);
+      let keyIndex = i;
+      let status: StoredAccount["status"] = "classical";
+      if (info.kind === "pq-hybrid") {
+        const state = await withProvider((p) => readHybridState(p, address));
+        if (isBootstrapExposed(state)) {
+          if (!same(state.ecdsaPublicKey, keys.ecdsaPublicKey)) continue;
+          // keyIndex = i, status classical: the account view raises the emergency.
+        } else {
+          status = "hybrid";
+          keyIndex = await findKeyIndex("pq", state);
+          if (keyIndex < 0) continue;
+        }
+      }
+      if (keyIndex !== i) seen.push(keyIndex);
+      added.push({ id: newId(), label: `Vault ${accounts.length + added.length + 1}`, address, profile: "pq", keyIndex, status, kind: info.kind, verified: false, createdHere: true });
+    }
+    if (seen.length) await markKeyIndicesUsed("pq", seen);
+    if (!added.length) return added;
+    // The scan makes network calls; re-read so an account added meanwhile is kept, not overwritten.
+    const now = await store.getAccounts();
+    const fresh = added.filter((a) => !now.some((b) => BigInt(b.address) === BigInt(a.address)));
+    if (fresh.length) await store.setAccounts([...now, ...fresh]);
+    return fresh;
+  });
 }
 
 /**

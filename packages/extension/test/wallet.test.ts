@@ -50,7 +50,12 @@ const chain = {
   executeError: null as any, // execute throws this (after signing)
   recipient: "account" as "account" | "token" | "contract",
   nonceBlocks: [] as string[],
+  /** Address (decimal bigint string) -> inspectAccount kind. Missing entries use `kind`. */
+  kinds: null as null | Record<string, string>,
+  /** Address (decimal bigint string) -> STRK/ETH balance. Null keeps the single `fees.balance` for every owner. */
+  balances: null as null | Record<string, { STRK?: bigint; ETH?: bigint }>,
 };
+const addrKey = (a: unknown) => { try { return BigInt(a as string).toString(); } catch { return String(a); } };
 const RPC_A = "https://rpc-a.test";
 const RPC_B = "https://rpc-b.test";
 
@@ -85,6 +90,15 @@ vi.mock("starknet", async (orig) => {
       if (entrypoint === "supports_interface") return [chain.recipient === "account" ? "0x1" : "0x0"];
       if (entrypoint === "decimals") return chain.recipient === "token" ? ["0x12"] : (() => { throw new Error("Requested entrypoint does not exist"); })();
       if (entrypoint === "symbol") return ["0x" + Buffer.from("USDC").toString("hex")];
+      if ((entrypoint === "balance_of" || entrypoint === "balanceOf") && chain.balances && c?.calldata?.[0] != null) {
+        // Kit, not starknet: this mock's `real` is the starknet module. Imported here so the
+        // factory does not load the kit while the kit mock is still being set up.
+        const tokens = (await import("@pq-vault/kit")).TOKENS;
+        const row = chain.balances[addrKey(c.calldata[0])] ?? {};
+        const token = addrKey(c.contractAddress ?? "");
+        const v = token === addrKey(tokens.ETH.address) ? (row.ETH ?? 0n) : token === addrKey(tokens.STRK.address) ? (row.STRK ?? 0n) : 0n;
+        return ["0x" + v.toString(16), "0x0"];
+      }
       return ["0x" + chain.fees.balance.toString(16), "0x0"];
     }
     async getNonceForAddress(_a: string, block: string) { chain.nonceBlocks.push(block); return "0x7"; }
@@ -140,9 +154,13 @@ vi.mock("@pq-vault/kit", async (orig) => {
       const defaults = c.family === "argent" ? { owners: 1, ownerType: 0, guardian: false } : c.family === "braavos" ? { strongSigners: 0, multisigThreshold: 0 } : {};
       return { classHash: cls, family: c.family, label: c.label, starkKeys: [keys.ecdsaPublicKey], ...defaults, ...structuredClone(chain.classic) };
     },
-    inspectAccount: async (_p: unknown, address: string) => ({
-      address, classHash: chain.classHash, kind: chain.kind, migratable: chain.kind !== "pq-hybrid", needs: [], drops: [], reason: "", currentEcdsaKey: null,
-    }),
+    inspectAccount: async (_p: unknown, address: string) => {
+      const kind = chain.kinds?.[addrKey(address)] ?? chain.kind;
+      return {
+        address, classHash: chain.classHash, kind, migratable: kind !== "pq-hybrid" && kind !== "not-deployed",
+        needs: [], drops: [], reason: kind === "not-deployed" ? "no contract at this address (not deployed yet)" : "", currentEcdsaKey: null,
+      };
+    },
   };
 });
 
@@ -193,6 +211,8 @@ beforeEach(async () => {
   chain.executeError = null;
   chain.recipient = "account";
   chain.nonceBlocks = [];
+  chain.kinds = null;
+  chain.balances = null;
   wallet.AGREE_GRACE_MS.ms = 50;
   local.accounts = [account()];
   local.settings = { autoLockMinutes: 15, rpcUrls: [RPC_A, RPC_B] };
@@ -1004,5 +1024,111 @@ describe("key indices: rotation, retired keys, resume (finding 4)", () => {
     expect(local.usedKeyIndices.pq).toEqual([0, 2]);
     local.usedKeyIndices.pq.push(3); // retired by a rotation
     expect((await wallet.createNewAccount()).keyIndex).toBe(4);
+  });
+});
+
+describe("create another account from the same words", () => {
+  const PW = "correct horse battery";
+  const FAST = { N: 2 ** 10, r: 8, p: 1 };
+  const OZ_ADDR = (k: { ecdsaPublicKey: string }) => "0x" + BigInt(hash.calculateContractAddressFromHash(k.ecdsaPublicKey, kit.OZ_ACCOUNT_CLASS, [k.ecdsaPublicKey], 0)).toString(16);
+  const at = async (index: number) => wallet.keysFor("pq", index);
+
+  it("keeps an older account record as it is and derives the next ECDSA and Falcon index", async () => {
+    const k0 = await at(0);
+    // Shape from before this feature: no createdHere, no usedKeyIndices. Must not be rewritten.
+    const older = { id: "a1", label: "Vault 1", address: OZ_ADDR(k0), profile: "pq" as const, keyIndex: 0, status: "classical" as const, verified: true };
+    local.accounts = [older];
+    const created = await wallet.createNewAccount();
+    expect(local.accounts[0]).toEqual(older);
+    expect(created).toMatchObject({ label: "Vault 2", profile: "pq", keyIndex: 1, status: "undeployed", verified: false, createdHere: true });
+    expect(local.selectedId).toBe(created.id);
+    const got = await at(1);
+    const derived = kit.prepareKeys(kit.deriveAccountKeys(WORDS, 1, "pq"));
+    expect(got.ecdsaPublicKey).toBe(derived.ecdsaPublicKey);
+    expect(got.ecdsaPrivateKey).toBe(derived.ecdsaPrivateKey);
+    expect(got.falconFelts).toEqual(derived.falconFelts);
+    expect(got.ecdsaPublicKey).not.toBe(k0.ecdsaPublicKey);
+    expect(got.falconFelts).not.toEqual(k0.falconFelts);
+    expect(BigInt(created.address)).toBe(BigInt(OZ_ADDR(got)));
+    // Index 0 stays reserved because the existing account holds it. Only the new index is written down.
+    expect(local.usedKeyIndices.pq).toEqual([1]);
+    expect((await wallet.createNewAccount()).keyIndex).toBe(2);
+  });
+
+  it("survives lock, unlock, a cleared session, and a rename", async () => {
+    await store.setVault(await encryptVault(PW, { mnemonic: WORDS }, FAST));
+    const k0 = await at(0);
+    local.accounts = [account({ address: OZ_ADDR(k0), keyIndex: 0, status: "undeployed", label: "Vault 1", createdHere: true, verified: false })];
+    const created = await wallet.createNewAccount();
+    expect(created.label).toBe("Vault 2");
+    await store.updateAccount(created.id, { label: "Holiday" });
+    await wallet.lock();
+    expect(await wallet.isUnlocked()).toBe(false);
+    // Browser restart drops session storage and keeps chrome.storage.local.
+    await chrome.storage.session.clear();
+    const stored = (await store.getAccounts()).find((a) => a.id === created.id);
+    expect(stored).toMatchObject({ label: "Holiday", keyIndex: 1, status: "undeployed", profile: "pq" });
+    expect(BigInt(stored!.address)).toBe(BigInt(created.address));
+    await wallet.unlock(PW);
+    expect(await wallet.isUnlocked()).toBe(true);
+    expect((await store.getAccounts()).find((a) => a.id === created.id)?.label).toBe("Holiday");
+    expect(local.accounts[0]).toMatchObject({ id: "a1", keyIndex: 0, label: "Vault 1" });
+  });
+
+  it("restore finds a deployed account past an empty index, and a funded account that is not deployed yet", async () => {
+    const k0 = await at(0);
+    const k1 = await at(1);
+    const k2 = await at(2);
+    const k3 = await at(3);
+    local.accounts = [account({ address: OZ_ADDR(k0), keyIndex: 0, status: "classical", kind: "openzeppelin", label: "Vault 1", createdHere: true })];
+    chain.kind = "not-deployed";
+    chain.kinds = { [addrKey(OZ_ADDR(k2))]: "openzeppelin", [addrKey(OZ_ADDR(k3))]: "pq-hybrid" };
+    chain.state = { ...goodState(), ecdsaPublicKey: k3.ecdsaPublicKey, falconFelts: [...k3.falconFelts] };
+    chain.balances = { [addrKey(OZ_ADDR(k1))]: { STRK: 5n * 10n ** 18n } };
+    const found = await wallet.discoverCreatedAccounts();
+    expect(found.map((a) => a.keyIndex)).toEqual([1, 2, 3]);
+    expect(found[0]).toMatchObject({ status: "undeployed", label: "Vault 2", profile: "pq", createdHere: true });
+    expect(BigInt(found[0].address)).toBe(BigInt(OZ_ADDR(k1)));
+    expect(found[1]).toMatchObject({ status: "classical", kind: "openzeppelin", keyIndex: 2, label: "Vault 3" });
+    expect(found[2]).toMatchObject({ status: "hybrid", kind: "pq-hybrid", keyIndex: 3, label: "Vault 4" });
+    // The empty indexes after the last real account are not invented.
+    expect(local.accounts).toHaveLength(4);
+    expect((await wallet.createNewAccount()).keyIndex).toBe(4);
+  });
+
+  it("restores an unfunded account by creating the next index, which is the same address", async () => {
+    const k0 = await at(0);
+    const k1 = await at(1);
+    local.accounts = [account({ address: OZ_ADDR(k0), keyIndex: 0, status: "classical", kind: "openzeppelin", label: "Vault 1", createdHere: true })];
+    local.usedKeyIndices = { pq: [0] };
+    chain.kind = "not-deployed";
+    expect(await wallet.discoverCreatedAccounts()).toEqual([]);
+    const again = await wallet.createNewAccount();
+    expect(again).toMatchObject({ keyIndex: 1, status: "undeployed", label: "Vault 2", createdHere: true });
+    expect(BigInt(again.address)).toBe(BigInt(OZ_ADDR(k1)));
+  });
+
+  it("does not revive a retired index, even when that address holds STRK", async () => {
+    const k0 = await at(0);
+    const k1 = await at(1);
+    local.accounts = [account({ address: OZ_ADDR(k0), keyIndex: 0, status: "classical", kind: "openzeppelin", label: "Vault 1", createdHere: true })];
+    local.usedKeyIndices = { pq: [1] };
+    chain.kind = "not-deployed";
+    chain.balances = { [addrKey(OZ_ADDR(k1))]: { ETH: 2n * 10n ** 18n } };
+    expect(await wallet.discoverCreatedAccounts()).toEqual([]);
+    expect(local.accounts.some((a) => BigInt(a.address) === BigInt(OZ_ADDR(k1)))).toBe(false);
+    expect((await wallet.createNewAccount()).keyIndex).toBe(2);
+  });
+
+  it("recovers an account funded with ETH only", async () => {
+    const k0 = await at(0);
+    const k1 = await at(1);
+    local.accounts = [account({ address: OZ_ADDR(k0), keyIndex: 0, status: "undeployed", label: "Vault 1", createdHere: true, verified: false })];
+    chain.kind = "not-deployed";
+    chain.balances = { [addrKey(OZ_ADDR(k1))]: { ETH: 1n } };
+    const found = await wallet.discoverCreatedAccounts();
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ keyIndex: 1, status: "undeployed", label: "Vault 2" });
+    expect(BigInt(found[0].address)).toBe(BigInt(OZ_ADDR(k1)));
   });
 });
