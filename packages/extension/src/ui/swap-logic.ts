@@ -32,6 +32,14 @@ export function isPermanentQuoteError(msg: string): boolean {
   return /No swap route|more than the balance|Choose two different|Enter an amount|not a token|did not answer as a token|readable token|different pair|different Starknet network|upgrade|hybrid|ECDSA/i.test(msg);
 }
 
+/**
+ * The header ring spins only while the first quote is loading. A refresh of a quote already on
+ * screen keeps the countdown, so the control does not spin for the whole auto-refresh.
+ */
+export function quoteHeaderBusy(quoting: boolean, hasVisibleQuote: boolean): boolean {
+  return quoting && !hasVisibleQuote;
+}
+
 /** Automatic quote retries after a failure. The fourth failure stops; the button can try again. */
 export const QUOTE_RETRY_CAP = 3;
 

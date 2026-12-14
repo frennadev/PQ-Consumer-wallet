@@ -451,6 +451,7 @@ a.tx:hover { background: var(--raised); }
 .btn:disabled { opacity: 0.42; cursor: not-allowed; }
 .btn.primary:disabled { --btn-bg: var(--raised); --btn-fg: var(--muted); opacity: 1; }
 .btn[aria-busy="true"] { opacity: 1; }
+.btn.keep-label[aria-busy="true"] { white-space: normal; height: auto; padding-top: 10px; padding-bottom: 10px; }
 @media (hover: hover) {
   .btn.primary:hover:not(:disabled) { --btn-bg: var(--primary-hover); }
   .btn.ghost:hover:not(:disabled) { --btn-bg: var(--raised); }
@@ -805,8 +806,8 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .quote-timer circle { fill: none; stroke-width: 2.2; }
 .quote-timer__track { stroke: var(--line-strong); }
 .quote-timer__bar { stroke: var(--focus); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
-.quote-timer svg.spin { animation: spin 0.9s linear infinite; }
-@keyframes spin { to { transform: rotate(270deg); } }
+.quote-timer svg.spin { animation: quote-spin 0.9s linear infinite; }
+@keyframes quote-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 
 .swap-settings { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--r-lg); background: var(--surface); animation: rise var(--duration-fast, 160ms) var(--ease-out); }
 .swap-settings__head { display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; }

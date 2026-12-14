@@ -21,6 +21,7 @@ import { addrKey } from "../shared/calls.js";
 import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 import { ECDSA_ACK_REQUIRED, JUST_UPGRADED, UPGRADE_HOLD, signingGate, upgradeInFlight } from "../shared/signing-policy.js";
+import { keepForFee, swapFeeLimit } from "../shared/fee-reserve.js";
 
 // ---------------------------------------------------------------- lock state and keys
 
@@ -149,13 +150,24 @@ export function rpcCode(e: any): number | undefined {
 }
 /** Pause between retries; tests shorten it. */
 export const retryDelay = { ms: 400 };
+/** One RPC call. A silent endpoint used to hang the review; tests shorten this. */
+export const rpcTimeout = { ms: 15_000 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Rejects if the call takes longer than `ms`. A late answer or error is ignored, so it cannot
+ * surface after the caller has already moved on. */
+const timed = <T>(p: Promise<T>, ms: number) => new Promise<T>((ok, fail) => {
+  let settled = false;
+  const t = setTimeout(() => { settled = true; fail(new Error(`RPC timeout after ${ms / 1000} s`)); }, ms);
+  p.then((v) => { if (settled) return; settled = true; clearTimeout(t); ok(v); }, (e) => { if (settled) return; settled = true; clearTimeout(t); fail(e); });
+});
+const isRpcTimeout = (e: unknown) => /RPC timeout after/i.test(String((e as { message?: string })?.message ?? e));
 
 const RATE_LIMITED = /429|too many requests|too fast|cu limit|rate limit/i;
 /**
  * One provider, up to 3 tries on transport problems (0.4 s, then 1.2 s apart). A rate limit gets
  * 5 tries with longer pauses (up to about 13 s in all): public providers such as api.zan.top answer
  * 429 to short bursts, and the check before signing needs a second provider's answer.
+ * A timeout is not retried here: the caller fails over to the next endpoint instead.
  */
 async function retrying<T>(fn: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -163,7 +175,7 @@ async function retrying<T>(fn: () => Promise<T>): Promise<T> {
       return await fn();
     } catch (e) {
       const limited = RATE_LIMITED.test(String((e as any)?.message ?? e));
-      if (!isTransient(e) || attempt >= (limited ? 4 : 2)) throw e;
+      if (isRpcTimeout(e) || !isTransient(e) || attempt >= (limited ? 4 : 2)) throw e;
       await sleep((limited ? retryDelay.ms * 2 : retryDelay.ms) * (limited ? 2 : 3) ** attempt);
     }
   }
@@ -172,6 +184,8 @@ async function retrying<T>(fn: () => Promise<T>): Promise<T> {
 /** A provider on another network: never used, never retried (fails closed). */
 export class WrongNetworkError extends Error {}
 const onOurChain = new Set<string>();
+/** Tests only: forget which providers already proved they are on this network. */
+export const resetRpcPins = () => onOurChain.clear();
 /**
  * starknet.js signs for the chain id the node reports, so every provider must be on this build's
  * network before anything is read or signed through it. The chain id is also pinned on the provider.
@@ -197,6 +211,12 @@ export function providerOrder(rpcUrls: string[], now = Date.now()): string[] {
   return [...rpcUrls.filter(ok), ...rpcUrls.filter((u) => !ok(u))];
 }
 export const resetProviderRest = () => resting.clear();
+function rpcNodeUrl(p: unknown): string | undefined {
+  const o = p as { nodeUrl?: string; channel?: { nodeUrl?: string }; provider?: { nodeUrl?: string; channel?: { nodeUrl?: string } } } | null;
+  if (!o) return undefined;
+  const url = o.nodeUrl ?? o.channel?.nodeUrl ?? o.provider?.nodeUrl ?? o.provider?.channel?.nodeUrl;
+  return typeof url === "string" ? url : undefined;
+}
 
 /**
  * Reads go to providers in settings order (the first is the fastest), failing over on transport
@@ -211,7 +231,7 @@ async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
     if (pass) await sleep(retryDelay.ms * 2);
     for (const url of providerOrder(rpcUrls)) {
       try {
-        const r = await fn(await rpcFor(url));
+        const r = await timed((async () => fn(await rpcFor(url)))(), rpcTimeout.ms);
         resting.delete(url);
         return r;
       } catch (e: any) {
@@ -775,16 +795,16 @@ class RecordingSigner extends Signer {
   }
 }
 
-async function hybridAccount(acc: StoredAccount, onSigned?: OnSigned) {
+async function hybridAccount(acc: StoredAccount, onSigned?: OnSigned, bound?: RpcProvider) {
   if (acc.status !== "hybrid") throw new Error("this account is not hybrid yet: upgrade it first");
   const keys = await keysFor(acc.profile, acc.keyIndex);
-  const p = await provider();
+  const p = bound ?? await provider();
   return new Account({ provider: p, address: acc.address, signer: onSigned ? new RecordingHybridSigner(keys, onSigned) : new HybridSigner(keys), cairoVersion: "1" });
 }
 
-async function classicalAccount(acc: StoredAccount, onSigned?: OnSigned) {
+async function classicalAccount(acc: StoredAccount, onSigned?: OnSigned, bound?: RpcProvider) {
   const keys = await keysFor(acc.profile, acc.keyIndex);
-  const p = await provider();
+  const p = bound ?? await provider();
   return new Account({ provider: p, address: acc.address, signer: onSigned ? new RecordingSigner(keys.ecdsaPrivateKey, onSigned) : keys.ecdsaPrivateKey, cairoVersion: "1" });
 }
 
@@ -801,7 +821,7 @@ async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): 
   const rpcUrls = store.normalizeRpcUrls((await store.getSettings()).rpcUrls);
   if (!rpcUrls.length) throw new Error("No usable RPC provider is set. Add one starting with https:// in Settings.");
   const need = rpcUrls.length >= 2 ? 2 : 1;
-  // Each provider gets its own retries on rate limits and timeouts before it counts as down.
+  // Each provider gets its own retries on rate limits before it counts as down. A timeout fails over.
   // Settles as soon as `need` answers agree and no answer so far disagrees; a provider still busy
   // retrying (a rate-limited public node) then gets a short grace instead of holding up the send.
   return new Promise<T>((resolve, reject) => {
@@ -827,7 +847,7 @@ async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): 
       )));
     };
     rpcUrls.forEach((nodeUrl, i) => {
-      retrying(async () => fn(await rpcFor(nodeUrl)))
+      retrying(async () => timed((async () => fn(await rpcFor(nodeUrl)))(), rpcTimeout.ms))
         .then((v) => {
           if (done) return;
           const s = JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
@@ -856,7 +876,7 @@ export async function warmSend(accountId: string) {
   await Promise.allSettled([
     acc.status !== "undeployed" ? keysFor(acc.profile, acc.keyIndex) : Promise.resolve(),
     tip(),
-    ...rpcUrls.map((u) => rpcFor(u)),
+    ...rpcUrls.map((u) => timed(rpcFor(u), rpcTimeout.ms)),
   ]);
 }
 
@@ -959,7 +979,20 @@ export async function prepareInvoke(accountId: string, calls: Call[], signer?: S
     checkBeforeSigning(acc, signer, calls),
   ]);
   const t = await tipRead;
-  const sim = await simulate(account, calls, t);
+  // The simulation waits for the check above. If that provider never answers, the next one is used.
+  const sim = await (async () => {
+    try {
+      return await timed(simulate(account, calls, t), rpcTimeout.ms);
+    } catch (e) {
+      if (!isRpcTimeout(e)) throw e;
+      const url = rpcNodeUrl(account);
+      if (url) resting.set(url, Date.now() + PROVIDER_REST_MS);
+      return withProvider(async (p) => simulate(
+        signer === "hybrid" ? await hybridAccount(acc, undefined, p) : await classicalAccount(acc, undefined, p),
+        calls, t,
+      ));
+    }
+  })();
   // The network refuses a transaction whose maximum fee exceeds the STRK balance, even though it
   // charges far less. Say so in plain words instead of a raw RPC error.
   const most = maxFee(sim.resourceBounds, t);
@@ -1212,7 +1245,10 @@ async function signAndSend(p: Prepared, onSigned?: OnSigned, opts?: { ecdsaOnly?
   const account = p.signer === "hybrid" ? await hybridAccount(acc, record) : await classicalAccount(acc, record);
   // The nonce is read alongside the check. At the block being built (pre_confirmed), so a send
   // right after another one gets the next nonce; nodes without that block id answer for latest.
-  const nonceRead = account.getNonce("pre_confirmed" as any).catch((e) => (isTransient(e) ? Promise.reject(e) : account.getNonce("latest")));
+  const nonceRead = timed(
+    account.getNonce("pre_confirmed" as any).catch((e) => (isTransient(e) ? Promise.reject(e) : account.getNonce("latest"))),
+    rpcTimeout.ms,
+  );
   nonceRead.catch(() => {});
   const classHash = await checkBeforeSigning(acc, p.signer, p.calls);
   if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
@@ -1220,10 +1256,15 @@ async function signAndSend(p: Prepared, onSigned?: OnSigned, opts?: { ecdsaOnly?
   await store.dropBalances(acc.id).catch(() => {});
   let transaction_hash: string;
   try {
-    ({ transaction_hash } = await account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any));
+    ({ transaction_hash } = await timed(account.execute(p.calls, { resourceBounds: p.resourceBounds, tip: p.tip, nonce } as any), rpcTimeout.ms));
   } catch (e) {
+    if (isRpcTimeout(e)) {
+      const url = rpcNodeUrl(account);
+      if (url) resting.set(url, Date.now() + PROVIDER_REST_MS);
+    }
     // Only a transport failure (no answer, timeout, gateway error) can hide a submitted
     // transaction. Anything else (a node refusal, a local error before sending) is a plain failure.
+    // A timeout after the signature was produced follows the hash and does not submit again.
     if (!signed || refusedByNode(e) || (rpcCode(e) === undefined && !isTransient(e))) throw e;
     // Signed and possibly submitted, but no answer: follow the hash instead of failing.
     unconfirmed.add(normHash(signed));
@@ -1363,7 +1404,7 @@ async function readBalancesBatch(tokens: string[], owner: string): Promise<Map<s
   const { rpcUrls } = await store.getSettings();
   for (const url of rpcUrls) {
     try {
-      await rpcFor(url);
+      await timed(rpcFor(url), rpcTimeout.ms);
       const values = await fetchBalanceOfBatch(url, tokens, owner);
       const map = new Map<string, string | null>();
       tokens.forEach((t, i) => map.set(num.toHex(t), values[i] ?? null));
@@ -1497,32 +1538,35 @@ function holdSwap(quoteId: string, h: HeldSwap) {
 }
 /** The fee limit of this account's last prepared swap: what Max keeps back the next time. */
 const lastSwapFee = new Map<string, bigint>();
-const feeReserveCache = new Map<string, { at: number; v: { reserve: string; min: string; short: boolean } }>();
+type SwapFeeReserve = { reserve: string; min: string; likely: string; lastLimit: string; short: boolean };
+const feeReserveCache = new Map<string, { at: number; v: SwapFeeReserve }>();
+
+function reserveFrom(min: bigint, likely: bigint, last: bigint, short: boolean): SwapFeeReserve {
+  const limit = short ? 0n : swapFeeLimit(min, likely, 0n, last);
+  return { reserve: keepForFee(limit).toString(), min: min.toString(), likely: likely.toString(), lastLimit: last.toString(), short };
+}
 
 /**
- * STRK to keep back for a swap's network fee. `min` is the fee limit of a plain transfer (no swap
- * can cost less), `reserve` the fee limit of this account's last swap or, before the first one,
- * three transfers' worth, plus 10%. `short` when the balance does not even cover a transfer.
+ * STRK to keep back for a swap's network fee. `min` is the fee limit of a plain transfer and
+ * `likely` is that transfer's expected fee (the same simulation a send review uses). `reserve`
+ * is 10% over the higher of that limit and this account's last simulated swap. The screen scales
+ * `likely` by the quote's gas estimate when it has one, so Max tracks the fee limit the review
+ * enforces. `short` when the balance does not even cover a transfer.
  * prepareSwap checks the real number before anything is signed; this is only for Max and hints.
  */
-export async function swapFeeReserve(accountId: string): Promise<{ reserve: string; min: string; short: boolean }> {
+export async function swapFeeReserve(accountId: string): Promise<SwapFeeReserve> {
   const hit = feeReserveCache.get(accountId);
-  const last = lastSwapFee.get(accountId);
-  const pad = (v: bigint) => (v * 11n) / 10n;
-  if (hit && Date.now() - hit.at < 120_000) {
-    return last ? { ...hit.v, reserve: (last > BigInt(hit.v.reserve) ? pad(last) : BigInt(hit.v.reserve)).toString() } : hit.v;
-  }
+  const last = lastSwapFee.get(accountId) ?? 0n;
+  if (hit && Date.now() - hit.at < 120_000) return reserveFrom(BigInt(hit.v.min), BigInt(hit.v.likely), last, hit.v.short);
   const acc = await getAccount(accountId);
-  let v: { reserve: string; min: string; short: boolean };
+  let v: SwapFeeReserve;
   try {
     const q = await prepareInvoke(accountId, [transferCall("STRK", acc.address, 1n)]);
     dropPrepared(q.prepId);
-    const min = BigInt(q.maxFee);
-    const guess = min * 3n;
-    v = { reserve: pad(last && last > guess ? last : guess).toString(), min: min.toString(), short: false };
+    v = reserveFrom(BigInt(q.maxFee), BigInt(q.overallFee), last, false);
   } catch (e) {
     if (!/Not enough STRK for this transaction's fee limit/.test(String((e as Error)?.message))) throw e;
-    v = { reserve: "0", min: "0", short: true };
+    v = reserveFrom(0n, 0n, 0n, true);
   }
   if (feeReserveCache.size > 20) feeReserveCache.clear();
   feeReserveCache.set(accountId, { at: Date.now(), v });
@@ -2096,11 +2140,6 @@ const HISTORY_KEEP = 600; // most transactions remembered per account
 const HISTORY_BUDGET_MS = 7_000; // stop scanning further back after this ("Load older"); the next request continues
 const HISTORY_FIRST_MS = 3_000; // the same, for the first look at an account: show something soon
 const HISTORY_CALL_MS = 6_000; // one getEvents page; a public node can hang ~30 s on a busy range, so move to the next one
-/** Rejects if the call takes longer than `ms`, so withProvider moves on to the next provider. */
-const timed = <T>(p: Promise<T>, ms: number) => new Promise<T>((ok, fail) => {
-  const t = setTimeout(() => fail(new Error(`RPC timeout after ${ms / 1000} s`)), ms);
-  p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); fail(e); });
-});
 const HISTORY_STEP_MS = 9_000; // one window scan (three filters, all their pages)
 const HISTORY_EXTRAS_MS = 3_000; // block times and labels for the lines shown
 const HISTORY_PAGES = 10; // pages of 100 per filter before a window counts as too big
@@ -2155,7 +2194,7 @@ async function scanTransfers(address: string, from: number, to: number): Promise
 async function blockTime(block: number): Promise<number | undefined> {
   const { rpcUrls } = await store.getSettings();
   return Promise.any(rpcUrls.map(async (nodeUrl) => {
-    const b: any = await (await rpcFor(nodeUrl)).getBlockWithTxHashes(block);
+    const b: any = await timed((async () => (await rpcFor(nodeUrl)).getBlockWithTxHashes(block))(), rpcTimeout.ms);
     if (typeof b?.timestamp !== "number") throw new Error("no timestamp");
     return b.timestamp as number;
   })).catch(() => undefined);

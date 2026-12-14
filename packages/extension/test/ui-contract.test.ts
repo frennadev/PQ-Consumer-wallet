@@ -24,6 +24,7 @@ const texts = [
   "Rotated:", "is a classical account again", "View on Voyager", "Review test transfer", "Send test transfer",
   // classic (not upgraded) accounts
   "Classic · ECDSA", "Protect this account against quantum computers", "Optional",
+  "Checking the account and estimating the fee", "Reset to defaults", "for the fee limit",
 ];
 
 const classes = [/<ol class="words"/, /class="field"/, /class="label"/, /class="fee"/, /<ol class="calls"/, /class="error/];

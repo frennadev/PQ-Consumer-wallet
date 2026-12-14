@@ -35,6 +35,7 @@ const chain = {
   liar: null as string | null, // this RPC URL reports a foreign Falcon key and class
   fees: { bounds: {} as any, balance: 0n, tip: 1_000_000n, l2Price: 0n, sentDetails: null as any },
   down: null as string | null, // this RPC URL fails
+  hang: null as string | null, // this RPC URL never answers
   flaky: { url: null as string | null, failures: 0 }, // this RPC URL rate-limits this many times first
   declared: new Set<string>(), // class hashes getClassByHash finds
   storage: {} as Record<string, string>, // storage slot -> value, for getStorageAt
@@ -59,7 +60,10 @@ vi.mock("starknet", async (orig) => {
   class RpcProvider {
     nodeUrl: string;
     constructor(o: any) { this.nodeUrl = o.nodeUrl; }
-    async getChainId() { return this.nodeUrl.includes("other-chain") ? "0x534e5f474f45524c49" : (await import("../src/shared/network.js")).CHAIN_ID; }
+    async getChainId() {
+      if (this.nodeUrl === chain.hang) await new Promise(() => {});
+      return this.nodeUrl.includes("other-chain") ? "0x534e5f474f45524c49" : (await import("../src/shared/network.js")).CHAIN_ID;
+    }
     async getClassHashAt() {
       if (this.nodeUrl === chain.down) throw new Error("fetch failed");
       if (this.nodeUrl === chain.flaky.url && chain.flaky.failures > 0) { chain.flaky.failures--; throw new Error("429 Too Many Requests"); }
@@ -185,6 +189,10 @@ beforeEach(async () => {
   chain.classic = {};
   chain.lastSigner = null;
   chain.slow = null;
+  chain.hang = null;
+  wallet.rpcTimeout.ms = 15_000;
+  wallet.resetRpcPins();
+  wallet.resetProviderRest();
   chain.txStatus = {};
   chain.waitFails = false;
   chain.executeDelayMs = 0;
@@ -796,6 +804,15 @@ describe("a prepared transaction is sent once", () => {
     expect(st).toMatchObject({ hash: "0xbeef", state: "unknown", unconfirmed: true });
   });
 
+  it("a timeout after signing is followed and not submitted again", async () => {
+    const q = await send();
+    chain.executeError = new Error("RPC timeout after 15 s");
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xbeef");
+    expect(wallet.wasUnconfirmed("0xbeef")).toBe(true);
+    expect(await wallet.sendPrepared(q.prepId)).toBe("0xbeef");
+    expect(chain.executed).toHaveLength(0);
+  });
+
   it("the nonce is read at the block being built, so a quick second send gets the next one", async () => {
     const q = await send();
     await wallet.sendPrepared(q.prepId);
@@ -896,6 +913,23 @@ describe("agreement check settles once two providers agree", () => {
     await expect(send()).rejects.toThrow(/providers disagree/);
   });
 
+  it("a silent endpoint is skipped and the next one answers", async () => {
+    wallet.rpcTimeout.ms = 80;
+    chain.hang = RPC_A;
+    const t0 = Date.now();
+    const b = await wallet.balancesOf("0xabc");
+    expect(BigInt(b.STRK)).toBeGreaterThanOrEqual(0n);
+    expect(Date.now() - t0).toBeLessThan(400);
+  });
+
+  it("a silent second provider fails the signing check instead of hanging", async () => {
+    wallet.rpcTimeout.ms = 80;
+    chain.hang = RPC_B;
+    const t0 = Date.now();
+    await expect(send()).rejects.toThrow(/did not answer|timeout/);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+  });
+
   it("with two providers configured, both must still answer", async () => {
     chain.slow = { url: RPC_B, ms: 300 };
     const t0 = Date.now();
@@ -920,6 +954,18 @@ describe("send: obviously wrong recipients and Max", () => {
     expect(ok.prepId).toBeTruthy();
     const m = await wallet.maxSendable("a1", "STRK");
     expect(BigInt(m.max)).toBe(10n ** 18n - (fee * 11n) / 10n);
+  });
+
+  it("a swap Max reserve is that transfer's fee limit plus 10%, not three times it", async () => {
+    const bounds = { l2_gas: { max_amount: "0x" + (1_000_000n).toString(16), max_price_per_unit: "0x" + (1_000_000_000n).toString(16) } };
+    Object.assign(chain.fees, { bounds, balance: 10n ** 22n });
+    const limit = wallet.maxFee(bounds, 1_000_000n);
+    const r = await wallet.swapFeeReserve("a1");
+    expect(BigInt(r.min)).toBe(limit);
+    expect(BigInt(r.likely)).toBe(wallet.likelyFee(bounds, 1_000_000n));
+    expect(BigInt(r.reserve)).toBe((limit * 11n) / 10n);
+    expect(BigInt(r.reserve)).toBeLessThan((limit * 3n * 11n) / 10n);
+    expect(r.short).toBe(false);
   });
 
   it("refuses a token contract only the chain can recognise (not STRK/ETH, not the token sent)", async () => {

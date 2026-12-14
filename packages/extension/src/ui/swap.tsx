@@ -10,6 +10,7 @@ import { Btn, Err, FeeBox, Header, SigningChoice, TokenIcon, TokenLogo, fmtUsd }
 import { HOLD_STAKE, JUST_UPGRADED, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import { IMPACT_WARN_BPS } from "../background/swap.js";
+import { keepForFee, swapFeeLimit } from "../shared/fee-reserve.js";
 import { fitDecimals, formatUnits, isAddress, parseAmountInput, parseUnits, shortAddr } from "../shared/format.js";
 import type { FoundToken } from "../background/discover.js";
 import { AETHER_TOKEN, isFeatured } from "../shared/featured.js";
@@ -17,7 +18,7 @@ import type { AccountView, FeeQuote, TokenBalance } from "../shared/types.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET } from "../shared/types.js";
 import {
   QUOTE_DEBOUNCE_MS, QUOTE_REFRESH_MS, fmtAmount, impactBps, impactStillAccepted, isExpiredError, isFreshQuote,
-  parseCustomSlippage, preparedMismatch, quoteRetryMs, rateText, restoreSlippage, sameAddr, samePair, swapInputSize, type QuoteKey,
+  parseCustomSlippage, preparedMismatch, quoteHeaderBusy, quoteRetryMs, rateText, restoreSlippage, sameAddr, samePair, swapInputSize, type QuoteKey,
 } from "./swap-logic.js";
 
 const STRK_ADDR = "0x4718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
@@ -65,7 +66,16 @@ interface SwapView extends QuoteKey {
 
 type PreparedSwap = FeeQuote & { minReceived: string; sellAmount: string; sellToken: string; buyToken: string; historyLabel: string };
 type TxState = "pending" | "succeeded" | "reverted" | "rejected" | "unknown";
-interface FeeReserve { reserve: string; min: string; short: boolean }
+interface FeeReserve { reserve: string; min: string; likely?: string; lastLimit?: string; short: boolean }
+
+/** Fee limit plus 10%, scaled by this quote's gas estimate when the transfer simulation measured one. */
+function heldForSwap(r: FeeReserve, gasFees?: string): bigint {
+  if (r.short) return 0n;
+  if (r.likely == null && r.lastLimit == null) return BigInt(r.reserve);
+  let gas = 0n;
+  try { gas = gasFees ? BigInt(gasFees) : 0n; } catch { gas = 0n; }
+  return keepForFee(swapFeeLimit(BigInt(r.min), BigInt(r.likely || "0"), gas, BigInt(r.lastLimit || "0")));
+}
 
 const STRK: Tok = { id: "STRK", token: STRK_ADDR, symbol: "STRK", name: "Starknet", decimals: 18, verified: true };
 const ETH: Tok = { id: "ETH", token: ETH_ADDR, symbol: "ETH", name: "Ether", decimals: 18, verified: true };
@@ -298,10 +308,12 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
     if (pay.id === "STRK") {
       let r = feeRes;
       try { r ??= await loadFeeReserve(); } catch (e) { return setErr(errMsg(e)); }
-      const reserve = BigInt(r.reserve);
+      if (!r) return;
+      const gas = quote && get && samePair(quote, pay.token, get.token) ? quote.gasFees : undefined;
+      const reserve = heldForSwap(r, gas);
       w = !r.short && balWei > reserve ? balWei - reserve : 0n;
       if (w <= 0n) return setErr("Not enough STRK to cover the network fee.");
-      setMaxNote(`Leaves about ${formatUnits(reserve, 18, 4)} STRK for the network fee.`);
+      setMaxNote(`Leaves about ${formatUnits(reserve, 18, 4)} STRK for the fee limit.`);
     }
     setAmountText(w > 0n ? formatUnits(w, pay.decimals, pay.decimals).replace(/,/g, "") : "");
   };
@@ -320,7 +332,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
   else if (amountWei == null) cta = "Enter an amount";
   else if (tooMuch) cta = `Not enough ${pay.symbol}`;
   else if (gasShort) cta = "Not enough STRK for gas";
-  else if (preparing) cta = "Checking the swap…";
+  else if (preparing) cta = "Checking the account and estimating the fee…";
   else if (quoteErr && !quoting) cta = "No quote right now";
   else if (!fresh) cta = "Getting the best price…";
   else if (needAck && !acked) cta = "Confirm the token address first";
@@ -467,7 +479,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
           ) : gate.kind === "ecdsa-warn" ? (
             <SigningChoice verb="swap" ecdsaLabel={ecdsaOnlyLabel("swap")} busy={sending} onUpgrade={onUpgrade ? upgradeFirst : undefined} onEcdsa={() => confirm(true)} />
           ) : (
-            <Btn disabled={sending} onClick={() => confirm(false)}>{sending ? "Sending…" : "Confirm swap"}</Btn>
+            <Btn keepLabel disabled={sending} onClick={() => confirm(false)}>{sending ? "Sending…" : "Confirm swap"}</Btn>
           )}
           <p class="hint center-text">{gate.kind === "ecdsa-warn" ? `The wallet simulated this trade: only ${s.sellSymbol} leaves your account.` : `Signed on this device with your account's keys. The wallet simulated this trade: only ${s.sellSymbol} leaves your account.`}</p>
         </section>
@@ -478,7 +490,9 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
   const rate = q ? rateText(q, q.sellSymbol, q.buySymbol, invertRate) : null;
   const routes = q ? q.routes.filter((r) => r.name).map((r) => `${r.name}${q.routes.length > 1 ? ` ${Math.round(r.percent * 100)}%` : ""}`).join(" · ") : "";
   const impactClass = impact != null ? (impact <= IMPACT_WARN_BPS ? "is-bad" : impact <= -100 ? "is-warn" : "") : "";
-  const reserveWei = feeRes && !feeRes.short ? BigInt(feeRes.reserve) : null;
+  const shownQuote = q ?? (sameShape ? quote : null);
+  const reserveWei = feeRes && !feeRes.short ? heldForSwap(feeRes, shownQuote?.gasFees) : null;
+  const headerBusy = quoteHeaderBusy(quoting, !!shownQuote);
   const strkFeeHint = pay.id === "STRK" && amountWei != null && balWei != null && !tooMuch && reserveWei != null && amountWei + reserveWei > balWei;
   let outText = "";
   let outView: ComponentChildren;
@@ -499,9 +513,9 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
           <>
             {ready && !(quoteErr && !quoting && nextAt == null) && (
               <button type="button" class="icon-btn quote-timer" onClick={() => { if (!quoting) setTick((x) => x + 1); }} aria-label="Refresh quote" title="Refresh quote">
-                <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" class={quoting ? "spin" : ""}>
+                <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" class={headerBusy ? "spin" : ""}>
                   <circle cx="10" cy="10" r="8" class="quote-timer__track" />
-                  <circle cx="10" cy="10" r="8" class="quote-timer__bar" style={{ strokeDasharray: ring, strokeDashoffset: quoting ? ring * 0.7 : nextAt == null ? ring : ring * (1 - Math.min(1, left / (QUOTE_REFRESH_MS / 1000))) }} />
+                  <circle cx="10" cy="10" r="8" class="quote-timer__bar" style={{ strokeDasharray: ring, strokeDashoffset: headerBusy ? ring * 0.7 : nextAt == null ? ring : ring * (1 - Math.min(1, left / (QUOTE_REFRESH_MS / 1000))) }} />
                 </svg>
               </button>
             )}
@@ -569,7 +583,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
 
         {inputErr && <p class="swap-field-err" id="amount-err">{inputErr}</p>}
         {maxNote && <p class="hint">{maxNote}</p>}
-        {strkFeeHint && <p class="hint">Leave STRK for the network fee: about {formatUnits(reserveWei!, 18, 4)} STRK. You can swap up to {formatUnits(balWei! > reserveWei! ? balWei! - reserveWei! : 0n, 18, 4)} STRK.</p>}
+        {strkFeeHint && <p class="hint">Leave {formatUnits(reserveWei!, 18, 4)} STRK for the fee limit. You can swap up to {formatUnits(balWei! > reserveWei! ? balWei! - reserveWei! : 0n, 18, 4)} STRK.</p>}
         {gasShort && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>Swaps pay the network fee in STRK, and this account has too little. Add STRK first.</span></p>}
 
         {needAck && get && (
@@ -606,7 +620,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
 
         {quoteErr && !quoting && <Err msg={quoteErr} />}
         <ErrNear msg={err} />
-        <Btn disabled={(!canReview && cta !== "No quote right now") || preparing} onClick={cta === "No quote right now" ? () => setTick((x) => x + 1) : review}>{cta}</Btn>
+        <Btn keepLabel disabled={(!canReview && cta !== "No quote right now") || preparing} onClick={cta === "No quote right now" ? () => setTick((x) => x + 1) : review}>{cta}</Btn>
       </section>
     </main>
   );

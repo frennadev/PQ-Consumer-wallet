@@ -98,6 +98,7 @@ export function Send({ account, onBack, onUpgrade, onRefresh }: { account: Accou
   const [stale, setStale] = useState(false);
   // Review opened while an upgrade is still finishing: the line, and Edit, and no signing button.
   const [holdReview, setHoldReview] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [picking, setPicking] = useState(false);
   // Remembered balances only paint the home screen; sending always works from a fresh read.
   const bal = other ? (other.raw ? undefined : other.balance) : token === "STRK" || token === "ETH" ? (account.balancesCachedAt ? undefined : account.balances?.[token]) : undefined;
@@ -147,13 +148,14 @@ export function Send({ account, onBack, onUpgrade, onRefresh }: { account: Accou
     setStep("to");
   };
   const max = async () => {
-    setErr(null); setMaxNote(null);
+    setErr(null);
+    setMaxNote("Checking the fee…");
     try {
       const m = await rpc<{ max: string; balance: string; feeReserve: string }>("maxSendable", { id: account.id, token });
-      if (BigInt(m.max) <= 0n) return setErr(token === "STRK" ? "Not enough STRK to cover the network fee." : "Nothing to send.");
+      if (BigInt(m.max) <= 0n) { setMaxNote(null); return setErr(token === "STRK" ? "Not enough STRK to cover the network fee." : "Nothing to send."); }
       setAmount(formatUnits(m.max, decimals, decimals).replace(/,/g, ""));
-      if (BigInt(m.feeReserve) > 0n) setMaxNote(`Leaves about ${formatUnits(m.feeReserve, 18, 4)} STRK for the network fee.`);
-    } catch (e) { setErr(errMsg(e)); }
+      setMaxNote(BigInt(m.feeReserve) > 0n ? `Leaves about ${formatUnits(m.feeReserve, 18, 4)} STRK for the fee limit.` : null);
+    } catch (e) { setMaxNote(null); setErr(errMsg(e)); }
   };
   const review = async () => {
     setErr(null);
@@ -165,6 +167,7 @@ export function Send({ account, onBack, onUpgrade, onRefresh }: { account: Accou
     if (!amountWei || amountWei <= 0n) return setErr("Enter an amount.");
     if (over) return setErr(`Amount is more than your balance (${formatUnits(bal!, decimals)} ${symbol}).`);
     if (signingGate(account).kind === "hold-upgrading") { setHoldReview(true); setErr(null); return; }
+    setReviewing(true);
     try {
       if (quote) rpc("drop", { prepId: quote.prepId }).catch(() => {});
       setQuote(await rpc("prepareSend", { id: account.id, token, to: recipient, amountWei: amountWei.toString(), decimals }));
@@ -175,7 +178,7 @@ export function Send({ account, onBack, onUpgrade, onRefresh }: { account: Accou
       setQuote(null);
       if (/still finishing/i.test(m)) { setHoldReview(true); setErr(null); return; }
       setErr(m);
-    }
+    } finally { setReviewing(false); }
   };
   const sign = async (ecdsaOnly = false) => {
     if (!quote || sending) return;
@@ -273,11 +276,11 @@ export function Send({ account, onBack, onUpgrade, onRefresh }: { account: Accou
           {holdReview || gate.kind === "hold-upgrading" ? (
             <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{HOLD_SEND}</span></p>
           ) : stale ? (
-            <Btn onClick={review}>Review again</Btn>
+            <Btn keepLabel onClick={review}>{reviewing ? "Checking the account and estimating the fee…" : "Review again"}</Btn>
           ) : gate.kind === "ecdsa-warn" ? (
             <SigningChoice verb="send" ecdsaLabel={ecdsaOnlyLabel("send")} busy={sending} onUpgrade={onUpgrade ? upgradeFirst : undefined} onEcdsa={() => sign(true)} />
           ) : (
-            <Btn disabled={sending} onClick={() => sign(false)}>Sign with ECDSA + Falcon and send</Btn>
+            <Btn keepLabel disabled={sending} onClick={() => sign(false)}>{sending ? "Sending…" : "Sign with ECDSA + Falcon and send"}</Btn>
           )}
           <Btn kind="ghost" disabled={sending} onClick={edit}>Edit</Btn>
         </section>
@@ -306,7 +309,7 @@ export function Send({ account, onBack, onUpgrade, onRefresh }: { account: Accou
           {amount.trim() && !parsed.ok && <p class="hint hint--bad center-text" role="status">{parsed.error}</p>}
           <div class="amount-aux">
             <span class="num amount-aux__usd">{usd ? `≈ ${usd}` : price === undefined ? "" : " "}</span>
-            <Btn kind="ghost" disabled={decState === "loading" || decState === "failed"} onClick={max}>Max</Btn>
+            <Btn kind="ghost" keepLabel disabled={decState === "loading" || decState === "failed"} onClick={max}>Max</Btn>
           </div>
           {maxNote && <p class="hint center-text">{maxNote}</p>}
           {decState === "failed" && <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>This token's decimals could not be read from its contract, so the wallet cannot tell how much an amount is. It cannot be sent from here.</span></p>}
@@ -351,8 +354,8 @@ export function Send({ account, onBack, onUpgrade, onRefresh }: { account: Accou
             </section>
           )}
           <Err msg={err} />
-          <Btn type="submit" disabled={verdict.level === "block" || !!chainBlock || verdict.level === "empty" || !checked || (incomplete && !incompleteOk)} onClick={review}>
-            {verdict.level === "ok" && !checked ? "Checking address…" : "Review"}
+          <Btn keepLabel type="submit" disabled={verdict.level === "block" || !!chainBlock || verdict.level === "empty" || !checked || (incomplete && !incompleteOk) || reviewing} onClick={review}>
+            {reviewing ? "Checking the account and estimating the fee…" : verdict.level === "ok" && !checked ? "Checking address…" : "Review"}
           </Btn>
         </form>
       )}

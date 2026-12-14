@@ -4,7 +4,10 @@
 // only, cleared on browser restart, trusted contexts only (the unlocked words).
 import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } from "../shared/types.js";
 import { DEFAULT_SETTINGS, OLD_MAINNET_DEFAULTS } from "../shared/types.js";
+import { normalizeRpcUrls, reviewRpcLines } from "../shared/rpc-urls.js";
 import type { VaultBlob } from "./vault.js";
+
+export { normalizeRpcUrls, reviewRpcLines };
 
 interface LocalShape {
   /** Symbol, name and decimals of tokens seen or added (token address -> info). */
@@ -92,29 +95,6 @@ export const getSettings = async () => {
   if (saved.rpcUrls && (same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) || same(saved.rpcUrls, DEFAULT_SETTINGS.rpcUrls))) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
   return s;
 };
-/**
- * RPC URLs as saved: trimmed, https only (http only to this computer), one per origin (the first wins). Two URLs on one origin
- * are one provider: they must not count as the two agreeing providers the checks before signing need.
- */
-export function normalizeRpcUrls(urls: unknown): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of Array.isArray(urls) ? urls : []) {
-    const u = String(raw ?? "").trim();
-    let url: URL;
-    try { url = new URL(u); } catch { continue; }
-    // https, or plain http to a node on this computer (a local Pathfinder/Juno node, a devnet):
-    // that traffic never leaves the machine.
-    const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) continue;
-    const origin = url.origin;
-    if (seen.has(origin)) continue;
-    seen.add(origin);
-    out.push(u);
-  }
-  return out;
-}
-
 /** Settings checked before they are saved (the Settings screen sends a partial object). */
 export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
   const s = { ...(await getSettings()), ...patch };

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren } from "preact";
 import { rpc } from "./rpc.js";
 import { Btn, Err, FeeBox, Header, SigningChoice, SkyDot, TokenEffects, TokenIcon, fmtUsd } from "./components.js";
-import { HOLD_STAKE, JUST_UPGRADED, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
+import { ECDSA_WARNING, HOLD_STAKE, JUST_UPGRADED, UPGRADE_FIRST, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import {
   ENDUR_VAULTS, STAKING_TOKEN_ORDER, aprAfterCommission, commissionText, rateText, tokenById, vaultById, waitText,
@@ -273,7 +273,7 @@ export function Stake({ account, onBack, onUpgrade, onRefresh }: { account: Acco
           ) : gate.kind === "ecdsa-warn" ? (
             <SigningChoice verb="stake" ecdsaLabel={ecdsaOnlyLabel("stake", view.cta)} onUpgrade={onUpgrade ? () => { rpc("drop", { prepId: view.quote.prepId }).catch(() => {}); onUpgrade(); } : undefined} onEcdsa={() => signStake(true)} />
           ) : (
-            <Btn onClick={() => signStake(false)}>{view.cta}</Btn>
+            <Btn keepLabel onClick={() => signStake(false)}>{view.cta}</Btn>
           )}
           <p class="hint center-text">{gate.kind === "ecdsa-warn" ? "The wallet simulated it first: the token changes above are what it does." : "Signed on this device with your account's keys. The wallet simulated it first: the token changes above are what it does."}</p>
           <Err msg={err} />
@@ -316,6 +316,12 @@ export function Stake({ account, onBack, onUpgrade, onRefresh }: { account: Acco
         <button type="button" class="icon-btn" onClick={refresh} disabled={loading} aria-label="Refresh" title="Refresh">{loading && ov ? <span class="spinner spinner--xs" aria-hidden="true" /> : <Icon name="rotate" />}</button>
       } />
       <section class="stack stk">
+        {gate.kind === "ecdsa-warn" && (
+          <>
+            <p class="notice notice--warn small"><Icon name="alert" size={14} /><span>{ECDSA_WARNING.stake}</span></p>
+            {onUpgrade && <Btn onClick={onUpgrade}>{UPGRADE_FIRST}</Btn>}
+          </>
+        )}
         <div class="stk-summary">
           <span class="label">Staked</span>
           <b class="stk-summary__total num">{waiting ? <span class="skeleton" style={{ width: "7ch" }} /> : failed ? "—" : priced ? fmtUsd(total) : plural(positions.length + liquid.length, "position")}</b>

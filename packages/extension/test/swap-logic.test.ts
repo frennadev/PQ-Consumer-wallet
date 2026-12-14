@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { fitDecimals, parseAmountInput, parseUnits } from "../src/shared/format.js";
 import {
   fmtScaled, impactBps, impactStillAccepted, isExpiredError, isFreshQuote, isPermanentQuoteError, parseCustomSlippage,
-  preparedMismatch, quoteRetryMs, rateText, restoreSlippage, swapInputSize,
+  preparedMismatch, quoteHeaderBusy, quoteRetryMs, rateText, restoreSlippage, swapInputSize,
 } from "../src/ui/swap-logic.js";
 
 const ok = (input: string, decimals = 18) => {
@@ -167,5 +167,14 @@ describe("swap quote rules", () => {
     expect(restoreSlippage("0.9", 0.01)).toBe(0.01);
     expect(restoreSlippage(null, 0.01)).toBe(0.01);
     expect(restoreSlippage("junk", 0.01)).toBe(0.01);
+  });
+});
+
+describe("quote header", () => {
+  it("spins only while the first quote is loading", () => {
+    expect(quoteHeaderBusy(true, false)).toBe(true);
+    expect(quoteHeaderBusy(true, true)).toBe(false);
+    expect(quoteHeaderBusy(false, false)).toBe(false);
+    expect(quoteHeaderBusy(false, true)).toBe(false);
   });
 });
