@@ -3,6 +3,7 @@
 // K5). chrome.storage.local = public account data and settings; chrome.storage.session = memory
 // only, cleared on browser restart, trusted contexts only (the unlocked words).
 import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } from "../shared/types.js";
+import type { SolanaActivity, SolanaRecent } from "../shared/solana-ux.js";
 import { DEFAULT_SETTINGS, OLD_MAINNET_DEFAULTS } from "../shared/types.js";
 import { normalizeRpcUrls, reviewRpcLines } from "../shared/rpc-urls.js";
 import type { VaultBlob } from "./vault.js";
@@ -48,6 +49,10 @@ interface LocalShape {
   dappChains?: Record<string, "solana" | "starknet">;
   /** Solana vault identity stays put when the signing key rotates. */
   solanaVaults?: Record<string, SolanaVaultRecord>;
+  /** Solana sends and swaps this wallet submitted. Newest last, capped by the writer. */
+  solanaActivity?: SolanaActivity[];
+  /** Solana addresses this wallet has sent to, per account. */
+  solanaRecents?: SolanaRecent[];
 }
 
 export interface SolanaVaultRecord {

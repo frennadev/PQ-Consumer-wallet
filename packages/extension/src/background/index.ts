@@ -189,11 +189,11 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   },
   disconnect: ({ origin }) => dapp.disconnect(origin),
   solanaOverview: ({ index, accountId }) => solana.solanaOverview(Number(index) || 0, String(accountId ?? "")),
-  solanaPrepare: ({ index, to, sol, accountId }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? "")),
+  solanaPrepare: ({ index, to, sol, accountId, mint }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? ""), String(mint ?? "")),
   solanaCreate: ({ index }) => solana.createVault(Number(index) || 0),
   solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),
   solanaDrop: ({ holdId }) => solana.dropHeld(String(holdId ?? "")),
-  solanaPrepareSwap: ({ index, accountId, sol }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? "")),
+  solanaPrepareSwap: ({ index, accountId, sol, slippageBps }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50),
   solanaRecover: ({ index, accountId }) => solana.recoverSignerLeftover(Number(index) || 0, String(accountId ?? "")),
   solanaKeyState: ({ accountId, index }) => solana.solanaKeyState(String(accountId ?? ""), Number(index) || 0),
   solanaPrepareKey: ({ accountId, index, step }) => solana.prepareSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
@@ -202,7 +202,13 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     const chain = await solana.suggestedChain();
     return chain ? { chain } : null;
   },
-  jupiterQuote: ({ inputMint, outputMint, amount }) => solana.jupiterQuote(String(inputMint ?? ""), String(outputMint ?? ""), String(amount ?? "")),
+  jupiterQuote: ({ inputMint, outputMint, amount, slippageBps }) => solana.jupiterQuote(String(inputMint ?? ""), String(outputMint ?? ""), String(amount ?? ""), true, Number(slippageBps) || 50),
+  solanaInspect: ({ address, mint }) => solana.inspectSolanaAddress(String(address ?? ""), String(mint ?? "")),
+  solanaResolve: ({ name }) => solana.resolveSolDomain(String(name ?? "")),
+  solanaPrices: ({ mints }) => solana.solanaPrices(Array.isArray(mints) ? mints.map(String) : []),
+  solanaActivity: ({ accountId }) => solana.listSolanaActivity(String(accountId ?? "")),
+  solanaRecents: ({ accountId }) => solana.listSolanaRecents(String(accountId ?? "")),
+  solanaStatus: ({ signature }) => solana.signatureStatus(String(signature ?? "")),
 
   // approval window
   getApproval: ({ id }) => dapp.getApproval(id),

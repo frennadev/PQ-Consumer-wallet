@@ -2,6 +2,7 @@
 // The system program refuses to debit the vault: the vault account carries data.
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
+import { DEFAULT_SLIPPAGE_BPS, slippageBpsOf } from "./solana-ux.js";
 import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, V1_PACKET, compileV1 } from "./solana-v1.js";
 
@@ -387,10 +388,11 @@ export function feeMintDisplay(mint: string, decimals?: number): { symbol: strin
  * charges nothing. `instructionVersion=V2` is added only with a fee, and only
  * for a Token-2022 fee mint.
  */
-export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null): string {
+export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS): string {
   const fee = feeBps && feeBps > 0 ? `&platformFeeBps=${feeBps}` : "";
   const version = fee && instructionVersion === "V2" ? "&instructionVersion=V2" : "";
-  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=50&onlyDirectRoutes=true&maxAccounts=32${fee}${version}`;
+  const slip = slippageBpsOf(slippageBps);
+  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=${slip}&onlyDirectRoutes=true&maxAccounts=32${fee}${version}`;
 }
 
 /**

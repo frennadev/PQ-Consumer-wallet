@@ -1,0 +1,266 @@
+// Decisions for the Solana send and swap screens. Pure: no network, no storage.
+// Address checks, the .sol name account, spendable SOL, dust, and quote freshness.
+import { sha256 } from "@noble/hashes/sha2";
+import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
+import { VAULT_RENT, b58decode, b58encode, findProgramAddress, onCurve } from "./solana-vault.js";
+
+/** SPL Name Service program. The name account is read with getAccountInfo. */
+export const SNS_NAME_PROGRAM = "namesLPneVptA9Z5rqUDD9tMTWEJwofgaYwp8cawRkX";
+/** Parent of every .sol name. */
+export const SNS_ROOT = "58PwtjSDuFHuUkYjH9BYnnQKHfwo9reZhC2zMJv9JPkx";
+/** Rent for a new 0-byte account: (0 + 128) * 2575 lamports. */
+export const ACCOUNT_RENT_LAMPORTS = 329_600n;
+/** Rent for a classic 165-byte token account: (165 + 128) * 2575 lamports. */
+export const TOKEN_ACCOUNT_RENT_LAMPORTS = 754_475n;
+/** Matches Solflare's default and the quote the wallet already requests. */
+export const DEFAULT_SLIPPAGE_BPS = 50;
+export const QUOTE_TTL_MS = 30_000;
+/** Jupiter's priceImpactPct is a fraction. 0.01 is 1%. */
+export const HIGH_IMPACT = 0.01;
+export const SEVERE_IMPACT = 0.05;
+
+export interface SolanaActivity {
+  signature: string;
+  accountId: string;
+  kind: "send" | "swap";
+  symbol: string;
+  amount: string;
+  to?: string;
+  at: number;
+  status: "pending" | "confirmed" | "failed";
+}
+
+export interface SolanaRecent {
+  accountId: string;
+  address: string;
+  at: number;
+}
+
+export type AccountKind = "empty" | "wallet" | "mint" | "program" | "token";
+
+/** A single .sol label, such as bonfida from bonfida.sol. Subdomains return null. */
+export function solDomainLabel(raw: string): string | null {
+  const text = raw.trim().toLowerCase();
+  if (!text.endsWith(".sol")) return null;
+  const name = text.slice(0, -4);
+  if (!/^[a-z0-9-]{1,32}$/.test(name) || name.startsWith("-") || name.endsWith("-") || name.includes(".")) return null;
+  return name;
+}
+
+/** Name-registry account for a .sol label. Verified against bonfida.sol on mainnet. */
+export function snsNameAccount(label: string): string {
+  const hashed = sha256(new TextEncoder().encode(`SPL Name Service${label}`));
+  const name = findProgramAddress(
+    [hashed, new Uint8Array(32), b58decode(SNS_ROOT)],
+    b58decode(SNS_NAME_PROGRAM),
+  );
+  return b58encode(name.address);
+}
+
+/** Owner pubkey stored in a name-registry account. */
+export function registryOwner(data: Uint8Array): string | null {
+  if (data.length < 64) return null;
+  const owner = data.subarray(32, 64);
+  if (owner.every((b) => b === 0)) return null;
+  return b58encode(owner);
+}
+
+export type RecipientParse =
+  | { kind: "empty" }
+  | { kind: "invalid"; reason: "address" | "subdomain" }
+  | { kind: "domain"; domain: string }
+  | { kind: "address"; address: string };
+
+export function classifyRecipient(raw: string): RecipientParse {
+  const text = raw.trim();
+  if (!text) return { kind: "empty" };
+  if (text.toLowerCase().endsWith(".sol")) {
+    const domain = solDomainLabel(text);
+    return domain ? { kind: "domain", domain } : { kind: "invalid", reason: "subdomain" };
+  }
+  try {
+    const bytes = b58decode(text);
+    if (bytes.length !== 32) return { kind: "invalid", reason: "address" };
+    return { kind: "address", address: text };
+  } catch {
+    return { kind: "invalid", reason: "address" };
+  }
+}
+
+export function isOffCurve(address: string): boolean {
+  try { return !onCurve(b58decode(address)); }
+  catch { return false; }
+}
+
+/**
+ * What an account is, from its owner and size. A classic mint is 82 bytes.
+ * A classic token account is 165. Anything else owned by a token program is
+ * treated as a mint or a token account so a send cannot land on it by mistake.
+ */
+export function accountKind(info: { executable: boolean; owner: string; dataLength: number } | null): AccountKind {
+  if (!info) return "empty";
+  if (info.executable) return "program";
+  const tokenOwned = info.owner === TOKEN_PROGRAM || info.owner === TOKEN_2022_PROGRAM;
+  if (!tokenOwned) return "wallet";
+  if (info.dataLength === 165) return "token";
+  return "mint";
+}
+
+/** SOL that can leave the vault. The reserve stays so the vault can keep paying rent. */
+export function spendableLamports(balance: bigint): bigint {
+  return balance > BigInt(VAULT_RENT) ? balance - BigInt(VAULT_RENT) : 0n;
+}
+
+/** Whole tokens plus up to `maxFrac` decimals. A non-zero amount that would show as 0 is dust. */
+export function formatToken(amount: bigint, decimals: number, maxFrac = 6): string {
+  const neg = amount < 0n;
+  const abs = neg ? -amount : amount;
+  if (abs === 0n) return "0";
+  const scale = 10n ** BigInt(Math.max(0, decimals));
+  const whole = abs / scale;
+  const frac = (abs % scale).toString().padStart(decimals, "0");
+  const shown = frac.slice(0, Math.min(maxFrac, decimals)).replace(/0+$/, "");
+  if (whole === 0n && !shown) {
+    const places = Math.min(maxFrac, Math.max(decimals, 1));
+    return `${neg ? "-" : ""}<0.${"0".repeat(places - 1)}1`;
+  }
+  const body = `${whole.toString()}${shown ? `.${shown}` : ""}`;
+  return neg ? `-${body}` : body;
+}
+
+/** Decimal text to raw units. Null when the text is not a plain number or has too many places. */
+export function parseDecimal(text: string, decimals: number): bigint | null {
+  const t = text.trim();
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  const [whole, frac = ""] = t.split(".");
+  if (frac.length > decimals || whole.length > 15) return null;
+  return BigInt(whole + frac.padEnd(decimals, "0"));
+}
+
+export function slippageBpsOf(value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 500) return DEFAULT_SLIPPAGE_BPS;
+  return value;
+}
+
+export type ImpactLevel = "ok" | "high" | "severe" | "unknown";
+
+export function priceImpactLevel(fraction: number): ImpactLevel {
+  if (!Number.isFinite(fraction) || fraction < 0) return "unknown";
+  if (fraction >= SEVERE_IMPACT) return "severe";
+  if (fraction >= HIGH_IMPACT) return "high";
+  return "ok";
+}
+
+export function formatImpact(fraction: number): string {
+  if (!Number.isFinite(fraction) || fraction < 0) return "—";
+  const pct = fraction * 100;
+  if (pct > 0 && pct < 0.01) return "<0.01%";
+  return `${pct.toLocaleString("en-US", { maximumFractionDigits: 2 })}%`;
+}
+
+export function routeLabel(plan: { swapInfo?: { label?: string } }[] | undefined): string {
+  const labels = (plan ?? []).map((row) => row.swapInfo?.label).filter((label): label is string => !!label);
+  return [...new Set(labels)].join(" → ") || "Jupiter";
+}
+
+export function quoteFresh(at: number, now: number, ttl = QUOTE_TTL_MS): boolean {
+  return now >= at && now - at < ttl;
+}
+
+export function usdText(raw: bigint, decimals: number, price: number): string | null {
+  if (!Number.isFinite(price) || price <= 0) return null;
+  const value = Number(raw) / 10 ** decimals * price;
+  if (!Number.isFinite(value)) return null;
+  if (value > 0 && value < 0.01) return "<$0.01";
+  return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+}
+
+/** Dollars typed by the user, turned back into token units at the shown price. */
+export function usdToRaw(text: string, decimals: number, price: number): bigint | null {
+  const dollars = parseDecimal(text, 2);
+  if (dollars == null || !Number.isFinite(price) || price <= 0) return null;
+  const tokens = Number(dollars) / 100 / price;
+  if (!Number.isFinite(tokens) || tokens < 0) return null;
+  return parseDecimal(tokens.toFixed(Math.min(decimals, 9)), decimals);
+}
+
+export interface RecipientCheck {
+  address: string;
+  exists: boolean;
+  executable: boolean;
+  owner: string;
+  kind: AccountKind;
+  offCurve: boolean;
+  tokenAccount?: "exists" | "missing";
+  tokenProgram?: string;
+}
+
+export interface SendGate {
+  /** Address that will be sent to, after a .sol name resolves. */
+  address: string | null;
+  /** Why Review stays disabled. Null when the address itself is acceptable. */
+  block: string | null;
+  warns: string[];
+}
+
+/**
+ * What the send form should say. A program, a mint, a token account, and the
+ * vault itself cannot be the recipient. An off-curve address is only a warning:
+ * a program-derived address is a valid recipient.
+ */
+export function sendGate(args: {
+  raw: string;
+  resolved: string | null;
+  domainMissing: boolean;
+  self: string;
+  check: RecipientCheck | null;
+  recents: string[];
+  amount: bigint | null;
+  amountInvalid: boolean;
+  spendable: bigint;
+  symbol: string;
+  sol: boolean;
+  decimals: number;
+}): SendGate {
+  const parsed = classifyRecipient(args.raw);
+  if (parsed.kind === "empty") return { address: null, block: null, warns: [] };
+  if (parsed.kind === "invalid") {
+    return {
+      address: null,
+      block: parsed.reason === "subdomain"
+        ? "Only a name like name.sol can be resolved here. Paste the address for anything else."
+        : "That is not a Solana address.",
+      warns: [],
+    };
+  }
+  if (parsed.kind === "domain") {
+    if (args.domainMissing) return { address: null, block: "No .sol name is registered for that.", warns: [] };
+    if (!args.resolved) return { address: null, block: null, warns: [] };
+  }
+  const address = parsed.kind === "address" ? parsed.address : args.resolved;
+  if (!address) return { address: null, block: null, warns: [] };
+  const warns: string[] = [];
+  let block: string | null = null;
+  if (args.self && address === args.self) block = "This is your own vault.";
+  else if (args.check?.kind === "program") block = "This is a program account. A send here would not reach a wallet.";
+  else if (args.check?.kind === "mint") block = "This is a token mint, not a wallet. A send here would not reach a wallet.";
+  else if (args.check?.kind === "token") block = "This is a token account, not a wallet. Paste the owner's address instead.";
+  if (!block && args.check?.offCurve) warns.push("This address is off the ed25519 curve. It can still be a program-derived address. Check it before sending.");
+  if (!args.sol && args.check?.tokenAccount === "missing") {
+    block = `This address has no ${args.symbol} account. Opening one costs about 0.000754 SOL of rent, and this wallet cannot open it yet.`;
+  }
+  if (!block && args.check && args.check.kind !== "empty" && !args.recents.includes(address)) {
+    warns.push("First time sending to this address. Check it carefully.");
+  }
+  if (!block && args.sol && args.check?.kind === "empty") warns.push("This address has not been used on Solana yet.");
+  if (args.amountInvalid) block = block ?? `Use at most ${args.decimals} decimal places.`;
+  if (args.amount != null && args.amount > args.spendable) {
+    block = args.sol
+      ? "Not enough SOL. Max leaves a reserve in the vault for rent."
+      : `Not enough ${args.symbol} for this send.`;
+  }
+  if (!block && args.sol && args.check?.kind === "empty" && args.amount != null && args.amount > 0n && args.amount < ACCOUNT_RENT_LAMPORTS) {
+    block = "This amount is too small to create a new account. Send at least 0.00033 SOL, or pick an address that already exists.";
+  }
+  return { address, block, warns };
+}
