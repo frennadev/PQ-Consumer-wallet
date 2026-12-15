@@ -3,7 +3,7 @@
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
-import { V1_PACKET, compileV1 } from "./solana-v1.js";
+import { V1_COMPUTE_UNITS, V1_LOADED_DATA, V1_PACKET, compileV1 } from "./solana-v1.js";
 
 export const SWAP_CU_LIMIT = 1_400_000;
 /** Small enough that priority lamports stay under the relayer's cap. Not a charge. */
@@ -16,12 +16,46 @@ export const SWAP_CU_PRICE = 1_000n;
 export const SWAP_LOADED_DATA = 8 * 1024 * 1024;
 /** Same cost as SWAP_CU_PRICE micro-lamports across SWAP_CU_LIMIT units. v1 wants the total. */
 const SWAP_PRIORITY_LAMPORTS = 1_400;
+/** SPL token account. The cluster's rent sysvar says what it costs. */
+export const TOKEN_ACCOUNT_SIZE = 165;
+
 /**
- * Rent for the signing key's wrapped-SOL account and the vault's USDC account,
- * with room for the immutable-owner extension. The wrapped-SOL rent comes back
- * when Jupiter closes that account. The vault pays it because the signing key starts empty.
+ * Rent sysvar: lamports per byte-year, then the exemption threshold.
+ * The runtime truncates `(perYear * (dataLen + 128) * threshold)`.
  */
-export const SWAP_RENT_LAMPORTS = 7_000_000n;
+export function rentExemptLamports(sysvar: Uint8Array, dataLen: number): bigint {
+  if (sysvar.length < 17 || dataLen < 0) throw new Error("bad rent sysvar");
+  const view = new DataView(sysvar.buffer, sysvar.byteOffset, sysvar.byteLength);
+  const perYear = view.getBigUint64(0, true);
+  const threshold = view.getFloat64(8, true);
+  if (perYear <= 0n || !Number.isFinite(threshold) || threshold <= 0) throw new Error("bad rent sysvar");
+  const due = Math.trunc(Number(perYear) * (dataLen + 128) * threshold);
+  return BigInt(Math.max(1, due));
+}
+
+/**
+ * What the vault sends the signing key, and what stays out of the vault.
+ * Wrapped SOL is created for the swap and closed back. The signing key's
+ * output account is created only when it is missing, because Jupiter receives
+ * there and then forwards to the vault. Both rents close back to the vault.
+ * The vault's own output account is the only rent that stays, and only when
+ * this swap creates it. The platform fee is already inside `input`.
+ */
+export function swapWithdrawLamports(args: {
+  input: bigint;
+  rent: bigint;
+  vaultAtaExists: boolean;
+  userAtaExists: boolean;
+  wsolAtaExists: boolean;
+}): { withdraw: bigint; net: bigint } {
+  if (args.input <= 0n || args.rent <= 0n) throw new Error("bad swap amount");
+  let withdraw = args.input;
+  if (!args.wsolAtaExists) withdraw += args.rent;
+  if (!args.userAtaExists) withdraw += args.rent;
+  if (!args.vaultAtaExists) withdraw += args.rent;
+  const net = args.input + (args.vaultAtaExists ? 0n : args.rent);
+  return { withdraw, net };
+}
 
 export interface SwapLeg { symbol: string; amount: string; decimals: number; mint: string }
 
@@ -141,10 +175,11 @@ export function compileVaultSwap(args: {
 }
 
 /**
- * One v1 transaction. The vault first pays SOL to the signing key, which has no
- * account data, and Jupiter then swaps from that key into the vault's USDC account.
- * A vault CPI of the same route cannot: the system program rejects a transfer
- * whose source carries data. v1 has no lookup tables, so every account is inline.
+ * One v1 transaction. The vault pays the signing key only what the swap spends.
+ * Jupiter swaps from that key into the vault's output account. Wrapped SOL and
+ * the signing key's output account close to the vault, and any SOL already on
+ * the key is transferred back, so the key ends at zero. A system account with
+ * no data does not need a rent minimum. v1 has no lookup tables.
  */
 export function compileSplitSwap(args: {
   feePayer: Uint8Array;
@@ -154,6 +189,10 @@ export function compileSplitSwap(args: {
   withdrawData: Uint8Array;
   outputMint: Uint8Array;
   inner: JupiterInstruction[];
+  /** Close the signing key's output account to the vault. It is empty after the swap. */
+  closeUserAta?: boolean;
+  /** SOL already on the signing key. Transferred to the vault after the swap. */
+  sweepLamports?: bigint;
   /** Init and funding, in tests. Accounts must already be the fee payer, the vault, or the system program. */
   leading?: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[];
 }): Uint8Array {
@@ -161,7 +200,6 @@ export function compileSplitSwap(args: {
   const token = b58decode(TOKEN_PROGRAM);
   const ataProgram = b58decode(ATA_PROGRAM);
   const vaultProgram = b58decode(SOLANA_PROGRAM_ID);
-  const userKey = b58encode(args.user);
   const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [{
     program: vaultProgram,
     accounts: [args.vault, args.user, system],
@@ -189,13 +227,7 @@ export function compileSplitSwap(args: {
     { key: system, writable: false },
     { key: token, writable: false },
   ], Uint8Array.of(1));
-  for (const ix of args.inner) {
-    if (ix.programId === COMPUTE_BUDGET_PROGRAM) continue;
-    add(b58decode(ix.programId), ix.accounts.map((account) => {
-      if (account.isSigner && account.pubkey !== userKey) throw new Error("the route asks another account to sign");
-      return { key: b58decode(account.pubkey), writable: account.isWritable };
-    }), fromB64(ix.data));
-  }
+  for (const ix of settledSwapInstructions(args)) add(ix.program, ix.accounts, ix.data);
   for (const ix of instructions) {
     if (writable.has(b58encode(ix.program))) throw new Error("a program account was marked writable");
   }
@@ -218,6 +250,108 @@ export function compileSplitSwap(args: {
     priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
   });
   if (bytes.length > V1_PACKET || bytes[1] !== (samePayer ? 1 : 2)) throw new Error("this transaction is over the 4096-byte packet limit");
+  return bytes;
+}
+
+interface SettledIx { program: Uint8Array; accounts: { key: Uint8Array; writable: boolean }[]; data: Uint8Array }
+
+/** Jupiter's route, with temporary accounts closed to the vault and leftover SOL swept there. */
+export function settledSwapInstructions(args: {
+  user: Uint8Array;
+  vault: Uint8Array;
+  outputMint: Uint8Array;
+  inner: JupiterInstruction[];
+  closeUserAta?: boolean;
+  sweepLamports?: bigint;
+}): SettledIx[] {
+  const userKey = b58encode(args.user);
+  const out: SettledIx[] = [];
+  for (const ix of args.inner) {
+    if (ix.programId === COMPUTE_BUDGET_PROGRAM) continue;
+    const data = fromB64(ix.data);
+    const accounts = ix.accounts.map((account) => {
+      if (account.isSigner && account.pubkey !== userKey) throw new Error("the route asks another account to sign");
+      return { key: b58decode(account.pubkey), writable: account.isWritable };
+    });
+    const tokenProgram = ix.programId === TOKEN_PROGRAM || ix.programId === TOKEN_2022_PROGRAM;
+    if (tokenProgram && data.length === 1 && data[0] === 9 && accounts.length >= 3 && same(accounts[1].key, args.user)) {
+      accounts[1] = { key: args.vault, writable: true };
+    }
+    out.push({ program: b58decode(ix.programId), accounts, data });
+  }
+  if (args.closeUserAta !== false) {
+    out.push({
+      program: b58decode(TOKEN_PROGRAM),
+      accounts: [
+        { key: associatedTokenAddress(args.user, args.outputMint), writable: true },
+        { key: args.vault, writable: true },
+        { key: args.user, writable: true },
+      ],
+      data: Uint8Array.of(9),
+    });
+  }
+  if (args.sweepLamports && args.sweepLamports > 0n) {
+    const data = new Uint8Array(12);
+    const view = new DataView(data.buffer);
+    view.setUint32(0, 2, true);
+    view.setBigUint64(4, args.sweepLamports, true);
+    out.push({
+      program: b58decode(SYSTEM_PROGRAM),
+      accounts: [
+        { key: args.user, writable: true },
+        { key: args.vault, writable: true },
+      ],
+      data,
+    });
+  }
+  return out;
+}
+
+/**
+ * Relayer-paid return of SOL and empty token accounts left on the signing key.
+ * The destination is the vault. The signing key can end at zero: it holds no data.
+ */
+export function compileSignerSweep(args: {
+  feePayer: Uint8Array;
+  user: Uint8Array;
+  vault: Uint8Array;
+  blockhash: Uint8Array;
+  lamports: bigint;
+  emptyAtas: { address: Uint8Array; program: Uint8Array }[];
+}): Uint8Array {
+  if (same(args.feePayer, args.user) || same(args.vault, args.user) || same(args.vault, args.feePayer)) throw new Error("bad sweep");
+  if (args.lamports < 0n || (args.lamports === 0n && args.emptyAtas.length === 0)) throw new Error("nothing to sweep");
+  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (args.lamports > 0n) {
+    const data = new Uint8Array(12);
+    const view = new DataView(data.buffer);
+    view.setUint32(0, 2, true);
+    view.setBigUint64(4, args.lamports, true);
+    instructions.push({ program: b58decode(SYSTEM_PROGRAM), accounts: [args.user, args.vault], data });
+  }
+  const programs: Uint8Array[] = [];
+  for (const ata of args.emptyAtas) {
+    if (same(ata.address, args.vault) || same(ata.address, args.user) || same(ata.address, args.feePayer)) throw new Error("bad sweep");
+    if (!programs.some((program) => same(program, ata.program))) programs.push(ata.program);
+    instructions.push({ program: ata.program, accounts: [ata.address, args.vault, args.user], data: Uint8Array.of(9) });
+  }
+  const token2022 = b58decode(TOKEN_2022_PROGRAM);
+  const readonly = [...programs];
+  if (args.lamports > 0n) {
+    const system = b58decode(SYSTEM_PROGRAM);
+    if (!readonly.some((program) => same(program, system))) readonly.unshift(system);
+  }
+  const bytes = compileV1({
+    signers: [args.feePayer, args.user],
+    writableUnsigned: [args.vault, ...args.emptyAtas.map((ata) => ata.address)],
+    readonlyUnsigned: readonly,
+    blockhash: args.blockhash,
+    instructions,
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: programs.some((program) => same(program, token2022)) ? SWAP_LOADED_DATA : V1_LOADED_DATA,
+    priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
+  });
+  if (bytes.length > V1_PACKET || bytes[1] !== 2) throw new Error("this transaction is over the 4096-byte packet limit");
   return bytes;
 }
 

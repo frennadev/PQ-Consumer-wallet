@@ -115,14 +115,18 @@ function noteCompute(data: Uint8Array, budget: { limit: number; price: bigint })
   throw new RelayRefuse("compute budget instruction is not allowed");
 }
 
+/** Owner of one account, base58. Used to check a leftover sweep pays a vault. */
+export type AccountOwnerLoader = (key: PublicKey) => Promise<string | null>;
+
 export async function inspect(
   bytes: Uint8Array,
   feePayer: PublicKey,
   programId = new PublicKey(VAULT_PROGRAM_ID),
   loadTable?: TableLoader,
   tokenAccounts?: TokenAccountLoader,
+  accountOwner?: AccountOwnerLoader,
 ): Promise<Inspected> {
-  if (bytes[0] === 0x81) return inspectV1(bytes, feePayer, programId, tokenAccounts);
+  if (bytes[0] === 0x81) return inspectV1(bytes, feePayer, programId, tokenAccounts, accountOwner);
   const ixs = await instructionsOf(bytes, feePayer, loadTable);
   return applyInstructions(ixs, feePayer, programId, tokenAccounts, false);
 }
@@ -141,6 +145,7 @@ function inspectV1(
   feePayer: PublicKey,
   programId: PublicKey,
   tokenAccounts?: TokenAccountLoader,
+  accountOwner?: AccountOwnerLoader,
 ): Promise<Inspected> {
   const parsed = parseV1(bytes);
   if (parsed.numRequiredSignatures !== 1 && parsed.numRequiredSignatures !== 2) {
@@ -156,8 +161,65 @@ function inspectV1(
   if (parsed.priorityFeeLamports != null && parsed.priorityFeeLamports > MAX_PRIORITY_LAMPORTS) {
     throw new RelayRefuse("compute budget is too high");
   }
-  if (parsed.numRequiredSignatures === 2) return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
+  if (parsed.numRequiredSignatures === 2) {
+    if (isSignerSweep(parsed)) return inspectSweep(parsed, feePayer, programId, accountOwner);
+    return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
+  }
   return applyInstructions(parsed.instructions, feePayer, programId, tokenAccounts, true);
+}
+
+function isSignerSweep(parsed: ReturnType<typeof parseV1>): boolean {
+  return parsed.instructions.length > 0 && parsed.instructions.every((ix) => {
+    const id = ix.programId.toBase58();
+    return id === SYSTEM_PROGRAM_ID || id === TOKEN_PROGRAM_ID || id === TOKEN_2022_PROGRAM_ID;
+  });
+}
+
+/**
+ * SOL and empty token accounts left on the signing key, returned to that key's vault.
+ * The fee payer signs and is not an instruction account. The destination's owner is
+ * checked so this cannot pay an arbitrary address.
+ */
+async function inspectSweep(
+  parsed: ReturnType<typeof parseV1>,
+  feePayer: PublicKey,
+  programId: PublicKey,
+  accountOwner?: AccountOwnerLoader,
+): Promise<Inspected> {
+  const user = parsed.addresses[1];
+  if (!user || user.equals(feePayer)) throw new RelayRefuse("the sweep signer is not allowed");
+  const destinations: PublicKey[] = [];
+  let transfers = 0;
+  const takeDest = (key: PublicKey) => {
+    if (key.equals(feePayer) || key.equals(user)) throw new RelayRefuse("the sweep must return to the vault");
+    destinations.push(key);
+  };
+  for (const ix of parsed.instructions) {
+    if (ix.keys.some((key) => key.equals(feePayer))) throw new RelayRefuse("the sweep would spend the relayer's SOL");
+    const id = ix.programId.toBase58();
+    if (id === SYSTEM_PROGRAM_ID) {
+      if (transfers) throw new RelayRefuse("a sweep may transfer once");
+      if (ix.data.length !== 12 || ix.keys.length !== 2) throw new RelayRefuse("bad sweep");
+      if (ix.data[0] !== 2 || ix.data[1] !== 0 || ix.data[2] !== 0 || ix.data[3] !== 0) throw new RelayRefuse("bad sweep");
+      const lamports = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(4, true);
+      if (lamports <= 0n) throw new RelayRefuse("bad sweep");
+      if (!ix.keys[0]?.equals(user)) throw new RelayRefuse("the sweep must come from the signing key");
+      if (!ix.keys[1]) throw new RelayRefuse("bad sweep");
+      takeDest(ix.keys[1]);
+      transfers += 1;
+    } else {
+      if (ix.data.length !== 1 || ix.data[0] !== 9 || ix.keys.length !== 3) throw new RelayRefuse("a sweep may only close an empty token account");
+      if (!ix.keys[2]?.equals(user) || !ix.keys[0] || !ix.keys[1]) throw new RelayRefuse("the sweep must come from the signing key");
+      if (ix.keys[0].equals(user) || ix.keys[0].equals(feePayer)) throw new RelayRefuse("bad sweep");
+      takeDest(ix.keys[1]);
+    }
+  }
+  const destination = destinations[0];
+  if (!destination || destinations.some((key) => !key.equals(destination))) throw new RelayRefuse("the sweep must return to one vault");
+  if (!accountOwner) throw new RelayRefuse("sweep destination was not checked");
+  const owner = await accountOwner(destination);
+  if (owner !== programId.toBase58()) throw new RelayRefuse("the sweep must return to the vault");
+  return { vaults: [destination.toBase58()], inits: [], initLamports: 0 };
 }
 
 /**

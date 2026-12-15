@@ -194,6 +194,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),
   solanaDrop: ({ holdId }) => solana.dropHeld(String(holdId ?? "")),
   solanaPrepareSwap: ({ index, accountId, sol }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? "")),
+  solanaRecover: ({ index, accountId }) => solana.recoverSignerLeftover(Number(index) || 0, String(accountId ?? "")),
   solanaKeyState: ({ accountId, index }) => solana.solanaKeyState(String(accountId ?? ""), Number(index) || 0),
   solanaPrepareKey: ({ accountId, index, step }) => solana.prepareSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
   solanaRememberKey: ({ accountId, index, step }) => solana.rememberSolanaKey(String(accountId ?? ""), Number(index) || 0, step),

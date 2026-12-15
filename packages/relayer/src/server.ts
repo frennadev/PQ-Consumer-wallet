@@ -157,6 +157,15 @@ async function loadTable(rpcUrl: string | null, key: PublicKey): Promise<Uint8Ar
   return info ? new Uint8Array(info.data) : null;
 }
 
+async function loadOwner(rpcUrl: string, key: PublicKey): Promise<string | null> {
+  try {
+    const info = await new Connection(rpcUrl, "confirmed").getAccountInfo(key);
+    return info ? info.owner.toBase58() : null;
+  } catch {
+    throw new RelayRefuse("could not check the sweep destination");
+  }
+}
+
 export function createServer(opts: RelayerOptions) {
   const program = new PublicKey(opts.programId);
   return http.createServer(async (req, res) => {
@@ -226,6 +235,7 @@ export function createServer(opts: RelayerOptions) {
           program,
           (key) => loadTable(rpcUrl, key),
           (owner) => loadTokenAccounts(rpcUrl, owner),
+          (key) => loadOwner(rpcUrl, key),
         );
         opts.limits.hit(seen.vaults, seen.inits);
         const txBytes = Uint8Array.from(bytes);

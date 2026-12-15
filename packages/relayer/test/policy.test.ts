@@ -8,6 +8,7 @@ import { RateLimits } from "../src/limits.js";
 import { createServer } from "../src/server.js";
 import { parseV1, signV1Untouched } from "../src/v1.js";
 import { compileV1 } from "../../extension/src/shared/solana-v1.ts";
+import { compileSignerSweep } from "../../extension/src/shared/solana-swap.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import http from "node:http";
 
@@ -533,6 +534,38 @@ describe("v1 transactions", () => {
       loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
     });
     await expect(inspect(spendsPayer, payer.publicKey)).rejects.toThrow(/spend the relayer/);
+  });
+
+  it("co-signs a sweep of the signing key back to its vault and refuses any other destination", async () => {
+    const user = Keypair.generate();
+    const ata = Keypair.generate().publicKey;
+    const token = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+    const raw = compileSignerSweep({
+      feePayer: payer.publicKey.toBytes(),
+      user: user.publicKey.toBytes(),
+      vault: vault.toBytes(),
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      lamports: 5_491_050n,
+      emptyAtas: [{ address: ata.toBytes(), program: token.toBytes() }],
+    });
+    raw.set(new Uint8Array(64).fill(7), raw.length - 64);
+    const owner = async (key: PublicKey) => key.equals(vault) ? VAULT_PROGRAM_ID : "11111111111111111111111111111111";
+    const seen = await inspect(raw, payer.publicKey, program, undefined, undefined, owner);
+    expect(seen.vaults).toEqual([vault.toBase58()]);
+    expect(seen.inits).toEqual([]);
+    const signed = signV1Untouched(raw, payer);
+    expect(Buffer.from(signed.subarray(signed.length - 64))).toEqual(Buffer.from(new Uint8Array(64).fill(7)));
+    expect(signed.subarray(signed.length - 128, signed.length - 64).some((byte) => byte !== 0)).toBe(true);
+    const elsewhere = compileSignerSweep({
+      feePayer: payer.publicKey.toBytes(),
+      user: user.publicKey.toBytes(),
+      vault: Keypair.generate().publicKey.toBytes(),
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      lamports: 1n,
+      emptyAtas: [],
+    });
+    await expect(inspect(elsewhere, payer.publicKey, program, undefined, undefined, owner)).rejects.toThrow(/return to the vault/);
+    await expect(inspect(raw, payer.publicKey)).rejects.toThrow(/was not checked/);
   });
 });
 
