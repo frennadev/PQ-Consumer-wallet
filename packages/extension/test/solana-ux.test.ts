@@ -5,7 +5,7 @@ import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-v
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, classifyRecipient, formatImpact, formatToken, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, swapActivityText, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, classifyRecipient, formatImpact, formatToken, heldAmount, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, swapActivityText, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -131,6 +131,12 @@ describe("solana send and quote decisions", () => {
     expect(quoteMatchesSpend({ ...freshQuote, at: 1_000 }, max, WSOL, USDC, 1_000 + 30_000)).toBe(false);
     expect(quoteMatchesSpend({ ...freshQuote, outAmount: "200" }, max + 1n, WSOL, USDC, 1_000)).toBe(false);
     expect(swapActivityText("0.005", "0.28")).toEqual({ amount: "0.005 SOL to USDC", received: "0.28 USDC" });
+    expect(activityTitle("swap", "0.005")).toBe("Swap 0.005 SOL to USDC");
+    expect(activityTitle("swap", "0.005 SOL")).toBe("Swap 0.005 SOL to USDC");
+    expect(activityTitle("swap", "0.005 SOL to USDC")).toBe("Swap 0.005 SOL to USDC");
+    expect(activityTitle("send", "0.002 SOL")).toBe("Send 0.002 SOL");
+    expect(heldAmount([{ mint: USDC, amount: "1500000", decimals: 6 }], USDC)).toBe("1.5");
+    expect(heldAmount(undefined, USDC)).toBe("0");
     const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
     expect(jupiterQuotePath(WSOL, usdc, "1", null)).toContain("slippageBps=50");
     expect(jupiterQuotePath(WSOL, usdc, "1", 80, null, 100)).toContain("slippageBps=100");
@@ -170,6 +176,9 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain(">Paste<");
     expect(ui).toContain("name.sol");
     expect(ui).toContain("solanaActivity");
+    expect(ui).toContain("activityTitle(item.kind, item.amount)");
+    expect(ui).toContain("heldAmount(overview.tokens, usdc");
+    expect(ui).not.toContain("Receive USDC{solBalance");
     expect(ui).toContain("Try again");
     expect(ui).toContain("sendGate");
   });

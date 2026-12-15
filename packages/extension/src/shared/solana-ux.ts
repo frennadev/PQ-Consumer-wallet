@@ -235,6 +235,19 @@ export function swapActivityText(sol: string, out: string): { amount: string; re
   return { amount: `${sol} SOL to USDC`, received: `${out} USDC` };
 }
 
+/** Recent-row title. An older swap stored only the SOL amount, before the pair was saved. */
+export function activityTitle(kind: "send" | "swap", amount: string): string {
+  if (kind !== "swap") return `Send ${amount}`;
+  if (amount.includes(" to ")) return `Swap ${amount}`;
+  return `Swap ${amount.replace(/ SOL$/, "")} SOL to USDC`;
+}
+
+/** Balance of one mint the vault holds. Missing means zero. */
+export function heldAmount(tokens: { mint: string; amount: string; decimals: number }[] | undefined, mint: string, decimals = 6): string {
+  const row = tokens?.find((token) => token.mint === mint);
+  return formatToken(BigInt(row?.amount || "0"), row?.decimals ?? decimals);
+}
+
 export interface RecipientCheck {
   address: string;
   exists: boolean;

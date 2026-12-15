@@ -10,7 +10,7 @@ import type { AccountView, PublicState } from "../shared/types.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
 import { aetherFeeLine, formatAmount } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, classifyRecipient, formatImpact, formatToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, routeLabel, sendGate, spendableLamports, usdText, usdToRaw, vaultKeepLine,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, activityTitle, classifyRecipient, formatImpact, formatToken, heldAmount, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, routeLabel, sendGate, spendableLamports, usdText, usdToRaw, vaultKeepLine,
 } from "../shared/solana-ux.js";
 
 export type ChainView = "all" | "solana" | "starknet";
@@ -302,7 +302,7 @@ export function SolanaHome({
               {activity.slice(0, 5).map((item) => (
                 <li class="asset" key={item.signature}>
                   <span class="asset__name">
-                    <span>{item.kind === "swap" ? "Swap" : "Send"} {item.amount}</span>
+                    <span>{activityTitle(item.kind, item.amount)}</span>
                     <small>{item.status === "pending" ? "Pending" : item.status === "failed" ? "Failed" : "Confirmed"}{item.received ? ` · Received ${item.received}` : ""}{item.to ? ` · ${shortAddr(item.to)}` : ""}</small>
                   </span>
                   <span class="asset__value"><a class="link" href={solscan(overview.clusterLabel, item.signature)} target="_blank" rel="noreferrer">Explorer</a></span>
@@ -705,6 +705,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const rate = quote && Number(quote.inAmount) > 0 ? (Number(quote.outAmount) / 1e6) / (Number(quote.inAmount) / 1e9) : 0;
   const minimum = quote?.otherAmountThreshold ?? quote?.outAmount;
   const solBalance = overview ? formatToken(BigInt(overview.sol || "0"), 9) : null;
+  const usdcBalance = overview ? heldAmount(overview.tokens, usdc, 6) : null;
   const reviewQuote = async () => {
     if (!quote) return;
     setErr(null);
@@ -715,7 +716,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     <main class="swap-screen">
       <Header title="Swap" onBack={onBack} />
       <div class="swap-scroll">
-        <div class="preview__row"><span>Pay SOL</span><b>Receive USDC{solBalance == null ? "" : ` · ${solBalance}`}</b></div>
+        <div class="preview__row"><span>Pay SOL{solBalance == null ? "" : ` · ${solBalance}`}</span><b>Receive USDC{usdcBalance == null ? "" : ` · ${usdcBalance}`}</b></div>
         <div class="sol-amount">
           <span class="label">SOL to USDC</span>
           <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
