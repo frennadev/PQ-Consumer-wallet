@@ -6,12 +6,13 @@ import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
 import { shortAddr } from "../shared/format.js";
-import type { AccountView, PublicState } from "../shared/types.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
 import { aetherFeeLine, formatAmount } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, classifyRecipient, formatImpact, formatToken, heldAmount, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, recentTokenSymbols, routeLabel, sendGate, spendableLamports, usdText, usdToRaw, vaultKeepLine,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, recentTokenSymbols, routeLabel, sendGate, solscanToken, spendableLamports, tokenActivity, usdText, usdToRaw, vaultKeepLine,
 } from "../shared/solana-ux.js";
+import { CORE_TOKENS } from "../shared/tokens.js";
+import { EXPLORER_CONTRACT, EXPLORER_TX, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 
 export type ChainView = "all" | "solana" | "starknet";
 
@@ -95,16 +96,142 @@ function TokenArt({ symbols, size }: { symbols: string[]; size: number }) {
   );
 }
 
-function AssetLine({ symbol, note, amount, chain }: { symbol: string; note: string; amount: string; chain?: IconName }) {
+function AssetLine({ symbol, note, amount, chain, onOpen }: { symbol: string; note: string; amount: string; chain?: IconName; onOpen?: () => void }) {
   return (
-    <li class="asset">
-      <span class="asset__mark">
-        {symbol === "STRK" ? <TokenMark token="STRK" symbol="STRK" size={36} /> : <TokenLogo t={{ symbol }} size={36} />}
-        {chain && <span class="asset__chain"><Icon name={chain} size={10} /></span>}
-      </span>
-      <span class="asset__name"><span>{symbol}</span><small>{note}</small></span>
-      <span class="asset__value"><b class="num">{amount}</b></span>
+    <li>
+      <button type="button" class="asset asset--btn" disabled={!onOpen} onClick={onOpen}>
+        <span class="asset__mark">
+          {symbol === "STRK" ? <TokenMark token="STRK" symbol="STRK" size={36} /> : <TokenLogo t={{ symbol }} size={36} />}
+          {chain && <span class="asset__chain"><Icon name={chain} size={10} /></span>}
+        </span>
+        <span class="asset__name"><span>{symbol}</span><small>{note}</small></span>
+        <span class="asset__value"><b class="num">{amount}</b></span>
+      </button>
     </li>
+  );
+}
+
+export interface TokenActivityLine {
+  key: string;
+  title: string;
+  detail: string;
+  href: string;
+  link: string;
+  symbols: string[];
+}
+
+function historyStatus(status: HistoryItem["status"]): string {
+  if (status === "pending") return "Pending";
+  if (status === "confirmed") return "Confirmed";
+  if (status === "reverted") return "Reverted";
+  return "Failed";
+}
+
+/** Starknet lines for one token, from the history this wallet already reads. */
+export function useStarknetTokenLines(accountId: string | undefined, symbol: string, address: string): TokenActivityLine[] {
+  const [items, setItems] = useState<HistoryItem[]>([]);
+  useEffect(() => {
+    if (!accountId) { setItems([]); return; }
+    let live = true;
+    const take = (page: { items: HistoryItem[] } | null) => {
+      if (live && page?.items) setItems(historyForToken(page.items, symbol, address));
+    };
+    rpc<{ items: HistoryItem[] }>("history", { id: accountId, count: 25, cached: true }).then(take).catch(() => {});
+    rpc<{ items: HistoryItem[] }>("history", { id: accountId, count: 25 }).then(take).catch(() => {});
+    return () => { live = false; };
+  }, [accountId, symbol, address]);
+  return items.map((item) => ({
+    key: item.hash,
+    title: item.kind === "swap" ? `Swap ${item.symbol ?? symbol}` : item.kind === "receive" ? `Receive ${item.symbol ?? symbol}` : `Send ${item.symbol ?? symbol}`,
+    detail: historyStatus(item.status),
+    href: EXPLORER_TX + item.hash,
+    link: "Voyager",
+    symbols: [item.symbol ?? symbol],
+  }));
+}
+
+/** One token: balance, mint or contract, and the actions that already exist. */
+export function TokenPage({
+  symbol, chain, balance, raw, decimals, usd: givenUsd, address, addressLabel, explorerHref, explorerName, activity, accountId, onBack, onSend, onSwap, onReceive,
+}: {
+  symbol: string;
+  chain: "solana" | "starknet";
+  balance: string;
+  raw: string;
+  decimals: number;
+  usd?: string | null;
+  address: string;
+  addressLabel: string;
+  explorerHref: string;
+  explorerName: string;
+  activity?: TokenActivityLine[];
+  accountId?: string;
+  onBack: () => void;
+  onSend: () => void;
+  onSwap?: () => void;
+  onReceive: () => void;
+}) {
+  const swap = canSwapToken(chain, symbol);
+  const priceMint = chain === "solana" ? (symbol === "SOL" ? WSOL : address) : "";
+  const [price, setPrice] = useState<number | undefined>();
+  useEffect(() => {
+    if (!priceMint) return;
+    let live = true;
+    rpc<Record<string, number>>("solanaPrices", { mints: [priceMint] }).then((row) => { if (live) setPrice(row[priceMint]); }).catch(() => {});
+    return () => { live = false; };
+  }, [priceMint]);
+  const fetched = useStarknetTokenLines(chain === "starknet" ? accountId : undefined, symbol, address);
+  const lines = activity ?? fetched;
+  let usd = givenUsd ?? null;
+  if (chain === "solana" && raw && price) {
+    try { usd = usdText(BigInt(raw), decimals, price); } catch { usd = null; }
+  }
+  return (
+    <main>
+      <Header title={symbol} onBack={onBack} />
+      <div class="summary summary--small">
+        <span class="summary__token"><TokenMark token={symbol} symbol={symbol} size={36} /></span>
+        <b class="summary__amount num">{balance} {symbol}</b>
+        {usd && <span class="summary__usd num">{usd}</span>}
+      </div>
+      <section class="preview">
+        <div class="preview__row">
+          <span>{addressLabel}</span>
+          <span class="addr-cell"><code title={address}>{shortAddr(address)}</code><Copy text={address} bare what={addressLabel.toLowerCase()} /><a class="link" href={explorerHref} target="_blank" rel="noreferrer">View on {explorerName}<Icon name="external" size={14} /></a></span>
+        </div>
+      </section>
+      <nav class={`tiles${swap ? "" : " tiles--2"}`} aria-label="Actions">
+        <button type="button" class="tile tile--primary" onClick={onSend}>
+          <span class="tile__icon"><Icon name="send" size={20} /></span>
+          <span class="tile__text"><span class="tile__label">Send</span></span>
+        </button>
+        {swap && onSwap && (
+          <button type="button" class="tile" onClick={onSwap}>
+            <span class="tile__icon"><Icon name="swap" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Swap</span></span>
+          </button>
+        )}
+        <button type="button" class="tile" onClick={onReceive}>
+          <span class="tile__icon"><Icon name="receive" size={20} /></span>
+          <span class="tile__text"><span class="tile__label">Receive</span></span>
+        </button>
+      </nav>
+      {!swap && <p class="muted small">Swaps aren't available for {symbol} yet.</p>}
+      <section aria-label="Recent">
+        <span class="label">Recent</span>
+        {lines.length === 0 ? <p class="muted small">No {symbol} activity from this wallet yet.</p> : (
+          <ul class="assets">
+            {lines.map((item) => (
+              <li class="asset" key={item.key}>
+                <TokenArt symbols={item.symbols} size={item.symbols.length > 1 ? 28 : 36} />
+                <span class="asset__name"><span>{item.title}</span><small>{item.detail}</small></span>
+                <span class="asset__value"><a class="link" href={item.href} target="_blank" rel="noreferrer">{item.link}</a></span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </main>
   );
 }
 
@@ -129,13 +256,15 @@ export function useSolanaAddresses(accounts: { id: string; keyIndex: number }[],
 }
 
 export function SolanaHome({
-  state, selected, view, onView, go, reload, refresh = 0, onRefresh,
+  state, selected, view, onView, go, onStarknet, reload, refresh = 0, onRefresh,
 }: {
   state: PublicState;
   selected: AccountView | null;
   view: ChainView;
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
+  /** Starknet send, swap, or receive, used when the open token is STRK. */
+  onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
   reload: (b?: boolean) => Promise<void>;
   /** Bumped on popup open, unlock, and after a relay, so a stale overview is fetched again. */
   refresh?: number;
@@ -149,6 +278,9 @@ export function SolanaHome({
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [tray, setTray] = useState(false);
+  const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string } | null>(null);
+  const [sendMint, setSendMint] = useState<string | null>(null);
+  const [tokenSwap, setTokenSwap] = useState(false);
   const addresses = useSolanaAddresses(state.accounts, tray);
   const index = selected?.keyIndex ?? 0;
   useEffect(() => {
@@ -186,6 +318,12 @@ export function SolanaHome({
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
+  if (sendMint !== null) {
+    return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
+  }
+  if (tokenSwap) {
+    return <SolanaSwap index={index} accountId={selected?.id ?? ""} onBack={() => setTokenSwap(false)} onRefresh={onRefresh} />;
+  }
   if (receiving && overview?.address) {
     return <SolanaReceive address={overview.address} label={selected?.label ?? "Vault"} cluster={cluster} onBack={() => setReceiving(false)} />;
   }
@@ -198,6 +336,41 @@ export function SolanaHome({
         onDone={() => { setPreview(null); onRefresh?.(); }}
         onRefresh={onRefresh}
         onSend={() => rpc("solanaSend", { holdId: preview.holdId })}
+      />
+    );
+  }
+  if (held && overview) {
+    const swap = canSwapToken(held.chain, held.symbol);
+    const lines = held.chain === "solana"
+      ? tokenActivity(activity, held.symbol).map((item) => ({
+        key: item.signature,
+        title: activityTitle(item.kind, item.amount),
+        detail: `${item.status === "pending" ? "Pending" : item.status === "failed" ? "Failed" : "Confirmed"}${item.received ? ` · Received ${item.received}` : ""}${item.to ? ` · ${shortAddr(item.to)}` : ""}`,
+        href: solscan(overview.clusterLabel, item.signature),
+        link: "Solscan",
+        symbols: recentTokenSymbols(item.kind, item.amount, item.symbol),
+      }))
+      : undefined;
+    return (
+      <TokenPage
+        symbol={held.symbol}
+        chain={held.chain}
+        balance={held.balance}
+        raw={held.raw}
+        decimals={held.decimals}
+        address={held.address}
+        addressLabel={held.addressLabel}
+        explorerHref={held.chain === "solana" ? solscanToken(overview.clusterLabel, held.address) : EXPLORER_CONTRACT + held.address}
+        explorerName={held.chain === "solana" ? "Solscan" : "Voyager"}
+        activity={lines}
+        accountId={selected?.id}
+        onBack={() => setHeld(null)}
+        onSend={() => {
+          if (held.chain === "starknet") onStarknet?.("send", held.symbol);
+          else setSendMint(held.symbol === "SOL" ? "SOL" : held.address);
+        }}
+        onSwap={swap ? () => { if (held.chain === "starknet") onStarknet?.("swap", held.symbol); else setTokenSwap(true); } : undefined}
+        onReceive={() => { if (held.chain === "starknet") onStarknet?.("receive"); else setReceiving(true); }}
       />
     );
   }
@@ -296,11 +469,11 @@ export function SolanaHome({
       )}
       {rows > 0 && (
         <ul class="assets" aria-label="Assets">
-          {showSol && <AssetLine symbol="SOL" note="Solana" amount={solAmount} chain="chainSolana" />}
+          {showSol && <AssetLine symbol="SOL" note="Solana" amount={solAmount} chain="chainSolana" onOpen={overview ? () => setHeld({ symbol: "SOL", chain: "solana", address: WSOL, addressLabel: "Mint", raw: overview.sol, decimals: 9, balance: solAmount }) : undefined} />}
           {showSol && overview?.tokens.map((t) => (
-            <AssetLine key={t.mint} symbol={t.symbol} note={shortAddr(t.mint)} amount={tokenText(t.amount, t.decimals)} chain="chainSolana" />
+            <AssetLine key={t.mint} symbol={t.symbol} note={shortAddr(t.mint)} amount={tokenText(t.amount, t.decimals)} chain="chainSolana" onOpen={() => setHeld({ symbol: t.symbol, chain: "solana", address: t.mint, addressLabel: "Mint", raw: t.amount, decimals: t.decimals, balance: tokenText(t.amount, t.decimals) })} />
           ))}
-          {showStrk && selected && <AssetLine symbol="STRK" note="Starknet" amount={strkText} chain="chainStarknet" />}
+          {showStrk && selected && <AssetLine symbol="STRK" note="Starknet" amount={strkText} chain="chainStarknet" onOpen={() => setHeld({ symbol: "STRK", chain: "starknet", address: CORE_TOKENS.STRK, addressLabel: "Contract", raw: strk ?? "0", decimals: 18, balance: strkText })} />}
         </ul>
       )}
       {showSol && overview && (
@@ -445,10 +618,10 @@ function FieldError({ msg }: { msg: string | null }) {
   return <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{f.text}{f.details && <ErrDetails raw={f.details} />}</span></p>;
 }
 
-export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void }) {
+export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMint = "SOL" }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void; initialMint?: string }) {
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
-  const [mint, setMint] = useState("SOL");
+  const [mint, setMint] = useState(initialMint);
   const [usd, setUsd] = useState(false);
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);

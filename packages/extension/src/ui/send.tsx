@@ -55,11 +55,11 @@ type SendState = "pending" | "succeeded" | "reverted" | "rejected" | "unknown";
 /** A token this account can send, for the picker. */
 interface Choice { token: string; symbol: string; logo?: string; balance?: string; decimals: number }
 
-export function Send({ account, onBack, onUpgrade, onRefresh }: { account: AccountView; onBack: () => void; onUpgrade?: () => void; onRefresh?: () => void }) {
+export function Send({ account, onBack, onUpgrade, onRefresh, token: initialToken = "STRK" }: { account: AccountView; onBack: () => void; onUpgrade?: () => void; onRefresh?: () => void; token?: string }) {
   const hybrid = account.status === "hybrid";
   const gate = signingGate(account);
   // "STRK", "ETH", or the address of another token this account holds (fresh read below).
-  const [token, setToken] = useState<string>("STRK");
+  const [token, setToken] = useState<string>(initialToken);
   const [others, setOthers] = useState<TokenBalance[]>([]);
   const [recent, setRecent] = useState<RecentRecipient[]>([]);
   const prices = useCorePrices();

@@ -109,9 +109,11 @@
 .asset__chain { position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--raised); color: var(--muted); box-shadow: 0 0 0 2px var(--surface); }
 .asset__chain .ico { width: 10px; height: 10px; }
 .asset__mark { position: relative; flex: none; display: inline-grid; }
-.asset--btn { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: var(--r-md); transition: background-color var(--duration-fast) var(--ease-out); }
+.asset--btn { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: var(--r-md); padding-inline: 0; transition: background-color var(--duration-fast) var(--ease-out); }
 @media (hover: hover) { .asset--btn:hover { background: var(--hover-soft); } }
+.asset--btn:active { background: var(--hover-soft); }
 .asset--btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.asset--btn:disabled { cursor: default; color: inherit; opacity: 1; }
 
 /* Per-chain split under the All balance (only values the backend already returns). */
 .sky__split { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }

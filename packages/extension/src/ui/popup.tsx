@@ -17,11 +17,12 @@ import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
 import { Receive, Send, TestTransfer } from "./send.js";
-import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
+import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TokenPage, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
 import { configuredRelayerUrl } from "../shared/solana-net.js";
+import { CORE_TOKENS } from "../shared/tokens.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send" } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" }
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" }
   | { name: "sol-send" } | { name: "sol-swap" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -153,7 +154,7 @@ function App() {
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
     case "swap": return selected ? <Swap account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "stake": return selected ? <Stake account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
-    case "send": return selected ? <Send account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
+    case "send": return selected ? <Send account={selected} token={screen.token} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
     case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
@@ -161,7 +162,7 @@ function App() {
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
     default: return chainView === "starknet"
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} reload={reload} refresh={solTick} onRefresh={bumpSol} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} reload={reload} refresh={solTick} onRefresh={bumpSol} />;
   }
   }
 }
@@ -343,6 +344,8 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
   const [err, setErr] = useState<string | null>(null);
   const [migration, setMigration] = useState<MigrationProgress | null>(null);
   const [tray, setTray] = useState(false);
+  const [held, setHeld] = useState<{ id: string; symbol: string; address: string; raw: string; decimals: number; balance: string; usd: string | null } | null>(null);
+  const [heldAction, setHeldAction] = useState<null | "send" | "swap" | "receive">(null);
   useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, []);
   // With no accounts listed (right after restoring from words, typically), look for the vault
   // accounts these words created without being asked. Add/Create stay hidden while it runs:
@@ -355,6 +358,35 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
   };
   useEffect(() => { if (!selected) discover(); }, []);
   const hybrid = selected?.status === "hybrid";
+  const openCore = (sym: "STRK" | "ETH", balance: string | undefined, frac: number) => {
+    const v = balance ? bigUnits(balance, 18, frac) : null;
+    setHeldAction(null);
+    setHeld({ id: sym, symbol: sym, address: CORE_TOKENS[sym], raw: balance ?? "0", decimals: 18, balance: v?.text ?? "—", usd: balance ? usdText(balance, 18, prices?.[sym]) : null });
+  };
+  if (selected && held && heldAction === "send") return <Send account={selected} token={held.id} onBack={() => setHeldAction(null)} onUpgrade={() => go("migrate")} onRefresh={() => reload()} />;
+  if (selected && held && heldAction === "swap") return <Swap account={selected} onBack={() => setHeldAction(null)} onUpgrade={() => go("migrate")} onRefresh={() => reload()} />;
+  if (selected && held && heldAction === "receive") return <Receive account={selected} onBack={() => setHeldAction(null)} />;
+  if (selected && held) {
+    return (
+      <TokenPage
+        symbol={held.symbol}
+        chain="starknet"
+        balance={held.balance}
+        raw={held.raw}
+        decimals={held.decimals}
+        usd={held.usd}
+        address={held.address}
+        addressLabel="Contract"
+        explorerHref={EXPLORER_CONTRACT + held.address}
+        explorerName="Voyager"
+        accountId={selected.id}
+        onBack={() => setHeld(null)}
+        onSend={() => setHeldAction("send")}
+        onSwap={() => setHeldAction("swap")}
+        onReceive={() => setHeldAction("receive")}
+      />
+    );
+  }
 
   return (
     <main class="home">
@@ -486,9 +518,13 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
       {selected && <Err msg={err} />}
       {selected && selected.status !== "undeployed" && (
         <ul class={`assets${selected.balancesError ? " assets--stale" : ""}`} aria-label="Assets">
-          <CoreRow sym="STRK" name="Starknet Token" note="Pays network fees" balance={selected.balances?.STRK} frac={4} price={prices?.STRK} failed={!!selected.balancesError} />
-          <CoreRow sym="ETH" name="Ether" note="Ether on Starknet" balance={selected.balances?.ETH} frac={6} price={prices?.ETH} failed={!!selected.balancesError} />
-          <OtherTokens rows={others} />
+          <CoreRow sym="STRK" name="Starknet Token" note="Pays network fees" balance={selected.balances?.STRK} frac={4} price={prices?.STRK} failed={!!selected.balancesError} onOpen={() => openCore("STRK", selected.balances?.STRK, 4)} />
+          <CoreRow sym="ETH" name="Ether" note="Ether on Starknet" balance={selected.balances?.ETH} frac={6} price={prices?.ETH} failed={!!selected.balancesError} onOpen={() => openCore("ETH", selected.balances?.ETH, 6)} />
+          <OtherTokens rows={others} onOpen={(t) => {
+            const amount = t.raw ? { text: formatUnits(t.balance, 0, 0) } : bigUnits(t.balance, t.decimals, 4);
+            setHeldAction(null);
+            setHeld({ id: t.token, symbol: t.symbol, address: t.token, raw: t.balance, decimals: t.decimals, balance: amount.text, usd: usdText(t.balance, t.decimals, priceOf(t)) });
+          }} />
           <li class="assets__foot"><button type="button" class="assets__manage" onClick={() => go("tokens")}>Manage tokens<Icon name="chevron" size={14} /></button></li>
         </ul>
       )}
@@ -537,14 +573,16 @@ function headSize(text?: string): string {
 }
 
 /** The STRK or ETH line on home. */
-function CoreRow({ sym, name, note, balance, frac, price, failed }: { sym: "STRK" | "ETH"; name: string; note: string; balance?: string; frac: number; price?: number; failed: boolean }) {
+function CoreRow({ sym, name, note, balance, frac, price, failed, onOpen }: { sym: "STRK" | "ETH"; name: string; note: string; balance?: string; frac: number; price?: number; failed: boolean; onOpen: () => void }) {
   const v = balance ? bigUnits(balance, 18, frac) : null;
   const usd = balance ? usdText(balance, 18, price) : null;
   return (
-    <li class="asset">
-      <TokenIcon sym={sym} />
-      <span class="asset__name"><span>{name}</span><small>{note}</small></span>
-      <span class="asset__value"><b class="num" title={v?.full}>{v ? v.text : failed ? "—" : <Skeleton />}</b>{usd && <small class="num">{usd}</small>}</span>
+    <li>
+      <button type="button" class="asset asset--btn" onClick={onOpen}>
+        <TokenIcon sym={sym} />
+        <span class="asset__name"><span>{name}</span><small>{note}</small></span>
+        <span class="asset__value"><b class="num" title={v?.full}>{v ? v.text : failed ? "—" : <Skeleton />}</b>{usd && <small class="num">{usd}</small>}</span>
+      </button>
     </li>
   );
 }
@@ -617,31 +655,33 @@ function tokenNote(t: TokenBalance, detail: boolean): ComponentChildren {
     : null;
   if (detail) return text && addr ? <>{text}<br />{addr}</> : (text || addr);
   if (text) return text;
-  return addr;
+  return shortAddr(t.token);
 }
 
-function AssetRow({ t, detail = false }: { t: TokenBalance; detail?: boolean }) {
+function AssetRow({ t, detail = false, onOpen }: { t: TokenBalance; detail?: boolean; onOpen?: () => void }) {
   const usd = usdText(t.balance, t.decimals, priceOf(t));
   const amount = t.raw ? { text: formatUnits(t.balance, 0, 0), full: formatUnits(t.balance, 0, 0) } : bigUnits(t.balance, t.decimals, 4);
-  return (
-    <li class="asset">
+  const body = (
+    <>
       <TokenMark token={t.token} symbol={t.symbol} logo={t.logo} />
       <span class="asset__name"><span title={t.symbol}>{t.symbol}</span><small>{tokenNote(t, detail)}</small></span>
       <span class="asset__value"><b class="num" title={amount.full}>{amount.text}</b>{usd && <small class="num">{usd}</small>}</span>
-    </li>
+    </>
   );
+  if (!onOpen) return <li class="asset">{body}</li>;
+  return <li><button type="button" class="asset asset--btn" onClick={onOpen}>{body}</button></li>;
 }
 
 /** Rows for tokens besides STRK and ETH. Tokens the index calls unverified (mostly airdropped spam)
  *  fold into one row; a token you added yourself always shows. */
-function OtherTokens({ rows }: { rows: TokenBalance[] | null }) {
+function OtherTokens({ rows, onOpen }: { rows: TokenBalance[] | null; onOpen: (t: TokenBalance) => void }) {
   const [open, setOpen] = useState(false);
   const all = rows ?? [];
   const hidden = all.filter((t) => t.verified === false && !t.watched);
   const shown = all.filter((t) => !hidden.includes(t));
   return (
     <>
-      {shown.map((t) => <AssetRow key={t.token} t={t} />)}
+      {shown.map((t) => <AssetRow key={t.token} t={t} onOpen={() => onOpen(t)} />)}
       {hidden.length > 0 && (
         <li class="assets__fold">
           <button type="button" class="assets__fold-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -650,7 +690,7 @@ function OtherTokens({ rows }: { rows: TokenBalance[] | null }) {
           </button>
         </li>
       )}
-      {open && hidden.map((t) => <AssetRow key={t.token} t={t} />)}
+      {open && hidden.map((t) => <AssetRow key={t.token} t={t} onOpen={() => onOpen(t)} />)}
     </>
   );
 }
