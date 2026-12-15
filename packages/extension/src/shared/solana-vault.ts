@@ -201,6 +201,12 @@ export function solTransferAction(dest: Uint8Array, lamports: bigint): Uint8Arra
   return concat(u8(0), dest, u64(lamports));
 }
 
+/** SPL transfer: token program, source account, destination account, amount. 105 bytes. */
+export function splTransferAction(program: Uint8Array, source: Uint8Array, dest: Uint8Array, amount: bigint): Uint8Array {
+  if (program.length !== 32 || source.length !== 32 || dest.length !== 32) throw new Error("bad token transfer");
+  return concat(u8(1), program, source, dest, u64(amount));
+}
+
 /** True when a dapp asked us to sign the vault domain itself. That would be a spend. */
 export function isVaultDomain(message: Uint8Array): boolean {
   const head = new TextDecoder().decode(message.subarray(0, Math.min(message.length, 32)));
@@ -222,10 +228,12 @@ export function describeAction(action: Uint8Array): PreviewLine[] {
     ];
   }
   if (kind === 1 && action.length === 105) {
+    const amount = new DataView(action.buffer, action.byteOffset + 97, 8).getBigUint64(0, true);
     return [
       { label: "Action", value: "Send an SPL token from the vault" },
       { label: "From", value: b58encode(action.subarray(33, 65)) },
       { label: "To", value: b58encode(action.subarray(65, 97)) },
+      { label: "Amount", value: amount.toString() },
     ];
   }
   if (kind === 2) return [{ label: "Action", value: "Run a program from the vault" }, { label: "Inner instructions", value: String(action[1] ?? 0) }];

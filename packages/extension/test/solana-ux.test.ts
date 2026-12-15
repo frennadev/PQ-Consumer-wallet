@@ -1,0 +1,152 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-vault.js";
+import { jupiterQuotePath } from "../src/shared/solana-swap.js";
+import { WSOL } from "../src/shared/solana-net.js";
+import {
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, classifyRecipient, formatImpact, formatToken, isOffCurve, parseDecimal, priceImpactLevel, quoteFresh, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, usdToRaw,
+} from "../src/shared/solana-ux.js";
+
+const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
+const TOLY = "FX1APjKbFu6M8GKb3dGXcZLXjxX4fGaYwvHqb5Vaee8q";
+const FEE_PAYER = "D5661mMz9jxv93g22qDXLiELeCkf57EdgXfyYM2QaGpG";
+const SELF = "9rp9vF3SVs52D7QRHoPi9nWdbWfRkRa8N3oXcMQYGxXn";
+const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+const base = {
+  resolved: null,
+  domainMissing: false,
+  self: SELF,
+  check: null,
+  recents: [] as string[],
+  amount: null,
+  amountInvalid: false,
+  spendable: 1_000_000_000n,
+  symbol: "SOL",
+  sol: true,
+  decimals: 9,
+};
+
+describe("solana send and quote decisions", () => {
+  it("derives the bonfida.sol and toly.sol name accounts", () => {
+    expect(snsNameAccount("bonfida")).toBe(BONFIDA);
+    expect(snsNameAccount("toly")).toBe(TOLY);
+    const owner = new Uint8Array(96);
+    owner.set(b58decode(FEE_PAYER), 32);
+    expect(registryOwner(owner)).toBe(FEE_PAYER);
+    expect(registryOwner(new Uint8Array(96))).toBeNull();
+  });
+
+  it("classifies addresses, names, and bad input", () => {
+    expect(classifyRecipient("")).toEqual({ kind: "empty" });
+    expect(classifyRecipient("bonfida.sol")).toEqual({ kind: "domain", domain: "bonfida" });
+    expect(classifyRecipient("dex.bonfida.sol")).toEqual({ kind: "invalid", reason: "subdomain" });
+    expect(classifyRecipient("not an address")).toEqual({ kind: "invalid", reason: "address" });
+    expect(classifyRecipient(FEE_PAYER)).toEqual({ kind: "address", address: FEE_PAYER });
+    expect(isOffCurve(BONFIDA)).toBe(true);
+    expect(isOffCurve(FEE_PAYER)).toBe(false);
+  });
+
+  it("tells a mint, a program, and a token account apart", () => {
+    expect(accountKind(null)).toBe("empty");
+    expect(accountKind({ executable: true, owner: "11111111111111111111111111111111", dataLength: 0 })).toBe("program");
+    expect(accountKind({ executable: false, owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", dataLength: 82 })).toBe("mint");
+    expect(accountKind({ executable: false, owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", dataLength: 165 })).toBe("token");
+    expect(accountKind({ executable: false, owner: "11111111111111111111111111111111", dataLength: 0 })).toBe("wallet");
+  });
+
+  it("leaves the vault rent reserve and hides dust", () => {
+    expect(spendableLamports(BigInt(VAULT_RENT) + 10_000_000n)).toBe(10_000_000n);
+    expect(spendableLamports(BigInt(VAULT_RENT))).toBe(0n);
+    expect(formatToken(10_000_000n, 9)).toBe("0.01");
+    expect(formatToken(1n, 9)).toBe("<0.000001");
+    expect(formatToken(1n, 9, 9)).toBe("0.000000001");
+    expect(parseDecimal("0.01", 9)).toBe(10_000_000n);
+    expect(parseDecimal("0.0000000001", 9)).toBeNull();
+    expect(ACCOUNT_RENT_LAMPORTS).toBe(329_600n);
+    expect(TOKEN_ACCOUNT_RENT_LAMPORTS).toBe(754_475n);
+  });
+
+  it("blocks a bad recipient and warns on a first send and an off-curve address", () => {
+    expect(sendGate({ ...base, raw: "nope" }).block).toMatch(/not a Solana address/);
+    expect(sendGate({ ...base, raw: SELF }).block).toMatch(/own vault/);
+    const program = sendGate({
+      ...base, raw: FEE_PAYER, check: { address: FEE_PAYER, exists: true, executable: true, owner: "", kind: "program", offCurve: false },
+    });
+    expect(program.block).toMatch(/program account/);
+    const mint = sendGate({
+      ...base, raw: USDC, check: { address: USDC, exists: true, executable: false, owner: "", kind: "mint", offCurve: false },
+    });
+    expect(mint.block).toMatch(/token mint/);
+    const first = sendGate({
+      ...base, raw: FEE_PAYER, check: { address: FEE_PAYER, exists: true, executable: false, owner: "", kind: "wallet", offCurve: false },
+    });
+    expect(first.block).toBeNull();
+    expect(first.warns.join(" ")).toMatch(/First time sending/);
+    const known = sendGate({ ...base, raw: FEE_PAYER, recents: [FEE_PAYER], check: { address: FEE_PAYER, exists: true, executable: false, owner: "", kind: "wallet", offCurve: false } });
+    expect(known.warns).toEqual([]);
+    const off = sendGate({
+      ...base, raw: BONFIDA, check: { address: BONFIDA, exists: true, executable: false, owner: "", kind: "wallet", offCurve: true },
+    });
+    expect(off.block).toBeNull();
+    expect(off.warns.join(" ")).toMatch(/off the ed25519 curve/);
+    const missingAta = sendGate({
+      ...base, raw: FEE_PAYER, sol: false, symbol: "USDC", decimals: 6,
+      check: { address: FEE_PAYER, exists: true, executable: false, owner: "", kind: "wallet", offCurve: false, tokenAccount: "missing" },
+    });
+    expect(missingAta.block).toMatch(/0\.000754 SOL of rent/);
+    expect(sendGate({ ...base, raw: FEE_PAYER, amount: 2_000_000_000n }).block).toMatch(/Not enough SOL/);
+    expect(sendGate({
+      ...base, raw: FEE_PAYER, amount: 1n,
+      check: { address: FEE_PAYER, exists: false, executable: false, owner: "", kind: "empty", offCurve: false },
+    }).block).toMatch(/too small to create/);
+    expect(sendGate({ ...base, raw: "bonfida.sol", domainMissing: true }).block).toMatch(/No \.sol name/);
+    expect(sendGate({ ...base, raw: "bonfida.sol", resolved: FEE_PAYER }).address).toBe(FEE_PAYER);
+  });
+
+  it("reads a price impact and keeps the default slippage at 0.5%", () => {
+    expect(priceImpactLevel(0.00007)).toBe("ok");
+    expect(priceImpactLevel(0.01)).toBe("high");
+    expect(priceImpactLevel(0.05)).toBe("severe");
+    expect(formatImpact(0.000074)).toBe("<0.01%");
+    expect(formatImpact(0.012)).toBe("1.2%");
+    expect(routeLabel([{ swapInfo: { label: "BisonFi" } }, { swapInfo: { label: "BisonFi" } }])).toBe("BisonFi");
+    expect(slippageBpsOf(50)).toBe(50);
+    expect(slippageBpsOf(10_000)).toBe(50);
+    expect(quoteFresh(1_000, 1_000 + 29_000)).toBe(true);
+    expect(quoteFresh(1_000, 1_000 + 30_000)).toBe(false);
+    expect(usdToRaw("1.00", 9, 50)).toBe(20_000_000n);
+    const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    expect(jupiterQuotePath(WSOL, usdc, "1", null)).toContain("slippageBps=50");
+    expect(jupiterQuotePath(WSOL, usdc, "1", 80, null, 100)).toContain("slippageBps=100");
+    expect(jupiterQuotePath(WSOL, usdc, "1", 80, null, 100)).toContain("platformFeeBps=80");
+  });
+
+  it("builds a 105-byte token transfer and does not add another fee label", () => {
+    const action = splTransferAction(new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), new Uint8Array(32).fill(3), 5n);
+    expect(action.length).toBe(105);
+    expect(action[0]).toBe(1);
+    expect(new DataView(action.buffer).getBigUint64(97, true)).toBe(5n);
+    const ui = readFileSync(resolve(__dirname, "../src/ui/multichain.tsx"), "utf8");
+    const logic = readFileSync(resolve(__dirname, "../src/shared/solana-ux.ts"), "utf8");
+    const swap = readFileSync(resolve(__dirname, "../src/shared/solana-swap.ts"), "utf8");
+    const background = readFileSync(resolve(__dirname, "../src/background/solana.ts"), "utf8");
+    expect(ui).toContain("aetherFeeLine");
+    expect(swap).toContain('label: "Aetherbase fee 0.8%"');
+    expect(`${ui}\n${logic}\n${swap}\n${background}`).not.toMatch(/treasury/i);
+    expect(logic).toContain("First time sending to this address");
+    expect(background).toContain("Paid by the relayer");
+    expect(background).toContain("Balance after");
+    expect(ui).toContain("Price impact");
+    expect(ui).toContain("Minimum received");
+    expect(ui).toContain("Refresh quote");
+    expect(ui).toContain("This quote expired");
+    expect(ui).toContain("Waiting for the network");
+    expect(ui).toContain(">Paste<");
+    expect(ui).toContain("name.sol");
+    expect(ui).toContain("solanaActivity");
+    expect(ui).toContain("Try again");
+    expect(ui).toContain("sendGate");
+  });
+});
