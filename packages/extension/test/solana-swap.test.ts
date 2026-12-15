@@ -5,7 +5,7 @@ import {
 import { COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -123,6 +123,57 @@ describe("Solana swap transaction", () => {
     expect(wide.length).toBeLessThanOrEqual(4096);
     const mask = new DataView(wide.buffer, wide.byteOffset, wide.byteLength).getUint32(4, true);
     expect(mask & 0b1111).toBe(0b1111);
+  });
+
+  it("withdraws the swap input and closes temporary accounts back to the vault", () => {
+    const raw = new Uint8Array(17);
+    const view = new DataView(raw.buffer);
+    view.setBigUint64(0, 2575n, true);
+    view.setFloat64(8, 1, true);
+    expect(rentExemptLamports(raw, 165)).toBe(754_475n);
+    const rent = 754_475n;
+    const input = 10_000_000n;
+    expect(swapWithdrawLamports({
+      input, rent, vaultAtaExists: true, userAtaExists: false, wsolAtaExists: false,
+    })).toEqual({ withdraw: input + rent + rent, net: input });
+    expect(swapWithdrawLamports({
+      input, rent, vaultAtaExists: false, userAtaExists: true, wsolAtaExists: true,
+    })).toEqual({ withdraw: input + rent, net: input + rent });
+    const user = Keypair.generate().publicKey;
+    const vault = Keypair.generate().publicKey;
+    const wsol = Keypair.generate().publicKey;
+    const settled = settledSwapInstructions({
+      user: user.toBytes(),
+      vault: vault.toBytes(),
+      outputMint: new PublicKey(USDC_MINT).toBytes(),
+      closeUserAta: true,
+      sweepLamports: 5_491_050n,
+      inner: [{
+        programId: TOKEN_PROGRAM,
+        accounts: [
+          { pubkey: wsol.toBase58(), isSigner: false, isWritable: true },
+          { pubkey: user.toBase58(), isSigner: false, isWritable: true },
+          { pubkey: user.toBase58(), isSigner: true, isWritable: true },
+        ],
+        data: Buffer.from([9]).toString("base64"),
+      }],
+    });
+    expect(Buffer.from(settled[0].accounts[1].key)).toEqual(Buffer.from(vault.toBytes()));
+    expect(settled[1].data[0]).toBe(9);
+    expect(Buffer.from(settled[1].accounts[1].key)).toEqual(Buffer.from(vault.toBytes()));
+    expect(Buffer.from(settled[1].accounts[2].key)).toEqual(Buffer.from(user.toBytes()));
+    const sweep = settled[2];
+    expect(sweep.data[0]).toBe(2);
+    expect(new DataView(sweep.data.buffer, sweep.data.byteOffset, sweep.data.byteLength).getBigUint64(4, true)).toBe(5_491_050n);
+    expect(Buffer.from(sweep.accounts[1].key)).toEqual(Buffer.from(vault.toBytes()));
+    const lines = swapPreviewLines(
+      { symbol: "SOL", amount: input.toString(), decimals: 9, mint: WSOL },
+      { symbol: "USDC", amount: "552588", decimals: 6, mint: USDC_MINT },
+      6,
+      { amount: "80000", decimals: 9, symbol: "SOL" },
+    );
+    expect(lines[0].value).toBe("0.01 SOL");
+    expect(lines.find((line) => line.label === "Aetherbase fee 0.8%")?.value).toBe("0.00008 SOL");
   });
 
   it("refuses a route with too many instructions", () => {

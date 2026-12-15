@@ -72,6 +72,23 @@ function App() {
   // A full lock unmounts the home. Auto-lock keeps it mounted, and reopening the popup
   // can too, so the overview is fetched again on unlock and whenever the popup is shown.
   useEffect(() => { if (state?.unlocked) bumpSol(); }, [state?.unlocked]);
+  // Return SOL and empty token accounts a swap left on the signing key. Best-effort:
+  // an older relayer refuses it, and the next swap still sweeps those accounts.
+  useEffect(() => {
+    if (!state?.unlocked) return;
+    const acc = state.accounts.find((a) => a.id === state.selectedId) ?? state.accounts[0];
+    if (!acc) return;
+    let live = true;
+    const run = () => {
+      rpc<{ swept: boolean }>("solanaRecover", { index: acc.keyIndex, accountId: acc.id })
+        .then((r) => { if (live && r?.swept) bumpSol(); })
+        .catch(() => {});
+    };
+    run();
+    const onShow = () => { if (document.visibilityState === "visible") run(); };
+    document.addEventListener("visibilitychange", onShow);
+    return () => { live = false; document.removeEventListener("visibilitychange", onShow); };
+  }, [state?.unlocked, state?.selectedId]);
   useEffect(() => {
     const onShow = () => { if (document.visibilityState === "visible") bumpSol(); };
     document.addEventListener("visibilitychange", onShow);
