@@ -10,7 +10,7 @@ import type { AccountView, PublicState } from "../shared/types.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
 import { aetherFeeLine, formatAmount } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, activityTitle, classifyRecipient, formatImpact, formatToken, heldAmount, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, routeLabel, sendGate, spendableLamports, usdText, usdToRaw, vaultKeepLine,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, classifyRecipient, formatImpact, formatToken, heldAmount, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, recentTokenSymbols, routeLabel, sendGate, spendableLamports, usdText, usdToRaw, vaultKeepLine,
 } from "../shared/solana-ux.js";
 
 export type ChainView = "all" | "solana" | "starknet";
@@ -85,6 +85,15 @@ const SLIPPAGE = [
   { bps: DEFAULT_SLIPPAGE_BPS, label: "0.5%" },
   { bps: 100, label: "1%" },
 ];
+
+function TokenArt({ symbols, size }: { symbols: string[]; size: number }) {
+  if (symbols.length === 0) return null;
+  return (
+    <span class="token-bits">
+      {symbols.map((symbol) => <TokenLogo key={symbol} t={{ symbol }} size={size} />)}
+    </span>
+  );
+}
 
 function AssetLine({ symbol, note, amount, chain }: { symbol: string; note: string; amount: string; chain?: IconName }) {
   return (
@@ -299,15 +308,19 @@ export function SolanaHome({
           <span class="label">Recent</span>
           {activity.length === 0 ? <p class="muted small">Sends and swaps from this wallet show up here.</p> : (
             <ul class="assets">
-              {activity.slice(0, 5).map((item) => (
-                <li class="asset" key={item.signature}>
-                  <span class="asset__name">
-                    <span>{activityTitle(item.kind, item.amount)}</span>
-                    <small>{item.status === "pending" ? "Pending" : item.status === "failed" ? "Failed" : "Confirmed"}{item.received ? ` · Received ${item.received}` : ""}{item.to ? ` · ${shortAddr(item.to)}` : ""}</small>
-                  </span>
-                  <span class="asset__value"><a class="link" href={solscan(overview.clusterLabel, item.signature)} target="_blank" rel="noreferrer">Explorer</a></span>
-                </li>
-              ))}
+              {activity.slice(0, 5).map((item) => {
+                const symbols = recentTokenSymbols(item.kind, item.amount, item.symbol);
+                return (
+                  <li class="asset" key={item.signature}>
+                    <TokenArt symbols={symbols} size={symbols.length > 1 ? 28 : 36} />
+                    <span class="asset__name">
+                      <span>{activityTitle(item.kind, item.amount)}</span>
+                      <small>{item.status === "pending" ? "Pending" : item.status === "failed" ? "Failed" : "Confirmed"}{item.received ? ` · Received ${item.received}` : ""}{item.to ? ` · ${shortAddr(item.to)}` : ""}</small>
+                    </span>
+                    <span class="asset__value"><a class="link" href={solscan(overview.clusterLabel, item.signature)} target="_blank" rel="noreferrer">Explorer</a></span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -360,6 +373,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
   const simText = simKind === "ok" ? "Simulation succeeded" : simFriendly?.text || "This cannot be sent yet.";
   const reject = () => { if (preview.holdId) rpc("solanaDrop", { holdId: preview.holdId }); onBack(); };
   const finish = () => (onDone ?? onBack)();
+  const art = bundledSymbolsIn(preview.lines.map((line) => line.value).join(" "));
   if (done) {
     const failed = status === "failed";
     const title = failed ? "Failed" : status === "confirmed" ? "Confirmed" : "Submitted";
@@ -370,6 +384,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
         <section class="result">
           <span class={`result__icon${failed ? " result__icon--bad" : status === "confirmed" ? "" : " result__icon--wait"}`}><Icon name={failed ? "alert" : "check"} size={28} /></span>
           <h2 class="result__title">{title}</h2>
+          <TokenArt symbols={art} size={28} />
           <p class={`tx-state${failed ? " tx-state--bad" : ""}`} role="status">
             {status === "confirmed" ? <><Icon name="check" size={14} />Confirmed on Solana</>
               : failed ? <><Icon name="alert" size={14} />The network rejected this transaction. The vault did not change.</>
@@ -388,11 +403,12 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
       <Header title="Review" onBack={reject} right={<span class="preview__cluster">Solana {preview.cluster}</span>} />
       {amount && (
         <div class="summary summary--small">
+          {art.length > 0 && <span class="summary__token"><TokenArt symbols={art} size={28} /></span>}
           <b class="summary__amount num">−{amount.value.replace(/^-/, "")}</b>
           <span class="summary__usd">{summary}</span>
         </div>
       )}
-      {!amount && <div class="summary summary--small"><span class="summary__usd">{summary}</span></div>}
+      {!amount && <div class="summary summary--small">{art.length > 0 && <span class="summary__token"><TokenArt symbols={art} size={28} /></span>}<span class="summary__usd">{summary}</span></div>}
       <div class={`sim sim--${simKind}`}>
         <Icon name={simKind === "ok" ? "simOk" : simKind === "bad" ? "simFailed" : "simUnknown"} size={16} />
         <span>
@@ -578,7 +594,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index
             const rowUsd = rowPrice ? usdText(BigInt(row.amount || "0"), row.decimals, rowPrice) : null;
             return (
               <button type="button" key={row.mint} class={`chip-opt${row.mint === selected.mint ? " is-on" : ""}`} aria-pressed={row.mint === selected.mint} onClick={() => { setPinMax(false); setMint(row.mint); setAmount(""); }}>
-                {row.symbol}
+                <span class="chip-sym"><TokenLogo t={{ symbol: row.symbol }} size={18} />{row.symbol}</span>
                 <small>{formatToken(BigInt(row.amount || "0"), row.decimals)}{rowUsd ? ` · ${rowUsd}` : ""}</small>
               </button>
             );
@@ -716,7 +732,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     <main class="swap-screen">
       <Header title="Swap" onBack={onBack} />
       <div class="swap-scroll">
-        <div class="preview__row"><span>Pay SOL{solBalance == null ? "" : ` · ${solBalance}`}</span><b>Receive USDC{usdcBalance == null ? "" : ` · ${usdcBalance}`}</b></div>
+        <div class="preview__row"><span class="with-logo"><TokenLogo t={{ symbol: "SOL" }} size={16} />Pay SOL{solBalance == null ? "" : ` · ${solBalance}`}</span><b class="with-logo"><TokenLogo t={{ symbol: "USDC" }} size={16} />Receive USDC{usdcBalance == null ? "" : ` · ${usdcBalance}`}</b></div>
         <div class="sol-amount">
           <span class="label">SOL to USDC</span>
           <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
@@ -734,9 +750,9 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
         {badAmount && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>Use at most 9 decimal places.</span></p>}
         {quote && !short && (
           <section class="sol-quote">
-            <div class="preview__row"><span>You pay</span><b>{formatAmount(quote.inAmount, 9)} SOL</b></div>
-            <div class="preview__row sol-quote__receive"><span>You receive</span><b>{formatAmount(quote.outAmount, 6)} USDC</b></div>
-            {minimum && <div class="preview__row"><span>Minimum received</span><b>{formatAmount(minimum, 6)} USDC</b></div>}
+            <div class="preview__row"><span>You pay</span><b class="with-logo"><TokenLogo t={{ symbol: "SOL" }} size={16} />{formatAmount(quote.inAmount, 9)} SOL</b></div>
+            <div class="preview__row sol-quote__receive"><span>You receive</span><b class="with-logo"><TokenLogo t={{ symbol: "USDC" }} size={16} />{formatAmount(quote.outAmount, 6)} USDC</b></div>
+            {minimum && <div class="preview__row"><span>Minimum received</span><b class="with-logo"><TokenLogo t={{ symbol: "USDC" }} size={16} />{formatAmount(minimum, 6)} USDC</b></div>}
             <div class="preview__row"><span>Price impact</span><b>{formatImpact(impact)}</b></div>
             <div class="preview__row"><span>Venue</span><b>{routeLabel(quote.routePlan)}</b></div>
             {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
