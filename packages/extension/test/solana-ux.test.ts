@@ -5,7 +5,7 @@ import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-v
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, classifyRecipient, formatImpact, formatToken, heldAmount, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, swapActivityText, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, swapActivityText, tokenActivity, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -217,5 +217,44 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain('class="chip-sym"');
     expect(ui).toContain('class="with-logo"');
     expect(`${ui}\n${components}`).not.toMatch(/https?:\/\/\S+\.(?:png|svg)/);
+  });
+
+  it("opens a token page for the row that was tapped", () => {
+    const rows = [
+      { kind: "send" as const, symbol: "SOL", amount: "0.002 SOL" },
+      { kind: "send" as const, symbol: "USDC", amount: "1 USDC" },
+      { kind: "send" as const, symbol: "USDT", amount: "2 USDT" },
+      { kind: "swap" as const, symbol: "SOL", amount: "0.005" },
+    ];
+    expect(tokenActivity(rows, "SOL").map((row) => row.amount)).toEqual(["0.002 SOL", "0.005"]);
+    expect(tokenActivity(rows, "USDC").map((row) => row.amount)).toEqual(["1 USDC", "0.005"]);
+    expect(tokenActivity(rows, "USDT").map((row) => row.amount)).toEqual(["2 USDT"]);
+    expect(tokenActivity(rows, "BONK")).toEqual([]);
+    expect(canSwapToken("solana", "SOL")).toBe(true);
+    expect(canSwapToken("solana", "USDC")).toBe(false);
+    expect(canSwapToken("solana", "usdt")).toBe(false);
+    expect(canSwapToken("starknet", "STRK")).toBe(true);
+    expect(solscanToken("Mainnet", WSOL)).toBe(`https://solscan.io/token/${WSOL}`);
+    expect(solscanToken("Devnet", USDC)).toBe(`https://solscan.io/token/${USDC}?cluster=devnet`);
+    const strk = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
+    expect(historyForToken([
+      { symbol: "STRK", token: strk },
+      { symbol: "ETH", token: "0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7" },
+      { symbol: "ETH", in: { symbol: "USD", token: `0x${strk.slice(2).replace(/^0+/, "")}` } },
+    ], "STRK", strk)).toHaveLength(2);
+
+    const ui = readFileSync(resolve(__dirname, "../src/ui/multichain.tsx"), "utf8");
+    const popup = readFileSync(resolve(__dirname, "../src/ui/popup.tsx"), "utf8");
+    const background = readFileSync(resolve(__dirname, "../src/background/solana.ts"), "utf8");
+    expect(ui).toContain('class="asset asset--btn"');
+    expect(popup).toContain('class="asset asset--btn"');
+    expect(ui).toContain('class="asset__chain"');
+    expect(ui).toContain("initialMint={sendMint}");
+    expect(ui).toContain("solscanToken");
+    expect(ui).toContain("Swaps aren't available for");
+    expect(ui).toContain("No {symbol} activity from this wallet yet.");
+    expect(ui).toContain('explorerName={held.chain === "solana" ? "Solscan" : "Voyager"}');
+    expect(popup).toContain("TokenPage");
+    expect(background).toContain('return "USDT"');
   });
 });

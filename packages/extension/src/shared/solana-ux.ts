@@ -273,6 +273,37 @@ export function recentTokenSymbols(kind: "send" | "swap", amount: string, symbol
   return [symbol];
 }
 
+/** Activity that moved this token. A swap counts for both sides of the pair. */
+export function tokenActivity<T extends { kind: "send" | "swap"; amount: string; symbol: string }>(items: T[], symbol: string): T[] {
+  const want = symbol.trim().toUpperCase();
+  return items.filter((item) => recentTokenSymbols(item.kind, item.amount, item.symbol).some((name) => name.toUpperCase() === want));
+}
+
+/** Solana swaps are SOL to USDC. Any other Solana token has no swap yet. Starknet swap already lists its tokens. */
+export function canSwapToken(chain: "solana" | "starknet", symbol: string): boolean {
+  if (chain === "starknet") return true;
+  return symbol.trim().toUpperCase() === "SOL";
+}
+
+/** Solscan page for a mint. Native SOL uses the wrapped-SOL mint. */
+export function solscanToken(cluster: string, mint: string): string {
+  return cluster === "Devnet" ? `https://solscan.io/token/${mint}?cluster=devnet` : `https://solscan.io/token/${mint}`;
+}
+
+/** Starknet history lines for one token, matched by symbol or contract. */
+export function historyForToken<T extends { symbol?: string; token?: string; in?: { symbol?: string; token?: string } }>(items: T[], symbol: string, address: string): T[] {
+  const want = symbol.trim().toUpperCase();
+  const same = (a?: string, b?: string) => {
+    if (!a || !b) return false;
+    if (a.toLowerCase() === b.toLowerCase()) return true;
+    try { return a.startsWith("0x") && b.startsWith("0x") && BigInt(a) === BigInt(b); } catch { return false; }
+  };
+  return items.filter((item) => {
+    const symbols = [item.symbol, item.in?.symbol].filter((name): name is string => !!name).map((name) => name.toUpperCase());
+    return symbols.includes(want) || same(item.token, address) || same(item.in?.token, address);
+  });
+}
+
 /** Balance of one mint the vault holds. Missing means zero. */
 export function heldAmount(tokens: { mint: string; amount: string; decimals: number }[] | undefined, mint: string, decimals = 6): string {
   const row = tokens?.find((token) => token.mint === mint);
