@@ -25,6 +25,8 @@ export interface SolanaActivity {
   kind: "send" | "swap";
   symbol: string;
   amount: string;
+  /** Received amount, once the signed quote names it. */
+  received?: string;
   to?: string;
   at: number;
   status: "pending" | "confirmed" | "failed";
@@ -175,13 +177,62 @@ export function usdText(raw: bigint, decimals: number, price: number): string | 
   return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
 }
 
-/** Dollars typed by the user, turned back into token units at the shown price. */
-export function usdToRaw(text: string, decimals: number, price: number): bigint | null {
+/**
+ * Dollar text for Max. Floors to the cent so the shown number is never above
+ * what the vault can spend.
+ */
+export function maxUsdText(raw: bigint, decimals: number, price: number): string {
+  if (!Number.isFinite(price) || price <= 0 || raw <= 0n) return "0.00";
+  const dollars = Number(raw) / 10 ** decimals * price;
+  const cents = Math.floor(dollars * 100 + 1e-8);
+  return (Math.max(0, cents) / 100).toFixed(2);
+}
+
+/**
+ * Dollars typed by the user, turned back into token units at the shown price.
+ * A dollar amount at or above `cap` becomes `cap` exactly, so a rounded Max
+ * does not ask for more than the vault can spend.
+ */
+export function usdToRaw(text: string, decimals: number, price: number, cap?: bigint): bigint | null {
   const dollars = parseDecimal(text, 2);
   if (dollars == null || !Number.isFinite(price) || price <= 0) return null;
-  const tokens = Number(dollars) / 100 / price;
+  const typed = Number(dollars) / 100;
+  if (cap != null && cap >= 0n) {
+    const capDollars = Number(cap) / 10 ** decimals * price;
+    if (Number.isFinite(capDollars) && typed + 1e-6 >= capDollars) return cap;
+  }
+  const tokens = typed / price;
   if (!Number.isFinite(tokens) || tokens < 0) return null;
-  return parseDecimal(tokens.toFixed(Math.min(decimals, 9)), decimals);
+  const raw = parseDecimal(tokens.toFixed(Math.min(decimals, 9)), decimals);
+  if (raw == null) return null;
+  if (cap != null && raw > cap) return cap;
+  return raw;
+}
+
+/** Rent the vault keeps. Neutral: this is not a charge. */
+export function vaultKeepLine(lamports: bigint = BigInt(VAULT_RENT)): string {
+  const text = (Number(lamports) / 1e9).toFixed(4);
+  return `Keeps ${text} SOL so your vault stays open`;
+}
+
+/** The quote on screen is the one this spend will sign. An expired quote is not. */
+export function quoteMatchesSpend(
+  quote: { inAmount?: string; inputMint?: string; outputMint?: string; outAmount?: string; at?: number } | null | undefined,
+  lamports: bigint,
+  inputMint: string,
+  outputMint: string,
+  now = Date.now(),
+): boolean {
+  if (!quote || typeof quote.outAmount !== "string" || quote.outAmount.length === 0) return false;
+  if (quote.inputMint !== inputMint || quote.outputMint !== outputMint) return false;
+  if (quote.inAmount !== lamports.toString()) return false;
+  if (typeof quote.at === "number" && !quoteFresh(quote.at, now)) return false;
+  return true;
+}
+
+/** Recent-row text for a swap: the pair, and the received amount when the quote named it. */
+export function swapActivityText(sol: string, out: string): { amount: string; received: string } {
+  return { amount: `${sol} SOL to USDC`, received: `${out} USDC` };
 }
 
 export interface RecipientCheck {

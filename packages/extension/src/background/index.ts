@@ -193,7 +193,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaCreate: ({ index }) => solana.createVault(Number(index) || 0),
   solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),
   solanaDrop: ({ holdId }) => solana.dropHeld(String(holdId ?? "")),
-  solanaPrepareSwap: ({ index, accountId, sol, slippageBps }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50),
+  solanaPrepareSwap: ({ index, accountId, sol, slippageBps, quote }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50, quote),
   solanaRecover: ({ index, accountId }) => solana.recoverSignerLeftover(Number(index) || 0, String(accountId ?? "")),
   solanaKeyState: ({ accountId, index }) => solana.solanaKeyState(String(accountId ?? ""), Number(index) || 0),
   solanaPrepareKey: ({ accountId, index, step }) => solana.prepareSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
