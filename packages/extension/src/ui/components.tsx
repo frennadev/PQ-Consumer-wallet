@@ -6,6 +6,7 @@ import type { AccountView, FeeQuote } from "../shared/types.js";
 import { formatUnits, shortAddr } from "../shared/format.js";
 import { addrKey, decodeCall, knownContract, type CallTokens, type DecodedCall } from "../shared/calls.js";
 import { padAddress } from "../shared/input.js";
+import { bundledTokenLogo } from "../shared/solana-ux.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
@@ -142,12 +143,12 @@ export function SkyDot({ seed, size = 24 }: { seed: string; size?: number }) {
   return <span class="sky-dot" style={st} aria-hidden="true" />;
 }
 
-/** A token's own logo (bundled locally; see DESIGN.md for where the images come from). */
-/** A token's logo; its first letter when there is none or it fails to load. */
+/** A token's logo. Uses a passed URL, else the bundled SOL/USDC/USDT art, else the first letter. */
 export function TokenLogo({ t, size = 36 }: { t: { symbol: string; logo?: string | undefined }; size?: number }) {
   const [bad, setBad] = useState(false);
+  const src = !bad ? (t.logo || bundledTokenLogo(t.symbol)) : undefined;
   const st = { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.42)}px` };
-  if (t.logo && !bad) return <img class="asset__logo" style={st} src={t.logo} alt="" width={size} height={size} referrerpolicy="no-referrer" loading="lazy" onError={() => setBad(true)} />;
+  if (src) return <img class="asset__logo" style={st} src={src} alt="" width={size} height={size} referrerpolicy="no-referrer" loading="lazy" onError={() => setBad(true)} />;
   return <span class="effect__glyph asset__glyph" style={st} aria-hidden="true">{t.symbol.charAt(0)}</span>;
 }
 
@@ -537,7 +538,7 @@ export function usdText(amount: string | bigint, decimals: number, price?: numbe
   return fmtUsd(Math.abs(v));
 }
 
-/** A token's picture: the bundled STRK/ETH images, else its logo or first letter. */
+/** A token's picture: bundled STRK/ETH/SOL/USDC/USDT art, else its logo or first letter. */
 export function TokenMark({ token, symbol, logo, size = 36 }: { token?: string; symbol?: string; logo?: string; size?: number }) {
   if (token === "STRK" || token === "ETH") return <TokenIcon sym={token} size={size} />;
   return <TokenLogo t={{ symbol: symbol ?? "?", logo }} size={size} />;

@@ -242,6 +242,37 @@ export function activityTitle(kind: "send" | "swap", amount: string): string {
   return `Swap ${amount.replace(/ SOL$/, "")} SOL to USDC`;
 }
 
+/** Local art for SOL, USDC, and USDT. Paths are relative to the extension root. */
+const BUNDLED_TOKEN_LOGOS: Record<string, string> = {
+  SOL: "tokens/sol.png",
+  USDC: "tokens/usdc.png",
+  USDT: "tokens/usdt.png",
+};
+
+/** Bundled logo for a symbol, when this wallet ships one. */
+export function bundledTokenLogo(symbol: string): string | undefined {
+  return BUNDLED_TOKEN_LOGOS[symbol.trim().toUpperCase()];
+}
+
+/** Bundled symbols named in text, in the order they appear. */
+export function bundledSymbolsIn(text: string): string[] {
+  const upper = text.toUpperCase();
+  return Object.keys(BUNDLED_TOKEN_LOGOS)
+    .map((symbol) => ({ symbol, at: upper.search(new RegExp(`\\b${symbol}\\b`)) }))
+    .filter((row) => row.at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map((row) => row.symbol);
+}
+
+/** Logos for a Recent row. Swaps show the pair; a send shows the token that moved. */
+export function recentTokenSymbols(kind: "send" | "swap", amount: string, symbol: string): string[] {
+  if (kind === "swap") {
+    const named = bundledSymbolsIn(activityTitle(kind, amount));
+    return named.length > 0 ? named : ["SOL", "USDC"];
+  }
+  return [symbol];
+}
+
 /** Balance of one mint the vault holds. Missing means zero. */
 export function heldAmount(tokens: { mint: string; amount: string; decimals: number }[] | undefined, mint: string, decimals = 6): string {
   const row = tokens?.find((token) => token.mint === mint);

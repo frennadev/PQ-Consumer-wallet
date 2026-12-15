@@ -5,7 +5,7 @@ import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-v
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, classifyRecipient, formatImpact, formatToken, heldAmount, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, swapActivityText, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, classifyRecipient, formatImpact, formatToken, heldAmount, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, swapActivityText, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -181,5 +181,41 @@ describe("solana send and quote decisions", () => {
     expect(ui).not.toContain("Receive USDC{solBalance");
     expect(ui).toContain("Try again");
     expect(ui).toContain("sendGate");
+  });
+
+  it("shows bundled Solana logos instead of a letter", () => {
+    expect(bundledTokenLogo("SOL")).toBe("tokens/sol.png");
+    expect(bundledTokenLogo("usdc")).toBe("tokens/usdc.png");
+    expect(bundledTokenLogo("USDT")).toBe("tokens/usdt.png");
+    expect(bundledTokenLogo("STRK")).toBeUndefined();
+    expect(bundledTokenLogo("SOL")).not.toMatch(/^https?:/);
+    expect(bundledSymbolsIn("Swap 0.005 SOL to USDC")).toEqual(["SOL", "USDC"]);
+    expect(bundledSymbolsIn("Send 1 USDT")).toEqual(["USDT"]);
+    expect(bundledSymbolsIn("Solana")).toEqual([]);
+    expect(recentTokenSymbols("swap", "0.005", "SOL")).toEqual(["SOL", "USDC"]);
+    expect(recentTokenSymbols("swap", "0.005 SOL to USDC", "SOL")).toEqual(["SOL", "USDC"]);
+    expect(recentTokenSymbols("send", "0.002 SOL", "SOL")).toEqual(["SOL"]);
+    expect(recentTokenSymbols("send", "1", "USDC")).toEqual(["USDC"]);
+
+    for (const file of ["sol.png", "usdc.png", "usdt.png"]) {
+      const buf = readFileSync(resolve(__dirname, "../static/tokens", file));
+      expect(buf.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect(buf.readUInt32BE(16)).toBe(250);
+      expect(buf.readUInt32BE(20)).toBe(250);
+    }
+
+    const ui = readFileSync(resolve(__dirname, "../src/ui/multichain.tsx"), "utf8");
+    const components = readFileSync(resolve(__dirname, "../src/ui/components.tsx"), "utf8");
+    expect(components).toContain("bundledTokenLogo(t.symbol)");
+    expect(ui).toContain("TokenLogo t={{ symbol: row.symbol }}");
+    expect(ui).toContain('TokenLogo t={{ symbol: "SOL" }}');
+    expect(ui).toContain('TokenLogo t={{ symbol: "USDC" }}');
+    expect(ui).toContain("recentTokenSymbols(item.kind, item.amount, item.symbol)");
+    expect(ui).toContain("bundledSymbolsIn");
+    expect(ui).toContain('class="asset__chain"');
+    expect(ui).toContain('class="summary__token"');
+    expect(ui).toContain('class="chip-sym"');
+    expect(ui).toContain('class="with-logo"');
+    expect(`${ui}\n${components}`).not.toMatch(/https?:\/\/\S+\.(?:png|svg)/);
   });
 });
