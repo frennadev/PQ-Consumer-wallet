@@ -5,7 +5,7 @@ import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-v
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, classifyRecipient, formatImpact, formatToken, isOffCurve, parseDecimal, priceImpactLevel, quoteFresh, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, usdToRaw,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, classifyRecipient, formatImpact, formatToken, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, spendableLamports, swapActivityText, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -117,6 +117,20 @@ describe("solana send and quote decisions", () => {
     expect(quoteFresh(1_000, 1_000 + 29_000)).toBe(true);
     expect(quoteFresh(1_000, 1_000 + 30_000)).toBe(false);
     expect(usdToRaw("1.00", 9, 50)).toBe(20_000_000n);
+    const max = 34_245_525n;
+    const price = 1.91 / 0.03433;
+    expect(usdToRaw("1.91", 9, price)! > max).toBe(true);
+    expect(usdToRaw("1.91", 9, price, max)).toBe(max);
+    expect(usdToRaw("1.00", 9, price, max)).toBeLessThan(max);
+    expect(maxUsdText(max, 9, price)).toBe("1.90");
+    expect(vaultKeepLine()).toBe("Keeps 0.0239 SOL so your vault stays open");
+    expect(vaultKeepLine().toLowerCase()).not.toContain("fee");
+    expect(vaultKeepLine(BigInt(VAULT_RENT))).toContain("0.0239");
+    const freshQuote = { inAmount: max.toString(), inputMint: WSOL, outputMint: USDC, outAmount: "100", at: 1_000 };
+    expect(quoteMatchesSpend(freshQuote, max, WSOL, USDC, 1_000 + 1_000)).toBe(true);
+    expect(quoteMatchesSpend({ ...freshQuote, at: 1_000 }, max, WSOL, USDC, 1_000 + 30_000)).toBe(false);
+    expect(quoteMatchesSpend({ ...freshQuote, outAmount: "200" }, max + 1n, WSOL, USDC, 1_000)).toBe(false);
+    expect(swapActivityText("0.005", "0.28")).toEqual({ amount: "0.005 SOL to USDC", received: "0.28 USDC" });
     const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
     expect(jupiterQuotePath(WSOL, usdc, "1", null)).toContain("slippageBps=50");
     expect(jupiterQuotePath(WSOL, usdc, "1", 80, null, 100)).toContain("slippageBps=100");
@@ -143,6 +157,16 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain("Refresh quote");
     expect(ui).toContain("This quote expired");
     expect(ui).toContain("Waiting for the network");
+    expect(ui).toContain('class="result"');
+    expect(ui).toContain("shortAddr(done)");
+    expect(ui).toContain("View on Solscan");
+    expect(ui).toContain("swap-dock");
+    expect(ui).toContain("vaultKeepLine()");
+    expect(ui).toContain("Refreshing quote");
+    expect(ui).toContain(">Venue<");
+    expect(background).toContain("Minimum received");
+    expect(background).toContain("quoteMatchesSpend");
+    expect(logic).toContain("so your vault stays open");
     expect(ui).toContain(">Paste<");
     expect(ui).toContain("name.sol");
     expect(ui).toContain("solanaActivity");

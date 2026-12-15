@@ -843,7 +843,16 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .chip-opt { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: var(--r-pill); border: 1px solid var(--line); font: inherit; font-size: 12.5px; font-weight: 700; color: var(--muted); cursor: pointer; background: transparent; }
 .chip-opt.is-on { background: var(--primary-bg); color: var(--primary-text); border-color: transparent; }
 .sol-picks, .slip-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
-.sol-picks .chip-opt { min-height: 44px; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; }
+main.swap-screen { height: 580px; max-height: 100vh; box-sizing: border-box; overflow: hidden; gap: 8px; }
+.swap-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.swap-dock { flex: none; display: grid; grid-template-columns: 1.15fr 1.35fr; gap: 8px; padding-top: 4px; background: var(--ground); }
+.swap-dock .btn { white-space: nowrap; padding: 0 10px; }
+.swap-screen .sol-amount { padding: 10px 14px; gap: 4px; }
+.swap-screen .sol-amount input { min-height: 40px; font-size: 32px; }
+.swap-screen .preview__row { padding: 2px 0; border-top: 0; }
+.swap-screen .sol-quote .preview__row { padding: 5px 0; }
+.swap-screen .sol-quote { gap: 0; padding-top: 4px; padding-bottom: 4px; }
+.sol-picks .chip-opt { min-height: 56px; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; }
 .sol-picks .chip-opt small { font-weight: 600; }
 .addr-line { display: flex; gap: 8px; align-items: center; }
 .addr-line input { flex: 1; width: auto; }

@@ -10,7 +10,7 @@ import type { AccountView, PublicState } from "../shared/types.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
 import { aetherFeeLine, formatAmount } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, classifyRecipient, formatImpact, formatToken, parseDecimal, priceImpactLevel, quoteFresh, routeLabel, sendGate, spendableLamports, usdText, usdToRaw,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, classifyRecipient, formatImpact, formatToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, routeLabel, sendGate, spendableLamports, usdText, usdToRaw, vaultKeepLine,
 } from "../shared/solana-ux.js";
 
 export type ChainView = "all" | "solana" | "starknet";
@@ -151,6 +151,21 @@ export function SolanaHome({
     }
     return () => { live = false; };
   }, [index, selected?.id, state.settings.solanaCluster, refresh]);
+  useEffect(() => {
+    const id = selected?.id;
+    const waiting = activity.filter((row) => row.status === "pending").map((row) => row.signature);
+    if (!id || waiting.length === 0) return;
+    let live = true;
+    const timer = setInterval(() => {
+      rpc<SolanaActivity[]>("solanaActivity", { accountId: id }).then((rows) => {
+        if (!live) return;
+        const confirmed = rows.some((row) => waiting.includes(row.signature) && row.status === "confirmed");
+        setActivity(rows);
+        if (confirmed) onRefresh?.();
+      }).catch(() => {});
+    }, 2500);
+    return () => { live = false; clearInterval(timer); };
+  }, [activity, selected?.id]);
 
   const strk = selected?.balances?.STRK;
   const strkText = strk ? (Number(strk) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "0";
@@ -172,6 +187,7 @@ export function SolanaHome({
         confirmLabel="Sign with Ed25519"
         onBack={() => setPreview(null)}
         onDone={() => { setPreview(null); onRefresh?.(); }}
+        onRefresh={onRefresh}
         onSend={() => rpc("solanaSend", { holdId: preview.holdId })}
       />
     );
@@ -287,7 +303,7 @@ export function SolanaHome({
                 <li class="asset" key={item.signature}>
                   <span class="asset__name">
                     <span>{item.kind === "swap" ? "Swap" : "Send"} {item.amount}</span>
-                    <small>{item.status === "pending" ? "Pending" : item.status === "failed" ? "Failed" : "Confirmed"}{item.to ? ` · ${shortAddr(item.to)}` : ""}</small>
+                    <small>{item.status === "pending" ? "Pending" : item.status === "failed" ? "Failed" : "Confirmed"}{item.received ? ` · Received ${item.received}` : ""}{item.to ? ` · ${shortAddr(item.to)}` : ""}</small>
                   </span>
                   <span class="asset__value"><a class="link" href={solscan(overview.clusterLabel, item.signature)} target="_blank" rel="noreferrer">Explorer</a></span>
                 </li>
@@ -302,12 +318,14 @@ export function SolanaHome({
   );
 }
 
-const HIDDEN_LINES = new Set(["Action", "Amount", "You pay", "You receive", "To"]);
+const HIDDEN_LINES = new Set(["Action", "Amount", "You pay", "To"]);
 
-export function TxPreview({ preview, onSend, onBack, onDone, confirmLabel = "Sign with Ed25519 + Falcon" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; onDone?: () => void; confirmLabel?: string }) {
+export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmLabel = "Sign with Ed25519 + Falcon" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; onDone?: () => void; onRefresh?: () => void; confirmLabel?: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [status, setStatus] = useState<"pending" | "confirmed" | "failed" | null>(null);
+  const refreshRef = useRef(onRefresh);
+  refreshRef.current = onRefresh;
   const amount = preview.lines.find((line) => line.label === "Amount" || line.label === "You pay");
   const to = preview.lines.find((line) => line.label === "To");
   const rest = preview.lines.filter((line) => !HIDDEN_LINES.has(line.label));
@@ -319,16 +337,18 @@ export function TxPreview({ preview, onSend, onBack, onDone, confirmLabel = "Sig
     if (!done) { setStatus(null); return; }
     let live = true;
     let tries = 0;
+    let told = false;
     const tick = async () => {
       try {
         const row = await rpc<{ status: "pending" | "confirmed" | "failed" }>("solanaStatus", { signature: done });
         if (!live) return;
         setStatus(row.status);
+        if (row.status === "confirmed" && !told) { told = true; refreshRef.current?.(); }
         if (row.status !== "pending") return;
       } catch {
         if (live) setStatus("pending");
       }
-      if (live && ++tries < 8) setTimeout(tick, 2000);
+      if (live && ++tries < 30) setTimeout(tick, 2000);
     };
     setStatus("pending");
     void tick();
@@ -340,6 +360,29 @@ export function TxPreview({ preview, onSend, onBack, onDone, confirmLabel = "Sig
   const simText = simKind === "ok" ? "Simulation succeeded" : simFriendly?.text || "This cannot be sent yet.";
   const reject = () => { if (preview.holdId) rpc("solanaDrop", { holdId: preview.holdId }); onBack(); };
   const finish = () => (onDone ?? onBack)();
+  if (done) {
+    const failed = status === "failed";
+    const title = failed ? "Failed" : status === "confirmed" ? "Confirmed" : "Submitted";
+    const venue = preview.lines.find((line) => line.label === "Venue")?.value;
+    return (
+      <main>
+        <Header title="Sent" onBack={finish} />
+        <section class="result">
+          <span class={`result__icon${failed ? " result__icon--bad" : status === "confirmed" ? "" : " result__icon--wait"}`}><Icon name={failed ? "alert" : "check"} size={28} /></span>
+          <h2 class="result__title">{title}</h2>
+          <p class={`tx-state${failed ? " tx-state--bad" : ""}`} role="status">
+            {status === "confirmed" ? <><Icon name="check" size={14} />Confirmed on Solana</>
+              : failed ? <><Icon name="alert" size={14} />The network rejected this transaction. The vault did not change.</>
+                : <><span class="spinner spinner--xs" aria-hidden="true" />Waiting for the network.</>}
+          </p>
+          {venue && <p class="muted small">Venue · {venue}</p>}
+          <span class="addr-cell"><code title={done}>{shortAddr(done)}</code><Copy text={done} bare what="signature" /></span>
+          <a class="btn ghost" href={solscan(preview.cluster, done)} target="_blank" rel="noreferrer">View on Solscan<Icon name="external" size={14} /></a>
+          <Btn onClick={finish}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
   return (
     <main>
       <Header title="Review" onBack={reject} right={<span class="preview__cluster">Solana {preview.cluster}</span>} />
@@ -370,24 +413,11 @@ export function TxPreview({ preview, onSend, onBack, onDone, confirmLabel = "Sig
         </div>
       </section>
       <Err msg={err} />
-      {done && (
-        <>
-          <p class="ok-line">{status === "confirmed" ? "Confirmed" : status === "failed" ? "Failed" : "Submitted"}</p>
-          {status === "pending" && <p class="muted small">Waiting for the network.</p>}
-          {status === "failed" && <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>The network rejected this transaction. The vault did not change.</span></p>}
-          <div class="preview__row"><span>Signature</span><b><code>{done}</code> <Copy text={done} bare /></b></div>
-          <a class="btn ghost" href={solscan(preview.cluster, done)} target="_blank" rel="noreferrer">View on Solscan<Icon name="external" size={14} /></a>
-        </>
-      )}
       <div class="preview-actions">
-        {done ? <Btn onClick={finish}>Done</Btn> : (
-          <>
-            <Btn kind="ghost" onClick={reject}>Reject</Btn>
-            <Btn disabled={!preview.holdId} onClick={async () => {
-              try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-            }}>{confirmLabel}</Btn>
-          </>
-        )}
+        <Btn kind="ghost" onClick={reject}>Reject</Btn>
+        <Btn disabled={!preview.holdId} onClick={async () => {
+          try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+        }}>{confirmLabel}</Btn>
       </div>
     </main>
   );
@@ -417,6 +447,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index
   const [lookupErr, setLookupErr] = useState<string | null>(null);
   const [pasteHint, setPasteHint] = useState<string | null>(null);
   const [ask, setAsk] = useState(0);
+  const [pinMax, setPinMax] = useState(false);
   useEffect(() => {
     let live = true;
     rpc<SolanaOverview>("solanaOverview", { index, accountId }).then((o) => { if (live) setOverview(o); }).catch(() => {});
@@ -465,12 +496,13 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index
     return () => { live = false; clearTimeout(timer); };
   }, [to, selected.mint, ask]);
   if (preview) {
-    return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onRefresh={onRefresh} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
   const sendingSol = selected.mint === "SOL";
-  const raw = usd ? (price ? usdToRaw(amount, selected.decimals, price) : null) : parseDecimal(amount, selected.decimals);
+  const cap = sendingSol ? spendableLamports(BigInt(overview?.sol || "0")) : BigInt(selected.amount || "0");
+  const raw = pinMax ? cap : usd ? (price ? usdToRaw(amount, selected.decimals, price, cap) : null) : parseDecimal(amount, selected.decimals);
   const amountInvalid = amount.trim() !== "" && (usd ? parseDecimal(amount, 2) : parseDecimal(amount, selected.decimals)) == null;
-  const spendable = sendingSol ? spendableLamports(BigInt(overview?.sol || "0")) : BigInt(selected.amount || "0");
+  const spendable = cap;
   const gate = sendGate({
     raw: to,
     resolved,
@@ -494,21 +526,23 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index
   const reviewDisabled = missing || !overview || !amount.trim() || !gate.address || !!gate.block || checking || !!lookupErr || (usd && !price);
   const max = () => {
     if (!overview) return;
-    if (usd && price) {
-      const dollars = Number(spendable) / 10 ** selected.decimals * price;
-      setAmount(dollars > 0 ? dollars.toFixed(2) : "0");
-      return;
-    }
-    setAmount(formatToken(spendable, selected.decimals, selected.decimals));
+    setPinMax(true);
+    if (usd && price) setAmount(maxUsdText(spendable, selected.decimals, price));
+    else setAmount(formatToken(spendable, selected.decimals, selected.decimals));
   };
   const toggleUsd = () => {
     if (!price) return;
+    if (pinMax) {
+      setUsd(!usd);
+      setAmount(!usd ? maxUsdText(spendable, selected.decimals, price) : formatToken(spendable, selected.decimals, selected.decimals));
+      return;
+    }
     if (!usd) {
       const token = parseDecimal(amount, selected.decimals);
       setAmount(token != null && token > 0n ? (Number(token) / 10 ** selected.decimals * price).toFixed(2) : "");
       setUsd(true);
     } else {
-      const token = usdToRaw(amount, selected.decimals, price);
+      const token = usdToRaw(amount, selected.decimals, price, spendable);
       setAmount(token != null && token > 0n ? formatToken(token, selected.decimals, selected.decimals) : "");
       setUsd(false);
     }
@@ -532,13 +566,18 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index
       <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
       <p class="muted small">Leaves the vault only when both Ed25519 and Falcon-512 sign. There is no Ed25519-only send.</p>
       {missing && <p class="notice" role="status"><Icon name="info" size={16} /><span>This vault is not on chain yet. Create it first.</span></p>}
-      {assets.length > 1 && (
+      {!overview ? (
+        <div class="sol-picks" aria-hidden="true">
+          <span class="chip-opt"><Skeleton w="4.2rem" /></span>
+          <span class="chip-opt"><Skeleton w="4.2rem" /></span>
+        </div>
+      ) : assets.length > 1 && (
         <div class="sol-picks" role="listbox" aria-label="Token">
           {assets.map((row) => {
             const rowPrice = prices[row.mint === "SOL" ? WSOL : row.mint];
             const rowUsd = rowPrice ? usdText(BigInt(row.amount || "0"), row.decimals, rowPrice) : null;
             return (
-              <button type="button" key={row.mint} class={`chip-opt${row.mint === selected.mint ? " is-on" : ""}`} aria-pressed={row.mint === selected.mint} onClick={() => { setMint(row.mint); setAmount(""); }}>
+              <button type="button" key={row.mint} class={`chip-opt${row.mint === selected.mint ? " is-on" : ""}`} aria-pressed={row.mint === selected.mint} onClick={() => { setPinMax(false); setMint(row.mint); setAmount(""); }}>
                 {row.symbol}
                 <small>{formatToken(BigInt(row.amount || "0"), row.decimals)}{rowUsd ? ` · ${rowUsd}` : ""}</small>
               </button>
@@ -554,8 +593,9 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh }: { index
             <button type="button" class="btn btn--ghost" onClick={max}>Max</button>
           </span>
         </div>
-        <input id="sol-amt" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
+        <input id="sol-amt" inputMode="decimal" value={amount} onInput={(e) => { setPinMax(false); setAmount((e.target as HTMLInputElement).value); }} placeholder="0" />
         <span class="muted small">Balance: {balance == null ? <Skeleton w="6ch" /> : <>{balance} {selected.symbol}{balanceUsd ? ` · ${balanceUsd}` : ""}</>}{equivalent ? ` · ${equivalent}` : ""}</span>
+        {sendingSol && <span class="muted small">{vaultKeepLine()}</span>}
       </div>
       <label class="label" for="sol-to">To</label>
       <div class="addr-line">
@@ -623,10 +663,13 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     setErr(null);
     try {
       const row = await rpc<Quote>("jupiterQuote", { inputMint: WSOL, outputMint: usdc, amount: units.toString(), slippageBps: slip });
-      if (id === gen.current) setQuote({ ...row, at: Date.now() });
+      if (id === gen.current) {
+        const at = Date.now();
+        setNow(at);
+        setQuote({ ...row, at });
+      }
     } catch (e) {
       if (id !== gen.current) return;
-      setQuote(null);
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
       if (id === gen.current) setQuoting(false);
@@ -639,10 +682,22 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     const timer = setTimeout(() => { void quoteNow(units); }, 400);
     return () => clearTimeout(timer);
   }, [amount, slip, short]);
+  const refreshed = useRef<number | null>(null);
+  useEffect(() => {
+    if (!quote || short || raw == null || raw <= 0n) return;
+    if (refreshed.current === quote.at) return;
+    const units = raw;
+    const wait = Math.max(0, quote.at + QUOTE_TTL_MS - Date.now());
+    const timer = setTimeout(() => {
+      refreshed.current = quote.at;
+      void quoteNow(units);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [quote?.at, short, raw]);
   if (preview) {
-    return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onRefresh={onRefresh} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
-  const fresh = quote ? quoteFresh(quote.at, now) : false;
+  const fresh = quote ? quoteFresh(quote.at, Math.max(now, quote.at)) : false;
   const left = quote ? Math.max(0, Math.ceil((QUOTE_TTL_MS - (now - quote.at)) / 1000)) : 0;
   const impact = Number(quote?.priceImpactPct);
   const level = priceImpactLevel(impact);
@@ -650,54 +705,56 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const rate = quote && Number(quote.inAmount) > 0 ? (Number(quote.outAmount) / 1e6) / (Number(quote.inAmount) / 1e9) : 0;
   const minimum = quote?.otherAmountThreshold ?? quote?.outAmount;
   const solBalance = overview ? formatToken(BigInt(overview.sol || "0"), 9) : null;
+  const reviewQuote = async () => {
+    if (!quote) return;
+    setErr(null);
+    try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount, slippageBps: slip, quote })); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
   return (
-    <main>
+    <main class="swap-screen">
       <Header title="Swap" onBack={onBack} />
-      <div class="preview__row"><span>Pay</span><b>SOL{solBalance == null ? "" : ` · ${solBalance}`}</b></div>
-      <div class="preview__row"><span>Receive</span><b>USDC</b></div>
-      <div class="sol-amount">
-        <span class="label">SOL to USDC</span>
-        <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-        {solBalance == null && <span class="muted small"><Skeleton w="6ch" /></span>}
+      <div class="swap-scroll">
+        <div class="preview__row"><span>Pay SOL</span><b>Receive USDC{solBalance == null ? "" : ` · ${solBalance}`}</b></div>
+        <div class="sol-amount">
+          <span class="label">SOL to USDC</span>
+          <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
+          {solBalance == null && <span class="muted small"><Skeleton w="6ch" /></span>}
+        </div>
+        <div class="slip-row" role="radiogroup" aria-label="Slippage">
+          {SLIPPAGE.map((row) => (
+            <label class="chip-opt" key={row.bps}>
+              <input type="radio" name="slippage" checked={slip === row.bps} onChange={() => setSlip(row.bps)} />
+              {row.label}
+            </label>
+          ))}
+        </div>
+        {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>Not enough SOL. Max leaves a reserve in the vault for rent.</span></p>}
+        {badAmount && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>Use at most 9 decimal places.</span></p>}
+        {quote && !short && (
+          <section class="sol-quote">
+            <div class="preview__row"><span>You pay</span><b>{formatAmount(quote.inAmount, 9)} SOL</b></div>
+            <div class="preview__row sol-quote__receive"><span>You receive</span><b>{formatAmount(quote.outAmount, 6)} USDC</b></div>
+            {minimum && <div class="preview__row"><span>Minimum received</span><b>{formatAmount(minimum, 6)} USDC</b></div>}
+            <div class="preview__row"><span>Price impact</span><b>{formatImpact(impact)}</b></div>
+            <div class="preview__row"><span>Venue</span><b>{routeLabel(quote.routePlan)}</b></div>
+            {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
+            <p class="sol-rate">{`1 SOL ≈ ${rate.toLocaleString("en-US", { maximumFractionDigits: 4 })} USDC · ${quoting ? "Refreshing quote…" : fresh ? `Expires in ${left}s` : "This quote expired. Refresh it."}`}</p>
+            {(level === "high" || level === "severe") && (
+              <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>Price impact is {formatImpact(impact)}. The price moved a lot for this size. Swap less, or wait.</span></p>
+            )}
+          </section>
+        )}
+        <More summary="Details">
+          <p class="muted small">Both Ed25519 and Falcon-512 sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
+        </More>
+        <Err msg={err} />
+        {err && <Btn kind="ghost" onClick={() => { if (raw && raw > 0n && !short) void quoteNow(raw); }}>Try again</Btn>}
       </div>
-      <div class="slip-row" role="radiogroup" aria-label="Slippage">
-        {SLIPPAGE.map((row) => (
-          <label class="chip-opt" key={row.bps}>
-            <input type="radio" name="slippage" checked={slip === row.bps} onChange={() => setSlip(row.bps)} />
-            {row.label}
-          </label>
-        ))}
+      <div class="swap-dock">
+        <Btn kind="ghost" disabled={!raw || raw <= 0n || short || quoting} onClick={() => { if (raw && raw > 0n) void quoteNow(raw); }}>Refresh quote</Btn>
+        <Btn disabled={!quote || !fresh || short || quoting} onClick={reviewQuote}>Review</Btn>
       </div>
-      {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>Not enough SOL. Max leaves a reserve in the vault for rent.</span></p>}
-      {badAmount && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>Use at most 9 decimal places.</span></p>}
-      {quote && !short && (
-        <section class="sol-quote">
-          <div class="preview__row"><span>You pay</span><b>{formatAmount(quote.inAmount, 9)} SOL</b></div>
-          <div class="preview__row sol-quote__receive"><span>You receive</span><b>{formatAmount(quote.outAmount, 6)} USDC</b></div>
-          {minimum && <div class="preview__row"><span>Minimum received</span><b>{formatAmount(minimum, 6)} USDC</b></div>}
-          <div class="preview__row"><span>Price impact</span><b>{formatImpact(impact)}</b></div>
-          <div class="preview__row"><span>Route</span><b>{routeLabel(quote.routePlan)}</b></div>
-          {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
-          <p class="sol-rate">{`1 SOL ≈ ${rate.toLocaleString("en-US", { maximumFractionDigits: 4 })} USDC`}</p>
-          <p class="muted small">{fresh ? `Quote expires in ${left}s` : "This quote expired. Refresh it."}</p>
-          {(level === "high" || level === "severe") && (
-            <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>Price impact is {formatImpact(impact)}. The price moved a lot for this size. Swap less, or wait.</span></p>
-          )}
-        </section>
-      )}
-      <More summary="Details">
-        <p class="muted small">Both Ed25519 and Falcon-512 sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
-      </More>
-      <Err msg={err} />
-      {err && <Btn kind="ghost" onClick={() => { if (raw && raw > 0n && !short) void quoteNow(raw); }}>Try again</Btn>}
-      {quote && fresh && !short ? (
-        <Btn onClick={async () => {
-          setErr(null);
-          try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount, slippageBps: slip })); }
-          catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-        }}>Review</Btn>
-      ) : null}
-      <Btn kind="ghost" disabled={!raw || raw <= 0n || short || quoting} onClick={() => { if (raw && raw > 0n) void quoteNow(raw); }}>Refresh quote</Btn>
     </main>
   );
 }

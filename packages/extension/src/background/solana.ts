@@ -16,10 +16,10 @@ import {
   spendMessage, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isOffCurve, parseDecimal, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports,
+  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, swapActivityText,
 } from "../shared/solana-ux.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { TOKEN_ACCOUNT_SIZE, compileSignerSweep, compileSplitSwap, feeCharge, feeMintDisplay, feeMintForSwap, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { TOKEN_ACCOUNT_SIZE, compileSignerSweep, compileSplitSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -168,6 +168,7 @@ interface SolanaBook {
   kind: "send" | "swap";
   symbol: string;
   amount: string;
+  received?: string;
   to?: string;
 }
 
@@ -803,7 +804,7 @@ async function sweepSigner(index: number, accountId: string): Promise<{ swept: b
   }
 }
 
-export async function prepareSolSwap(index: number, accountId: string, sol: string, slippageBps = 50): Promise<SolanaPreview & { holdId: string }> {
+export async function prepareSolSwap(index: number, accountId: string, sol: string, slippageBps = 50, given?: unknown): Promise<SolanaPreview & { holdId: string }> {
   const c = await cluster();
   const meta = SOLANA_CLUSTERS[c];
   if (!meta.jupiter) throw new Error("Swaps run on Solana mainnet");
@@ -884,19 +885,30 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
       bytes.set(signEd25519(bytes.subarray(0, messageLen), keys.ed.secretKey), messageLen + slot * 64);
       const impact = Number(quote.priceImpactPct);
       const after = BigInt(overview.sol || "0") - plan.net;
+      const lines = swapPreviewLines(
+        { symbol: "SOL", amount: plan.net.toString(), decimals: 9, mint: WSOL },
+        { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
+        inner.length,
+        aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol } : undefined,
+      );
+      const receive = lines.find((line) => line.label === "You receive");
+      if (receive) receive.value = `${formatAmount(quote.outAmount, 6)} USDC`;
+      const receiveAt = lines.findIndex((line) => line.label === "You receive");
+      if (receiveAt >= 0) {
+        lines.splice(receiveAt + 1, 0, {
+          label: "Minimum received",
+          value: `${formatAmount(quote.otherAmountThreshold ?? quote.outAmount, 6)} USDC`,
+        });
+      }
+      const venue = routeLabel(quote.routePlan);
       const preview: SolanaPreview = {
         cluster: meta.label,
         address: overview.address,
         nonce: overview.nonce,
         lines: [
-          ...swapPreviewLines(
-            { symbol: "SOL", amount: plan.net.toString(), decimals: 9, mint: WSOL },
-            { symbol: "USDC", amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: 6, mint: meta.usdc },
-            inner.length,
-            aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol } : undefined,
-          ),
+          ...lines,
           { label: "Price impact", value: formatImpact(impact) },
-          { label: "Venue", value: routeLabel(quote.routePlan) },
+          { label: "Venue", value: venue },
           { label: "Network fee", value: "Paid by the relayer" },
           { label: "Slippage", value: `${(slip / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%` },
           { label: "Balance after", value: `${formatToken(after < 0n ? 0n : after, 9)} SOL` },
@@ -905,24 +917,36 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
         feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
         relayer: info?.url,
       };
+      const activity = swapActivityText(formatToken(plan.net, 9), formatAmount(quote.outAmount, 6));
       return finishHold(preview, bytes, info, {
         accountId,
         kind: "swap",
         symbol: "SOL",
-        amount: formatToken(plan.net, 9),
+        amount: activity.amount,
+        received: activity.received,
       });
     } finally {
       keys.ed.secretKey.fill(0);
     }
   };
   await recoverSignerLeftover(index, accountId);
-  const quote = await jupiterQuote(WSOL, meta.usdc, lamports.toString(), true, slip);
+  const offered = quoteMatchesSpend(given as { inAmount?: string; inputMint?: string; outputMint?: string; outAmount?: string; at?: number }, lamports, WSOL, meta.usdc)
+    ? stripQuoteClock(given)
+    : null;
+  const quote = offered ?? await jupiterQuote(WSOL, meta.usdc, lamports.toString(), true, slip);
   try {
     return await compile(quote);
   } catch (error) {
     if (!quote.aetherFee || !feeMadeRouteUnusable(error)) throw error;
     return compile(await jupiterQuote(WSOL, meta.usdc, lamports.toString(), false, slip));
   }
+}
+
+/** Drop the screen's clock so Jupiter sees the quote it issued. */
+function stripQuoteClock(given: unknown): Awaited<ReturnType<typeof jupiterQuote>> {
+  const row = { ...(given as Record<string, unknown>) };
+  delete row.at;
+  return row as Awaited<ReturnType<typeof jupiterQuote>>;
 }
 
 async function finishHold(preview: SolanaPreview, bytes: Uint8Array, info: { url: string } | null, book?: SolanaBook): Promise<SolanaPreview & { holdId: string }> {
