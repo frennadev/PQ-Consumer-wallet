@@ -133,6 +133,8 @@ export interface PublicState {
   selectedId: string | null;
   settings: Settings;
   connections: string[];
+  /** Which chain each connected site last used. Absent entries are Starknet. */
+  connectionChains?: Record<string, "solana" | "starknet">;
 }
 
 /** Pending dapp request shown in the approval window. */
@@ -142,7 +144,7 @@ export type ApprovalRequest =
   | { id: string; origin: string; kind: "signTypedData"; typedData: unknown; accountId: string }
   | { id: string; origin: string; kind: "solanaConnect"; accountId: string }
   | { id: string; origin: string; kind: "solanaMessage"; accountId: string; keyIndex: number; message: string }
-  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string };
+  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string; holdId?: string; send?: boolean };
 
 export const MIGRATION_STEPS = ["Check the account", "Send upgrade + migrate", "Read keys back from chain", "Hybrid test transfer"] as const;
 

@@ -184,6 +184,15 @@ const solanaWallet = Object.freeze({
         return { accounts: [solanaAccount] };
       },
     }),
+    "standard:disconnect": Object.freeze({
+      version: "1.0.0",
+      async disconnect() {
+        await request({ type: "solana_disconnect" }).catch(() => {});
+        solanaAccount = null;
+        const change = Object.freeze({ accounts: [] as StdAccount[] });
+        solanaListeners.forEach((l) => { try { l(change); } catch { /* listener error */ } });
+      },
+    }),
     "standard:events": Object.freeze({
       version: "1.0.0",
       on(event: string, listener: (change: Change) => void) {
@@ -192,26 +201,66 @@ const solanaWallet = Object.freeze({
         return () => { solanaListeners.delete(listener); };
       },
     }),
-    // A message is signed with Ed25519 only, and never if it is a vault spend.
+    // A message is signed with the vault's Ed25519 key. It is refused when the bytes are a vault spend.
+    // Dapps that verify the signature against the vault address will fail: that address is a program address.
     "solana:signMessage": Object.freeze({
       version: "1.0.0",
-      async signMessage({ message }: { message: Uint8Array }) {
-        let text = "";
-        for (const b of message) text += String.fromCharCode(b);
-        const signature = await request({ type: "solana_signMessage", params: { message: btoa(text) } });
-        return { signature: Uint8Array.from(atob(String(signature)), (c) => c.charCodeAt(0)) };
+      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      async signMessage(...inputs: { message: Uint8Array }[]) {
+        const out = [];
+        for (const input of inputs) {
+          let text = "";
+          for (const b of input.message) text += String.fromCharCode(b);
+          const signature = await request({ type: "solana_signMessage", params: { message: btoa(text) } });
+          out.push({ signedMessage: input.message, signature: Uint8Array.from(atob(String(signature)), (c) => c.charCodeAt(0)) });
+        }
+        return out;
       },
     }),
-    // Spends are not signed here. The vault needs both keys, and the wallet builds that transaction.
     "solana:signTransaction": Object.freeze({
       version: "1.0.0",
-      async signTransaction() {
-        await request({ type: "solana_signTransaction" });
-        throw new Error("Solana spends go through the hybrid vault");
+      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      async signTransaction(...inputs: { transaction: Uint8Array }[]) {
+        return signSolana(inputs.map((input) => input.transaction), false);
+      },
+    }),
+    "solana:signAllTransactions": Object.freeze({
+      version: "1.0.0",
+      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      async signAllTransactions(...inputs: { transaction: Uint8Array }[]) {
+        return signSolana(inputs.map((input) => input.transaction), false);
+      },
+    }),
+    "solana:signAndSendTransaction": Object.freeze({
+      version: "1.0.0",
+      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      async signAndSendTransaction(...inputs: { transaction: Uint8Array }[]) {
+        const signed = await signSolana(inputs.map((input) => input.transaction), true);
+        return signed.map((row) => ({ signature: row.signature }));
       },
     }),
   }),
 });
+
+function bytesToB64(bytes: Uint8Array): string {
+  let text = "";
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text);
+}
+function b64ToBytes(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+}
+
+async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> {
+  const prepared = await request({
+    type: "solana_signTransaction",
+    params: { transactions: transactions.map(bytesToB64), send },
+  }) as { transactions?: string[]; signatures?: string[]; error?: string };
+  if (prepared?.error) throw new Error(prepared.error);
+  const txs = prepared?.transactions ?? [];
+  const sigs = prepared?.signatures ?? [];
+  return txs.map((tx, i) => ({ signedTransaction: b64ToBytes(tx), signature: b58(sigs[i] ?? "") }));
+}
 
 const registerWith = (api: { register?: (w: unknown) => unknown } | undefined) => {
   try { api?.register?.(standardWallet); } catch { /* app error */ }

@@ -859,6 +859,8 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
       <Btn disabled={!funded || busy} onClick={estimate}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
+      <Btn kind="ghost" disabled={busy} onClick={async () => { setBusy(true); try { setErr(null); await rpc("activateSponsored", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } }}>Deploy without STRK</Btn>
+      <p class="small muted">Deploy without STRK uses a paymaster. The API key stays on the relayer. If it is not configured, this says so and nothing is sent.</p>
       <Err msg={err} />
     </div>
   );
@@ -1005,6 +1007,7 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
                 catch (e) { setErr(errMsg(e)); setProgress(await rpc("migrationProgress")); }
                 finally { setRunning(false); }
               }}>{rescue ? "Register keys now" : "Upgrade now"}</Btn>
+              {!rescue && <Btn kind="ghost" onClick={async () => { try { setErr(null); setProgress(await rpc("upgradeSponsored", { id: account.id })); } catch (e) { setErr(errMsg(e)); } }}>Upgrade without STRK</Btn>}
             </>
           )}
           {progress && (
@@ -1276,7 +1279,7 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
             return (
               <div class="set-row" key={o}>
                 <SiteIcon origin={o} class="set-row__icon set-row__icon--site" size={18} />
-                <span class="set-row__text"><strong>{host}</strong></span>
+                <span class="set-row__text"><strong>{host}</strong><small>{state.connectionChains?.[o] === "solana" ? "Solana vault" : "Starknet"}</small></span>
                 <button type="button" class="set-pill" onClick={async () => { await rpc("disconnect", { origin: o }); setConnections(connections.filter((x) => x !== o)); }}>Disconnect</button>
               </div>
             );

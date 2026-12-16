@@ -174,12 +174,14 @@ export function TokenPage({
   const swap = canSwapToken(chain, symbol);
   const priceMint = chain === "solana" ? (symbol === "SOL" ? WSOL : address) : "";
   const [price, setPrice] = useState<number | undefined>();
+  const [chart, setChart] = useState<number[]>([]);
   useEffect(() => {
     if (!priceMint) return;
     let live = true;
     rpc<Record<string, number>>("solanaPrices", { mints: [priceMint] }).then((row) => { if (live) setPrice(row[priceMint]); }).catch(() => {});
+    if (chain === "solana") rpc<number[]>("solanaChart", { mint: priceMint }).then((row) => { if (live) setChart(row); }).catch(() => {});
     return () => { live = false; };
-  }, [priceMint]);
+  }, [priceMint, chain]);
   const fetched = useStarknetTokenLines(chain === "starknet" ? accountId : undefined, symbol, address);
   const lines = activity ?? fetched;
   let usd = givenUsd ?? null;
@@ -194,6 +196,17 @@ export function TokenPage({
         <b class="summary__amount num">{balance} {symbol}</b>
         {usd && <span class="summary__usd num">{usd}</span>}
       </div>
+      {chart.length > 1 && (
+        <svg class="spark" viewBox="0 0 120 36" role="img" aria-label="Price over the last day">
+          <polyline fill="none" stroke="currentColor" strokeWidth="1.5" points={chart.map((n, i) => {
+            const min = Math.min(...chart);
+            const max = Math.max(...chart);
+            const x = (i / (chart.length - 1)) * 120;
+            const y = max === min ? 18 : 32 - ((n - min) / (max - min)) * 28;
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+          }).join(" ")} />
+        </svg>
+      )}
       <section class="preview">
         <div class="preview__row">
           <span>{addressLabel}</span>
@@ -255,6 +268,61 @@ export function useSolanaAddresses(accounts: { id: string; keyIndex: number }[],
   return map;
 }
 
+function ImportSol({ index, accountId, onBack }: { index: number; accountId: string; onBack: () => void }) {
+  const [words, setWords] = useState("");
+  const [key, setKey] = useState("");
+  const [preview, setPreview] = useState<{ address: string; explanation: string; sol: string; tokens: { mint: string; symbol: string; amount: string; decimals: number; nft: boolean }[]; batches: number } | null>(null);
+  const [sigs, setSigs] = useState<string[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const look = async () => {
+    setBusy(true); setErr(null);
+    try { setPreview(await rpc("solanaImportPreview", { accountId, index, mnemonic: words, privateKey: key })); setWords(""); setKey(""); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  if (sigs.length) {
+    return (
+      <main>
+        <Header title="Moved" onBack={onBack} />
+        <section class="result">
+          <h2 class="result__title">In the vault</h2>
+          <p class="muted small">The imported key was wiped from memory. It was never saved.</p>
+          {sigs.map((sig) => <a key={sig} class="btn ghost" href={`https://solscan.io/tx/${sig}`} target="_blank" rel="noreferrer">View on Solscan</a>)}
+          <Btn onClick={onBack}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
+  return (
+    <main>
+      <Header title="Move a wallet" onBack={async () => { await rpc("solanaImportCancel"); onBack(); }} />
+      {!preview ? (
+        <section class="stack">
+          <p class="lede">Phantom and Solflare use an ordinary Ed25519 key. Paste the recovery words or the private key. It stays in memory for this move only, and it is never saved or written to a log.</p>
+          <label class="label" for="import-words">Recovery words</label>
+          <textarea id="import-words" class="field" value={words} onInput={(e) => setWords((e.target as HTMLTextAreaElement).value)} spellcheck={false} autoCapitalize="off" />
+          <label class="label" for="import-key">Or private key</label>
+          <input id="import-key" class="field input--mono" type="password" value={key} onInput={(e) => setKey((e.target as HTMLInputElement).value)} autoComplete="off" />
+          <Err msg={err} />
+          <Btn disabled={busy || (!words.trim() && !key.trim())} onClick={look}>Show funds</Btn>
+        </section>
+      ) : (
+        <section class="stack">
+          <p class="notice"><Icon name="alert" size={16} /><span>{preview.explanation}</span></p>
+          <p class="muted small">From <code>{shortAddr(preview.address)}</code> · {preview.batches} transaction{preview.batches === 1 ? "" : "s"}</p>
+          <p class="num">{(Number(preview.sol) / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL</p>
+          <ul class="assets">
+            {preview.tokens.map((row) => <li class="asset" key={row.mint}><span class="asset__name">{row.symbol}<small>{row.nft ? "NFT" : "Token"}</small></span><b>{tokenText(row.amount, row.decimals)}</b></li>)}
+          </ul>
+          <Err msg={err} />
+          <Btn disabled={busy} onClick={async () => { setBusy(true); try { const row = await rpc<{ signatures: string[] }>("solanaImportRun", { accountId, index }); setSigs(row.signatures); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }}>Move into the vault</Btn>
+        </section>
+      )}
+    </main>
+  );
+}
+
 export function SolanaHome({
   state, selected, view, onView, go, onStarknet, reload, refresh = 0, onRefresh,
 }: {
@@ -280,6 +348,9 @@ export function SolanaHome({
   const [tray, setTray] = useState(false);
   const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string } | null>(null);
   const [sendMint, setSendMint] = useState<string | null>(null);
+  const [scheme, setScheme] = useState<"falcon" | "mldsa">("falcon");
+  const [importing, setImporting] = useState(false);
+  const [chainRows, setChainRows] = useState<{ signature: string; title: string; detail: string; status: string }[]>([]);
   const [tokenSwap, setTokenSwap] = useState(false);
   const addresses = useSolanaAddresses(state.accounts, tray);
   const index = selected?.keyIndex ?? 0;
@@ -289,6 +360,7 @@ export function SolanaHome({
     rpc<SolanaOverview>("solanaOverview", { index, accountId: selected?.id ?? "" }).then((o) => { if (live) setOverview(o); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); }).finally(() => { if (live) setRefreshing(false); });
     if (selected?.id) {
       rpc<SolanaActivity[]>("solanaActivity", { accountId: selected.id }).then((rows) => { if (live) setActivity(rows); }).catch(() => {});
+      rpc<{ signature: string; title: string; detail: string; status: string }[]>("solanaHistory", { accountId: selected.id, index }).then((rows) => { if (live) setChainRows(rows); }).catch(() => {});
     }
     return () => { live = false; };
   }, [index, selected?.id, state.settings.solanaCluster, refresh]);
@@ -314,10 +386,11 @@ export function SolanaHome({
   const create = async () => {
     setCreating(true);
     setErr(null);
-    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "" })); }
+    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
+  if (importing) return <ImportSol index={index} accountId={selected?.id ?? ""} onBack={() => setImporting(false)} />;
   if (sendMint !== null) {
     return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
   }
@@ -450,7 +523,14 @@ export function SolanaHome({
         )}
       </Sky>
       {overview && !overview.exists && !overview.error && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
+      {overview && !overview.exists && (
+        <div class="slip-row" role="radiogroup" aria-label="Post-quantum scheme">
+          <button type="button" class={`chip-opt${scheme === "falcon" ? " is-on" : ""}`} onClick={() => setScheme("falcon")}>Falcon-512</button>
+          <button type="button" class={`chip-opt${scheme === "mldsa" ? " is-on" : ""}`} onClick={() => setScheme("mldsa")}>ML-DSA-44</button>
+        </div>
+      )}
       {overview && !overview.exists && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
+      {overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
       {overview && (
         <nav class="tiles" aria-label="Actions">
           <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
@@ -479,7 +559,7 @@ export function SolanaHome({
       {showSol && overview && (
         <section aria-label="Recent activity">
           <span class="label">Recent</span>
-          {activity.length === 0 ? <p class="muted small">Sends and swaps from this wallet show up here.</p> : (
+          {activity.length === 0 && chainRows.length === 0 ? <p class="muted small">On-chain history for this vault shows up here, including transactions from outside this wallet.</p> : (
             <ul class="assets">
               {activity.slice(0, 5).map((item) => {
                 const symbols = recentTokenSymbols(item.kind, item.amount, item.symbol);
@@ -494,7 +574,23 @@ export function SolanaHome({
                   </li>
                 );
               })}
+              {chainRows.filter((row) => !activity.some((item) => item.signature === row.signature)).slice(0, 8).map((row) => (
+                <li class="asset" key={row.signature}>
+                  <span class="asset__name"><span>{row.title}</span><small>{row.status} · {row.detail}</small></span>
+                  <span class="asset__value"><a class="link" href={solscan(overview.clusterLabel, row.signature)} target="_blank" rel="noreferrer">Explorer</a></span>
+                </li>
+              ))}
             </ul>
+          )}
+          {overview.tokens.some((row) => row.decimals === 0) && (
+            <div>
+              <span class="label">NFTs</span>
+              <ul class="assets">
+                {overview.tokens.filter((row) => row.decimals === 0).map((row) => (
+                  <li class="asset" key={row.mint}><span class="asset__name">{row.symbol}<small>{shortAddr(row.mint)}</small></span></li>
+                ))}
+              </ul>
+            </div>
           )}
         </section>
       )}
@@ -832,6 +928,9 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const [now, setNow] = useState(Date.now());
   const gen = useRef(0);
   const usdc = SOLANA_CLUSTERS["mainnet-beta"].usdc;
+  const [pay, setPay] = useState("SOL");
+  const [receive, setReceive] = useState(usdc);
+  const [custom, setCustom] = useState("");
   useEffect(() => {
     let live = true;
     rpc<SolanaOverview>("solanaOverview", { index, accountId }).then((row) => { if (live) setOverview(row); }).catch(() => {});
@@ -842,7 +941,8 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [quote]);
-  const raw = parseDecimal(amount, 9);
+  const payToken = pay === "SOL" ? { mint: "SOL", decimals: 9, symbol: "SOL" } : (overview?.tokens.find((row) => row.mint === pay) ?? { mint: pay, decimals: 6, symbol: pay.slice(0, 4) });
+  const raw = parseDecimal(amount, payToken.decimals);
   const spendable = spendableLamports(BigInt(overview?.sol || "0"));
   const short = !!overview && raw != null && raw > spendable;
   const badAmount = amount.trim() !== "" && raw == null;
@@ -851,7 +951,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     setQuoting(true);
     setErr(null);
     try {
-      const row = await rpc<Quote>("jupiterQuote", { inputMint: WSOL, outputMint: usdc, amount: units.toString(), slippageBps: slip });
+      const row = await rpc<Quote>("jupiterQuote", { inputMint: pay === "SOL" ? WSOL : pay, outputMint: receive, amount: units.toString(), slippageBps: slip });
       if (id === gen.current) {
         const at = Date.now();
         setNow(at);
@@ -898,16 +998,35 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const reviewQuote = async () => {
     if (!quote) return;
     setErr(null);
-    try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount, slippageBps: slip, quote })); }
+    try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount, slippageBps: slip, quote, inputMint: pay === "SOL" ? "SOL" : pay, outputMint: receive })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
   };
   return (
     <main class="swap-screen">
       <Header title="Swap" onBack={onBack} />
       <div class="swap-scroll">
-        <div class="preview__row"><span class="with-logo"><TokenLogo t={{ symbol: "SOL" }} size={16} />Pay SOL{solBalance == null ? "" : ` · ${solBalance}`}</span><b class="with-logo"><TokenLogo t={{ symbol: "USDC" }} size={16} />Receive USDC{usdcBalance == null ? "" : ` · ${usdcBalance}`}</b></div>
+        <div class="preview__row">
+          <label class="with-logo">Pay
+            <select class="set-select" value={pay} onChange={(e) => setPay((e.target as HTMLSelectElement).value)}>
+              <option value="SOL">SOL</option>
+              {overview?.tokens.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
+            </select>
+          </label>
+          <label class="with-logo">Receive
+            <select class="set-select" value={receive} onChange={(e) => setReceive((e.target as HTMLSelectElement).value)}>
+              <option value={usdc}>USDC</option>
+              <option value={WSOL}>SOL</option>
+              {overview?.tokens.filter((row) => row.mint !== usdc).map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
+            </select>
+          </label>
+        </div>
+        <label class="label" for="custom-mint">Add a mint</label>
+        <div class="addr-line">
+          <input id="custom-mint" class="field input--mono" value={custom} placeholder="Mint address" onInput={(e) => setCustom((e.target as HTMLInputElement).value)} />
+          <button type="button" class="btn btn--ghost" onClick={async () => { try { const row = await rpc<{ mint: string; symbol: string }>("solanaAddMint", { accountId, mint: custom.trim() }); setReceive(row.mint); setCustom(""); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } }}>Add</button>
+        </div>
         <div class="sol-amount">
-          <span class="label">SOL to USDC</span>
+          <span class="label">{payToken.symbol} to {receive === usdc ? "USDC" : receive === WSOL ? "SOL" : "token"}</span>
           <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
           {solBalance == null && <span class="muted small"><Skeleton w="6ch" /></span>}
         </div>

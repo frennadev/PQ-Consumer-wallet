@@ -41,7 +41,7 @@ if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";
   m.description = "The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.";
-  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://lite-api.jup.ag/*", "https://aether-relayer.onrender.com/*"];
+  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://lite-api.jup.ag/*", "https://api.geckoterminal.com/*", "https://aether-relayer.onrender.com/*"];
   if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
 }

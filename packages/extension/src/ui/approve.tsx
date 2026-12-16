@@ -170,9 +170,11 @@ function App() {
       )}
       {req.kind === "solanaTx" && (
         <section class="stack">
-          <div class="sim sim--unknown"><Icon name="simUnknown" size={16} /><span>{req.note}</span></div>
+          <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? "Both signatures. The relayer pays the fee." : req.note}</span></div>
+          {req.holdId && <pre class="typed">{req.note}</pre>}
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            {req.holdId && <Btn onClick={() => approve()}>{req.send === false ? "Sign" : "Sign and send"}</Btn>}
           </div>
         </section>
       )}

@@ -279,10 +279,10 @@ export function tokenActivity<T extends { kind: "send" | "swap"; amount: string;
   return items.filter((item) => recentTokenSymbols(item.kind, item.amount, item.symbol).some((name) => name.toUpperCase() === want));
 }
 
-/** Solana swaps are SOL to USDC. Any other Solana token has no swap yet. Starknet swap already lists its tokens. */
+/** Any Solana token the vault holds can be swapped. Starknet already lists its tokens. */
 export function canSwapToken(chain: "solana" | "starknet", symbol: string): boolean {
   if (chain === "starknet") return true;
-  return symbol.trim().toUpperCase() === "SOL";
+  return symbol.trim().length > 0;
 }
 
 /** Solscan page for a mint. Native SOL uses the wrapped-SOL mint. */

@@ -8,8 +8,10 @@
 //! action bytes; anyone may submit the transaction; the fee payer is never an
 //! authority.
 //!
-//! ML-DSA-44 is scheme byte 2. `verify_pq` rejects it. That match arm is the v2
-//! extension point. v1 vaults are created as Falcon-512 only.
+//! ML-DSA-44 is scheme byte 2. Those vaults are a larger account (the public key
+//! is 1312 bytes) and the signature rides in a v1 packet (2420 bytes). Falcon
+//! vaults stay 3300 bytes and keep this instruction layout. A Falcon account
+//! cannot be switched to ML-DSA in place.
 //!
 //! ## Instruction data
 //!
@@ -74,8 +76,10 @@ pub const ID_BYTES: [u8; 32] = [
 pub const ID_BASE58: &str = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 
 pub const SCHEME_FALCON_512: u8 = 1;
-/// Reserved. `verify_pq` returns [`E_SCHEME`] until a v2 verifier is wired in.
+/// FIPS 204 ML-DSA-44. New vaults only. The account is [`VAULT_LEN_MLDSA`] bytes.
 pub const SCHEME_ML_DSA_44: u8 = 2;
+pub const MLDSA_PK_LEN: usize = 1312;
+pub const MLDSA_SIG_LEN: usize = 2420;
 
 pub const E_FALCON: u32 = 1;
 pub const E_ED25519: u32 = 2;
@@ -114,6 +118,19 @@ const OFF_PENDING_HASH: usize = 3236;
 /// Account that paid the vault's rent at init. Close refunds here and nowhere else.
 pub const OFF_RENT_PAYER: usize = 3268;
 pub const VAULT_LEN: usize = 3300;
+/// ML-DSA layout. The header through the Ed25519 key matches Falcon (offsets 0..84).
+/// The public key is 1312 bytes, and the same three slots (current, backup, pending)
+/// follow. Falcon offsets after byte 84 are not valid on this account.
+pub const ML_OFF_PK: usize = 84;
+pub const ML_OFF_DELAY: usize = 1396;
+pub const ML_OFF_READY: usize = 1404;
+pub const ML_OFF_BACKUP_ED: usize = 1412;
+pub const ML_OFF_BACKUP_PK: usize = 1444;
+pub const ML_OFF_PENDING_ED: usize = 2756;
+pub const ML_OFF_PENDING_PK: usize = 2788;
+pub const ML_OFF_PENDING_HASH: usize = 4100;
+pub const ML_OFF_RENT_PAYER: usize = 4132;
+pub const VAULT_LEN_MLDSA: usize = 4164;
 
 const SYSTEM: Address = Address::new_from_array([0u8; 32]);
 const TOKEN: Address = Address::new_from_array([
@@ -125,16 +142,23 @@ const TOKEN_2022: Address = Address::new_from_array([
     131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
 ]);
 
+#[allow(dead_code)]
 const HEADER: usize = 1 + 8 + 8 + 64 + FALCON_512_SIGNATURE_LEN;
 const MAX_CPI_IX: usize = 8;
 const MAX_CPI_ACCOUNTS: usize = 32;
 
 pub fn pq_scheme_supported(scheme: u8) -> bool {
     match scheme {
-        SCHEME_FALCON_512 => true,
-        // v2: ML-DSA-44 verifier (vector-mldsa44 / solana-ml-dsa). Not in this build.
-        SCHEME_ML_DSA_44 => false,
+        SCHEME_FALCON_512 | SCHEME_ML_DSA_44 => true,
         _ => false,
+    }
+}
+
+pub fn pq_sig_len(scheme: u8) -> Option<usize> {
+    match scheme {
+        SCHEME_FALCON_512 => Some(FALCON_512_SIGNATURE_LEN),
+        SCHEME_ML_DSA_44 => Some(MLDSA_SIG_LEN),
+        _ => None,
     }
 }
 
@@ -205,6 +229,7 @@ pub fn process_instruction(
         1 | 2 | 3 | 6 => spend(program_id, accounts, data, tag),
         4 => measure(accounts, data),
         5 => stage(program_id, accounts, data),
+        7 => init_mldsa(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -288,6 +313,71 @@ fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
     Ok(())
 }
 
+/// Tag 7. Same accounts as Falcon init. The account is [`VAULT_LEN_MLDSA`] and the
+/// signature over the init message is still Ed25519 only. The first spend proves the key.
+#[inline(never)]
+fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    const BODY: usize = 1 + 32 + MLDSA_PK_LEN + 8 + 8 + 64;
+    if data.len() != BODY {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let ed: [u8; 32] = data[1..33].try_into().unwrap();
+    let pk = &data[33..33 + MLDSA_PK_LEN];
+    let delay = u64::from_le_bytes(data[1345..1353].try_into().unwrap());
+    let lamports = u64::from_le_bytes(data[1353..1361].try_into().unwrap());
+    let sig: [u8; 64] = data[1361..1425].try_into().unwrap();
+
+    let digest = init_digest(program_id.as_array(), &ed, pk, delay, lamports);
+    let mut msg = [0u8; 64];
+    let n = bind_message(INIT_DOMAIN, &digest, &mut msg);
+    verify_ed25519(&ed, &sig, &msg[..n])?;
+
+    let min = Rent::get()?.try_minimum_balance(VAULT_LEN_MLDSA).map_err(|_| ProgramError::InvalidArgument)?;
+    if lamports < min {
+        return Err(ProgramError::Custom(E_RENT));
+    }
+    let (pda, bump) = find_vault_pda(program_id.as_array(), &ed).ok_or(ProgramError::Custom(E_PDA))?;
+    let [payer, vault, system] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    if !payer.is_signer() || !payer.is_writable() || !vault.is_writable() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    if vault.address() != &Address::new_from_array(pda) || system.address() != &SYSTEM {
+        return Err(ProgramError::Custom(E_PDA));
+    }
+    if vault.owned_by(program_id) {
+        return Err(ProgramError::AccountAlreadyInitialized);
+    }
+    let payer_key = *payer.address().as_array();
+    let bump_seed = [bump];
+    let seeds = [
+        Seed::from(b"vault".as_slice()),
+        Seed::from(ed.as_slice()),
+        Seed::from(bump_seed.as_slice()),
+    ];
+    let signer = Signer::from(&seeds);
+    pinocchio_system::instructions::CreateAccount {
+        from: payer,
+        to: vault,
+        lamports,
+        space: VAULT_LEN_MLDSA as u64,
+        owner: program_id,
+    }
+    .invoke_signed(&[signer])?;
+    let mut body = vault.try_borrow_mut()?;
+    body[..8].copy_from_slice(DISC);
+    body[OFF_VERSION] = 1;
+    body[OFF_SCHEME] = SCHEME_ML_DSA_44;
+    body[OFF_BUMP] = bump;
+    body[OFF_ID..OFF_ID + 32].copy_from_slice(&ed);
+    body[OFF_ED..OFF_ED + 32].copy_from_slice(&ed);
+    body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN].copy_from_slice(pk);
+    body[ML_OFF_DELAY..ML_OFF_DELAY + 8].copy_from_slice(&delay.to_le_bytes());
+    body[ML_OFF_RENT_PAYER..ML_OFF_RENT_PAYER + 32].copy_from_slice(&payer_key);
+    Ok(())
+}
+
 #[inline(never)]
 fn measure(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     if data.len() < 1 + FALCON_512_SIGNATURE_LEN {
@@ -312,14 +402,25 @@ struct Auth<'a> {
 
 #[inline(never)]
 fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u8) -> ProgramResult {
-    if data.len() < HEADER {
+    let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let scheme = {
+        let body = vault.try_borrow()?;
+        expect_disc(&body)?;
+        body[OFF_SCHEME]
+    };
+    let sig_len = pq_sig_len(scheme).ok_or(ProgramError::Custom(E_SCHEME))?;
+    let header = 1 + 8 + 8 + 64 + sig_len;
+    if data.len() < header {
         return Err(ProgramError::InvalidInstructionData);
     }
     let nonce = u64::from_le_bytes(data[1..9].try_into().unwrap());
     let expiry = u64::from_le_bytes(data[9..17].try_into().unwrap());
     let ed_sig: [u8; 64] = data[17..81].try_into().unwrap();
-    let falcon_sig: &[u8; FALCON_512_SIGNATURE_LEN] = data[81..81 + FALCON_512_SIGNATURE_LEN].try_into().unwrap();
-    let action = &data[HEADER..];
+    let pq_sig = &data[81..81 + sig_len];
+    let action = &data[header..];
+    if (tag == 2 || tag == 3) && scheme != SCHEME_FALCON_512 {
+        return Err(ProgramError::Custom(E_SCHEME));
+    }
 
     let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
     if !vault.is_writable() || !vault.owned_by(program_id) {
@@ -361,14 +462,18 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
     {
         let body = vault.try_borrow()?;
         let ed = if backup { &body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32] } else { &body[OFF_ED..OFF_ED + 32] };
-        let falcon_off = if backup { OFF_BACKUP_FALCON } else { OFF_FALCON };
         let mut ed_key = [0u8; 32];
         ed_key.copy_from_slice(ed);
         if ed_key == [0u8; 32] {
             return Err(ProgramError::Custom(E_RECOVERY));
         }
         verify_ed25519(&ed_key, &ed_sig, message)?;
-        verify_pq(scheme, &body[falcon_off..falcon_off + 1024], falcon_sig, message)?;
+        if scheme == SCHEME_ML_DSA_44 {
+            verify_pq(scheme, &body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN], pq_sig, message)?;
+        } else {
+            let falcon_off = if backup { OFF_BACKUP_FALCON } else { OFF_FALCON };
+            verify_pq(scheme, &body[falcon_off..falcon_off + 1024], pq_sig, message)?;
+        }
     }
 
     // Nonce moves before any CPI so a re-entered spend cannot replay this signature.
@@ -414,12 +519,13 @@ fn close_vault(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if accounts.len() < 2 || (accounts.len() - 2) % 2 != 0 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
-    let rent_payer = {
+    let (rent_payer, space) = {
         let body = accounts[0].try_borrow()?;
         expect_disc(&body)?;
+        let off = if body[OFF_SCHEME] == SCHEME_ML_DSA_44 { ML_OFF_RENT_PAYER } else { OFF_RENT_PAYER };
         let mut key = [0u8; 32];
-        key.copy_from_slice(&body[OFF_RENT_PAYER..OFF_RENT_PAYER + 32]);
-        key
+        key.copy_from_slice(&body[off..off + 32]);
+        (key, body.len())
     };
     if !accounts[0].is_writable()
         || !accounts[1].is_writable()
@@ -427,7 +533,7 @@ fn close_vault(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let min = Rent::get()?.try_minimum_balance(VAULT_LEN).map_err(|_| ProgramError::InvalidArgument)?;
+    let min = Rent::get()?.try_minimum_balance(space).map_err(|_| ProgramError::InvalidArgument)?;
     if accounts[0].lamports() != min {
         return Err(ProgramError::Custom(E_RENT));
     }
@@ -495,7 +601,8 @@ fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     // Debiting an account we own, and crediting any other account, is allowed.
     let from_bal = vault.lamports();
     let next = from_bal.checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
-    let min = Rent::get()?.try_minimum_balance(VAULT_LEN).map_err(|_| ProgramError::InvalidArgument)?;
+    let space = vault.try_borrow()?.len();
+    let min = Rent::get()?.try_minimum_balance(space).map_err(|_| ProgramError::InvalidArgument)?;
     if next < min {
         return Err(ProgramError::Custom(E_RENT));
     }
@@ -620,6 +727,9 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 /// Tag 5. Current Ed25519 signs the new key into the pending slots. Falcon signs later, on the hash.
 #[inline(never)]
 fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    if let Some(vault) = accounts.first() {
+        require_falcon(vault)?;
+    }
     if data.len() != 1 + 32 + FALCON_512_PUBKEY_LEN + 64 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -656,6 +766,7 @@ fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Pro
 
 #[inline(never)]
 fn rotate(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+    require_falcon(&accounts[0])?;
     if auth.action.len() != 1 + 32 || auth.action[0] != 3 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -670,6 +781,7 @@ fn rotate(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 
 #[inline(never)]
 fn set_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+    require_falcon(&accounts[0])?;
     if auth.action.len() != 1 + 8 + 32 || auth.action[0] != 4 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -693,6 +805,7 @@ fn set_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 }
 
 fn cancel_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+    require_falcon(&accounts[0])?;
     if auth.action != [5] {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -702,6 +815,7 @@ fn cancel_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 }
 
 fn start_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+    require_falcon(&accounts[0])?;
     if auth.action != START_ACTION {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -715,6 +829,7 @@ fn start_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 
 #[inline(never)]
 fn finish_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+    require_falcon(&accounts[0])?;
     if auth.action != [7] {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -764,20 +879,41 @@ fn copy_bytes(body: &mut [u8], src: usize, dst: usize, len: usize) {
 }
 
 #[inline(never)]
-fn verify_pq(scheme: u8, prepared: &[u8], sig: &[u8; FALCON_512_SIGNATURE_LEN], msg: &[u8]) -> ProgramResult {
+fn verify_pq(scheme: u8, prepared: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResult {
     match scheme {
         SCHEME_FALCON_512 => {
+            if sig.len() != FALCON_512_SIGNATURE_LEN {
+                return Err(ProgramError::InvalidInstructionData);
+            }
             let key = Falcon512PreparedPubkey::<false>::try_from_slice(prepared)?;
-            let signature = Falcon512Signature::from_ref(sig);
+            let signature = Falcon512Signature::from_ref(sig.try_into().unwrap());
             if signature.verify_with_prepared(msg, key) {
                 Ok(())
             } else {
                 Err(ProgramError::Custom(E_FALCON))
             }
         }
-        // v2 extension point: call the ML-DSA-44 verifier here. Do not accept it early.
-        SCHEME_ML_DSA_44 => Err(ProgramError::Custom(E_SCHEME)),
+        SCHEME_ML_DSA_44 => verify_mldsa(prepared, sig, msg),
         _ => Err(ProgramError::Custom(E_SCHEME)),
+    }
+}
+
+/// FIPS 204 ML-DSA-44, empty context, the same bytes noble's `ml_dsa44` verifies.
+/// Own frame: the expanded key does not share the caller's stack.
+#[inline(never)]
+fn verify_mldsa(pk: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResult {
+    use fips204::ml_dsa_44::{self, PK_LEN, SIG_LEN};
+    use fips204::traits::{SerDes, Verifier};
+    if pk.len() != PK_LEN || sig.len() != SIG_LEN {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let pk_bytes: [u8; PK_LEN] = pk.try_into().unwrap();
+    let sig_bytes: [u8; SIG_LEN] = sig.try_into().unwrap();
+    let public = ml_dsa_44::PublicKey::try_from_bytes(pk_bytes).map_err(|_| ProgramError::Custom(E_FALCON))?;
+    if public.verify(msg, &sig_bytes, b"") {
+        Ok(())
+    } else {
+        Err(ProgramError::Custom(E_FALCON))
     }
 }
 
@@ -814,11 +950,36 @@ fn ensure_unchanged(vault: &AccountView, before: &[u8; 32]) -> ProgramResult {
 }
 
 fn expect_disc(body: &[u8]) -> ProgramResult {
-    if body.len() < VAULT_LEN || &body[..8] != DISC {
-        Err(ProgramError::InvalidAccountData)
-    } else {
-        Ok(())
+    if body.len() < 12 || &body[..8] != DISC {
+        return Err(ProgramError::InvalidAccountData);
     }
+    match body[OFF_SCHEME] {
+        SCHEME_FALCON_512 => {
+            if body.len() < VAULT_LEN {
+                Err(ProgramError::InvalidAccountData)
+            } else {
+                Ok(())
+            }
+        }
+        // A Falcon-sized account with this scheme is not an ML-DSA vault.
+        SCHEME_ML_DSA_44 => {
+            if body.len() < VAULT_LEN_MLDSA {
+                Err(ProgramError::Custom(E_SCHEME))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Err(ProgramError::Custom(E_SCHEME)),
+    }
+}
+
+fn require_falcon(vault: &AccountView) -> ProgramResult {
+    let body = vault.try_borrow()?;
+    expect_disc(&body)?;
+    if body[OFF_SCHEME] != SCHEME_FALCON_512 {
+        return Err(ProgramError::Custom(E_SCHEME));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

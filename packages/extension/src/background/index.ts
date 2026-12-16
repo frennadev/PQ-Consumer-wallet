@@ -59,7 +59,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   generateWords: () => wallet.generateWords(),
   initVault: ({ words, password, createAccount }) => wallet.initVault(words, password, createAccount),
   unlock: async ({ password }) => { await wallet.unlock(password); await dapp.broadcastAccounts(); },
-  lock: async () => { await wallet.lock(); await dapp.broadcastAccounts(); },
+  lock: async () => { solana.wipeImportedKey(); await wallet.lock(); await dapp.broadcastAccounts(); },
   reset: () => wallet.resetWallet(),
   createAccount: () => wallet.createNewAccount(),
   importAccount: ({ address, profile, label }) => wallet.importAccount(address, profile, label),
@@ -120,6 +120,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   clearMigrationProgress: () => store.setLocal("migration", null),
   estimateDeploy: ({ id }) => wallet.estimateDeploy(id),
   activate: async ({ id }) => { note(id, await wallet.activateNewAccount(id), "Deployed account"); },
+  activateSponsored: async ({ id }) => { note(id, await wallet.activateSponsored(id), "Sponsored deploy"); },
+  upgradeSponsored: async ({ id }) => { note(id, await wallet.upgradeSponsored(id), "Sponsored upgrade"); },
   warmSend: ({ id }) => wallet.warmSend(String(id)),
   recentRecipients: ({ id }) => wallet.recentRecipients(String(id)),
   checkRecipient: ({ id, to }) => wallet.checkRecipient(String(id), String(to)),
@@ -190,10 +192,10 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   disconnect: ({ origin }) => dapp.disconnect(origin),
   solanaOverview: ({ index, accountId }) => solana.solanaOverview(Number(index) || 0, String(accountId ?? "")),
   solanaPrepare: ({ index, to, sol, accountId, mint }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? ""), String(mint ?? "")),
-  solanaCreate: ({ index }) => solana.createVault(Number(index) || 0),
+  solanaCreate: ({ index, accountId, scheme }) => solana.createVault(Number(index) || 0, String(accountId ?? ""), scheme === "mldsa" ? "mldsa" : "falcon"),
   solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),
   solanaDrop: ({ holdId }) => solana.dropHeld(String(holdId ?? "")),
-  solanaPrepareSwap: ({ index, accountId, sol, slippageBps, quote }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50, quote),
+  solanaPrepareSwap: ({ index, accountId, sol, slippageBps, quote, inputMint, outputMint }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50, quote, String(inputMint ?? ""), String(outputMint ?? "")),
   solanaRecover: ({ index, accountId }) => solana.recoverSignerLeftover(Number(index) || 0, String(accountId ?? "")),
   solanaKeyState: ({ accountId, index }) => solana.solanaKeyState(String(accountId ?? ""), Number(index) || 0),
   solanaPrepareKey: ({ accountId, index, step }) => solana.prepareSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
@@ -209,6 +211,15 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaActivity: ({ accountId }) => solana.listSolanaActivity(String(accountId ?? "")),
   solanaRecents: ({ accountId }) => solana.listSolanaRecents(String(accountId ?? "")),
   solanaStatus: ({ signature }) => solana.signatureStatus(String(signature ?? "")),
+  solanaHistory: ({ accountId, index }) => solana.vaultHistory(String(accountId ?? ""), Number(index) || 0),
+  solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
+  solanaChart: ({ mint }) => solana.tokenChart(String(mint ?? "")),
+  solanaAddMint: ({ accountId, mint }) => solana.addCustomMint(String(accountId ?? ""), String(mint ?? "")),
+  solanaImportPreview: ({ accountId, index, mnemonic, privateKey }) => solana.previewImport(String(accountId ?? ""), Number(index) || 0, String(mnemonic ?? ""), String(privateKey ?? "")),
+  solanaImportRun: ({ accountId, index }) => solana.runImport(String(accountId ?? ""), Number(index) || 0),
+  solanaImportCancel: () => { solana.wipeImportedKey(); return true; },
+  solanaPrepareDapp: ({ accountId, index, transactions }) => solana.prepareDappTransactions(String(accountId ?? ""), Number(index) || 0, Array.isArray(transactions) ? transactions.map(String) : []),
+  solanaSignHeld: ({ holdId }) => solana.signHeld(String(holdId ?? "")),
 
   // approval window
   getApproval: ({ id }) => dapp.getApproval(id),
@@ -236,7 +247,14 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
       dapp.settleApproval(id, true, btoa(text));
     }
     else if (req.kind === "solanaTx") {
-      throw new Error("Solana spends go through the hybrid vault. There is no Ed25519-only path.");
+      if (!req.holdId) throw new Error(req.note);
+      if (req.send === false) {
+        const signed = await solana.signHeld(req.holdId);
+        dapp.settleApproval(id, true, { transactions: [signed.transaction], signatures: [signed.signature] });
+      } else {
+        const signatures = await solana.sendHeldAll(req.holdId);
+        dapp.settleApproval(id, true, { transactions: signatures.map(() => ""), signatures });
+      }
     }
     else if (req.kind === "invoke") {
       // Only the quote made for this request (same account, same calls) can be sent for it.

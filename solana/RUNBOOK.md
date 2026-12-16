@@ -161,6 +161,26 @@ Blueshift's `solana-falcon512` (crate 0.2.1, commit `0ee114f`) rejects the walle
 
 `ready_slot == 0` means recovery is not armed. A delay of 0 at slot 0 therefore cannot finish. Tests warp the clock past slot 0.
 
+## 0.3.0 upgrade (not deployed by this repository)
+
+Version 0.3.0 changes the vault program and the relayer. Existing Falcon vaults stay 3300-byte accounts and keep the same instruction layout. Do not deploy this from a laptop without the upgrade authority, and do not pass `--final`.
+
+What changed on chain:
+
+- Tag 7 creates an ML-DSA-44 vault. The account is 4164 bytes. The public key is 1312 bytes and the signature is 2420 bytes, so spends use a v1 packet.
+- Falcon init (tag 0), Falcon spends, and Falcon key rotation are unchanged.
+- An ML-DSA vault cannot rotate or arm recovery in this build. Those instructions return the scheme error.
+- The ELF is larger because it links an ML-DSA-44 verifier. If the new binary is longer than 151,904 bytes, extend the program data account before upgrading.
+
+```bash
+# From solana/, after measuring the new ELF
+ADDITIONAL_BYTES=$(($(wc -c < target/deploy/aether_vault.so) - 151904))
+# only if ADDITIONAL_BYTES is positive
+solana program extend FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK "$ADDITIONAL_BYTES" --url "$SOLANA_RPC_URL"
+```
+
+Then deploy with the same command as the first deploy, still without `--final`. Redeploy the relayer after that. It must accept tag 7, the larger init rent, ML-DSA spend headers, token sends that open an associated token account, import sweeps, `getSignaturesForAddress`, `getTransaction`, and `PAYMASTER_API_KEY` if sponsored Starknet deploys should work. Leave the key out of git.
+
 ## Relayer
 
 The relayer is `packages/relayer`. Render runs it as the `aether-relayer` web service in `render.yaml` (plan: starter, health check `GET /health`, bind `0.0.0.0:$PORT`).

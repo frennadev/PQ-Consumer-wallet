@@ -231,8 +231,8 @@ describe("solana send and quote decisions", () => {
     expect(tokenActivity(rows, "USDT").map((row) => row.amount)).toEqual(["2 USDT"]);
     expect(tokenActivity(rows, "BONK")).toEqual([]);
     expect(canSwapToken("solana", "SOL")).toBe(true);
-    expect(canSwapToken("solana", "USDC")).toBe(false);
-    expect(canSwapToken("solana", "usdt")).toBe(false);
+    expect(canSwapToken("solana", "USDC")).toBe(true);
+    expect(canSwapToken("solana", "usdt")).toBe(true);
     expect(canSwapToken("starknet", "STRK")).toBe(true);
     expect(solscanToken("Mainnet", WSOL)).toBe(`https://solscan.io/token/${WSOL}`);
     expect(solscanToken("Devnet", USDC)).toBe(`https://solscan.io/token/${USDC}?cluster=devnet`);

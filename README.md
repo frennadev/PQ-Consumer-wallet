@@ -51,7 +51,7 @@ and ships two public RPCs (zan, publicnode); add your own in Settings. Solana ma
 through the relayer at `https://aether-relayer.onrender.com/v1/rpc`, so the node URL is not in
 the package. Still unaudited: use small amounts only. Audit request: [`docs/audit-scope.md`](docs/audit-scope.md).
 Chrome Web Store package and listing: `node scripts/package-extension.mjs`, [`store/listing.md`](store/listing.md).
-Version 0.2.4.
+Version 0.3.0.
 
 Large declares are sent gzip-compressed (`deploy-mainnet.mts`): RPC plans that refuse a 4 MB
 body accept the ~0.7 MB compressed one.

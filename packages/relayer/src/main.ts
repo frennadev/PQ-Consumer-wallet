@@ -41,11 +41,14 @@ const rpcUrl = process.env.SOLANA_RPC_URL?.trim() || null;
 const programId = process.env.VAULT_PROGRAM_ID?.trim() || VAULT_PROGRAM_ID;
 const feePayer = keypairFromEnv();
 
+const paymasterKey = process.env.PAYMASTER_API_KEY?.trim() || process.env.AVNU_PAYMASTER_API_KEY?.trim() || "";
+const paymasterUrl = process.env.PAYMASTER_URL?.trim() || "";
 const server = createServer({
   cluster,
   programId,
   feePayer: rpcUrl ? feePayer : null,
   rpcUrl,
+  paymaster: paymasterKey ? { url: paymasterUrl, apiKey: paymasterKey } : null,
   limits: new RateLimits(
     Number(process.env.RELAY_PER_VAULT_PER_MINUTE || 6),
     Number(process.env.RELAY_GLOBAL_PER_MINUTE || 60),

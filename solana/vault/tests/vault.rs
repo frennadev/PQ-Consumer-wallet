@@ -7,7 +7,8 @@ use std::process::Command;
 
 use aether_vault::{
     bind_message, find_vault_pda, init_digest, pending_hash, spend_digest, stage_digest, E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON,
-    E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, OFF_RENT_PAYER, SIGN_DOMAIN, STAGE_DOMAIN, VAULT_LEN,
+    E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN, MLDSA_SIG_LEN, OFF_RENT_PAYER, SIGN_DOMAIN, STAGE_DOMAIN, VAULT_LEN,
+    VAULT_LEN_MLDSA,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::result::{InstructionResult, ProgramResult};
@@ -778,4 +779,143 @@ fn hybrid_vault_on_local_svm() {
         &[(vault, scheme2)],
     );
     assert_custom(&rejected, E_SCHEME);
+}
+
+fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = dir.join("../..");
+    let script = dir.join("scripts/sign-mldsa.mts");
+    let bundle = std::env::temp_dir().join("aether-sign-mldsa.mjs");
+    let status = Command::new(root.join("node_modules/.bin/esbuild"))
+        .arg(&script)
+        .args(["--bundle", "--platform=node", "--format=esm"])
+        .arg(format!("--outfile={}", bundle.display()))
+        .status()
+        .expect("esbuild");
+    assert!(status.success(), "esbuild failed");
+    let output = Command::new("node")
+        .arg(&bundle)
+        .arg(hex(seed))
+        .arg(hex(message))
+        .output()
+        .expect("node");
+    assert!(output.status.success(), "mldsa signer failed: {}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut pk = Vec::new();
+    let mut sig = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(2, ' ');
+        let kind = parts.next().unwrap();
+        let data = unhex(parts.next().unwrap());
+        if kind == "PUB" { pk = data; }
+        else if kind == "SIG" { sig = data; }
+    }
+    assert_eq!(pk.len(), MLDSA_PK_LEN);
+    assert_eq!(sig.len(), MLDSA_SIG_LEN);
+    (pk, sig)
+}
+
+#[test]
+fn mldsa_vault_spends_on_local_svm() {
+    let owner_ed = [8u8; 32];
+    let owner_pk = ed_pub(&owner_ed);
+    let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &owner_pk).unwrap();
+    let vault = Pubkey::new_from_array(vault_bytes);
+    let payer = Pubkey::new_from_array([9u8; 32]);
+    let dest = Pubkey::new_from_array([4u8; 32]);
+    let lamports = rent(VAULT_LEN_MLDSA) + 5_000;
+    let seed = [9u8; 32];
+    let (pk, _) = mldsa_sign(&seed, b"init-placeholder");
+    let init_digest = init_digest(&ID_BYTES, &owner_pk, &pk, 0, lamports);
+    let mut init_msg = [0u8; 64];
+    let n = bind_message(INIT_DOMAIN, &init_digest, &mut init_msg);
+    let init_sig = ed_sign(&owner_ed, &init_msg[..n]);
+    let mut init_data = vec![7u8];
+    init_data.extend_from_slice(&owner_pk);
+    init_data.extend_from_slice(&pk);
+    init_data.extend_from_slice(&0u64.to_le_bytes());
+    init_data.extend_from_slice(&lamports.to_le_bytes());
+    init_data.extend_from_slice(&init_sig);
+
+    let mut vm = mollusk();
+    let system = system_id();
+    let (system_key, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+    assert_eq!(system_key, system);
+    let init_accounts = vec![
+        AccountMeta::new(payer, true),
+        AccountMeta::new(vault, false),
+        AccountMeta::new_readonly(system, false),
+    ];
+    let created = vm.process_instruction(
+        &Instruction { program_id: program_id(), accounts: init_accounts, data: init_data },
+        &[
+            (payer, empty_account(system, 10_000_000_000)),
+            (vault, empty_account(system, 0)),
+            (system, system_account),
+        ],
+    );
+    assert_ok(&created);
+    let vault_account = account(&created, &vault);
+    assert_eq!(vault_account.data.len(), VAULT_LEN_MLDSA);
+    assert_eq!(vault_account.data[9], 2);
+
+    let action = {
+        let mut a = vec![0u8];
+        a.extend_from_slice(dest.as_array());
+        a.extend_from_slice(&1_000u64.to_le_bytes());
+        a
+    };
+    let msg = message(&vault_bytes, 1, 0, 0, &action);
+    let (_, sig) = mldsa_sign(&seed, &msg);
+    let ed = ed_sign(&owner_ed, &msg);
+    let mut data = vec![1u8];
+    data.extend_from_slice(&0u64.to_le_bytes());
+    data.extend_from_slice(&0u64.to_le_bytes());
+    data.extend_from_slice(&ed);
+    data.extend_from_slice(&sig);
+    data.extend_from_slice(&action);
+    let spent = vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![meta_vault(vault), AccountMeta::new(dest, false), AccountMeta::new_readonly(system, false)],
+            data,
+        },
+        &[
+            (vault, vault_account.clone()),
+            (dest, empty_account(system, 0)),
+            (system, account(&created, &system).clone()),
+        ],
+    );
+    assert_ok(&spent);
+    assert_eq!(account(&spent, &dest).lamports, 1_000);
+    assert_eq!(nonce_of(&account(&spent, &vault).data), 1);
+
+    let mut bad = sig.clone();
+    bad[0] ^= 0xff;
+    let real = message(&vault_bytes, 1, 1, 0, &action);
+    let mut bad_data = vec![1u8];
+    bad_data.extend_from_slice(&1u64.to_le_bytes());
+    bad_data.extend_from_slice(&0u64.to_le_bytes());
+    bad_data.extend_from_slice(&ed_sign(&owner_ed, &real));
+    bad_data.extend_from_slice(&bad);
+    bad_data.extend_from_slice(&action);
+    let rejected = vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![meta_vault(vault), AccountMeta::new(dest, false), AccountMeta::new_readonly(system, false)],
+            data: bad_data,
+        },
+        &[
+            (vault, account(&spent, &vault).clone()),
+            (dest, account(&spent, &dest).clone()),
+            (system, account(&spent, &system).clone()),
+        ],
+    );
+    assert_custom(&rejected, E_FALCON);
+
+    let staged = vm.process_instruction(
+        &Instruction { program_id: program_id(), accounts: vec![meta_vault(vault)], data: vec![5, 0] },
+        &[(vault, account(&spent, &vault).clone())],
+    );
+    assert_custom(&staged, E_SCHEME);
 }
