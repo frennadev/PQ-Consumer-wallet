@@ -5,7 +5,7 @@ import {
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, b58encode, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, isJupiterHost, jupiterOrderQuery, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, innerSwapInstructions, isJupiterHost, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -320,6 +320,44 @@ describe("Solana swap transaction", () => {
     });
     expect(quoted[0]).toBe(1);
     expect(quoted[1 + 64]).toBe(0x80);
+    const limit = new Uint8Array(5);
+    limit[0] = 2;
+    new DataView(limit.buffer).setUint32(1, 1_000_000, true);
+    const price = new Uint8Array(9);
+    price[0] = 3;
+    new DataView(price.buffer).setBigUint64(1, 1_000n, true);
+    const costs = quotedCosts([
+      { programId: COMPUTE_BUDGET_PROGRAM, accounts: [], data: btoa(String.fromCharCode(...limit)) },
+      { programId: COMPUTE_BUDGET_PROGRAM, accounts: [], data: btoa(String.fromCharCode(...price)) },
+    ]);
+    expect(costs.prioritizationFeeLamports).toBe(1000);
+    expect(guaranteedPrice("50", "100")).toBe("0.5");
+    const orderBody = jupiterOrderResponse({
+      inputMint: WSOL,
+      outputMint: usdc,
+      taker: "vault",
+      slippageBps: 50,
+      quote: { inAmount: "1000", outAmount: "2000", otherAmountThreshold: "1900", priceImpactPct: 0.001, swapUsdValue: 1.25, timeTaken: 0.004, routePlan: [] },
+      transaction: "abcd",
+      transactionVersion: 0,
+      lastValidBlockHeight: "99",
+      inUsdValue: 1.2,
+      outUsdValue: 1.19,
+      signatureFeeLamports: 5000,
+      prioritizationFeeLamports: 1,
+      rentFeeLamports: 0,
+      requestId: "req",
+    });
+    for (const field of ["feeMint", "feeBps", "platformFee", "jitOptimized", "signatureFeeLamports", "signatureFeePayer", "prioritizationFeeLamports", "prioritizationFeePayer", "rentFeeLamports", "rentFeePayer", "lastValidBlockHeight", "guaranteedPrice", "inUsdValue", "outUsdValue", "swapUsdValue", "priceImpact", "transactionVersion", "totalTime"]) {
+      expect(orderBody[field]).not.toBeUndefined();
+    }
+    expect(orderBody.transactionVersion).toBe(0);
+    expect(orderBody.lastValidBlockHeight).toBe("99");
+    expect(orderBody.priceImpact).toBeCloseTo(0.1);
+    expect(orderBody.jitOptimized).toBe(false);
+    expect(orderBody.rentFeePayer).toBeNull();
+    expect(orderBody.signatureFeePayer).toBe("vault");
+    expect(orderBody.totalTime).toBe(4);
     expect(loadedAccountsMessage({ InstructionError: [0, "MaxLoadedAccountsDataSizeExceeded"] })).toMatch(/8 MiB/);
     expect(loadedAccountsMessage("ok")).toBeNull();
     const vaultKey = Keypair.generate().publicKey;

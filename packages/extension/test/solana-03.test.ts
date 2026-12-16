@@ -8,7 +8,7 @@ import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
 import { bodyMentionsSecret, paymasterHost, sponsoredDeploy, sponsoredInvoke } from "../src/shared/paymaster.js";
 import { mldsaFromSeed, mldsaSign, mldsaVerify, MLDSA_PK, MLDSA_SIG } from "../src/shared/mldsa.js";
-import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
 import { compileDappWrap } from "../src/shared/solana-swap.js";
 import { compileV1 } from "../src/shared/solana-v1.js";
 
@@ -294,6 +294,25 @@ describe("dapp wrap", () => {
     expect(b58encode(closed[0].accounts[1].key)).toBe(b58encode(purse));
     expect(closed[0].accounts[1].signer).toBe(false);
     expect(b58encode(closed[0].accounts[2].key)).toBe(b58encode(vault));
+    const token2022 = b58decode(TOKEN_2022_PROGRAM);
+    const ataProgram = b58decode(ATA_PROGRAM);
+    const source = new Uint8Array(32).fill(21);
+    const raydium = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(8),
+      accounts: [
+        { key: token, signer: false, writable: false },
+        { key: token2022, signer: false, writable: false },
+        { key: ataProgram, signer: false, writable: false },
+        { key: system, signer: false, writable: false },
+        { key: vault, signer: true, writable: true },
+        { key: source, signer: false, writable: true },
+        { key: ata, signer: false, writable: true },
+      ],
+    }], vault, purse);
+    expect(b58encode(raydium[0].accounts[4].key)).toBe(b58encode(purse));
+    expect(raydium[0].accounts[4].signer).toBe(true);
+    expect(b58encode(raydium[0].accounts[5].key)).toBe(b58encode(source));
   });
 });
 

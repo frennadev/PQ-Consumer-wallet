@@ -511,6 +511,41 @@ fn hybrid_vault_on_local_svm() {
     assert_eq!(account(&via_purse, &purse).lamports, 2_000_000 - 1_000 + 400);
     assert_eq!(account(&via_purse, &dest).lamports, 1_001_000);
 
+    // The same 1,000-lamport signature. A purse that would fall under rent is refused
+    // and not debited. A purse left at exactly its rent is allowed, then the sweep runs.
+    let purse_rent = rent(0);
+    let purse_ix = spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, vec![
+        meta_vault(vault),
+        AccountMeta::new(dest, false),
+        AccountMeta::new_readonly(system, false),
+        AccountMeta::new(purse, false),
+    ]);
+    let mut rent_vault = vault_account.clone();
+    rent_vault.lamports = rent(VAULT_LEN) + 400;
+    let kept = vm.process_instruction(
+        &purse_ix,
+        &[
+            (vault, rent_vault.clone()),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, purse_rent + 500)),
+        ],
+    );
+    assert_custom(&kept, E_RENT);
+    assert_eq!(account(&kept, &purse).lamports, purse_rent + 500);
+    assert_eq!(nonce_of(&account(&kept, &vault).data), 0, "a failed spend rolls the nonce back");
+    let exact = vm.process_instruction(
+        &purse_ix,
+        &[
+            (vault, rent_vault),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, purse_rent + 1_000)),
+        ],
+    );
+    assert_ok(&exact);
+    assert_eq!(account(&exact, &purse).lamports, purse_rent + 400);
+
     let replay = vm.process_instruction(
         &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, sol_accounts_meta),
         &[

@@ -389,6 +389,17 @@ export function lamportSourceIndexes(ix: ParsedIx, vault: Uint8Array): number[] 
     const earlierVault = vaultIndexes.some((at) => at < i);
     if (systemNear || earlierVault) sources.add(i);
   }
+  // Raydium's router lists the System program, then the wallet. That wallet is
+  // the account the router passes to the associated-token program as the payer.
+  const handsToAta = ix.accounts.some((account) => isProgram(account, ATA_PROGRAM));
+  if (handsToAta) {
+    for (let i = 0; i + 1 < ix.accounts.length; i++) {
+      if (!isProgram(ix.accounts[i], SYSTEM_PROGRAM)) continue;
+      const next = ix.accounts[i + 1];
+      if (!next || !same(next.key, vault) || !next.signer || layout.owners.has(i + 1)) continue;
+      sources.add(i + 1);
+    }
+  }
   return [...sources];
 }
 

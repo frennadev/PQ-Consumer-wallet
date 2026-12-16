@@ -312,7 +312,8 @@ export function compileVaultSwap(args: {
 export function compileDappWrap(args: {
   feePayer: Uint8Array;
   vault: Uint8Array;
-  purse: Uint8Array;
+  /** Absent when this wrap does not move SOL. A closed purse is then left out. */
+  purse?: Uint8Array;
   blockhash: Uint8Array;
   spendData: Uint8Array;
   inner: JupiterInstruction[];
@@ -323,12 +324,13 @@ export function compileDappWrap(args: {
   const system = b58decode(SYSTEM_PROGRAM);
   const compute = b58decode(COMPUTE_BUDGET_PROGRAM);
   const order = cpiOrder(args.vault, args.inner, args.purse);
-  const writable = new Set<string>([b58encode(args.vault), b58encode(args.purse)]);
+  const writable = new Set<string>([b58encode(args.vault)]);
+  if (args.purse) writable.add(b58encode(args.purse));
   for (const ix of args.inner) {
     for (const account of ix.accounts) if (account.isWritable) writable.add(account.pubkey);
   }
   const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
-  if (args.seedPurse) {
+  if (args.seedPurse && args.purse) {
     const data = new Uint8Array(12);
     new DataView(data.buffer).setUint32(0, 2, true);
     new DataView(data.buffer).setBigUint64(4, BigInt(PURSE_RENT), true);
@@ -690,6 +692,116 @@ export function compileQuotedSwap(args: {
       })),
     })),
   });
+}
+
+/** Lamports a quote's compute-budget instructions will charge, and the rent its setup transfers name. */
+export function quotedCosts(instructions: JupiterInstruction[]): { prioritizationFeeLamports: number; rentFeeLamports: number } {
+  let price = 0n;
+  let limit = 0n;
+  let rent = 0;
+  for (const ix of instructions) {
+    const data = fromB64(ix.data || "");
+    if (ix.programId === COMPUTE_BUDGET_PROGRAM && data[0] === 2 && data.length >= 5) {
+      limit = BigInt(new DataView(data.buffer, data.byteOffset + 1, 4).getUint32(0, true));
+    }
+    if (ix.programId === COMPUTE_BUDGET_PROGRAM && data[0] === 3 && data.length >= 9) {
+      price = new DataView(data.buffer, data.byteOffset + 1, 8).getBigUint64(0, true);
+    }
+    if (ix.programId === SYSTEM_PROGRAM && data.length >= 12 && data[0] === 2) {
+      rent += Number(new DataView(data.buffer, data.byteOffset + 4, 8).getBigUint64(0, true));
+    }
+  }
+  const priority = price > 0n && limit > 0n ? Number(price * limit / 1_000_000n) : 0;
+  return { prioritizationFeeLamports: priority, rentFeeLamports: rent };
+}
+
+/** otherAmount / inAmount, the minimum price the quote still honors. */
+export function guaranteedPrice(outAmount: string, inAmount: string): string {
+  if (!/^[0-9]+$/.test(outAmount) || !/^[0-9]+$/.test(inAmount) || inAmount === "0") return "0";
+  const scale = 1_000_000_000_000n;
+  const ratio = (BigInt(outAmount) * scale) / BigInt(inAmount);
+  const whole = ratio / scale;
+  const frac = (ratio % scale).toString().padStart(12, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole.toString();
+}
+
+export interface JupiterOrderQuote {
+  inAmount: string;
+  outAmount: string;
+  otherAmountThreshold?: string;
+  priceImpactPct?: string | number;
+  routePlan?: unknown[];
+  swapMode?: string;
+  platformFee?: { amount?: string; feeBps?: number } | null;
+  swapUsdValue?: number;
+  timeTaken?: number;
+}
+
+/**
+ * The jup.ag `/order` body. The page rejects a response that omits these
+ * fields. Values come from the lite quote, the swap instructions, and the
+ * blockhash used to build `transaction`.
+ */
+export function jupiterOrderResponse(args: {
+  inputMint: string;
+  outputMint: string;
+  taker: string;
+  slippageBps: number;
+  quote: JupiterOrderQuote;
+  transaction: string;
+  transactionVersion: 0 | 1;
+  lastValidBlockHeight: string;
+  inUsdValue: number;
+  outUsdValue: number;
+  signatureFeeLamports: number;
+  prioritizationFeeLamports: number;
+  rentFeeLamports: number;
+  requestId: string;
+}): Record<string, unknown> {
+  const threshold = args.quote.otherAmountThreshold ?? args.quote.outAmount;
+  const impactRaw = Number(args.quote.priceImpactPct ?? 0);
+  const priceImpact = Number.isFinite(impactRaw) ? impactRaw * 100 : 0;
+  const feeBps = args.quote.platformFee?.feeBps ?? 0;
+  const feeAmount = args.quote.platformFee?.amount ?? "0";
+  const swapUsd = typeof args.quote.swapUsdValue === "number" && Number.isFinite(args.quote.swapUsdValue) ? args.quote.swapUsdValue : args.inUsdValue;
+  const taken = Number(args.quote.timeTaken ?? 0);
+  const totalTime = Number.isFinite(taken) && taken > 0 ? Math.max(1, Math.round(taken < 10 ? taken * 1000 : taken)) : 1;
+  return {
+    mode: "manual",
+    inputMint: args.inputMint,
+    outputMint: args.outputMint,
+    inAmount: args.quote.inAmount,
+    outAmount: args.quote.outAmount,
+    inUsdValue: args.inUsdValue,
+    outUsdValue: args.outUsdValue,
+    swapUsdValue: swapUsd,
+    priceImpact,
+    priceImpactPct: String(args.quote.priceImpactPct ?? "0"),
+    otherAmountThreshold: threshold,
+    swapMode: args.quote.swapMode ?? "ExactIn",
+    slippageBps: args.slippageBps,
+    routePlan: args.quote.routePlan ?? [],
+    feeMint: args.outputMint,
+    feeBps,
+    platformFee: { amount: feeAmount, feeBps, feeMint: args.outputMint },
+    jitOptimized: false,
+    signatureFeeLamports: args.signatureFeeLamports,
+    signatureFeePayer: args.taker,
+    prioritizationFeeLamports: args.prioritizationFeeLamports,
+    prioritizationFeePayer: args.prioritizationFeeLamports > 0 ? args.taker : null,
+    rentFeeLamports: args.rentFeeLamports,
+    rentFeePayer: args.rentFeeLamports > 0 ? args.taker : null,
+    swapType: "aggregator",
+    router: "metis",
+    transactionVersion: args.transactionVersion,
+    transaction: args.transaction,
+    lastValidBlockHeight: args.lastValidBlockHeight,
+    gasless: false,
+    requestId: args.requestId,
+    totalTime,
+    taker: args.taker,
+    guaranteedPrice: guaranteedPrice(threshold, args.quote.inAmount),
+  };
 }
 
 /** Every instruction Jupiter returned, including setup and cleanup. */

@@ -686,7 +686,14 @@ fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
                 let vault_key = *accounts[0].address().as_array();
                 // Move the payment before any direct lamport edit. A System transfer
                 // after a sweep sees a stale balance and the instruction does not balance.
-                // The purse may be spent down to zero; only the data account keeps rent.
+                // The purse keeps its own rent. Spending the last lamports closes it,
+                // and the next spend then fails the signature check.
+                let reserve = Rent::get()?.try_minimum_balance(0).map_err(|_| ProgramError::InvalidArgument)?;
+                let have = accounts[3].lamports();
+                let left = have.checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
+                if left < reserve {
+                    return Err(ProgramError::Custom(E_RENT));
+                }
                 system_transfer(&accounts[3], &accounts[1], lamports, &auth.id, auth.bump, &vault_key, purse_bump)?;
                 let (left, right) = accounts.split_at_mut(3);
                 sweep_excess(&mut left[0], &mut right[0])?;

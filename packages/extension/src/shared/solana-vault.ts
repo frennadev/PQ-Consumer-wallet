@@ -116,6 +116,19 @@ export function findPursePda(vault: Uint8Array, programId = b58decode(SOLANA_PRO
 /** Rent-exempt minimum of a zero-data system account. The purse keeps this. */
 export const PURSE_RENT = (128 + 0) * 6960;
 
+/**
+ * SOL the user can send. The data account keeps its rent. Once the purse
+ * exists it keeps its own rent too, so a withdrawal cannot close it.
+ */
+export function spendableVaultSol(vaultLamports: bigint, purseLamports: bigint): bigint {
+  const vaultLocked = purseLamports > 0n
+    ? vaultLamports
+    : vaultLamports > BigInt(VAULT_RENT) ? BigInt(VAULT_RENT) : vaultLamports;
+  const purseLocked = purseLamports > BigInt(PURSE_RENT) ? BigInt(PURSE_RENT) : purseLamports;
+  const left = vaultLamports + purseLamports - vaultLocked - purseLocked;
+  return left > 0n ? left : 0n;
+}
+
 export function findVaultPda(identity: Uint8Array, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
   if (identity.length !== 32) throw new Error("vault identity must be 32 bytes");
   return findProgramAddress([text("vault"), identity], programId);

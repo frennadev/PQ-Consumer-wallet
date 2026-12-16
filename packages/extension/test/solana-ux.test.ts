@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-vault.js";
+import { PURSE_RENT, VAULT_RENT, b58decode, spendableVaultSol, splTransferAction } from "../src/shared/solana-vault.js";
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
@@ -59,6 +59,9 @@ describe("solana send and quote decisions", () => {
   it("leaves the vault rent reserve and hides dust", () => {
     expect(spendableLamports(BigInt(VAULT_RENT) + 10_000_000n)).toBe(10_000_000n);
     expect(spendableLamports(BigInt(VAULT_RENT))).toBe(0n);
+    expect(spendableVaultSol(BigInt(VAULT_RENT), 5_000_000n)).toBe(5_000_000n - BigInt(PURSE_RENT));
+    expect(spendableVaultSol(BigInt(VAULT_RENT), BigInt(PURSE_RENT))).toBe(0n);
+    expect(spendableVaultSol(BigInt(VAULT_RENT) + 10_000_000n, 0n)).toBe(10_000_000n);
     expect(formatToken(10_000_000n, 9)).toBe("0.01");
     expect(formatToken(19_245_525n, 9, 9)).toBe("0.019245525");
     expect(formatToken(1n, 9)).toBe("<0.000001");

@@ -255,8 +255,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     else if (req.kind === "solanaTx") {
       if (!req.holdId) throw new Error(req.note);
       if (req.send === false) {
-        const signed = await solana.signHeld(req.holdId);
-        dapp.settleApproval(id, true, { transactions: [signed.transaction], signatures: [signed.signature] });
+        const signed = await solana.signHeldChain(req.holdId);
+        dapp.settleApproval(id, true, signed);
       } else {
         const signatures = await solana.sendHeldAll(req.holdId);
         dapp.settleApproval(id, true, { transactions: signatures.map(() => ""), signatures });
