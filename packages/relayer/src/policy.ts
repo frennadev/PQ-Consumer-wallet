@@ -157,6 +157,17 @@ function actionOffset(data: Uint8Array, scheme: 1 | 2): number {
   return scheme === 2 ? MLDSA_SPEND_ACTION : SPEND_ACTION;
 }
 
+/** Action kind after a Falcon or ML-DSA spend header. -1 when the header is not a spend. v1 and v2 use the same layout. */
+function vaultActionKind(data: Uint8Array): number {
+  if (data[0] !== 1) return -1;
+  const offset = actionOffset(data, data.length > MLDSA_SPEND_ACTION ? 2 : 1);
+  if (data.length < offset + 1) return -1;
+  return data[offset];
+}
+
+/** Rent for one new token account, with room for a few of them. Not a fee. */
+const MAX_ATA_RENT_LAMPORTS = 20_000_000n;
+
 function inspectV1(
   bytes: Uint8Array,
   feePayer: PublicKey,
@@ -182,6 +193,9 @@ function inspectV1(
     if (parsed.instructions.some((ix) => ix.programId.equals(programId))) {
       if (parsed.instructions.some((ix) => ix.programId.toBase58() === JUPITER_PROGRAM_ID)) {
         return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
+      }
+      if (parsed.instructions.some((ix) => ix.programId.equals(programId) && vaultActionKind(ix.data) === 2)) {
+        return Promise.resolve(inspectOpeningSwap(parsed, feePayer, programId));
       }
       return Promise.resolve(inspectTokenSend(parsed, feePayer, programId));
     }
@@ -218,7 +232,7 @@ function inspectTokenSend(parsed: ReturnType<typeof parseV1>, feePayer: PublicKe
       if (kind === 0) {
         if (sol) throw new RelayRefuse("a token send may withdraw SOL once");
         const amount = new DataView(ix.data.buffer, ix.data.byteOffset + offset + 33, 8).getBigUint64(0, true);
-        if (amount <= 0n || amount > 20_000_000n) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
+        if (amount <= 0n || amount > MAX_ATA_RENT_LAMPORTS) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
         sol += 1;
       } else spl += 1;
       if (!ix.keys[0]) throw new RelayRefuse("vault instruction has no account");
@@ -333,6 +347,53 @@ async function inspectSweep(
   const owner = await accountOwner(destination);
   if (owner !== programId.toBase58()) throw new RelayRefuse("the sweep must return to the vault");
   return { vaults: [destination.toBase58()], inits: [], initLamports: 0 };
+}
+
+/**
+ * Token-input swap. The vault cannot pay rent, so it first withdraws the token-account
+ * rent to the signing key. That key opens the output account, then one vault instruction
+ * runs the route as CPI. Same bounds as a single-signer spend: one vault, the relayer's
+ * SOL is not touched, and the withdraw can only be rent.
+ */
+function inspectOpeningSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKey, programId: PublicKey): Inspected {
+  const user = parsed.addresses[1];
+  if (!user || user.equals(feePayer)) throw new RelayRefuse("the swap signer is not allowed");
+  let vault = "";
+  let swaps = 0;
+  let rent = 0;
+  for (const ix of parsed.instructions) {
+    if (ix.keys.some((key) => key.equals(feePayer))) throw new RelayRefuse("the swap would spend the relayer's SOL");
+    const id = ix.programId.toBase58();
+    if (ix.programId.equals(programId)) {
+      const kind = vaultActionKind(ix.data);
+      if (kind === 0) {
+        if (rent) throw new RelayRefuse("a swap may withdraw SOL once");
+        const offset = actionOffset(ix.data, ix.data.length > MLDSA_SPEND_ACTION ? 2 : 1);
+        if (ix.data.length < offset + 1 + 32 + 8) throw new RelayRefuse("a swap may only withdraw rent");
+        const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
+        const amount = new DataView(ix.data.buffer, ix.data.byteOffset + offset + 33, 8).getBigUint64(0, true);
+        if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the rent withdraw must pay the swap signer");
+        if (amount <= 0n || amount > MAX_ATA_RENT_LAMPORTS) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
+        rent += 1;
+      } else if (kind === 2) {
+        if (swaps) throw new RelayRefuse("a swap may run one route");
+        swaps += 1;
+      } else {
+        throw new RelayRefuse("a token send has an unknown vault action");
+      }
+      if (!ix.keys[0]) throw new RelayRefuse("vault instruction has no account");
+      const idVault = ix.keys[0].toBase58();
+      if (vault && vault !== idVault) throw new RelayRefuse("a swap must use one vault");
+      vault = idVault;
+    } else if (id === ATA_PROGRAM_ID) {
+      if (ix.data.length !== 1 || (ix.data[0] !== 0 && ix.data[0] !== 1)) throw new RelayRefuse("a swap may only open a token account");
+      if (!ix.keys[0]?.equals(user)) throw new RelayRefuse("the token account must be opened by the swap signer");
+    } else {
+      throw new RelayRefuse("only the vault program is sponsored");
+    }
+  }
+  if (!vault || swaps !== 1 || rent !== 1) throw new RelayRefuse("nothing for the vault to do");
+  return { vaults: [vault], inits: [], initLamports: 0 };
 }
 
 /**

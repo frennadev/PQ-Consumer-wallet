@@ -612,6 +612,88 @@ describe("v1 transactions", () => {
     await expect(inspect(spendsPayer, payer.publicKey)).rejects.toThrow(/spend the relayer/);
   });
 
+  it("co-signs a token swap that withdraws rent to the signing key and then runs the route", async () => {
+    const user = Keypair.generate();
+    const ata = Keypair.generate().publicKey;
+    const mint = Keypair.generate().publicKey;
+    const token = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+    const ataProgram = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+    const rent = new Uint8Array(747 + 1 + 32 + 8);
+    rent[0] = 1;
+    rent[747] = 0;
+    rent.set(user.publicKey.toBytes(), 748);
+    new DataView(rent.buffer).setBigUint64(748 + 32, 754_475n, true);
+    const route = new Uint8Array(747 + 2);
+    route[0] = 1;
+    route[747] = 2;
+    const raw = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes(), ata.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes(), ataProgram.toBytes(), mint.toBytes(), token.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: program.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: rent },
+        { program: ataProgram.toBytes(), accounts: [user.publicKey.toBytes(), ata.toBytes(), vault.toBytes(), mint.toBytes(), SystemProgram.programId.toBytes(), token.toBytes()], data: Uint8Array.of(1) },
+        { program: program.toBytes(), accounts: [vault.toBytes()], data: route },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+      priorityFeeLamports: 1_400,
+    });
+    const seen = await inspect(raw, payer.publicKey);
+    expect(seen.vaults).toEqual([vault.toBase58()]);
+    expect(seen.inits).toEqual([]);
+    const tokenSend = Uint8Array.from(route);
+    tokenSend[747] = 1;
+    const asSend = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes(), ata.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes(), token.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: program.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: rent },
+        { program: program.toBytes(), accounts: [vault.toBytes(), ata.toBytes()], data: tokenSend },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 512 * 1024,
+    });
+    const sent = await inspect(asSend, payer.publicKey);
+    expect(sent.vaults).toEqual([vault.toBase58()]);
+    const over = Uint8Array.from(rent);
+    new DataView(over.buffer).setBigUint64(748 + 32, 20_000_001n, true);
+    const tooMuch = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes(), ata.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes(), ataProgram.toBytes(), mint.toBytes(), token.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: program.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: over },
+        { program: ataProgram.toBytes(), accounts: [user.publicKey.toBytes(), ata.toBytes(), vault.toBytes(), mint.toBytes(), SystemProgram.programId.toBytes(), token.toBytes()], data: Uint8Array.of(1) },
+        { program: program.toBytes(), accounts: [vault.toBytes()], data: route },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+    });
+    await expect(inspect(tooMuch, payer.publicKey)).rejects.toThrow(/rent withdrawn/);
+    const stranger = Keypair.generate();
+    const paidElsewhere = Uint8Array.from(rent);
+    paidElsewhere.set(stranger.publicKey.toBytes(), 748);
+    const wrongDest = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes(), ata.toBytes(), stranger.publicKey.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes(), ataProgram.toBytes(), mint.toBytes(), token.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: program.toBytes(), accounts: [vault.toBytes(), stranger.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: paidElsewhere },
+        { program: ataProgram.toBytes(), accounts: [user.publicKey.toBytes(), ata.toBytes(), vault.toBytes(), mint.toBytes(), SystemProgram.programId.toBytes(), token.toBytes()], data: Uint8Array.of(1) },
+        { program: program.toBytes(), accounts: [vault.toBytes()], data: route },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+    });
+    await expect(inspect(wrongDest, payer.publicKey)).rejects.toThrow(/must pay the swap signer/);
+  });
+
   it("co-signs a sweep of the signing key back to its vault and refuses any other destination", async () => {
     const user = Keypair.generate();
     const ata = Keypair.generate().publicKey;

@@ -21,7 +21,7 @@ import {
   spendMessageV2, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, swapActivityText,
+  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, submitWithFreshSignature, swapActivityText,
 } from "../shared/solana-ux.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
 import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
@@ -53,19 +53,6 @@ async function rpcUrl(): Promise<string> {
   return SOLANA_CLUSTERS[c].rpc;
 }
 
-/** Slot deadline, cluster genesis, and the vault program id. Every spend signs these. */
-async function v2Spend(vault: Uint8Array, tag: number, nonce: bigint, action: Uint8Array): Promise<{ message: Uint8Array; expiry: bigint }> {
-  const [slot, genesis] = await Promise.all([
-    rpc<number>("getSlot", [{ commitment: "confirmed" }]),
-    rpc<string>("getGenesisHash", []),
-  ]);
-  const expiry = expiryFor(BigInt(slot));
-  return {
-    expiry,
-    message: spendMessageV2(b58decode(SOLANA_PROGRAM_ID), b58decode(genesis), vault, tag, nonce, expiry, action),
-  };
-}
-
 /**
  * Slot, blockhash, and both signatures, taken at the moment this runs.
  * Review builds a throwaway copy for simulation. Submit calls this again so the
@@ -76,28 +63,31 @@ async function compileSigned(args: {
   identityIndex: number;
   signingIndex: number;
   pq: PqScheme;
-  ixs: { nonce: bigint; action: Uint8Array }[];
+  ixs: { nonce: bigint; action: Uint8Array; tag?: number }[];
   signUser: boolean;
   compile: (ctx: { feePayer: Uint8Array; user: Uint8Array; blockhash: Uint8Array; datas: Uint8Array[] }) => Uint8Array;
 }): Promise<Uint8Array> {
-  const [slot, genesis, block, info] = await Promise.all([
-    rpc<number>("getSlot", [{ commitment: "confirmed" }]),
+  const [genesis, block, info] = await Promise.all([
     rpc<string>("getGenesisHash", []),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]),
     relayerInfo(),
   ]);
+  // The slot is read after everything else, and the signatures are made immediately.
+  // Confirmed lags the slot the program sees; processed is the bank's current slot.
+  const slot = await rpc<number>("getSlot", [{ commitment: "processed" }]);
   const expiry = expiryFor(BigInt(slot));
   const program = b58decode(SOLANA_PROGRAM_ID);
   const clusterId = b58decode(genesis);
   const datas: Uint8Array[] = [];
   let user = new Uint8Array();
   for (const ix of args.ixs) {
-    const message = spendMessageV2(program, clusterId, args.vault, 1, ix.nonce, expiry, ix.action);
+    const tag = ix.tag ?? 1;
+    const message = spendMessageV2(program, clusterId, args.vault, tag, ix.nonce, expiry, ix.action);
     const signed = await signBoth(args.identityIndex, args.signingIndex, message, args.pq);
     user = signed.edPublic;
     if (args.pq === "falcon" && signed.falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
     if (args.pq === "mldsa" && signed.falcon.length !== 2420) throw new Error("bad ML-DSA signature");
-    datas.push(concatBytes(Uint8Array.of(1), u64(ix.nonce), u64(expiry), signed.edSig, signed.falcon, ix.action));
+    datas.push(concatBytes(Uint8Array.of(tag), u64(ix.nonce), u64(expiry), signed.edSig, signed.falcon, ix.action));
   }
   const feePayer = info ? b58decode(info.feePayer) : user;
   let bytes = args.compile({ feePayer, user, blockhash: b58decode(block.value.blockhash), datas });
@@ -110,12 +100,13 @@ async function compileSigned(args: {
   return bytes;
 }
 
+let rpcSeq = 1;
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   const url = await rpcUrl();
   const res = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
     cache: "no-store",
   });
   const body = await res.json() as { result?: T; error?: { message?: string } };
@@ -529,29 +520,42 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   return { ...preview, holdId };
 }
 
-export async function sendHeld(holdId: string): Promise<string> {
-  const item = held.get(holdId);
-  if (!item) throw new Error("review this again");
-  const info = await relayerInfo();
-  if (!info) throw new Error("no relayer");
-  const bytes = item.build ? await item.build() : item.bytes;
-  const res = await fetch(`${info.url}/v1/relay`, {
+async function relay(url: string, bytes: Uint8Array, broadcast: boolean): Promise<{ signature?: string; transaction?: string; error?: string; ok: boolean }> {
+  const res = await fetch(`${url}/v1/relay`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transaction: bytesToBase64(bytes) }),
+    body: JSON.stringify({ transaction: bytesToBase64(bytes), broadcast }),
   });
-  const body = await res.json() as { signature?: string; error?: string };
-  if (!res.ok || !body.signature) throw new Error(plainSpendError(body.error) || "the relayer refused the transaction");
+  const body = await res.json() as { signature?: string; transaction?: string; error?: string };
+  return { ...body, ok: res.ok };
+}
+
+export async function sendHeld(holdId: string): Promise<string> {
+  const item = held.get(holdId);
+  if (!item?.build) throw new Error("review this again");
+  const info = await relayerInfo();
+  if (!info) throw new Error("no relayer");
+  let signature: string;
+  try {
+    signature = await submitWithFreshSignature(item.build, async (bytes) => {
+      const body = await relay(info.url, bytes, true);
+      if (!body.ok || !body.signature) throw new Error(body.error || "the relayer refused the transaction");
+      return body.signature;
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(isExpiredSpend(message) ? "This request expired. Try again." : message);
+  }
   held.delete(holdId);
   if (item.book) {
     await rememberSolanaActivity({
       ...item.book,
-      signature: body.signature,
+      signature,
       at: Date.now(),
       status: "pending",
     }).catch(() => {});
   }
-  return body.signature;
+  return signature;
 }
 
 export function dropHeld(holdId: string) {
@@ -1242,8 +1246,8 @@ function plainSpendError(error: string | undefined): string {
 }
 
 async function finishHold(preview: SolanaPreview, bytesOrBuild: Uint8Array | (() => Promise<Uint8Array>), info: { url: string } | null, book?: SolanaBook): Promise<SolanaPreview & { holdId: string }> {
-  const build = typeof bytesOrBuild === "function" ? bytesOrBuild : undefined;
-  const bytes = typeof bytesOrBuild === "function" ? await bytesOrBuild() : bytesOrBuild;
+  const build = typeof bytesOrBuild === "function" ? bytesOrBuild : async () => bytesOrBuild;
+  const bytes = await build();
   const err = await simulate(bytes);
   preview.simulation = err ? `Simulation: ${typeof err === "string" ? err : JSON.stringify(err)}` : "Simulation succeeded";
   if (err || !info) return { ...preview, holdId: "" };
@@ -1419,16 +1423,19 @@ export async function prepareSolanaKey(
     const tokenAccounts = await tokenAccountsForClose(vault);
     if (tokenAccounts.some((row) => row.amount > 0n)) throw new Error("withdraw every token before closing the vault");
     const nonce = BigInt(overview.nonce);
-    const spend = await v2Spend(vault, 6, nonce, CLOSE_VAULT);
-    const signed = await signBoth(rec.identityIndex, rec.signingIndex, spend.message);
-    const data = concatBytes(Uint8Array.of(6), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, CLOSE_VAULT);
-    const bytes = closeTx(unsignedPayer, vault, rentPayer, tokenAccounts, data, hashBytes);
+    const pq = schemeOf(rec.scheme);
+    const build = () => compileSigned({
+      vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
+      ixs: [{ nonce, action: CLOSE_VAULT, tag: 6 }],
+      signUser: false,
+      compile: ({ feePayer, blockhash, datas }) => closeTx(feePayer, vault, rentPayer, tokenAccounts, datas[0], blockhash),
+    });
     const preview = keyPreview(meta.label, overview, [
       { label: "Action", value: "Close the vault" },
       { label: "Rent returns to", value: b58encode(rentPayer) },
       { label: "Token accounts closed", value: String(tokenAccounts.length) },
     ], ["Ed25519", "Falcon-512"], info?.url);
-    return finishHold(preview, bytes, info);
+    return finishHold(preview, build, info);
   }
 
   const nonce = BigInt(overview.nonce);
@@ -1461,12 +1468,15 @@ export async function prepareSolanaKey(
     action = CANCEL_RECOVERY;
     lines = [{ label: "Action", value: "Cancel recovery" }];
   }
-  const spend = await v2Spend(vault, tag, nonce, action);
-  const signed = await signBoth(rec.identityIndex, signingIndex, spend.message);
-  const data = concatBytes(Uint8Array.of(tag), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, action);
-  const bytes = vaultOnlyTx(unsignedPayer, vault, data, hashBytes);
+  const pq = schemeOf(rec.scheme);
+  const build = () => compileSigned({
+    vault, identityIndex: rec.identityIndex, signingIndex, pq,
+    ixs: [{ nonce, action, tag }],
+    signUser: false,
+    compile: ({ feePayer, blockhash, datas }) => vaultOnlyTx(feePayer, vault, datas[0], blockhash),
+  });
   const preview = keyPreview(meta.label, overview, lines, ["Ed25519", "Falcon-512"], info?.url);
-  return finishHold(preview, bytes, info);
+  return finishHold(preview, build, info);
 }
 
 function keyPreview(clusterLabel: string, overview: SolanaOverview, lines: { label: string; value: string }[], signatures: string[], relayer?: string): SolanaPreview {
@@ -1767,19 +1777,21 @@ export async function sendHeldAll(holdId: string): Promise<string[]> {
 
 export async function signHeld(holdId: string): Promise<{ transaction: string; signature: string }> {
   const item = held.get(holdId);
-  if (!item) throw new Error("review this again");
+  if (!item?.build) throw new Error("review this again");
   const info = await relayerInfo();
   if (!info) throw new Error("no relayer");
-  const bytes = item.build ? await item.build() : item.bytes;
-  const res = await fetch(`${info.url}/v1/relay`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transaction: bytesToBase64(bytes), broadcast: false }),
-  });
-  const body = await res.json() as { transaction?: string; signature?: string; error?: string };
-  if (!res.ok || !body.transaction || !body.signature) throw new Error(plainSpendError(body.error) || "the relayer refused to sign");
-  held.delete(holdId);
-  return { transaction: body.transaction, signature: body.signature };
+  try {
+    const signed = await submitWithFreshSignature(item.build, async (bytes) => {
+      const body = await relay(info.url, bytes, false);
+      if (!body.ok || !body.transaction || !body.signature) throw new Error(body.error || "the relayer refused to sign");
+      return { transaction: body.transaction, signature: body.signature };
+    });
+    held.delete(holdId);
+    return signed;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(isExpiredSpend(message) ? "This request expired. Try again." : message);
+  }
 }
 
 /** Close one empty vault token account. The rent comes back to the vault. */
@@ -1821,21 +1833,21 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
   }], [vault, ata, program]);
   const nonce = BigInt(overview.nonce);
   const pq = schemeOf(rec.scheme);
-  const spend = await v2Spend(vault, 1, nonce, action);
-  const signed = await signBoth(rec.identityIndex, rec.signingIndex, spend.message, pq);
-  const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, action);
   const info = await relayerInfo();
-  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
-  const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
-  const bytes = compileV1({
-    signers: [feePayer],
-    writableUnsigned: [vault, ata],
-    readonlyUnsigned: [program, b58decode(SOLANA_PROGRAM_ID)],
-    blockhash: b58decode(blockhash.value.blockhash),
-    instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, ata, program], data }],
-    computeUnitLimit: V1_COMPUTE_UNITS,
-    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
-    heapSize: heapFor(data),
+  const build = () => compileSigned({
+    vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
+    ixs: [{ nonce, action }],
+    signUser: false,
+    compile: ({ feePayer, blockhash, datas }) => compileV1({
+      signers: [feePayer],
+      writableUnsigned: [vault, ata],
+      readonlyUnsigned: [program, b58decode(SOLANA_PROGRAM_ID)],
+      blockhash,
+      instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, ata, program], data: datas[0] }],
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+      heapSize: heapFor(datas[0]),
+    }),
   });
   const rentText = `${formatToken(found.lamports, 9, 9)} SOL`;
   const meta = SOLANA_CLUSTERS[await cluster()];
@@ -1852,12 +1864,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
-  const err = await simulate(bytes);
-  preview.simulation = err ? `Simulation: ${typeof err === "string" ? err : JSON.stringify(err)}` : "Simulation succeeded";
-  if (err || !info) return { ...preview, holdId: "" };
-  const holdId = crypto.randomUUID();
-  held.set(holdId, { bytes, preview, book: { accountId, kind: "send", symbol: "token", amount: `close ${rentText}` } });
-  return { ...preview, holdId };
+  return finishHold(preview, build, info, { accountId, kind: "send", symbol: "token", amount: `close ${rentText}` });
 }
 
 export async function vaultHistory(accountId: string, index: number): Promise<{ signature: string; slot: number; time: number | null; status: string; title: string; detail: string }[]> {
