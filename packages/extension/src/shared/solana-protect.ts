@@ -201,6 +201,16 @@ export function batchProtect(
   return batches;
 }
 
+/** True when the imported wallet has no SOL and no token amount above zero. */
+export function nothingToMove(sol: string, tokens: { amount: string }[]): boolean {
+  try {
+    if (BigInt(sol || "0") > 0n) return false;
+    return tokens.every((row) => BigInt(row.amount || "0") === 0n);
+  } catch {
+    return false;
+  }
+}
+
 /** Run batches in order. A failure stops the rest and keeps the signatures that landed. */
 export async function runProtectBatches(
   batches: ProtectBatch[],

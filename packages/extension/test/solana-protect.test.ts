@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { batchProtect, compileProtectTransaction, protectInstructions, runProtectBatches, type ProtectToken } from "../src/shared/solana-protect.js";
+import { batchProtect, compileProtectTransaction, nothingToMove, protectInstructions, runProtectBatches, type ProtectToken } from "../src/shared/solana-protect.js";
 import { ATA_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
 import { associatedTokenAddress, b58decode } from "../src/shared/solana-vault.js";
 
@@ -103,5 +103,17 @@ describe("protect transaction", () => {
     expect(ui).toContain("solanaImportRun");
     expect(ui).toContain("View on Solscan");
     expect(ui).not.toMatch(/treasury|fee-share|payout/i);
+  });
+
+  it("treats a zero balance as nothing to move, and keeps dust", () => {
+    expect(nothingToMove("0", [])).toBe(true);
+    expect(nothingToMove("0", [{ amount: "0" }, { amount: "0" }])).toBe(true);
+    expect(nothingToMove("1", [])).toBe(false);
+    expect(nothingToMove("0", [{ amount: "1" }])).toBe(false);
+    expect(nothingToMove("nope", [])).toBe(false);
+    const ui = readFileSync(resolve(__dirname, "../src/ui/multichain.tsx"), "utf8");
+    const look = ui.slice(ui.indexOf("const look = async"), ui.indexOf("const notNow"));
+    expect(look).toContain("nothingToMove(row.sol, row.tokens)");
+    expect(look.indexOf('setPhase("empty")')).toBeLessThan(look.indexOf("setPreview(row)"));
   });
 });

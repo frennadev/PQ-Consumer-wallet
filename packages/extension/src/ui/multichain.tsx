@@ -7,6 +7,7 @@ import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
 import { shortAddr } from "../shared/format.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
+import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import {
   DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, spendableLamports, swapQuoteCopy, tokenActivity, usdText, usdToRaw, vaultKeepLine,
@@ -153,7 +154,7 @@ export function useStarknetTokenLines(accountId: string | undefined, symbol: str
 
 /** One token: balance, mint or contract, and the actions that already exist. */
 export function TokenPage({
-  symbol, chain, balance, raw, decimals, usd: givenUsd, address, addressLabel, explorerHref, explorerName, activity, accountId, onBack, onSend, onSwap, onReceive, onCloseAccount,
+  symbol, chain, balance, raw, decimals, usd: givenUsd, address, addressLabel, explorerHref, explorerName, activity, accountId, onBack, onSend, onSwap, onReceive, onCloseAccount, notice,
 }: {
   symbol: string;
   chain: "solana" | "starknet";
@@ -171,7 +172,9 @@ export function TokenPage({
   onSend: () => void;
   onSwap?: () => void;
   onReceive: () => void;
-  onCloseAccount?: () => void;
+  onCloseAccount?: () => void | Promise<void>;
+  /** Shown on this page. The home screen's error is not visible while a token is open. */
+  notice?: string | null;
 }) {
   const swap = canSwapToken(chain, symbol);
   const priceMint = chain === "solana" ? (symbol === "SOL" ? WSOL : address) : "";
@@ -231,6 +234,7 @@ export function TokenPage({
           <span class="tile__text"><span class="tile__label">Receive</span></span>
         </button>
       </nav>
+      <Err msg={notice ?? null} />
       {onCloseAccount && (
         <>
           <p class="muted small">{address === WSOL ? "Closing this account unwraps the wrapped SOL into the vault." : "This token account is empty. Closing it returns its rent to the vault."}</p>
@@ -310,7 +314,16 @@ function ImportSol({ index, accountId, cluster, onBack }: { index: number; accou
   const [busy, setBusy] = useState(false);
   const look = async () => {
     setBusy(true); setErr(null);
-    try { setPreview(await rpc("solanaImportPreview", { accountId, index, mnemonic: words, privateKey: key })); setWords(""); setKey(""); }
+    try {
+      const row = await rpc<{ address: string; explanation: string; sol: string; tokens: { mint: string; symbol: string; amount: string; decimals: number; nft: boolean }[]; batches: number }>("solanaImportPreview", { accountId, index, mnemonic: words, privateKey: key });
+      setWords(""); setKey("");
+      if (nothingToMove(row.sol, row.tokens)) {
+        setPhase("empty");
+        await rpc("solanaImportCancel");
+        return;
+      }
+      setPreview(row);
+    }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
@@ -405,6 +418,7 @@ function ImportSol({ index, accountId, cluster, onBack }: { index: number; accou
         <section class="stack">
           <h2 class="result__title">Nothing to move</h2>
           <p class="lede">This wallet has no SOL or token balance.</p>
+          <Err msg={err} />
           <Btn onClick={async () => { await rpc("solanaImportCancel"); onBack(); }}>Done</Btn>
         </section>
       </main>
@@ -503,6 +517,7 @@ export function SolanaHome({
   const [refreshing, setRefreshing] = useState(false);
   const [tray, setTray] = useState(false);
   const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string; native?: boolean } | null>(null);
+  const [closeErr, setCloseErr] = useState<string | null>(null);
   const [sendMint, setSendMint] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [chainRows, setChainRows] = useState<{ signature: string; title: string; detail: string; status: string }[]>([]);
@@ -609,18 +624,23 @@ export function SolanaHome({
         explorerName={held.chain === "solana" ? "Solscan" : "Voyager"}
         activity={lines}
         accountId={selected?.id}
-        onBack={() => setHeld(null)}
+        notice={closeErr}
+        onBack={() => { setCloseErr(null); setHeld(null); }}
         onSend={() => {
           if (held.chain === "starknet") onStarknet?.("send", held.symbol);
           else setSendMint(held.symbol === "SOL" ? "SOL" : held.address);
         }}
         onSwap={swap ? () => { if (held.chain === "starknet") onStarknet?.("swap", held.symbol); else setTokenSwap(true); } : undefined}
         onReceive={() => { if (held.chain === "starknet") onStarknet?.("receive"); else setReceiving(true); }}
-        onCloseAccount={canCloseTokenAccount({ chain: held.chain, mint: held.address, native: held.native, amount: BigInt(held.raw || "0") }) ? () => {
-          setErr(null);
-          rpc<SolanaPreview & { holdId: string }>("solanaCloseToken", { index, accountId: selected?.id ?? "", mint: held.address })
-            .then(setPreview)
-            .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
+        onCloseAccount={canCloseTokenAccount({ chain: held.chain, mint: held.address, native: held.native, amount: BigInt(held.raw || "0") }) ? async () => {
+          setCloseErr(null);
+          try {
+            const row = await rpc<SolanaPreview & { holdId: string }>("solanaCloseToken", { index, accountId: selected?.id ?? "", mint: held.address });
+            if (!row?.lines || !row.signatures) throw new Error("The close could not be prepared.");
+            setPreview(row);
+          } catch (e) {
+            setCloseErr(e instanceof Error ? e.message : String(e));
+          }
         } : undefined}
       />
     );
