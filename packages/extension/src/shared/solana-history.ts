@@ -133,6 +133,27 @@ export function parseChainTransaction(signature: string, raw: ParsedTx, vault: s
   apply(body.meta?.preTokenBalances, -1n);
   apply(body.meta?.postTokenBalances, 1n);
   const tokens = [...moved.entries()].filter(([, row]) => row.delta !== 0n);
+  const ownerDelta = (mint: string) => {
+    const byOwner = new Map<string, bigint>();
+    const add = (rows: TokenBal[] | undefined, sign: 1n | -1n) => {
+      for (const row of rows ?? []) {
+        if (row.mint !== mint || !row.owner || row.owner === vault) continue;
+        byOwner.set(row.owner, (byOwner.get(row.owner) ?? 0n) + sign * BigInt(row.uiTokenAmount?.amount || "0"));
+      }
+    };
+    add(body.meta?.preTokenBalances, -1n);
+    add(body.meta?.postTokenBalances, 1n);
+    return byOwner;
+  };
+  const tokenWho = (mint: string, outgoing: boolean) => {
+    let best = "";
+    let bestAbs = 0n;
+    for (const [owner, delta] of ownerDelta(mint)) {
+      const abs = outgoing ? delta : -delta;
+      if (abs > bestAbs) { bestAbs = abs; best = owner; }
+    }
+    return best;
+  };
   const other = (wantGain: boolean) => {
     let best = "";
     let bestAbs = 0n;
@@ -162,7 +183,8 @@ export function parseChainTransaction(signature: string, raw: ParsedTx, vault: s
     const [mint, row] = tokens[0];
     const out = row.delta < 0n;
     title = `${out ? "Sent" : "Received"} ${units(out ? -row.delta : row.delta, row.decimals)} ${tokenName(mint, symbols)}`;
-    detail = hit?.detail || (out ? "Sent" : "Received");
+    const who = tokenWho(mint, out);
+    detail = who ? `${out ? "To" : "From"} ${who}` : (hit?.detail || (out ? "Sent" : "Received"));
   } else if (solDelta !== 0n) {
     const out = solDelta < 0n;
     title = `${out ? "Sent" : "Received"} ${units(out ? -solDelta : solDelta, 9)} SOL`;

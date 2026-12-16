@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
-import { COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -123,6 +123,53 @@ describe("Solana swap transaction", () => {
     expect(wide.length).toBeLessThanOrEqual(4096);
     const mask = new DataView(wide.buffer, wide.byteOffset, wide.byteLength).getUint32(4, true);
     expect(mask & 0b1111).toBe(0b1111);
+  });
+
+  it("pays token-account rent from the signing key, not the vault", () => {
+    const payer = Keypair.generate().publicKey.toBytes();
+    const user = Keypair.generate().publicKey;
+    const vault = Keypair.generate().publicKey;
+    const mint = new PublicKey(USDC_MINT);
+    const ata = Keypair.generate().publicKey;
+    const tokenProgram = new PublicKey(TOKEN_PROGRAM);
+    const create = Buffer.from([1]).toString("base64");
+    const inner: JupiterInstruction[] = [{
+      programId: ATA_PROGRAM,
+      data: create,
+      accounts: [
+        { pubkey: vault.toBase58(), isSigner: true, isWritable: true },
+        { pubkey: ata.toBase58(), isSigner: false, isWritable: true },
+        { pubkey: vault.toBase58(), isSigner: false, isWritable: false },
+        { pubkey: mint.toBase58(), isSigner: false, isWritable: false },
+        { pubkey: "11111111111111111111111111111111", isSigner: false, isWritable: false },
+        { pubkey: tokenProgram.toBase58(), isSigner: false, isWritable: false },
+      ],
+    }, {
+      programId: "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+      data: Buffer.from([9]).toString("base64"),
+      accounts: [{ pubkey: vault.toBase58(), isSigner: true, isWritable: true }],
+    }];
+    expect(vaultPaidAtaOpens(vault.toBase58(), inner)[0]).toMatchObject({ ata: ata.toBase58(), idempotent: true });
+    const destructive = [{ ...inner[0], data: Buffer.from([0]).toString("base64") }, inner[1]];
+    expect(withoutVaultAtaCreates(vault.toBase58(), destructive)).toHaveLength(1);
+    const action = swapCpiAction(vault.toBytes(), inner);
+    const spend = new Uint8Array(747 + action.length);
+    spend[0] = 1;
+    spend.set(action, 747);
+    const bytes = compileVaultSwap({
+      feePayer: payer,
+      vault: vault.toBytes(),
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      spendData: spend,
+      inner,
+      lookups: [],
+      user: user.toBytes(),
+      rentData: spend,
+      opens: [{ ata: ata.toBytes(), owner: vault.toBytes(), mint: mint.toBytes(), tokenProgram: tokenProgram.toBytes() }],
+    });
+    expect(bytes[0]).toBe(0x81);
+    expect(bytes[1]).toBe(2);
+    expect(bytes.length).toBeLessThanOrEqual(4096);
   });
 
   it("withdraws the swap input and closes temporary accounts back to the vault", () => {

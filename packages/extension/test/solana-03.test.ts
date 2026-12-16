@@ -170,6 +170,22 @@ describe("chain history", () => {
     }, vaultKey);
     expect(tokenSwap?.title).toBe("Swapped 0.5 USDC for 0.4966 USDT");
     expect(tokenSwap?.detail).toBe("Swap");
+    const owner = "BfYYT1wDDBjCjp98q8a2XWfKWSJT9nVKkzfyQ7KXP6LN";
+    const ata = "DiWC3oE2TfWeb8EvG3L4CBhPo4BrM6n5jX9PsKXvMx6y";
+    const sentToken = parseChainTransaction("spl", {
+      slot: 8,
+      meta: {
+        err: null,
+        preTokenBalances: [{ mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "1640471", decimals: 6 } }],
+        postTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "1540471", decimals: 6 } },
+          { mint: usdc, owner, uiTokenAmount: { amount: "100000", decimals: 6 } },
+        ],
+      },
+      transaction: { message: { accountKeys: [vaultKey, ata], instructions: [{ program: "spl-token", parsed: { type: "transfer", info: { source: vaultKey, destination: ata, authority: vaultKey, amount: "100000" } } }] } },
+    }, vaultKey);
+    expect(sentToken?.title).toBe("Sent 0.1 USDC");
+    expect(sentToken?.detail).toBe(`To ${owner}`);
     expect(parseSignatureList([{ signature: "abc", slot: 3, err: null }])).toEqual([{ signature: "abc", slot: 3, err: false }]);
   });
 });

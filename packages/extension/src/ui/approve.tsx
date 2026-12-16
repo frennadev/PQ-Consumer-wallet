@@ -7,6 +7,7 @@ import { CONNECT_CLASSICAL, HOLD_APPROVE, REGISTER_FIRST, ecdsaOnlyLabel, signin
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
 import { shortAddr } from "../shared/format.js";
+import { friendlyError } from "../shared/errors.js";
 import { shortString } from "starknet";
 import { NETWORK_LABEL, distinctProviders } from "../shared/network.js";
 import { callsNeedCare } from "../shared/calls.js";
@@ -191,7 +192,7 @@ function App() {
       )}
       {req.kind === "solanaTx" && (
         <section class="stack">
-          <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? "Both signatures. The relayer pays the fee." : req.note}</span></div>
+          <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? "Both signatures. The relayer pays the fee." : friendlyError(req.note).text}</span></div>
           {req.lines?.length ? req.lines.map((line) => (
             <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
           )) : req.holdId && <pre class="typed">{req.note}</pre>}

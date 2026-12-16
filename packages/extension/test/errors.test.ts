@@ -65,6 +65,9 @@ describe("friendly error messages", () => {
     expect(friendlyError(sim).text).toBe("The simulation failed, so nothing was signed.");
     expect(friendlyError(sim).details).toBe(sim);
     expect(friendlyError("Jupiter quote fetch failed").text).toMatch(/Could not reach Solana/);
+    expect(friendlyError("rpc failed").text).toBe("Could not reach Solana. Try again.");
+    expect(friendlyError('Transaction simulation failed: Error processing Instruction 0: custom program error: 0x4').text).toBe("This request expired. Try again.");
+    expect(friendlyError('{"InstructionError":[0,{"Custom":4}]}').text).toBe("This request expired. Try again.");
   });
 
   it("status codes inside hex do not count as HTTP errors", () => {

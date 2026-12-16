@@ -84,6 +84,37 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
+const ATA_CREATE = new Set([0, 1]);
+
+/** ATA creates inside a route whose payer is the vault. The vault account has data, so it cannot pay rent. */
+export function vaultPaidAtaOpens(vault: string, inner: JupiterInstruction[]): { ata: string; owner: string; mint: string; tokenProgram: string; idempotent: boolean }[] {
+  const out: { ata: string; owner: string; mint: string; tokenProgram: string; idempotent: boolean }[] = [];
+  for (const ix of inner) {
+    if (ix.programId !== ATA_PROGRAM) continue;
+    const data = fromB64(ix.data);
+    if (data.length !== 1 || !ATA_CREATE.has(data[0])) continue;
+    if (ix.accounts.length < 6 || ix.accounts[0]?.pubkey !== vault) continue;
+    out.push({
+      ata: ix.accounts[1].pubkey,
+      owner: ix.accounts[2].pubkey,
+      mint: ix.accounts[3].pubkey,
+      tokenProgram: ix.accounts[5].pubkey,
+      idempotent: data[0] === 1,
+    });
+  }
+  return out;
+}
+
+/** Drop a non-idempotent create that this transaction already ran. An idempotent create stays and no-ops. */
+export function withoutVaultAtaCreates(vault: string, inner: JupiterInstruction[]): JupiterInstruction[] {
+  return inner.filter((ix) => {
+    if (ix.programId !== ATA_PROGRAM) return true;
+    const data = fromB64(ix.data);
+    if (data.length !== 1 || data[0] !== 0) return true;
+    return ix.accounts[0]?.pubkey !== vault;
+  });
+}
+
 export function innerSwapInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
   const all = [
     ...(body.setupInstructions ?? []),
@@ -141,6 +172,13 @@ function accountOrder(vault: Uint8Array, cpi: CpiIx[]): Uint8Array[] {
  * token-input route never fit the old 1232-byte v0 packet. v1 has no lookup tables;
  * `lookups` is accepted and ignored so callers do not have to change.
  */
+export interface AtaOpen {
+  ata: Uint8Array;
+  owner: Uint8Array;
+  mint: Uint8Array;
+  tokenProgram: Uint8Array;
+}
+
 export function compileVaultSwap(args: {
   feePayer: Uint8Array;
   vault: Uint8Array;
@@ -148,6 +186,13 @@ export function compileVaultSwap(args: {
   spendData: Uint8Array;
   inner: JupiterInstruction[];
   lookups: AddressLookup[];
+  /**
+   * Rent moved to the signing key, then the output account opened from that key.
+   * The vault account carries data, so it cannot be the system-transfer source.
+   */
+  user?: Uint8Array;
+  rentData?: Uint8Array;
+  opens?: AtaOpen[];
 }): Uint8Array {
   void args.lookups;
   const action = swapCpiAction(args.vault, args.inner);
@@ -163,23 +208,47 @@ export function compileVaultSwap(args: {
     }
   }
   const program = b58decode(SOLANA_PROGRAM_ID);
-  const fee = b58encode(args.feePayer);
+  const system = b58decode(SYSTEM_PROGRAM);
+  const ataProgram = b58decode(ATA_PROGRAM);
+  const opens = args.opens ?? [];
+  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (opens.length) {
+    if (!args.user || !args.rentData) throw new Error("opening a token account needs the signing key");
+    writable.add(b58encode(args.user));
+    instructions.push({ program, accounts: [args.vault, args.user, system], data: args.rentData });
+    for (const open of opens) {
+      writable.add(b58encode(open.ata));
+      instructions.push({
+        program: ataProgram,
+        accounts: [args.user, open.ata, open.owner, open.mint, system, open.tokenProgram],
+        data: Uint8Array.of(1),
+      });
+    }
+  }
+  instructions.push({ program, accounts: order, data: args.spendData });
+  const signers = opens.length && args.user && !same(args.user, args.feePayer) ? [args.feePayer, args.user] : [args.feePayer];
+  const signerIds = new Set(signers.map((key) => b58encode(key)));
   const writableUnsigned: Uint8Array[] = [];
   const readonlyUnsigned: Uint8Array[] = [];
   const place = (key: Uint8Array) => {
-    if (b58encode(key) === fee) return;
+    const id = b58encode(key);
+    if (signerIds.has(id)) return;
     if (writableUnsigned.some((have) => same(have, key)) || readonlyUnsigned.some((have) => same(have, key))) return;
-    const write = same(key, args.vault) || writable.has(b58encode(key));
+    const write = same(key, args.vault) || writable.has(id);
     (write ? writableUnsigned : readonlyUnsigned).push(key);
   };
+  for (const ix of instructions) {
+    place(ix.program);
+    for (const account of ix.accounts) place(account);
+  }
   for (const key of order) place(key);
   place(program);
   return compileV1({
-    signers: [args.feePayer],
+    signers,
     writableUnsigned,
     readonlyUnsigned,
     blockhash: args.blockhash,
-    instructions: [{ program, accounts: order, data: args.spendData }],
+    instructions,
     computeUnitLimit: SWAP_CU_LIMIT,
     loadedAccountsDataSizeLimit: SWAP_LOADED_DATA,
     priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
