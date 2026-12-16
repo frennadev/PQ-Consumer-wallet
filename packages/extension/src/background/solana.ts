@@ -1443,26 +1443,46 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
       const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
       const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
       const writable = [b58decode(overview.address)];
+      const ataProgram = b58decode("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+      const vaultKey = b58decode(overview.address);
+      let rentForCreates = 0n;
       for (const token of batch.tokens) {
-        const program = b58decode(TOKEN_PROGRAM);
-        const source = associatedTokenAddress(owner, b58decode(token.mint), program);
-        const destAta = associatedTokenAddress(b58decode(overview.address), b58decode(token.mint), program);
+        const mintInfo = await rpc<{ value: { owner?: string } | null }>("getAccountInfo", [token.mint, { encoding: "base64" }]).catch(() => ({ value: null }));
+        const programId = mintInfo.value?.owner === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM;
+        const program = b58decode(programId);
+        const mint = b58decode(token.mint);
+        const source = associatedTokenAddress(owner, mint, program);
+        const destAta = associatedTokenAddress(vaultKey, mint, program);
+        instructions.push({ program: ataProgram, accounts: [owner, destAta, vaultKey, mint, b58decode(SYSTEM_PROGRAM), program], data: Uint8Array.of(1) });
         const data = new Uint8Array(9);
         data[0] = 3;
         new DataView(data.buffer).setBigUint64(1, token.amount, true);
         instructions.push({ program, accounts: [source, destAta, owner], data });
         writable.push(source, destAta);
+        rentForCreates += 2_039_280n;
       }
-      if (batch.sol > 0n) {
+      const solNow = batch.sol > 0n
+        ? BigInt((await rpc<{ value: number }>("getBalance", [b58encode(owner)]).catch(() => ({ value: 0 }))).value || 0)
+        : 0n;
+      const solSend = solNow > rentForCreates ? solNow - rentForCreates : 0n;
+      if (solSend > 0n) {
         const data = new Uint8Array(12);
         new DataView(data.buffer).setUint32(0, 2, true);
-        new DataView(data.buffer).setBigUint64(4, batch.sol, true);
-        instructions.push({ program: b58decode(SYSTEM_PROGRAM), accounts: [owner, b58decode(overview.address)], data });
+        new DataView(data.buffer).setBigUint64(4, solSend, true);
+        instructions.push({ program: b58decode(SYSTEM_PROGRAM), accounts: [owner, vaultKey], data });
+      }
+      const readonly = [b58decode(SYSTEM_PROGRAM), b58decode(TOKEN_PROGRAM), b58decode(TOKEN_2022_PROGRAM), ataProgram];
+      for (const ix of instructions) {
+        if (!readonly.some((key) => sameBytes(key, ix.program))) readonly.push(ix.program);
+        for (const account of ix.accounts) {
+          if (writable.some((key) => sameBytes(key, account)) || sameBytes(account, owner)) continue;
+          if (!readonly.some((key) => sameBytes(key, account))) readonly.push(account);
+        }
       }
       const bytes = compileV1({
         signers: [b58decode(info.feePayer), owner],
-        writableUnsigned: writable.filter((key, i, all) => all.findIndex((item) => sameBytes(item, key)) === i),
-        readonlyUnsigned: [b58decode(SYSTEM_PROGRAM), b58decode(TOKEN_PROGRAM)],
+        writableUnsigned: writable.filter((key, i, all) => all.findIndex((item) => sameBytes(item, key)) === i && !sameBytes(key, owner)),
+        readonlyUnsigned: readonly.filter((key) => !sameBytes(key, owner) && !writable.some((item) => sameBytes(item, key))),
         blockhash: b58decode(blockhash.value.blockhash),
         instructions,
         computeUnitLimit: V1_COMPUTE_UNITS,
