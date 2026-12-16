@@ -4,6 +4,7 @@
 import { createHash, createPublicKey, verify as verifyEd25519 } from "node:crypto";
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { parseV1 } from "./v1.js";
+import { inspectProtect, isProtectTransaction, type AccountDataLoader } from "./protect.js";
 
 export const VAULT_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 export const VAULT_LEN = 3300;
@@ -35,6 +36,11 @@ export interface Inspected {
   /** Ed25519 identities an init would create. */
   inits: string[];
   initLamports: number;
+  /**
+   * Set when this is a protect move. rentLamports is what the relayer may spend
+   * on the fee and on new token accounts. It is a budget, not a charge.
+   */
+  protect?: { rentLamports: number };
 }
 
 interface Ix {
@@ -130,8 +136,9 @@ export async function inspect(
   loadTable?: TableLoader,
   tokenAccounts?: TokenAccountLoader,
   accountOwner?: AccountOwnerLoader,
+  accountData?: AccountDataLoader,
 ): Promise<Inspected> {
-  if (bytes[0] === 0x81) return inspectV1(bytes, feePayer, programId, tokenAccounts, accountOwner);
+  if (bytes[0] === 0x81) return inspectV1(bytes, feePayer, programId, tokenAccounts, accountOwner, accountData);
   const ixs = await instructionsOf(bytes, feePayer, loadTable);
   return applyInstructions(ixs, feePayer, programId, tokenAccounts, false);
 }
@@ -174,6 +181,7 @@ function inspectV1(
   programId: PublicKey,
   tokenAccounts?: TokenAccountLoader,
   accountOwner?: AccountOwnerLoader,
+  accountData?: AccountDataLoader,
 ): Promise<Inspected> {
   const parsed = parseV1(bytes);
   if (parsed.numRequiredSignatures !== 1 && parsed.numRequiredSignatures !== 2) {
@@ -199,6 +207,7 @@ function inspectV1(
       }
       return Promise.resolve(inspectTokenSend(parsed, feePayer, programId));
     }
+    if (isProtectTransaction(parsed)) return inspectProtect(parsed, feePayer, programId, accountOwner, accountData);
     if (isImport(parsed)) return inspectImport(parsed, feePayer, programId, accountOwner);
     if (isSignerSweep(parsed)) return inspectSweep(parsed, feePayer, programId, accountOwner);
     return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
@@ -272,6 +281,9 @@ async function inspectImport(
       if (ix.data.length !== 12 || ix.data[0] !== 2 || !ix.keys[0]?.equals(user) || !ix.keys[1]) throw new RelayRefuse("bad import");
       remember(ix.keys[1]);
     } else if (id === ATA_PROGRAM_ID) {
+      // A create the relayer pays for is a protect move, with its own caps.
+      // An import pays its own token accounts.
+      if (ix.keys[0]?.equals(feePayer)) throw new RelayRefuse("the import must pay for its own token accounts");
       const owner = ix.keys[2];
       if (!owner) throw new RelayRefuse("bad import");
       remember(owner);

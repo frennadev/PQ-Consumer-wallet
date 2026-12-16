@@ -164,6 +164,15 @@ async function loadTable(rpcUrl: string | null, key: PublicKey): Promise<Uint8Ar
   return info ? new Uint8Array(info.data) : null;
 }
 
+async function loadAccountData(rpcUrl: string, key: PublicKey): Promise<Uint8Array | null> {
+  try {
+    const info = await new Connection(rpcUrl, "confirmed").getAccountInfo(key);
+    return info ? new Uint8Array(info.data) : null;
+  } catch {
+    throw new RelayRefuse("could not check the protect destination");
+  }
+}
+
 async function loadOwner(rpcUrl: string, key: PublicKey): Promise<string | null> {
   try {
     const info = await new Connection(rpcUrl, "confirmed").getAccountInfo(key);
@@ -274,8 +283,9 @@ export function createServer(opts: RelayerOptions) {
           (key) => loadTable(rpcUrl, key),
           (owner) => loadTokenAccounts(rpcUrl, owner),
           (key) => loadOwner(rpcUrl, key),
+          (key) => loadAccountData(rpcUrl, key),
         );
-        opts.limits.hitRelay(clientAddress(req), seen.vaults, seen.inits, seen.initLamports);
+        opts.limits.admit(clientAddress(req), seen);
         const txBytes = Uint8Array.from(bytes);
         const signed = signUntouched(txBytes, opts.feePayer);
         if (payload.broadcast === false) {

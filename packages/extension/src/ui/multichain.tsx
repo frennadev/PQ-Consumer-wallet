@@ -276,10 +276,35 @@ export function useSolanaAddresses(accounts: { id: string; keyIndex: number }[],
   return map;
 }
 
-function ImportSol({ index, accountId, onBack }: { index: number; accountId: string; onBack: () => void }) {
+interface ProtectReview {
+  from: string;
+  vault: string;
+  moves: { symbol: string; mint: string; amount: string; decimals: number }[];
+  batches: number;
+  empty: boolean;
+  relayer: boolean;
+}
+
+interface ProtectStep {
+  signature?: string;
+  done: boolean;
+  wiped: boolean;
+  error?: string;
+  remaining: number;
+}
+
+function moveText(row: { mint: string; amount: string; decimals: number }): string {
+  return row.mint === "SOL" ? `${solText(row.amount)} SOL` : tokenText(row.amount, row.decimals);
+}
+
+function ImportSol({ index, accountId, cluster, onBack }: { index: number; accountId: string; cluster: string; onBack: () => void }) {
   const [words, setWords] = useState("");
   const [key, setKey] = useState("");
   const [preview, setPreview] = useState<{ address: string; explanation: string; sol: string; tokens: { mint: string; symbol: string; amount: string; decimals: number; nft: boolean }[]; batches: number } | null>(null);
+  const [review, setReview] = useState<ProtectReview | null>(null);
+  const [phase, setPhase] = useState<"form" | "review" | "moving" | "done" | "partial" | "empty">("form");
+  const [stepN, setStepN] = useState(1);
+  const [protectSigs, setProtectSigs] = useState<string[]>([]);
   const [sigs, setSigs] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -288,6 +313,51 @@ function ImportSol({ index, accountId, onBack }: { index: number; accountId: str
     try { setPreview(await rpc("solanaImportPreview", { accountId, index, mnemonic: words, privateKey: key })); setWords(""); setKey(""); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
+  };
+  const notNow = async () => {
+    setBusy(true);
+    try {
+      await rpc("solanaProtectDefer", { accountId, index, from: review?.from || preview?.address || "", vault: review?.vault || "" });
+      onBack();
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  const openReview = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const row = await rpc<ProtectReview>("solanaProtectReview", { accountId, index });
+      setReview(row);
+      setPhase(row.empty ? "empty" : "review");
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  const runProtect = async () => {
+    setPhase("moving");
+    setErr(null);
+    const collected = [...protectSigs];
+    let guard = 0;
+    try {
+      for (;;) {
+        guard += 1;
+        if (guard > 40) throw new Error("This move is taking too many transactions. Try again.");
+        setStepN(collected.length + 1);
+        const row = await rpc<ProtectStep>("solanaProtectStep", { accountId, index });
+        if (row.signature) collected.push(row.signature);
+        setProtectSigs(collected.slice());
+        if (row.error) {
+          setErr(row.error);
+          setPhase(collected.length ? "partial" : "review");
+          return;
+        }
+        if (row.done) {
+          setPhase("done");
+          return;
+        }
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setPhase(collected.length ? "partial" : "review");
+    }
   };
   if (sigs.length) {
     return (
@@ -298,6 +368,82 @@ function ImportSol({ index, accountId, onBack }: { index: number; accountId: str
           <p class="muted small">The imported key was wiped from memory. It was never saved.</p>
           {sigs.map((sig) => <a key={sig} class="btn ghost" href={`https://solscan.io/tx/${sig}`} target="_blank" rel="noreferrer">View on Solscan</a>)}
           <Btn onClick={onBack}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
+  if (phase === "moving") {
+    const total = review?.batches ?? stepN;
+    return (
+      <main>
+        <Header title="Protect with post-quantum" />
+        <section class="stack">
+          <p class="lede">Moving funds. Transaction {stepN}{total > 1 ? ` of ${total}` : ""}.</p>
+          <span class="spinner" aria-label="Moving funds" />
+          {protectSigs.map((sig) => <a key={sig} class="btn ghost" href={solscan(cluster, sig)} target="_blank" rel="noreferrer">View on Solscan</a>)}
+        </section>
+      </main>
+    );
+  }
+  if (phase === "done") {
+    return (
+      <main>
+        <Header title="Protected" onBack={onBack} />
+        <section class="result">
+          <h2 class="result__title">In the vault</h2>
+          <p class="muted small">The imported key was wiped from memory. It was never saved.</p>
+          {protectSigs.map((sig) => <a key={sig} class="btn ghost" href={solscan(cluster, sig)} target="_blank" rel="noreferrer">View on Solscan</a>)}
+          <Btn onClick={onBack}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
+  if (phase === "empty") {
+    return (
+      <main>
+        <Header title="Protect with post-quantum" onBack={async () => { await rpc("solanaImportCancel"); onBack(); }} />
+        <section class="stack">
+          <h2 class="result__title">Nothing to move</h2>
+          <p class="lede">This wallet has no SOL or token balance.</p>
+          <Btn onClick={async () => { await rpc("solanaImportCancel"); onBack(); }}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
+  if (phase === "partial") {
+    return (
+      <main>
+        <Header title="Protect with post-quantum" />
+        <section class="stack">
+          <h2 class="result__title">{protectSigs.length ? "Some funds moved" : "Could not move the funds"}</h2>
+          <Err msg={err} />
+          {protectSigs.map((sig) => <a key={sig} class="btn ghost" href={solscan(cluster, sig)} target="_blank" rel="noreferrer">View on Solscan</a>)}
+          <Btn disabled={busy} onClick={runProtect}>Try again</Btn>
+          <Btn kind="ghost" disabled={busy} onClick={notNow}>Not now</Btn>
+        </section>
+      </main>
+    );
+  }
+  if (phase === "review" && review) {
+    return (
+      <main>
+        <Header title="Review" onBack={() => { setPhase("form"); setErr(null); }} />
+        <section class="stack">
+          <p class="lede">These balances move from <code>{shortAddr(review.from)}</code> into your vault. You sign the transfers.</p>
+          <ul class="assets">
+            {review.moves.map((row) => (
+              <li class="asset" key={row.mint}>
+                <span class="asset__name">{row.symbol}<small>{row.mint === "SOL" ? "Solana" : "Token"}</small></span>
+                <b>{moveText(row)}</b>
+              </li>
+            ))}
+          </ul>
+          <p class="muted small">Vault <code>{shortAddr(review.vault)}</code> <Copy text={review.vault} bare /></p>
+          {review.batches > 1 && <p class="muted small">This will take {review.batches} transactions.</p>}
+          {review.relayer ? <p>Network fee: paid by Aetherbase</p> : <p class="muted small">No relayer is set, so this cannot be sent.</p>}
+          <Err msg={err} />
+          <Btn disabled={!review.relayer} onClick={runProtect}>Protect with post-quantum</Btn>
+          <Btn kind="ghost" disabled={busy} onClick={notNow}>Not now</Btn>
         </section>
       </main>
     );
@@ -324,7 +470,9 @@ function ImportSol({ index, accountId, onBack }: { index: number; accountId: str
             {preview.tokens.map((row) => <li class="asset" key={row.mint}><span class="asset__name">{row.symbol}<small>{row.nft ? "NFT" : "Token"}</small></span><b>{tokenText(row.amount, row.decimals)}</b></li>)}
           </ul>
           <Err msg={err} />
-          <Btn disabled={busy} onClick={async () => { setBusy(true); try { const row = await rpc<{ signatures: string[] }>("solanaImportRun", { accountId, index }); setSigs(row.signatures); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }}>Move into the vault</Btn>
+          <Btn disabled={busy} onClick={openReview}>Protect with post-quantum</Btn>
+          <Btn kind="ghost" disabled={busy} onClick={notNow}>Not now</Btn>
+          <Btn disabled={busy} onClick={async () => { setBusy(true); try { const row = await rpc<{ signatures: string[] }>("solanaImportRun", { accountId, index }); setSigs(row.signatures); await rpc("solanaProtectDismiss", { accountId }).catch(() => {}); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }}>Move into the vault</Btn>
         </section>
       )}
     </main>
@@ -406,7 +554,15 @@ export function SolanaHome({
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
-  if (importing) return <ImportSol index={index} accountId={selected?.id ?? ""} onBack={() => setImporting(false)} />;
+  const [reminder, setReminder] = useState<{ from: string; vault: string } | null>(null);
+  useEffect(() => {
+    const id = selected?.id;
+    if (!id) { setReminder(null); return; }
+    let live = true;
+    rpc<{ from: string; vault: string } | null>("solanaProtectReminder", { accountId: id }).then((row) => { if (live) setReminder(row); }).catch(() => {});
+    return () => { live = false; };
+  }, [selected?.id, refresh, importing]);
+  if (importing) return <ImportSol index={index} accountId={selected?.id ?? ""} cluster={cluster} onBack={() => setImporting(false)} />;
   if (sendMint !== null) {
     return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
   }
@@ -547,6 +703,13 @@ export function SolanaHome({
       {overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
       {overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>}
       {overview && !overview.exists && !overview.error && !overview.unreadable && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
+      {reminder && (
+        <section class="stack" aria-label="Unprotected wallet">
+          <p class="notice"><Icon name="alert" size={16} /><span>An imported wallet{reminder.from ? <> (<code>{shortAddr(reminder.from)}</code>)</> : null} is still an ordinary Ed25519 key.</span></p>
+          <Btn onClick={() => setImporting(true)}>Protect with post-quantum</Btn>
+          <Btn kind="ghost" onClick={async () => { await rpc("solanaProtectDismiss", { accountId: selected?.id ?? "" }); setReminder(null); }}>Dismiss</Btn>
+        </section>
+      )}
       {overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
       {overview && (
         <nav class="tiles" aria-label="Actions">

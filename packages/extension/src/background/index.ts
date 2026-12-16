@@ -219,6 +219,11 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaImportPreview: ({ accountId, index, mnemonic, privateKey }) => solana.previewImport(String(accountId ?? ""), Number(index) || 0, String(mnemonic ?? ""), String(privateKey ?? "")),
   solanaImportRun: ({ accountId, index }) => solana.runImport(String(accountId ?? ""), Number(index) || 0),
   solanaImportCancel: () => { solana.wipeImportedKey(); return true; },
+  solanaProtectReview: ({ accountId, index }) => solana.reviewProtect(String(accountId ?? ""), Number(index) || 0),
+  solanaProtectStep: ({ accountId, index }) => solana.stepProtect(String(accountId ?? ""), Number(index) || 0),
+  solanaProtectDefer: ({ accountId, index, from, vault }) => solana.deferProtect(String(accountId ?? ""), Number(index) || 0, String(from ?? ""), String(vault ?? "")),
+  solanaProtectReminder: ({ accountId }) => solana.protectReminder(String(accountId ?? "")),
+  solanaProtectDismiss: ({ accountId }) => solana.dismissProtect(String(accountId ?? "")),
   solanaPrepareDapp: ({ accountId, index, transactions }) => solana.prepareDappTransactions(String(accountId ?? ""), Number(index) || 0, Array.isArray(transactions) ? transactions.map(String) : []),
   solanaSignHeld: ({ holdId }) => solana.signHeld(String(holdId ?? "")),
 

@@ -52,6 +52,19 @@ describe("vault storage", () => {
   });
 });
 
+describe("protect reminder", () => {
+  it("keeps one public reminder per account and drops it when dismissed", async () => {
+    await store.setProtectReminder({ accountId: "a", from: "From111", vault: "Vault111", at: 1 });
+    await store.setProtectReminder({ accountId: "a", from: "From222", vault: "Vault222", at: 2 });
+    await store.setProtectReminder({ accountId: "b", from: "Other", vault: "VaultB", at: 3 });
+    expect(await store.protectReminder("a")).toEqual({ accountId: "a", from: "From222", vault: "Vault222", at: 2 });
+    await store.clearProtectReminder("a");
+    expect(await store.protectReminder("a")).toBeNull();
+    expect((await store.protectReminder("b"))?.from).toBe("Other");
+    expect(JSON.stringify(local.protectReminders)).not.toMatch(/secret|mnemonic|private/i);
+  });
+});
+
 describe("RPC providers on save (finding 7)", () => {
   it("accepts plain http only for a node on this computer", () => {
     expect(store.normalizeRpcUrls(["http://127.0.0.1:5050/rpc", "http://localhost:9545", "http://[::1]:6060", "http://192.168.1.5:9545", "http://localhost.evil.test"]))

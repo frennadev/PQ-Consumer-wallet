@@ -8,6 +8,7 @@ import { readDappTransaction, type DappPlan } from "../shared/solana-dapp.js";
 import { flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE, type ImportAsset } from "../shared/solana-import.js";
+import { batchProtect, compileProtectTransaction, type ProtectToken } from "../shared/solana-protect.js";
 import * as store from "./store.js";
 import type { SolanaVaultRecord } from "./store.js";
 import { keysFor, isUnlocked, sessionSeed } from "./wallet.js";
@@ -1540,10 +1541,15 @@ export async function rememberSolanaKey(
 }
 
 let importedKey: { secret: Uint8Array; at: number } | null = null;
+/** Mints already submitted in this protect session. A stale RPC read must not send them twice. */
+let protectMovedMints = new Set<string>();
+let protectMovedSol = false;
 
 export function wipeImportedKey() {
   importedKey?.secret.fill(0);
   importedKey = null;
+  protectMovedMints = new Set();
+  protectMovedSol = false;
 }
 
 function rememberImport(secret: Uint8Array) {
@@ -1999,3 +2005,286 @@ export async function addCustomMint(accountId: string, mint: string): Promise<{ 
 }
 
 export { DEFAULT_SOLANA_CLUSTER, WSOL };
+
+export interface ProtectMoveView {
+  symbol: string;
+  mint: string;
+  amount: string;
+  decimals: number;
+}
+
+export interface ProtectReview {
+  from: string;
+  vault: string;
+  moves: ProtectMoveView[];
+  batches: number;
+  empty: boolean;
+  relayer: boolean;
+}
+
+export interface ProtectStepResult {
+  signature?: string;
+  done: boolean;
+  wiped: boolean;
+  error?: string;
+  remaining: number;
+}
+
+interface HeldProtect {
+  mint: string;
+  amount: bigint;
+  decimals: number;
+  symbol: string;
+  account: Uint8Array;
+  program: Uint8Array;
+}
+
+async function holdingsForProtect(owner: Uint8Array): Promise<{ sol: bigint; tokens: HeldProtect[] }> {
+  const sol = protectMovedSol ? 0n : await lamportsOf(owner);
+  const tokens: HeldProtect[] = [];
+  let listed = false;
+  for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+    try {
+      const page = await rpc<{ value: { pubkey: string; account: { data: { parsed?: { info?: { mint?: string; tokenAmount?: { amount?: string; decimals?: number } } } } } }[] }>(
+        "getTokenAccountsByOwner",
+        [b58encode(owner), { programId }, { encoding: "jsonParsed" }],
+      );
+      listed = true;
+      for (const row of page.value ?? []) {
+        const info = row.account?.data?.parsed?.info;
+        const amount = BigInt(info?.tokenAmount?.amount || "0");
+        if (!info?.mint || !row.pubkey || amount <= 0n || protectMovedMints.has(info.mint)) continue;
+        tokens.push({
+          mint: info.mint,
+          amount,
+          decimals: info.tokenAmount?.decimals ?? 0,
+          symbol: symbolFor(info.mint),
+          account: b58decode(row.pubkey),
+          program: b58decode(programId),
+        });
+      }
+    } catch { /* the other token program may still answer */ }
+  }
+  if (!listed) {
+    const usdcMint = SOLANA_CLUSTERS[await cluster()].usdc;
+    for (const row of await usdcBalance(owner, usdcMint)) {
+      const amount = BigInt(row.amount);
+      if (amount <= 0n || protectMovedMints.has(row.mint)) continue;
+      const program = b58decode(TOKEN_PROGRAM);
+      const mint = b58decode(row.mint);
+      tokens.push({
+        mint: row.mint,
+        amount,
+        decimals: row.decimals,
+        symbol: row.symbol,
+        account: associatedTokenAddress(owner, mint, program),
+        program,
+      });
+    }
+  }
+  return { sol, tokens };
+}
+
+async function vaultMintSet(vault: string): Promise<Set<string> | null> {
+  const have = new Set<string>();
+  for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+    try {
+      const page = await rpc<{ value: { account: { data: { parsed?: { info?: { mint?: string } } } } }[] }>(
+        "getTokenAccountsByOwner",
+        [vault, { programId }, { encoding: "jsonParsed" }],
+      );
+      for (const row of page.value ?? []) {
+        const mint = row.account?.data?.parsed?.info?.mint;
+        if (mint) have.add(mint);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return have;
+}
+
+async function protectNeedsCreate(vault: Uint8Array, mint: Uint8Array, program: Uint8Array, known: Set<string> | null): Promise<boolean> {
+  const id = b58encode(mint);
+  if (known) return !known.has(id);
+  const ata = b58encode(associatedTokenAddress(vault, mint, program));
+  const info = await rpc<{ value: unknown }>("getAccountInfo", [ata, { encoding: "base64" }]).catch(() => ({ value: null }));
+  return !info.value;
+}
+
+async function protectTokens(vault: Uint8Array, held: HeldProtect[], known: Set<string> | null, assumeCreate: boolean): Promise<ProtectToken[]> {
+  const out: ProtectToken[] = [];
+  const decided = new Set<string>();
+  for (const row of held) {
+    if (row.amount <= 0n) continue;
+    const create = decided.has(row.mint)
+      ? false
+      : assumeCreate
+        ? true
+        : await protectNeedsCreate(vault, b58decode(row.mint), row.program, known);
+    decided.add(row.mint);
+    out.push({
+      mint: b58decode(row.mint),
+      source: row.account,
+      amount: row.amount,
+      decimals: row.decimals,
+      program: row.program,
+      createAta: create,
+    });
+  }
+  return out;
+}
+
+function signImported(bytes: Uint8Array, secret: Uint8Array) {
+  const messageLen = bytes.length - bytes[1] * 64;
+  const seed = secret.slice(0, 32);
+  try { bytes.set(signEd25519(bytes.subarray(0, messageLen), seed), messageLen + 64); }
+  finally { seed.fill(0); }
+}
+
+async function relayProtect(url: string, bytes: Uint8Array): Promise<string> {
+  const res = await fetch(`${url}/v1/relay`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ transaction: bytesToBase64(bytes) }),
+  });
+  const body = await res.json() as { signature?: string; error?: string };
+  if (!res.ok || !body.signature) throw new Error(body.error || "the relayer refused the transfer");
+  return body.signature;
+}
+
+async function protectVault(accountId: string, index: number): Promise<{ address: string; exists: boolean }> {
+  const rec = await vaultRecord(accountId, index);
+  const overview = await solanaOverview(rec.identityIndex, accountId);
+  return { address: overview.address, exists: overview.exists };
+}
+
+function protectMoves(sol: bigint, tokens: HeldProtect[]): ProtectMoveView[] {
+  const moves: ProtectMoveView[] = [];
+  if (sol > 0n) moves.push({ symbol: "SOL", mint: "SOL", amount: sol.toString(), decimals: 9 });
+  for (const row of tokens) {
+    if (row.amount <= 0n) continue;
+    moves.push({ symbol: row.symbol, mint: row.mint, amount: row.amount.toString(), decimals: row.decimals });
+  }
+  return moves;
+}
+
+/** What a protect move would send. The key stays in memory. Zero balances are left out. */
+export async function reviewProtect(accountId: string, index: number): Promise<ProtectReview> {
+  const secret = currentImport();
+  const from = publicFromSecret(secret);
+  const vault = await protectVault(accountId, index);
+  if (!vault.exists || !vault.address) throw new Error("Create the vault first, then move the funds in.");
+  let info: { url: string; feePayer: string } | null = null;
+  try { info = await relayerInfo(); } catch { info = null; }
+  const held = await holdingsForProtect(secret.slice(32));
+  const known = await vaultMintSet(vault.address);
+  const tokens = await protectTokens(b58decode(vault.address), held.tokens, known, known == null);
+  const feePayer = info ? b58decode(info.feePayer) : new Uint8Array(32).fill(1);
+  const user = secret.slice(32);
+  const dest = b58decode(vault.address);
+  const hash = new Uint8Array(32).fill(2);
+  const batches = held.sol <= 0n && tokens.length === 0
+    ? []
+    : batchProtect(tokens, held.sol, (chunk, lamports) => compileProtectTransaction({
+      feePayer, user, vault: dest, blockhash: hash, tokens: chunk, lamports,
+    }));
+  if (batches.length === 0) {
+    wipeImportedKey();
+    if (accountId) await store.clearProtectReminder(accountId);
+  }
+  return {
+    from,
+    vault: vault.address,
+    moves: protectMoves(held.sol, held.tokens),
+    batches: batches.length,
+    empty: batches.length === 0,
+    relayer: !!info,
+  };
+}
+
+/**
+ * Submit the next protect transaction. SOL is read again immediately before it is
+ * included, and the whole balance is sent. The key is wiped when nothing remains.
+ */
+export async function stepProtect(accountId: string, index: number): Promise<ProtectStepResult> {
+  const secret = currentImport();
+  const vault = await protectVault(accountId, index);
+  if (!vault.exists || !vault.address) throw new Error("Create the vault first, then move the funds in.");
+  const info = await relayerInfo();
+  if (!info) throw new Error("no relayer");
+  const owner = secret.slice(32);
+  const held = await holdingsForProtect(owner);
+  if (held.sol <= 0n && held.tokens.length === 0) {
+    wipeImportedKey();
+    if (accountId) await store.clearProtectReminder(accountId);
+    return { done: true, wiped: true, remaining: 0 };
+  }
+  const known = await vaultMintSet(vault.address);
+  const tokens = await protectTokens(b58decode(vault.address), held.tokens, known, false);
+  const block = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const feePayer = b58decode(info.feePayer);
+  const hash = b58decode(block.value.blockhash);
+  const dest = b58decode(vault.address);
+  const compile = (chunk: ProtectToken[], lamports: bigint) => compileProtectTransaction({
+    feePayer, user: owner, vault: dest, blockhash: hash, tokens: chunk, lamports,
+  });
+  const batches = batchProtect(tokens, held.sol, compile);
+  const batch = batches[0];
+  if (!batch) {
+    wipeImportedKey();
+    if (accountId) await store.clearProtectReminder(accountId);
+    return { done: true, wiped: true, remaining: 0 };
+  }
+  let sendingSol = batch.lamports > 0n ? await lamportsOf(owner) : 0n;
+  if (protectMovedSol) sendingSol = 0n;
+  const sending = batch.tokens;
+  if (sendingSol > 0n && sending.length) {
+    try { compile(sending, sendingSol); }
+    catch { sendingSol = 0n; }
+  }
+  if (sendingSol <= 0n && sending.length === 0) {
+    wipeImportedKey();
+    if (accountId) await store.clearProtectReminder(accountId);
+    return { done: true, wiped: true, remaining: 0 };
+  }
+  try {
+    const bytes = compile(sending, sendingSol);
+    signImported(bytes, secret);
+    const signature = await relayProtect(info.url, bytes);
+    for (const token of sending) protectMovedMints.add(b58encode(token.mint));
+    if (sendingSol > 0n) protectMovedSol = true;
+    const finished = batches.length === 1 && (batch.lamports === 0n || sendingSol > 0n);
+    if (finished) {
+      wipeImportedKey();
+      if (accountId) await store.clearProtectReminder(accountId);
+    }
+    return { signature, done: finished, wiped: finished, remaining: finished ? 0 : Math.max(1, batches.length - 1) };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return { done: false, wiped: false, error, remaining: batches.length };
+  }
+}
+
+/** Forget the key and remember, on this account, that the import was not protected. */
+export async function deferProtect(accountId: string, index: number, from: string, vault: string) {
+  const source = from || (importedKey ? publicFromSecret(importedKey.secret) : "");
+  wipeImportedKey();
+  let dest = vault;
+  if (!dest && accountId) {
+    try { dest = (await protectVault(accountId, index)).address; }
+    catch { dest = ""; }
+  }
+  if (accountId && source) await store.setProtectReminder({ accountId, from: source, vault: dest, at: Date.now() });
+  return true;
+}
+
+export async function protectReminder(accountId: string) {
+  const row = await store.protectReminder(accountId);
+  return row ? { from: row.from, vault: row.vault } : null;
+}
+
+export async function dismissProtect(accountId: string) {
+  await store.clearProtectReminder(accountId);
+  return true;
+}
