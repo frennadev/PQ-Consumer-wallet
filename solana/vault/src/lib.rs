@@ -93,10 +93,24 @@ pub const E_PDA: u32 = 9;
 pub const E_RENT: u32 = 10;
 /// A token account still holds tokens, so the vault cannot be closed.
 pub const E_CLOSE: u32 = 11;
+/// The signed CPI commitment does not match the accounts in the transaction.
+pub const E_BIND: u32 = 12;
 
 pub const SIGN_DOMAIN: &[u8] = b"aetherbase-vault-v1";
+/// Binds the program id, the cluster genesis, and a real expiry. v1 signatures
+/// still verify, so a Falcon vault created before this upgrade can spend.
+pub const SIGN_DOMAIN_V2: &[u8] = b"aetherbase-vault-v2";
 pub const INIT_DOMAIN: &[u8] = b"aetherbase-vault-init-v1";
 pub const STAGE_DOMAIN: &[u8] = b"aetherbase-vault-stage-v1";
+/// About two minutes. Solana slots are ~400 ms.
+pub const MAX_EXPIRY_SLOTS: u64 = 300;
+/// Mainnet-beta genesis `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`.
+/// A devnet build replaces this constant before it is compiled. A signature
+/// for any other genesis does not verify.
+pub const CLUSTER_ID: [u8; 32] = [
+    69, 41, 105, 152, 166, 248, 226, 167, 132, 219, 93, 159, 149, 225, 143, 194, 63, 112, 68, 26,
+    16, 57, 68, 104, 1, 8, 152, 121, 176, 140, 126, 240,
+];
 pub const START_ACTION: &[u8] = &[6];
 
 const DISC: &[u8; 8] = b"AETHRVT1";
@@ -190,6 +204,67 @@ pub fn bind_message(domain: &[u8], digest: &[u8; 32], out: &mut [u8; 64]) -> usi
 
 pub fn spend_digest(vault: &[u8; 32], tag: u8, nonce: u64, expiry: u64, action: &[u8]) -> [u8; 32] {
     hashv(&[vault, &[tag], &nonce.to_le_bytes(), &expiry.to_le_bytes(), action])
+}
+
+/// v2 preimage. Program id and cluster sit in front of the v1 fields so a
+/// signature cannot move to another deployment or another cluster.
+pub fn spend_digest_v2(
+    program_id: &[u8; 32],
+    cluster: &[u8; 32],
+    vault: &[u8; 32],
+    tag: u8,
+    nonce: u64,
+    expiry: u64,
+    action: &[u8],
+) -> [u8; 32] {
+    hashv(&[
+        program_id,
+        cluster,
+        vault,
+        &[tag],
+        &nonce.to_le_bytes(),
+        &expiry.to_le_bytes(),
+        action,
+    ])
+}
+
+/// One inner instruction, as the signer committed it: program, then each
+/// account pubkey with its flags, then the instruction data.
+pub fn ix_binding(program: &[u8; 32], keys: &[([u8; 32], u8)], data: &[u8]) -> [u8; 32] {
+    let n_acc = [keys.len() as u8];
+    let len = (data.len() as u16).to_le_bytes();
+    let mut flags = [0u8; MAX_CPI_ACCOUNTS];
+    for (i, (_, flag)) in keys.iter().enumerate() {
+        flags[i] = *flag;
+    }
+    let mut bufs: [&[u8]; 70] = [&[]; 70];
+    let mut n = 0;
+    bufs[n] = program;
+    n += 1;
+    bufs[n] = &n_acc;
+    n += 1;
+    for i in 0..keys.len() {
+        bufs[n] = &keys[i].0;
+        n += 1;
+        bufs[n] = &flags[i..i + 1];
+        n += 1;
+    }
+    bufs[n] = &len;
+    n += 1;
+    bufs[n] = data;
+    n += 1;
+    hashv(&bufs[..n])
+}
+
+/// Hash of every inner instruction. The CPI action ends with these 32 bytes.
+pub fn cpi_binding(ix_hashes: &[[u8; 32]], count: usize) -> [u8; 32] {
+    let n_ix = [count as u8];
+    let mut bufs: [&[u8]; 9] = [&[]; 9];
+    bufs[0] = &n_ix;
+    for i in 0..count {
+        bufs[i + 1] = &ix_hashes[i];
+    }
+    hashv(&bufs[..count + 1])
 }
 
 /// sha256(new ed25519 || falcon wire). The both-signature step commits this, not the key bytes.
@@ -446,20 +521,17 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
     if stored_nonce != nonce {
         return Err(ProgramError::Custom(E_NONCE));
     }
-    if expiry != 0 && Clock::get()?.slot > expiry {
-        return Err(ProgramError::Custom(E_EXPIRED));
-    }
     if !pq_scheme_supported(scheme) {
         return Err(ProgramError::Custom(E_SCHEME));
     }
-
-    let digest = spend_digest(vault.address().as_array(), tag, nonce, expiry, action);
-    let mut msg = [0u8; 64];
-    let n = bind_message(SIGN_DOMAIN, &digest, &mut msg);
-    let message = &msg[..n];
+    let slot = Clock::get()?.slot;
+    // A deadline already in the past fails before the post-quantum verify.
+    if expiry != 0 && slot > expiry {
+        return Err(ProgramError::Custom(E_EXPIRED));
+    }
 
     let backup = tag == 2 || tag == 3;
-    {
+    let version = {
         let body = vault.try_borrow()?;
         let ed = if backup { &body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32] } else { &body[OFF_ED..OFF_ED + 32] };
         let mut ed_key = [0u8; 32];
@@ -467,13 +539,33 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
         if ed_key == [0u8; 32] {
             return Err(ProgramError::Custom(E_RECOVERY));
         }
-        verify_ed25519(&ed_key, &ed_sig, message)?;
-        if scheme == SCHEME_ML_DSA_44 {
-            verify_pq(scheme, &body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN], pq_sig, message)?;
+        // v2 first. A matching Ed25519 signature is not tried again as v1.
+        let digest_v2 = spend_digest_v2(
+            program_id.as_array(),
+            &CLUSTER_ID,
+            vault.address().as_array(),
+            tag,
+            nonce,
+            expiry,
+            action,
+        );
+        let mut msg = [0u8; 64];
+        let n2 = bind_message(SIGN_DOMAIN_V2, &digest_v2, &mut msg);
+        if verify_ed25519(&ed_key, &ed_sig, &msg[..n2]).is_ok() {
+            verify_pq_key(scheme, &body, backup, pq_sig, &msg[..n2])?;
+            2u8
         } else {
-            let falcon_off = if backup { OFF_BACKUP_FALCON } else { OFF_FALCON };
-            verify_pq(scheme, &body[falcon_off..falcon_off + 1024], pq_sig, message)?;
+            let digest_v1 = spend_digest(vault.address().as_array(), tag, nonce, expiry, action);
+            let n1 = bind_message(SIGN_DOMAIN, &digest_v1, &mut msg);
+            verify_ed25519(&ed_key, &ed_sig, &msg[..n1])?;
+            verify_pq_key(scheme, &body, backup, pq_sig, &msg[..n1])?;
+            1u8
         }
+    };
+    if version == 2 && (expiry == 0 || expiry - slot > MAX_EXPIRY_SLOTS) {
+        // expiry 0 is the old "never" value. v2 refuses it, and refuses a deadline
+        // further out than the short window.
+        return Err(ProgramError::Custom(E_EXPIRED));
     }
 
     // Nonce moves before any CPI so a re-entered spend cannot replay this signature.
@@ -664,51 +756,91 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     let before = snapshot(&accounts[0])?;
     let vault_key = *accounts[0].address().as_array();
     let owner = *accounts[0].owner().as_array();
+    let mut ix_hashes = [[0u8; 32]; MAX_CPI_IX];
+    // Commit to the resolved pubkeys before any inner program runs.
+    {
+        let mut scan = rest;
+        for i in 0..n_ix {
+            ix_hashes[i] = one_cpi(&mut scan, accounts, auth, &vault_key, &owner, false)?;
+        }
+        if scan.len() != 32 {
+            return Err(ProgramError::Custom(E_BIND));
+        }
+        let signed_bind: [u8; 32] = scan.try_into().unwrap();
+        if signed_bind != cpi_binding(&ix_hashes, n_ix) {
+            return Err(ProgramError::Custom(E_BIND));
+        }
+    }
     for _ in 0..n_ix {
-        // Indexes are positions in this instruction's account list, not raw keys.
-        // A Jupiter route's pool accounts then live in an address lookup table.
-        let program_index = take(&mut rest, 1)?[0] as usize;
-        let program_account = accounts.get(program_index).ok_or(ProgramError::NotEnoughAccountKeys)?;
-        let program = Address::new_from_array(*program_account.address().as_array());
-        if program.as_array() == &owner || program.as_array() == &vault_key {
+        one_cpi(&mut rest, accounts, auth, &vault_key, &owner, true)?;
+    }
+    if rest.len() != 32 {
+        return Err(ProgramError::Custom(E_BIND));
+    }
+    ensure_unchanged(&accounts[0], &before)
+}
+
+/// One inner instruction. `invoke` is false for the commitment pass.
+fn one_cpi(
+    rest: &mut &[u8],
+    accounts: &mut [AccountView],
+    auth: &Auth,
+    vault_key: &[u8; 32],
+    owner: &[u8; 32],
+    invoke: bool,
+) -> Result<[u8; 32], ProgramError> {
+    // Indexes are positions in this instruction's account list, not raw keys.
+    // A Jupiter route's pool accounts then live in an address lookup table.
+    let program_index = take(rest, 1)?[0] as usize;
+    let program_account = accounts.get(program_index).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let program = Address::new_from_array(*program_account.address().as_array());
+    if program.as_array() == owner || program.as_array() == vault_key {
+        return Err(ProgramError::Custom(E_CPI));
+    }
+    let n_acc = take(rest, 1)?[0] as usize;
+    if n_acc == 0 || n_acc > MAX_CPI_ACCOUNTS {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let mut metas: [MaybeUninit<InstructionAccount>; MAX_CPI_ACCOUNTS] =
+        [const { MaybeUninit::uninit() }; MAX_CPI_ACCOUNTS];
+    let mut idxs = [0usize; MAX_CPI_ACCOUNTS];
+    let mut flag_bytes = [0u8; MAX_CPI_ACCOUNTS];
+    let mut vault_writable = false;
+    for i in 0..n_acc {
+        let idx = take(rest, 1)?[0] as usize;
+        let flags = take(rest, 1)?[0];
+        flag_bytes[i] = flags;
+        let acc = accounts.get(idx).ok_or(ProgramError::NotEnoughAccountKeys)?;
+        let key = *acc.address().as_array();
+        let is_signer = flags & 1 == 1;
+        let is_writable = flags & 2 == 2;
+        if is_signer && key != *vault_key && !acc.is_signer() {
+            return Err(ProgramError::MissingRequiredSignature);
+        }
+        if key == *vault_key && is_writable {
+            vault_writable = true;
+        }
+        metas[i].write(InstructionAccount::new(acc.address(), is_writable, is_signer));
+        idxs[i] = idx;
+    }
+    // SAFETY: the first n_acc slots were written in the loop above.
+    let metas = unsafe { core::slice::from_raw_parts(metas.as_ptr() as *const InstructionAccount, n_acc) };
+    let len = u16::from_le_bytes(take(rest, 2)?.try_into().unwrap()) as usize;
+    let ix_data = take(rest, len)?;
+    if program == SYSTEM {
+        // Assign / allocate would let a signed CPI hand the vault to another program.
+        let not_transfer = ix_data.len() < 4 || u32::from_le_bytes(ix_data[..4].try_into().unwrap()) != 2;
+        let vault_not_source = vault_writable && metas[0].address.as_array() != vault_key;
+        if not_transfer || vault_not_source {
             return Err(ProgramError::Custom(E_CPI));
         }
-        let n_acc = take(&mut rest, 1)?[0] as usize;
-        if n_acc == 0 || n_acc > MAX_CPI_ACCOUNTS {
-            return Err(ProgramError::InvalidInstructionData);
-        }
-        let mut metas: [MaybeUninit<InstructionAccount>; MAX_CPI_ACCOUNTS] =
-            [const { MaybeUninit::uninit() }; MAX_CPI_ACCOUNTS];
-        let mut idxs = [0usize; MAX_CPI_ACCOUNTS];
-        let mut vault_writable = false;
-        for i in 0..n_acc {
-            let idx = take(&mut rest, 1)?[0] as usize;
-            let flags = take(&mut rest, 1)?[0];
-            let acc = accounts.get(idx).ok_or(ProgramError::NotEnoughAccountKeys)?;
-            let key = *acc.address().as_array();
-            let is_signer = flags & 1 == 1;
-            let is_writable = flags & 2 == 2;
-            if is_signer && key != vault_key && !acc.is_signer() {
-                return Err(ProgramError::MissingRequiredSignature);
-            }
-            if key == vault_key && is_writable {
-                vault_writable = true;
-            }
-            metas[i].write(InstructionAccount::new(acc.address(), is_writable, is_signer));
-            idxs[i] = idx;
-        }
-        // SAFETY: the first n_acc slots were written in the loop above.
-        let metas = unsafe { core::slice::from_raw_parts(metas.as_ptr() as *const InstructionAccount, n_acc) };
-        let len = u16::from_le_bytes(take(&mut rest, 2)?.try_into().unwrap()) as usize;
-        let ix_data = take(&mut rest, len)?;
-        if program == SYSTEM {
-            // Assign / allocate would let a signed CPI hand the vault to another program.
-            let not_transfer = ix_data.len() < 4 || u32::from_le_bytes(ix_data[..4].try_into().unwrap()) != 2;
-            let vault_not_source = vault_writable && metas[0].address.as_array() != &vault_key;
-            if not_transfer || vault_not_source {
-                return Err(ProgramError::Custom(E_CPI));
-            }
-        }
+    }
+    let mut bound = [([0u8; 32], 0u8); MAX_CPI_ACCOUNTS];
+    for i in 0..n_acc {
+        bound[i] = (*accounts[idxs[i]].address().as_array(), flag_bytes[i]);
+    }
+    let hash = ix_binding(program.as_array(), &bound[..n_acc], ix_data);
+    if invoke {
         let ix = InstructionView { program_id: &program, data: ix_data, accounts: &metas[..n_acc] };
         let mut refs: [&AccountView; MAX_CPI_ACCOUNTS] = [&accounts[0]; MAX_CPI_ACCOUNTS];
         for i in 0..n_acc {
@@ -718,10 +850,16 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
             invoke_signed_with_bounds::<MAX_CPI_ACCOUNTS, &AccountView>(&ix, &refs[..n_acc], signers)
         })?;
     }
-    if !rest.is_empty() {
-        return Err(ProgramError::InvalidInstructionData);
+    Ok(hash)
+}
+
+fn verify_pq_key(scheme: u8, body: &[u8], backup: bool, sig: &[u8], message: &[u8]) -> ProgramResult {
+    if scheme == SCHEME_ML_DSA_44 {
+        verify_pq(scheme, &body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN], sig, message)
+    } else {
+        let off = if backup { OFF_BACKUP_FALCON } else { OFF_FALCON };
+        verify_pq(scheme, &body[off..off + 1024], sig, message)
     }
-    ensure_unchanged(&accounts[0], &before)
 }
 
 /// Tag 5. Current Ed25519 signs the new key into the pending slots. Falcon signs later, on the hash.
@@ -999,6 +1137,41 @@ mod host_tests {
                 0xbe, 0x12, 0xd2, 0x8d, 0x82, 0x5f, 0x11, 0x3e, 0xf6, 0xb1, 0xac, 0xdd, 0xc8, 0xa0, 0xfb, 0xcf,
             ]
         );
+    }
+
+    #[test]
+    fn cpi_binding_changes_when_an_account_or_program_changes() {
+        let program = [1u8; 32];
+        let keys = [([2u8; 32], 3u8), ([4u8; 32], 1u8)];
+        let data = [9u8, 8, 7];
+        let ix = ix_binding(&program, &keys, &data);
+        assert_ne!(ix, ix_binding(&[5u8; 32], &keys, &data));
+        let swapped = [([4u8; 32], 1u8), ([2u8; 32], 3u8)];
+        assert_ne!(ix, ix_binding(&program, &swapped, &data));
+        let flagged = [([2u8; 32], 1u8), ([4u8; 32], 1u8)];
+        assert_ne!(ix, ix_binding(&program, &flagged, &data));
+        assert_ne!(ix, ix_binding(&program, &keys, &[9, 8, 6]));
+        let outer = cpi_binding(&[ix], 1);
+        assert_ne!(outer, cpi_binding(&[ix, ix], 2));
+        // Shared with packages/extension/test/solana-vault.test.ts.
+        assert_eq!(
+            outer,
+            [
+                194, 21, 229, 49, 246, 135, 57, 234, 24, 177, 253, 157, 133, 67, 92, 10, 142, 54, 131, 190, 54, 202,
+                213, 145, 54, 83, 38, 167, 149, 35, 63, 153,
+            ]
+        );
+    }
+
+    #[test]
+    fn v2_digest_binds_the_cluster() {
+        let program = [1u8; 32];
+        let vault = [2u8; 32];
+        let action = [0u8, 3];
+        let here = spend_digest_v2(&program, &CLUSTER_ID, &vault, 1, 4, 300, &action);
+        let elsewhere = spend_digest_v2(&program, &[9u8; 32], &vault, 1, 4, 300, &action);
+        assert_ne!(here, elsewhere);
+        assert_ne!(here, spend_digest(&vault, 1, 4, 300, &action));
     }
 }
 

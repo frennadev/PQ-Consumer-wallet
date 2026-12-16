@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aether_vault::{
-    bind_message, find_vault_pda, init_digest, pending_hash, spend_digest, stage_digest, E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON,
-    E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN, MLDSA_SIG_LEN, OFF_RENT_PAYER, SIGN_DOMAIN, STAGE_DOMAIN, VAULT_LEN,
-    VAULT_LEN_MLDSA,
+    bind_message, cpi_binding, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
+    E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON, E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN, MLDSA_SIG_LEN, OFF_RENT_PAYER,
+    SIGN_DOMAIN, SIGN_DOMAIN_V2, STAGE_DOMAIN, VAULT_LEN, VAULT_LEN_MLDSA,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::result::{InstructionResult, ProgramResult};
@@ -51,6 +51,13 @@ fn message(vault: &[u8; 32], tag: u8, nonce: u64, expiry: u64, action: &[u8]) ->
     let digest = spend_digest(vault, tag, nonce, expiry, action);
     let mut out = [0u8; 64];
     let n = bind_message(SIGN_DOMAIN, &digest, &mut out);
+    out[..n].to_vec()
+}
+
+fn message_v2(vault: &[u8; 32], cluster: &[u8; 32], tag: u8, nonce: u64, expiry: u64, action: &[u8]) -> Vec<u8> {
+    let digest = spend_digest_v2(&ID_BYTES, cluster, vault, tag, nonce, expiry, action);
+    let mut out = [0u8; 64];
+    let n = bind_message(SIGN_DOMAIN_V2, &digest, &mut out);
     out[..n].to_vec()
 }
 
@@ -231,7 +238,18 @@ fn hybrid_vault_on_local_svm() {
     let probe = Pubkey::new_from_array([7u8; 32]);
     let marker = Pubkey::new_from_array([11u8; 32]);
     // Account list for this CPI: 0 vault, 1 marker, 2 probe.
+    // The tail is the hash of the probe program, the marker (writable) and the vault (signer).
+    let cpi_bind = {
+        let ix = ix_binding(probe.as_array(), &[(*marker.as_array(), 2), (vault_bytes, 1)], &[]);
+        cpi_binding(&[ix], 1)
+    };
     let cpi_action = {
+        let mut a = vec![2u8, 1, 2, 2, 1, 2, 0, 1];
+        a.extend_from_slice(&0u16.to_le_bytes());
+        a.extend_from_slice(&cpi_bind);
+        a
+    };
+    let cpi_open = {
         let mut a = vec![2u8, 1, 2, 2, 1, 2, 0, 1];
         a.extend_from_slice(&0u16.to_le_bytes());
         a
@@ -242,6 +260,12 @@ fn hybrid_vault_on_local_svm() {
     let redirect_msg = message(&vault_bytes, 1, 0, 0, &redirect);
     let spl_msg = message(&vault_bytes, 1, 1, 0, &spl_action);
     let cpi_msg = message(&vault_bytes, 1, 2, 0, &cpi_action);
+    let cpi_open_msg = message(&vault_bytes, 1, 2, 0, &cpi_open);
+    // v2 spends at nonce 0. They are executed only on paths that revert, so the v1 SOL spend still uses nonce 0.
+    let expired_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 0, 1, &sol_action);
+    let wide_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 0, 303, &sol_action);
+    let wrong_cluster = [0xabu8; 32];
+    let foreign_msg = message_v2(&vault_bytes, &wrong_cluster, 1, 0, 302, &sol_action);
     let measure_msg = b"cu".to_vec();
 
     let first = falcon_sign(&[
@@ -249,6 +273,10 @@ fn hybrid_vault_on_local_svm() {
         ("redirect", 0, &redirect_msg),
         ("spl", 0, &spl_msg),
         ("cpi", 0, &cpi_msg),
+        ("cpi-open", 0, &cpi_open_msg),
+        ("expired", 0, &expired_msg),
+        ("wide", 0, &wide_msg),
+        ("foreign", 0, &foreign_msg),
         ("measure", 0, &measure_msg),
         ("unused1", 1, b"backup"),
         ("unused2", 2, b"next"),
@@ -428,6 +456,25 @@ fn hybrid_vault_on_local_svm() {
     assert_custom(&redirected, E_ED25519);
     assert_eq!(account(&redirected, &payer).lamports, payer_after_init);
 
+    vm.warp_to_slot(2);
+    let expired = vm.process_instruction(
+        &spend_ix(1, 0, 1, ed_sign(&owner_ed, &expired_msg), sig_of(&falcon, "expired"), &sol_action, sol_accounts_meta.clone()),
+        &sol_accounts,
+    );
+    assert_custom(&expired, E_EXPIRED);
+    assert_eq!(nonce_of(&account(&expired, &vault).data), 0);
+    let wide = vm.process_instruction(
+        &spend_ix(1, 0, 303, ed_sign(&owner_ed, &wide_msg), sig_of(&falcon, "wide"), &sol_action, sol_accounts_meta.clone()),
+        &sol_accounts,
+    );
+    assert_custom(&wide, E_EXPIRED);
+    let foreign = vm.process_instruction(
+        &spend_ix(1, 0, 302, ed_sign(&owner_ed, &foreign_msg), sig_of(&falcon, "foreign"), &sol_action, sol_accounts_meta.clone()),
+        &sol_accounts,
+    );
+    assert_custom(&foreign, E_ED25519);
+    assert_eq!(account(&foreign, &vault).lamports, lamports);
+
     let sent = vm.process_instruction(
         &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, sol_accounts_meta.clone()),
         &sol_accounts,
@@ -504,6 +551,47 @@ fn hybrid_vault_on_local_svm() {
 
     let mut marker_account = empty_account(probe, rent(4));
     marker_account.data = vec![0, 0, 0, 0];
+    let cpi_accounts = vec![meta_vault(vault), AccountMeta::new(marker, false), AccountMeta::new_readonly(probe, false)];
+    let cpi_state = vec![(vault, vault_account.clone()), (marker, marker_account.clone()), (probe, probe_account())];
+    let unbound = vm.process_instruction(
+        &spend_ix(1, 2, 0, ed_sign(&owner_ed, &cpi_open_msg), sig_of(&falcon, "cpi-open"), &cpi_open, cpi_accounts.clone()),
+        &cpi_state,
+    );
+    assert_custom(&unbound, E_BIND);
+    assert_eq!(nonce_of(&account(&unbound, &vault).data), 2, "a rejected CPI does not consume the nonce");
+    // Same signature, the marker and the probe swapped into each other's slots.
+    let swapped = vm.process_instruction(
+        &spend_ix(
+            1,
+            2,
+            0,
+            ed_sign(&owner_ed, &cpi_msg),
+            sig_of(&falcon, "cpi"),
+            &cpi_action,
+            vec![meta_vault(vault), AccountMeta::new_readonly(probe, false), AccountMeta::new(marker, false)],
+        ),
+        &[(vault, vault_account.clone()), (probe, probe_account()), (marker, marker_account.clone())],
+    );
+    assert_custom(&swapped, E_BIND);
+    // Same signature, the program slot holds a different program.
+    let other_program = Pubkey::new_from_array([12u8; 32]);
+    let wrong_program = vm.process_instruction(
+        &spend_ix(
+            1,
+            2,
+            0,
+            ed_sign(&owner_ed, &cpi_msg),
+            sig_of(&falcon, "cpi"),
+            &cpi_action,
+            vec![meta_vault(vault), AccountMeta::new(marker, false), AccountMeta::new_readonly(other_program, false)],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (marker, marker_account.clone()),
+            (other_program, empty_account(system, 1)),
+        ],
+    );
+    assert_custom(&wrong_program, E_BIND);
     let cpi = vm.process_instruction(
         &spend_ix(
             1,

@@ -1,6 +1,7 @@
 // What the relayer is willing to sign. It is the fee payer and nothing else.
 // TODO(owner): whether this relayer charges, and how a charge would be collected,
 // is undecided (Dec 14, 2026). Do not add a fee, a treasury account, or a payout.
+import { createHash, createPublicKey, verify as verifyEd25519 } from "node:crypto";
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { parseV1 } from "./v1.js";
 
@@ -402,6 +403,7 @@ async function applyInstructions(
       if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
       const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(lamportAt, true));
       if (lamports > MAX_INIT_LAMPORTS) throw new RelayRefuse("init asks for more than vault rent");
+      requireVaultCreate(ix, programId);
       out.initLamports += lamports;
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
       out.vaults.push(ix.keys[1].toBase58());
@@ -429,4 +431,53 @@ async function applyInstructions(
   }
   if (!out.vaults.length) throw new RelayRefuse("nothing for the vault to do");
   return out;
+}
+
+const INIT_DOMAIN = Buffer.from("aetherbase-vault-init-v1");
+const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
+
+/** A create the vault program would accept: the right length, the vault PDA, and an Ed25519 signature over the init message. */
+function requireVaultCreate(ix: Ix, programId: PublicKey): void {
+  const tag = ix.data[0];
+  const falcon = tag === 0;
+  const wireLen = falcon ? 897 : 1312;
+  const delayAt = falcon ? 930 : 1345;
+  const lamportAt = falcon ? 938 : 1353;
+  const sigAt = falcon ? 946 : 1361;
+  const len = sigAt + 64;
+  if ((tag !== 0 && tag !== 7) || ix.data.length !== len || ix.keys.length < 2) {
+    throw new RelayRefuse("not an aetherbase vault create");
+  }
+  const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
+  const ed = Buffer.from(ix.data.subarray(1, 33));
+  const wire = ix.data.subarray(33, 33 + wireLen);
+  const delay = view.getBigUint64(delayAt, true);
+  const lamports = view.getBigUint64(lamportAt, true);
+  const sig = ix.data.subarray(sigAt, sigAt + 64);
+  let pda: PublicKey;
+  try {
+    [pda] = PublicKey.findProgramAddressSync([Buffer.from("vault"), ed], programId);
+  } catch {
+    throw new RelayRefuse("not an aetherbase vault create");
+  }
+  if (!ix.keys[1].equals(pda)) throw new RelayRefuse("not an aetherbase vault create");
+  const digest = createHash("sha256");
+  digest.update(programId.toBytes());
+  digest.update(ed);
+  digest.update(wire);
+  const delayBytes = Buffer.alloc(8);
+  delayBytes.writeBigUInt64LE(delay);
+  const lamportBytes = Buffer.alloc(8);
+  lamportBytes.writeBigUInt64LE(lamports);
+  digest.update(delayBytes);
+  digest.update(lamportBytes);
+  const message = Buffer.concat([INIT_DOMAIN, digest.digest()]);
+  let ok = false;
+  try {
+    const key = createPublicKey({ key: Buffer.concat([ED25519_SPKI, ed]), format: "der", type: "spki" });
+    ok = verifyEd25519(null, message, key, sig);
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new RelayRefuse("not an aetherbase vault create");
 }

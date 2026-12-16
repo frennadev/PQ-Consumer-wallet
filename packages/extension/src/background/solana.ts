@@ -17,8 +17,8 @@ import {
 } from "../shared/solana-net.js";
 import {
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
-  describeAction, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, splTransferAction,
-  spendMessage, stageInstruction, stageMessage,
+  describeAction, expiryFor, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, splTransferAction,
+  spendMessageV2, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, swapActivityText,
@@ -49,6 +49,19 @@ async function rpcUrl(): Promise<string> {
   // The configured URL is a mainnet full node (Helius or similar). Devnet keeps its public URL.
   if (c === "mainnet-beta" && configured) return configured;
   return SOLANA_CLUSTERS[c].rpc;
+}
+
+/** Slot deadline, cluster genesis, and the vault program id. Every spend signs these. */
+async function v2Spend(vault: Uint8Array, tag: number, nonce: bigint, action: Uint8Array): Promise<{ message: Uint8Array; expiry: bigint }> {
+  const [slot, genesis] = await Promise.all([
+    rpc<number>("getSlot", [{ commitment: "confirmed" }]),
+    rpc<string>("getGenesisHash", []),
+  ]);
+  const expiry = expiryFor(BigInt(slot));
+  return {
+    expiry,
+    message: spendMessageV2(b58decode(SOLANA_PROGRAM_ID), b58decode(genesis), vault, tag, nonce, expiry, action),
+  };
 }
 
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
@@ -364,10 +377,11 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
 
   const nonce = BigInt(overview.nonce);
   const pq = schemeOf(rec.scheme);
-  const message = spendMessage(b58decode(overview.address), 1, openAta ? nonce + 1n : nonce, 0n, action);
+  const spend = await v2Spend(b58decode(overview.address), 1, openAta ? nonce + 1n : nonce, action);
+  const message = spend.message;
   const signed = await signBoth(rec.identityIndex, rec.signingIndex, message, pq);
   const data = concatBytes(
-    Uint8Array.of(1), u64(openAta ? nonce + 1n : nonce), u64(0n), signed.edSig, signed.falcon, action,
+    Uint8Array.of(1), u64(openAta ? nonce + 1n : nonce), u64(spend.expiry), signed.edSig, signed.falcon, action,
   );
   if (pq === "falcon" && signed.falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
   if (pq === "mldsa" && signed.falcon.length !== 2420) throw new Error("bad ML-DSA signature");
@@ -377,9 +391,9 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   let bytes = compile(feePayer, b58decode(blockhash.value.blockhash), data, signed.pda);
   if (openAta) {
     const rentAction = solTransferAction(signed.edPublic, 2_039_280n);
-    const rentMsg = spendMessage(signed.pda, 1, nonce, 0n, rentAction);
-    const rentSigned = await signBoth(rec.identityIndex, rec.signingIndex, rentMsg, pq);
-    const rentData = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), rentSigned.edSig, rentSigned.falcon, rentAction);
+    const rent = await v2Spend(signed.pda, 1, nonce, rentAction);
+    const rentSigned = await signBoth(rec.identityIndex, rec.signingIndex, rent.message, pq);
+    const rentData = concatBytes(Uint8Array.of(1), u64(nonce), u64(rent.expiry), rentSigned.edSig, rentSigned.falcon, rentAction);
     bytes = compileOpeningSend({
       feePayer, user: signed.edPublic, vault: signed.pda, blockhash: b58decode(blockhash.value.blockhash),
       rentData, transferData: data, source: associatedTokenAddress(signed.pda, b58decode(mint), b58decode(check.tokenProgram!)),
@@ -948,12 +962,13 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
       const closeUserAta = userRow.amount === 0n && (userRow.exists || mentioned);
       const nonce = BigInt(overview.nonce);
       const action = solTransferAction(user, plan.withdraw);
-      const message = spendMessage(vault, 1, nonce, 0n, action);
+      const spend = await v2Spend(vault, 1, nonce, action);
+      const message = spend.message;
       if (isVaultDomain(message) && message.length < 20) throw new Error("refusing a bare vault domain");
       const edSig = signEd25519(message, keys.ed.secretKey);
       const falcon = padFalconSignature(falconSign(message, keys.falconSecret));
       if (falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
-      const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), edSig, falcon, action);
+      const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(spend.expiry), edSig, falcon, action);
       const info = await relayerInfo();
       const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
       const feePayer = info ? b58decode(info.feePayer) : keys.ed.publicKey;
@@ -1066,9 +1081,9 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   const action = swapCpiAction(vault, inner);
   const nonce = BigInt(overview.nonce);
   const pq = schemeOf(rec.scheme);
-  const message = spendMessage(vault, 1, nonce, 0n, action);
-  const signed = await signBoth(rec.identityIndex, rec.signingIndex, message, pq);
-  const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
+  const spend = await v2Spend(vault, 1, nonce, action);
+  const signed = await signBoth(rec.identityIndex, rec.signingIndex, spend.message, pq);
+  const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, action);
   const info = await relayerInfo();
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
@@ -1287,9 +1302,9 @@ export async function prepareSolanaKey(
     const tokenAccounts = await tokenAccountsForClose(vault);
     if (tokenAccounts.some((row) => row.amount > 0n)) throw new Error("withdraw every token before closing the vault");
     const nonce = BigInt(overview.nonce);
-    const message = spendMessage(vault, 6, nonce, 0n, CLOSE_VAULT);
-    const signed = await signBoth(rec.identityIndex, rec.signingIndex, message);
-    const data = concatBytes(Uint8Array.of(6), u64(nonce), u64(0n), signed.edSig, signed.falcon, CLOSE_VAULT);
+    const spend = await v2Spend(vault, 6, nonce, CLOSE_VAULT);
+    const signed = await signBoth(rec.identityIndex, rec.signingIndex, spend.message);
+    const data = concatBytes(Uint8Array.of(6), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, CLOSE_VAULT);
     const bytes = closeTx(unsignedPayer, vault, rentPayer, tokenAccounts, data, hashBytes);
     const preview = keyPreview(meta.label, overview, [
       { label: "Action", value: "Close the vault" },
@@ -1329,9 +1344,9 @@ export async function prepareSolanaKey(
     action = CANCEL_RECOVERY;
     lines = [{ label: "Action", value: "Cancel recovery" }];
   }
-  const message = spendMessage(vault, tag, nonce, 0n, action);
-  const signed = await signBoth(rec.identityIndex, signingIndex, message);
-  const data = concatBytes(Uint8Array.of(tag), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
+  const spend = await v2Spend(vault, tag, nonce, action);
+  const signed = await signBoth(rec.identityIndex, signingIndex, spend.message);
+  const data = concatBytes(Uint8Array.of(tag), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, action);
   const bytes = vaultOnlyTx(unsignedPayer, vault, data, hashBytes);
   const preview = keyPreview(meta.label, overview, lines, ["Ed25519", "Falcon-512"], info?.url);
   return finishHold(preview, bytes, info);
@@ -1542,9 +1557,9 @@ export async function prepareDappTransactions(accountId: string, index: number, 
         accounts: ix.accounts.map((account) => ({ pubkey: b58encode(account.key), isSigner: account.signer, isWritable: account.writable })),
       })));
     }
-    const message = spendMessage(vault, 1, nonce, 0n, action);
-    const signed = await signBoth(rec.identityIndex, rec.signingIndex, message, pq);
-    const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(0n), signed.edSig, signed.falcon, action);
+    const spend = await v2Spend(vault, 1, nonce, action);
+    const signed = await signBoth(rec.identityIndex, rec.signingIndex, spend.message, pq);
+    const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, action);
     const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
     let bytes: Uint8Array;
     try {

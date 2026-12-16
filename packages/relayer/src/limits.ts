@@ -7,6 +7,9 @@ export class RateLimits {
   private initHits = new Map<string, number[]>();
 
   private ipHits = new Map<string, number[]>();
+  private relayIpHits = new Map<string, number[]>();
+  private initIpHits = new Map<string, number[]>();
+  private initSpends: { t: number; lamports: number }[] = [];
 
   constructor(
     private perVaultPerMinute = 6,
@@ -14,7 +17,39 @@ export class RateLimits {
     private initsPerHour = 3,
     private now: () => number = Date.now,
     private perIpPerMinute = 60,
+    private relayPerIpPerMinute = 20,
+    private initsPerIpPerHour = 3,
+    private initLamportsPerHour = 1_000_000_000,
   ) {}
+
+  /**
+   * A relay. Checked before anything is recorded: per IP, per vault, per new key,
+   * and the global lamport budget for vault creates.
+   */
+  hitRelay(ip: string, vaults: string[], inits: string[], initLamports: number) {
+    const t = this.now();
+    const relay = this.relayIpHits.get(ip) ?? [];
+    this.keep(relay, t, 60_000);
+    if (relay.length >= this.relayPerIpPerMinute) throw new RelayRefuse("too many requests from this address");
+    const ipInits = this.initIpHits.get(ip) ?? [];
+    this.keep(ipInits, t, 3_600_000);
+    if (inits.length && ipInits.length + inits.length > this.initsPerIpPerHour) {
+      throw new RelayRefuse("too many new vaults from this address");
+    }
+    this.initSpends = this.initSpends.filter((row) => row.t > t - 3_600_000);
+    const spent = this.initSpends.reduce((sum, row) => sum + row.lamports, 0);
+    if (initLamports > 0 && spent + initLamports > this.initLamportsPerHour) {
+      throw new RelayRefuse("vault creation budget is spent");
+    }
+    this.hit(vaults, inits);
+    relay.push(t);
+    this.relayIpHits.set(ip, relay);
+    if (inits.length) {
+      for (let i = 0; i < inits.length; i++) ipInits.push(t);
+      this.initIpHits.set(ip, ipInits);
+    }
+    if (initLamports > 0) this.initSpends.push({ t, lamports: initLamports });
+  }
 
   hit(vaults: string[], inits: string[]) {
     const t = this.now();

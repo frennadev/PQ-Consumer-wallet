@@ -79,7 +79,7 @@ describe("Solana swap transaction", () => {
     const inner = [
       ix(programs[1], 4, "AQ=="),
       ix(programs[0], 2, "AQ=="),
-      ix(programs[2], 24, Buffer.from(new Uint8Array(36)).toString("base64")),
+      ix(programs[2], 24, Buffer.from(new Uint8Array(4)).toString("base64")),
       ix(programs[0], 2, "AQ=="),
       ix(programs[1], 4, "AQ=="),
       ix(programs[0], 1, "AQ=="),

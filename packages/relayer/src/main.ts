@@ -55,6 +55,9 @@ const server = createServer({
     Number(process.env.RELAY_INITS_PER_HOUR || 3),
     Date.now,
     Number(process.env.RELAY_RPC_PER_IP_PER_MINUTE || 60),
+    Number(process.env.RELAY_PER_IP_PER_MINUTE || 20),
+    Number(process.env.RELAY_INITS_PER_IP_PER_HOUR || 3),
+    Number(process.env.RELAY_INIT_LAMPORTS_PER_HOUR || 1_000_000_000),
   ),
 });
 

@@ -42,6 +42,8 @@ async function readBody(req: http.IncomingMessage, max = 4096, tooLarge = "trans
 export const RPC_METHODS = new Set([
   "getAccountInfo",
   "getLatestBlockhash",
+  "getSlot",
+  "getGenesisHash",
   "getTokenAccountsByOwner",
   "getSignaturesForAddress",
   "getTransaction",
@@ -272,7 +274,7 @@ export function createServer(opts: RelayerOptions) {
           (owner) => loadTokenAccounts(rpcUrl, owner),
           (key) => loadOwner(rpcUrl, key),
         );
-        opts.limits.hit(seen.vaults, seen.inits);
+        opts.limits.hitRelay(clientAddress(req), seen.vaults, seen.inits, seen.initLamports);
         const txBytes = Uint8Array.from(bytes);
         const signed = signUntouched(txBytes, opts.feePayer);
         if (payload.broadcast === false) {

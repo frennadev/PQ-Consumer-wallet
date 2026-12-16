@@ -9,6 +9,10 @@ export const OFF_RENT_PAYER = 3268;
 export const FALCON_WIRE = 897;
 export const FALCON_SIG = 666;
 export const SIGN_DOMAIN = "aetherbase-vault-v1";
+/** Program id, cluster genesis, and a real expiry. v1 signatures still verify on chain. */
+export const SIGN_DOMAIN_V2 = "aetherbase-vault-v2";
+/** About two minutes. Solana slots are ~400 ms. */
+export const MAX_EXPIRY_SLOTS = 300n;
 export const INIT_DOMAIN = "aetherbase-vault-init-v1";
 export const STAGE_DOMAIN = "aetherbase-vault-stage-v1";
 export const MAX_CPI_IX = 8;
@@ -115,6 +119,49 @@ export function spendMessage(vault: Uint8Array, tag: number, nonce: bigint, expi
   return concat(text(SIGN_DOMAIN), digest);
 }
 
+/** Slot deadline for a v2 spend. expiry 0 is the old "never" value and is refused. */
+export function expiryFor(slot: bigint): bigint {
+  if (slot < 0n) throw new Error("expiry is required");
+  const expiry = slot + MAX_EXPIRY_SLOTS;
+  if (expiry <= 0n || expiry <= slot) throw new Error("expiry is required");
+  return expiry;
+}
+
+/** v2 preimage: program id || cluster || vault || tag || nonce || expiry || action. */
+export function spendMessageV2(
+  programId: Uint8Array,
+  cluster: Uint8Array,
+  vault: Uint8Array,
+  tag: number,
+  nonce: bigint,
+  expiry: bigint,
+  action: Uint8Array,
+): Uint8Array {
+  if (programId.length !== 32 || cluster.length !== 32 || vault.length !== 32) throw new Error("bad v2 spend");
+  if (expiry <= 0n) throw new Error("expiry is required");
+  const digest = sha256(concat(programId, cluster, vault, u8(tag), u64(nonce), u64(expiry), action));
+  return concat(text(SIGN_DOMAIN_V2), digest);
+}
+
+function u16(n: number): Uint8Array {
+  const out = new Uint8Array(2);
+  new DataView(out.buffer).setUint16(0, n, true);
+  return out;
+}
+
+/** sha256(program || nAcc || each pubkey || flags || u16le(dataLen) || data). */
+export function ixBinding(program: Uint8Array, accounts: { key: Uint8Array; flags: number }[], data: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [program, u8(accounts.length)];
+  for (const account of accounts) parts.push(account.key, u8(account.flags));
+  parts.push(u16(data.length), data);
+  return sha256(concat(...parts));
+}
+
+/** sha256(nIx || ixHash || ...). The CPI action ends with this. */
+export function cpiBinding(ixHashes: Uint8Array[]): Uint8Array {
+  return sha256(concat(u8(ixHashes.length), ...ixHashes));
+}
+
 export function initMessage(programId: Uint8Array, ed: Uint8Array, falconWire: Uint8Array, delay: bigint, lamports: bigint): Uint8Array {
   const digest = sha256(concat(programId, ed, falconWire, u64(delay), u64(lamports)));
   return concat(text(INIT_DOMAIN), digest);
@@ -180,6 +227,12 @@ export function cpiAction(ixs: CpiIx[], order: Uint8Array[]): Uint8Array {
     new DataView(len.buffer).setUint16(0, ix.data.length, true);
     parts.push(len, ix.data);
   }
+  const hashes = ixs.map((ix) => ixBinding(
+    ix.program,
+    ix.accounts.map((account) => ({ key: account.key, flags: (account.signer ? 1 : 0) | (account.writable ? 2 : 0) })),
+    ix.data,
+  ));
+  parts.push(cpiBinding(hashes));
   return concat(...parts);
 }
 
@@ -210,7 +263,7 @@ export function splTransferAction(program: Uint8Array, source: Uint8Array, dest:
 /** True when a dapp asked us to sign the vault domain itself. That would be a spend. */
 export function isVaultDomain(message: Uint8Array): boolean {
   const head = new TextDecoder().decode(message.subarray(0, Math.min(message.length, 32)));
-  return head.startsWith(SIGN_DOMAIN) || head.startsWith(INIT_DOMAIN) || head.startsWith(STAGE_DOMAIN);
+  return head.startsWith(SIGN_DOMAIN_V2) || head.startsWith(SIGN_DOMAIN) || head.startsWith(INIT_DOMAIN) || head.startsWith(STAGE_DOMAIN);
 }
 
 export interface PreviewLine { label: string; value: string }

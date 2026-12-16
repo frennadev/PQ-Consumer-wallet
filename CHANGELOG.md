@@ -12,4 +12,6 @@ Solana is the primary chain in this release. Starknet accounts can be deployed a
 - New Solana vaults can use ML-DSA-44 instead of Falcon-512. Existing Falcon vaults are unchanged. ML-DSA uses a larger account and the v1 packet. Key rotation stays on Falcon vaults.
 - Portfolio: dollar totals where a price is available, a 24h change when Jupiter returns one, a one-day chart on token pages, and an NFT row for zero-decimal tokens.
 
-The Solana program and the relayer must be upgraded before ML-DSA vaults, sponsored paymaster deploys, token-account creation, and full chain history through the relayer proxy work on mainnet. See `solana/RUNBOOK.md`.
+The Solana program and the relayer must be upgraded before ML-DSA vaults, sponsored paymaster deploys, token-account creation, full chain history through the relayer proxy, and any spend from this build work on mainnet. See `solana/RUNBOOK.md`.
+
+Spends from this build use message version 2. The signature covers the program id, the cluster genesis, a slot expiry about two minutes out, and, for a generic invoke, a hash of the target program, every account pubkey with its signer and writable flags, and the instruction data. The program still accepts a version-1 signature, so a Falcon vault can spend SOL or an SPL token from an extension built before this change. A generic invoke with no account hash is rejected. The relayer caps vault-create rent per IP, per key, and per hour (`RELAY_INIT_LAMPORTS_PER_HOUR`, default 1 SOL) and refuses an init that is not a real vault create. The upgrade authority is unchanged.
