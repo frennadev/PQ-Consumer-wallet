@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import { compileLegacy, compileV0, lookupAddresses } from "../src/shared/solana-tx.js";
-import { b58decode, b58encode, solTransferAction } from "../src/shared/solana-vault.js";
-import { SOLANA_ACCOUNT_FEATURES, readDappTransaction } from "../src/shared/solana-dapp.js";
+import { b58decode, b58encode, findPursePda, solTransferAction } from "../src/shared/solana-vault.js";
+import { SOLANA_ACCOUNT_FEATURES, payWithPurse, readDappTransaction } from "../src/shared/solana-dapp.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
 import { bodyMentionsSecret, paymasterHost, sponsoredDeploy, sponsoredInvoke } from "../src/shared/paymaster.js";
 import { mldsaFromSeed, mldsaSign, mldsaVerify, MLDSA_PK, MLDSA_SIG } from "../src/shared/mldsa.js";
-import { COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
+import { compileDappWrap } from "../src/shared/solana-swap.js";
 
 const vault = ed25519.getPublicKey(new Uint8Array(32).fill(4));
 const other = ed25519.getPublicKey(new Uint8Array(32).fill(5));
@@ -116,6 +117,82 @@ describe("dapp wrap", () => {
     const unknown = flagsForInstructions([{ program: "Moook87DzJ25dELx3LXJ3dnu5a4ERVFwKo1PWWF4p7Y", data: Uint8Array.of(1), accounts: [] }]);
     expect(dappHardBlock(unknown)).toBeNull();
     expect(unknown[0]?.level).toBe("warn");
+  });
+
+  it("wraps a foreign fee payer, 34 accounts, and pays SOL from the purse", () => {
+    const data = new Uint8Array(12);
+    new DataView(data.buffer).setUint32(0, 2, true);
+    new DataView(data.buffer).setBigUint64(4, 5n, true);
+    const foreign = legacy(other, {
+      program: b58decode(SYSTEM_PROGRAM),
+      accounts: [vault, other],
+      data,
+    }, [other, vault]);
+    const wrapped = readDappTransaction(foreign, vault);
+    expect(wrapped.ok).toBe(true);
+    if (wrapped.ok) expect(wrapped.plan.kind).toBe("sol");
+    const third = ed25519.getPublicKey(new Uint8Array(32).fill(8));
+    const extra = legacy(other, {
+      program: b58decode(TOKEN_PROGRAM),
+      accounts: [third, vault],
+      data: Uint8Array.of(1),
+    }, [other, vault, third]);
+    const refused = readDappTransaction(extra, vault);
+    expect(refused.ok).toBe(false);
+    const accounts = [vault];
+    for (let i = 0; i < 33; i++) accounts.push(new Uint8Array(32).fill((i + 20) % 255));
+    const wide = legacy(vault, { program: b58decode(TOKEN_PROGRAM), accounts, data: Uint8Array.of(1) });
+    expect(readDappTransaction(wide, vault).ok).toBe(true);
+    const purse = findPursePda(vault).address;
+    const paid = payWithPurse([
+      { program: b58decode(SYSTEM_PROGRAM), data, accounts: [{ key: vault, signer: true, writable: true }, { key: other, signer: false, writable: true }] },
+      {
+        program: b58decode(ATA_PROGRAM),
+        data: Uint8Array.of(1),
+        accounts: [
+          { key: vault, signer: true, writable: true },
+          { key: other, signer: false, writable: true },
+          { key: vault, signer: false, writable: false },
+        ],
+      },
+    ], vault, purse);
+    expect(b58encode(paid[0].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(paid[1].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(paid[1].accounts[2].key)).toBe(b58encode(vault));
+    const wideAccounts = accounts.map((key) => ({ key, signer: b58encode(key) === b58encode(vault), writable: true }));
+    const wideIx = { program: b58decode(TOKEN_PROGRAM), data: new Uint8Array(80), accounts: wideAccounts };
+    const paidWide = payWithPurse([wideIx], vault, purse);
+    const inner = paidWide.map((ix) => ({
+      programId: b58encode(ix.program),
+      data: Buffer.from(ix.data).toString("base64"),
+      accounts: ix.accounts.map((account) => ({ pubkey: b58encode(account.key), isSigner: account.signer, isWritable: account.writable })),
+    }));
+    const spend = new Uint8Array(850);
+    spend[0] = 1;
+    const tableKey = new Uint8Array(32).fill(3);
+    const tx = compileDappWrap({
+      feePayer: other,
+      vault,
+      purse,
+      blockhash: hash,
+      spendData: spend,
+      inner,
+      lookups: [{ key: tableKey, addresses: accounts.slice(1) }],
+      seedPurse: false,
+    });
+    expect(tx.length).toBeLessThanOrEqual(4096);
+    const small = compileDappWrap({
+      feePayer: other,
+      vault,
+      purse,
+      blockhash: hash,
+      spendData: solTransferAction(other, 1n),
+      inner: inner.slice(0, 0),
+      lookups: [],
+      seedPurse: false,
+    });
+    expect(small[0]).not.toBe(0x81);
+    expect(small.length).toBeLessThanOrEqual(1232);
   });
 });
 

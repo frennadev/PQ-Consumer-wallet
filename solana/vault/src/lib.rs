@@ -159,7 +159,7 @@ const TOKEN_2022: Address = Address::new_from_array([
 #[allow(dead_code)]
 const HEADER: usize = 1 + 8 + 8 + 64 + FALCON_512_SIGNATURE_LEN;
 const MAX_CPI_IX: usize = 8;
-const MAX_CPI_ACCOUNTS: usize = 32;
+const MAX_CPI_ACCOUNTS: usize = 64;
 
 pub fn pq_scheme_supported(scheme: u8) -> bool {
     match scheme {
@@ -173,6 +173,26 @@ pub fn pq_sig_len(scheme: u8) -> Option<usize> {
         SCHEME_FALCON_512 => Some(FALCON_512_SIGNATURE_LEN),
         SCHEME_ML_DSA_44 => Some(MLDSA_SIG_LEN),
         _ => None,
+    }
+}
+
+/// Spendable SOL. System-owned and empty, so a System transfer can debit it.
+/// Seeds: "purse" || vault address || bump. The program signs for it.
+pub fn find_purse_pda(program_id: &[u8; 32], vault: &[u8; 32]) -> Option<([u8; 32], u8)> {
+    let mut bump = 255u8;
+    loop {
+        let bump_seed = [bump];
+        let hash = hashv(&[
+            b"purse",
+            vault,
+            &bump_seed,
+            program_id,
+            b"ProgramDerivedAddress",
+        ]);
+        if !Address::new_from_array(hash).is_on_curve() {
+            return Some((hash, bump));
+        }
+        bump = bump.checked_sub(1)?;
     }
 }
 
@@ -237,7 +257,7 @@ pub fn ix_binding(program: &[u8; 32], keys: &[([u8; 32], u8)], data: &[u8]) -> [
     for (i, (_, flag)) in keys.iter().enumerate() {
         flags[i] = *flag;
     }
-    let mut bufs: [&[u8]; 70] = [&[]; 70];
+    let mut bufs: [&[u8]; 136] = [&[]; 136];
     let mut n = 0;
     bufs[n] = program;
     n += 1;
@@ -551,7 +571,7 @@ fn close_vault(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if auth.action != [8] {
         return Err(ProgramError::InvalidInstructionData);
     }
-    if accounts.len() < 2 || (accounts.len() - 2) % 2 != 0 {
+    if accounts.len() < 2 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     let (rent_payer, space) = {
@@ -572,9 +592,31 @@ fn close_vault(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if accounts[0].lamports() != min {
         return Err(ProgramError::Custom(E_RENT));
     }
-    let pairs = (accounts.len() - 2) / 2;
+    let (purse_key, purse_bump) = find_purse_pda(accounts[0].owner().as_array(), accounts[0].address().as_array())
+        .ok_or(ProgramError::Custom(E_PDA))?;
+    let pair_at = if accounts.len() >= 3 && accounts[2].address().as_array() == &purse_key { 3 } else { 2 };
+    if (accounts.len() - pair_at) % 2 != 0 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    if pair_at == 3 {
+        let body = accounts[2].try_borrow()?;
+        if !body.is_empty() || !accounts[2].owned_by(&SYSTEM) {
+            return Err(ProgramError::Custom(E_CPI));
+        }
+        drop(body);
+        let reserve = Rent::get()?.try_minimum_balance(0).map_err(|_| ProgramError::InvalidArgument)?;
+        let held = accounts[2].lamports();
+        if held > reserve {
+            return Err(ProgramError::Custom(E_RENT));
+        }
+        if held > 0 {
+            let vault_key = *accounts[0].address().as_array();
+            system_transfer(&accounts[2], &accounts[1], held, &auth.id, auth.bump, &vault_key, purse_bump)?;
+        }
+    }
+    let pairs = (accounts.len() - pair_at) / 2;
     for i in 0..pairs {
-        close_empty_token(accounts, auth, 2 + i * 2)?;
+        close_empty_token(accounts, auth, pair_at + i * 2)?;
     }
     let refund = accounts[0].lamports();
     let next = accounts[1].lamports().checked_add(refund).ok_or(ProgramError::ArithmeticOverflow)?;
@@ -626,26 +668,44 @@ fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     }
     let dest_key: [u8; 32] = auth.action[1..33].try_into().unwrap();
     let lamports = u64::from_le_bytes(auth.action[33..41].try_into().unwrap());
-    let [vault, dest, system, ..] = accounts else {
+    if accounts.len() < 3 {
         return Err(ProgramError::NotEnoughAccountKeys);
-    };
-    if dest.address().as_array() != &dest_key || system.address() != &SYSTEM || !dest.is_writable() {
+    }
+    if accounts[1].address().as_array() != &dest_key || accounts[2].address() != &SYSTEM || !accounts[1].is_writable() {
         return Err(ProgramError::InvalidInstructionData);
     }
-    // The vault is owned by this program, so the System program will not debit it.
-    // Debiting an account we own, and crediting any other account, is allowed.
-    let from_bal = vault.lamports();
+    let before = snapshot(&accounts[0])?;
+    // A fourth account is the purse. Spendable SOL lives there, because the
+    // vault account carries data and the System program will not debit it.
+    if accounts.len() >= 4 {
+        let (purse_key, purse_bump) = find_purse_pda(accounts[0].owner().as_array(), accounts[0].address().as_array())
+            .ok_or(ProgramError::Custom(E_PDA))?;
+        if accounts[3].address().as_array() != &purse_key {
+            return Err(ProgramError::Custom(E_PDA));
+        }
+        let vault_key = *accounts[0].address().as_array();
+        let (left, right) = accounts.split_at_mut(3);
+        sweep_excess(&mut left[0], &mut right[0])?;
+        let reserve = Rent::get()?.try_minimum_balance(0).map_err(|_| ProgramError::InvalidArgument)?;
+        let next = right[0].lamports().checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
+        if next < reserve {
+            return Err(ProgramError::Custom(E_RENT));
+        }
+        system_transfer(&right[0], &left[1], lamports, &auth.id, auth.bump, &vault_key, purse_bump)?;
+        return ensure_unchanged(&left[0], &before);
+    }
+    // Older clients debit the data account directly. That still cannot be a System transfer.
+    let from_bal = accounts[0].lamports();
     let next = from_bal.checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
-    let space = vault.try_borrow()?.len();
+    let space = accounts[0].try_borrow()?.len();
     let min = Rent::get()?.try_minimum_balance(space).map_err(|_| ProgramError::InvalidArgument)?;
     if next < min {
         return Err(ProgramError::Custom(E_RENT));
     }
-    let before = snapshot(vault)?;
-    let dest_next = dest.lamports().checked_add(lamports).ok_or(ProgramError::ArithmeticOverflow)?;
-    vault.set_lamports(next);
-    dest.set_lamports(dest_next);
-    ensure_unchanged(vault, &before)
+    let dest_next = accounts[1].lamports().checked_add(lamports).ok_or(ProgramError::ArithmeticOverflow)?;
+    accounts[0].set_lamports(next);
+    accounts[1].set_lamports(dest_next);
+    ensure_unchanged(&accounts[0], &before)
 }
 
 fn transfer_spl(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
@@ -697,6 +757,7 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         return Err(ProgramError::InvalidInstructionData);
     }
     let before = snapshot(&accounts[0])?;
+    sweep_if_present(accounts)?;
     let vault_key = *accounts[0].address().as_array();
     let owner = *accounts[0].owner().as_array();
     let mut ix_hashes = [[0u8; 32]; MAX_CPI_IX];
@@ -757,7 +818,8 @@ fn one_cpi(
         let key = *acc.address().as_array();
         let is_signer = flags & 1 == 1;
         let is_writable = flags & 2 == 2;
-        if is_signer && key != *vault_key && !acc.is_signer() {
+        let (purse_key, _) = find_purse_pda(owner, vault_key).ok_or(ProgramError::Custom(E_PDA))?;
+        if is_signer && key != *vault_key && key != purse_key && !acc.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
         if key == *vault_key && is_writable {
@@ -771,10 +833,13 @@ fn one_cpi(
     let len = u16::from_le_bytes(take(rest, 2)?.try_into().unwrap()) as usize;
     let ix_data = take(rest, len)?;
     if program == SYSTEM {
-        // Assign / allocate would let a signed CPI hand the vault to another program.
-        let not_transfer = ix_data.len() < 4 || u32::from_le_bytes(ix_data[..4].try_into().unwrap()) != 2;
-        let vault_not_source = vault_writable && metas[0].address.as_array() != vault_key;
-        if not_transfer || vault_not_source {
+        // Assign or allocate would hand an account to another program. A transfer
+        // or create may be funded only by the purse: the vault account has data.
+        let op = if ix_data.len() < 4 { u32::MAX } else { u32::from_le_bytes(ix_data[..4].try_into().unwrap()) };
+        let (purse_key, _) = find_purse_pda(owner, vault_key).ok_or(ProgramError::Custom(E_PDA))?;
+        let source = metas.first().map(|meta| *meta.address.as_array()).unwrap_or([0u8; 32]);
+        let funded_by_purse = source == purse_key && (op == 0 || op == 2);
+        if source == *vault_key || vault_writable || !funded_by_purse {
             return Err(ProgramError::Custom(E_CPI));
         }
     }
@@ -789,7 +854,9 @@ fn one_cpi(
         for i in 0..n_acc {
             refs[i] = &accounts[idxs[i]];
         }
-        with_signer(&auth.id, auth.bump, |signers| {
+        let (purse_key, purse_bump) = find_purse_pda(owner, vault_key).ok_or(ProgramError::Custom(E_PDA))?;
+        let _ = purse_key;
+        with_spenders(&auth.id, auth.bump, vault_key, purse_bump, |signers| {
             invoke_signed_with_bounds::<MAX_CPI_ACCOUNTS, &AccountView>(&ix, &refs[..n_acc], signers)
         })?;
     }
@@ -986,6 +1053,87 @@ fn verify_ed25519(pubkey: &[u8; 32], sig: &[u8; 64], message: &[u8]) -> ProgramR
     brine_ed25519::verify_strict(&address, sig, &[message]).map_err(|_| ProgramError::Custom(E_ED25519))
 }
 
+/// Move lamports above rent from the data account onto the purse.
+fn sweep_excess(vault: &mut AccountView, purse: &mut AccountView) -> ProgramResult {
+    let body = purse.try_borrow()?;
+    if !body.is_empty() || !purse.owned_by(&SYSTEM) {
+        return Err(ProgramError::Custom(E_CPI));
+    }
+    drop(body);
+    let space = vault.try_borrow()?.len();
+    let min = Rent::get()?.try_minimum_balance(space).map_err(|_| ProgramError::InvalidArgument)?;
+    let have = vault.lamports();
+    if have < min {
+        return Err(ProgramError::Custom(E_RENT));
+    }
+    let excess = have - min;
+    if excess == 0 {
+        return Ok(());
+    }
+    let next = purse.lamports().checked_add(excess).ok_or(ProgramError::ArithmeticOverflow)?;
+    vault.set_lamports(min);
+    purse.set_lamports(next);
+    Ok(())
+}
+
+fn sweep_if_present(accounts: &mut [AccountView]) -> ProgramResult {
+    if accounts.is_empty() {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let (purse_key, _) = find_purse_pda(accounts[0].owner().as_array(), accounts[0].address().as_array())
+        .ok_or(ProgramError::Custom(E_PDA))?;
+    let mut found = 0usize;
+    for (i, account) in accounts.iter().enumerate().skip(1) {
+        if account.address().as_array() == &purse_key {
+            found = i;
+            break;
+        }
+    }
+    if found == 0 {
+        return Ok(());
+    }
+    let (head, tail) = accounts.split_at_mut(found);
+    sweep_excess(&mut head[0], &mut tail[0])
+}
+
+fn system_transfer(
+    from: &AccountView,
+    to: &AccountView,
+    lamports: u64,
+    id: &[u8; 32],
+    vault_bump: u8,
+    vault_key: &[u8; 32],
+    purse_bump: u8,
+) -> ProgramResult {
+    with_spenders(id, vault_bump, vault_key, purse_bump, |signers| {
+        pinocchio_system::instructions::Transfer { from, to, lamports }.invoke_signed(signers)
+    })
+}
+
+/// Vault signer plus the purse signer. Unused seeds are ignored by the runtime.
+fn with_spenders(
+    id: &[u8; 32],
+    vault_bump: u8,
+    vault_key: &[u8; 32],
+    purse_bump: u8,
+    f: impl FnOnce(&[Signer]) -> ProgramResult,
+) -> ProgramResult {
+    let vault_bump_seed = [vault_bump];
+    let purse_bump_seed = [purse_bump];
+    let vault_seeds = [
+        Seed::from(b"vault".as_slice()),
+        Seed::from(id.as_slice()),
+        Seed::from(vault_bump_seed.as_slice()),
+    ];
+    let purse_seeds = [
+        Seed::from(b"purse".as_slice()),
+        Seed::from(vault_key.as_slice()),
+        Seed::from(purse_bump_seed.as_slice()),
+    ];
+    let signers = [Signer::from(&vault_seeds), Signer::from(&purse_seeds)];
+    f(&signers)
+}
+
 /// Builds the vault PDA signer and calls `f` before the bump byte is dropped.
 fn with_signer(id: &[u8; 32], bump: u8, f: impl FnOnce(&[Signer]) -> ProgramResult) -> ProgramResult {
     let bump_seed = [bump];
@@ -1055,6 +1203,9 @@ mod host_tests {
         let (pda, bump) = find_vault_pda(&ID_BYTES, &id).unwrap();
         // Shared with the extension. Bump 255 is off-curve for this program id.
         assert_eq!(bump, 255);
+        let (purse, _purse_bump) = find_purse_pda(&ID_BYTES, &pda).unwrap();
+        assert!(!Address::new_from_array(purse).is_on_curve());
+        assert_ne!(purse, pda);
         assert_eq!(
             pda,
             [

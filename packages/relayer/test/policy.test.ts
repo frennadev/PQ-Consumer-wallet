@@ -3,7 +3,7 @@ import {
   AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction,
   TransactionInstruction, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
-import { inspect, MAX_COMPUTE_UNITS, MAX_INIT_LAMPORTS, MAX_LOADED_ACCOUNTS_DATA, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
+import { inspect, MAX_COMPUTE_UNITS, MAX_INIT_LAMPORTS, MAX_LOADED_ACCOUNTS_DATA, PURSE_RENT, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
 import { RateLimits } from "../src/limits.js";
 import { createServer } from "../src/server.js";
 import { parseV1, signV1Untouched } from "../src/v1.js";
@@ -724,6 +724,64 @@ describe("v1 transactions", () => {
     });
     await expect(inspect(elsewhere, payer.publicKey, program, undefined, undefined, owner)).rejects.toThrow(/return to the vault/);
     await expect(inspect(raw, payer.publicKey)).rejects.toThrow(/was not checked/);
+  });
+
+  it("opens a vault purse once and will not send the relayer's SOL anywhere else", async () => {
+    const vault = Keypair.generate().publicKey;
+    const [purse] = PublicKey.findProgramAddressSync([Buffer.from("purse"), vault.toBuffer()], program);
+    const seed = Buffer.alloc(12);
+    seed.writeUInt32LE(2, 0);
+    seed.writeBigUInt64LE(BigInt(PURSE_RENT), 4);
+    const open = new Transaction().add(
+      new TransactionInstruction({
+        programId: SystemProgram.programId,
+        keys: [
+          { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+          { pubkey: purse, isSigner: false, isWritable: true },
+        ],
+        data: seed,
+      }),
+      new TransactionInstruction({
+        programId: program,
+        keys: [{ pubkey: vault, isSigner: false, isWritable: true }],
+        data: Buffer.from([1, 0]),
+      }),
+    );
+    const seen = await inspect(bytesOf(open, payer), payer.publicKey);
+    expect(seen.vaults).toEqual([vault.toBase58()]);
+    seed.writeBigUInt64LE(BigInt(PURSE_RENT) + 1n, 4);
+    const tooMuch = new Transaction().add(
+      new TransactionInstruction({
+        programId: SystemProgram.programId,
+        keys: [
+          { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+          { pubkey: purse, isSigner: false, isWritable: true },
+        ],
+        data: seed,
+      }),
+      new TransactionInstruction({
+        programId: program,
+        keys: [{ pubkey: vault, isSigner: false, isWritable: true }],
+        data: Buffer.from([1, 0]),
+      }),
+    );
+    await expect(inspect(bytesOf(tooMuch, payer), payer.publicKey)).rejects.toThrow(/only the vault program/);
+    const elsewhere = new Transaction().add(
+      new TransactionInstruction({
+        programId: SystemProgram.programId,
+        keys: [
+          { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+          { pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: true },
+        ],
+        data: seed,
+      }),
+      new TransactionInstruction({
+        programId: program,
+        keys: [{ pubkey: vault, isSigner: false, isWritable: true }],
+        data: Buffer.from([1, 0]),
+      }),
+    );
+    await expect(inspect(bytesOf(elsewhere, payer), payer.publicKey)).rejects.toThrow(/only the vault program/);
   });
 });
 

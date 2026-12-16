@@ -1,6 +1,6 @@
 // What a dapp transaction can become inside the hybrid vault, and the sentence
 // shown when it cannot. Parsing only. Signing stays in the background.
-import { COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
 import { b58encode } from "./solana-vault.js";
 
 /** What a connected Solana account must list. Jupiter will not call a wallet whose account omits these. */
@@ -11,7 +11,7 @@ export const SOLANA_ACCOUNT_FEATURES = Object.freeze([
 ]);
 
 export const WRAP_IX_LIMIT = 8;
-export const WRAP_ACCOUNT_LIMIT = 32;
+export const WRAP_ACCOUNT_LIMIT = 64;
 
 export interface ParsedAccount {
   key: Uint8Array;
@@ -47,7 +47,6 @@ const EXTRA = "This transaction needs a signature from another account besides y
 const V1 = "This transaction uses the v1 packet format. Apps should send a standard legacy or v0 transaction; Aetherbase wraps that into the vault.";
 const EMPTY = "This transaction has no instructions to run.";
 const UNREADABLE = "This transaction could not be read.";
-const SYSTEM_MIX = "This transaction debits the vault with the System program alongside other instructions. Solana will not debit a vault that holds data. A plain SOL send can be wrapped; this mix cannot.";
 
 function same(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
@@ -229,15 +228,62 @@ function isSplTransfer(ix: ParsedIx, vault: Uint8Array): { program: Uint8Array; 
   return null;
 }
 
+/**
+ * The vault has to sign. A foreign fee payer (Jupiter's) is dropped: the relayer
+ * pays the fee instead, and that key is not left as a signer, so it cannot spend.
+ * Any other signer is refused.
+ */
+function acceptSigners(tx: ParsedTx, vault: Uint8Array, body: ParsedIx[]): string | null {
+  if (!tx.signers.some((key) => same(key, vault))) return FEE;
+  const foreignPayer = !same(tx.feePayer, vault);
+  for (const signer of tx.signers) {
+    if (same(signer, vault)) continue;
+    if (foreignPayer && same(signer, tx.feePayer)) continue;
+    return EXTRA;
+  }
+  for (const ix of body) {
+    for (const account of ix.accounts) {
+      if (!account.signer) continue;
+      if (same(account.key, vault)) continue;
+      if (foreignPayer && same(account.key, tx.feePayer)) {
+        account.signer = false;
+        continue;
+      }
+      return EXTRA;
+    }
+  }
+  return null;
+}
+
+/**
+ * SOL leaves the purse, not the data account. Token authority stays the vault.
+ * A writable vault signer on any other program is the payer, so it becomes the purse.
+ */
+export function payWithPurse(instructions: ParsedIx[], vault: Uint8Array, purse: Uint8Array): ParsedIx[] {
+  return instructions.map((ix) => {
+    const program = b58encode(ix.program);
+    const token = program === TOKEN_PROGRAM || program === TOKEN_2022_PROGRAM;
+    const accounts = ix.accounts.map((account, index) => {
+      if (!same(account.key, vault)) return account;
+      if (token && ix.data[0] === 9 && index === 1) return { key: purse, signer: false, writable: true };
+      if (token) return account;
+      const funder = (program === SYSTEM_PROGRAM || program === ATA_PROGRAM) && index === 0;
+      if (funder || (account.writable && account.signer)) return { key: purse, signer: true, writable: true };
+      return account;
+    });
+    return { ...ix, accounts };
+  });
+}
+
 /** Classify a dapp transaction against the connected vault. */
 export function readDappTransaction(bytes: Uint8Array, vault: Uint8Array, tables?: Uint8Array[][]): DappRead {
   const parsed = parseDappTransaction(bytes, tables);
   if (!parsed.ok) return parsed;
   const tx = parsed.tx;
-  if (!same(tx.feePayer, vault)) return { ok: false, message: FEE };
-  if (tx.signers.length !== 1 || !same(tx.signers[0], vault)) return { ok: false, message: EXTRA };
   const body = tx.instructions.filter((ix) => b58encode(ix.program) !== COMPUTE_BUDGET_PROGRAM);
   if (!body.length) return { ok: false, message: EMPTY };
+  const refused = acceptSigners(tx, vault, body);
+  if (refused) return { ok: false, message: refused };
   if (body.length > WRAP_IX_LIMIT) {
     return { ok: false, message: `This transaction has ${body.length} instructions. The vault can run at most ${WRAP_IX_LIMIT}.` };
   }
@@ -245,7 +291,6 @@ export function readDappTransaction(bytes: Uint8Array, vault: Uint8Array, tables
     if (ix.accounts.length > WRAP_ACCOUNT_LIMIT) {
       return { ok: false, message: `One instruction uses ${ix.accounts.length} accounts. The vault allows at most ${WRAP_ACCOUNT_LIMIT} in each instruction.` };
     }
-    if (ix.accounts.some((account) => account.signer && !same(account.key, vault))) return { ok: false, message: EXTRA };
   }
   if (body.length === 1) {
     const sol = isSystemTransfer(body[0], vault);
@@ -259,7 +304,6 @@ export function readDappTransaction(bytes: Uint8Array, vault: Uint8Array, tables
       return { ok: true, tx, plan: { kind: "spl", ...spl } };
     }
   }
-  if (body.some((ix) => isSystemTransfer(ix, vault))) return { ok: false, message: SYSTEM_MIX };
   return { ok: true, tx, plan: { kind: "cpi", instructions: body } };
 }
 

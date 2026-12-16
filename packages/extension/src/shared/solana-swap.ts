@@ -1,9 +1,9 @@
 // A swap withdraws SOL to the signing key, then Jupiter swaps from that key.
 // The system program refuses to debit the vault: the vault account carries data.
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
-import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
+import { PURSE_RENT, associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { DEFAULT_SLIPPAGE_BPS, slippageBpsOf } from "./solana-ux.js";
-import { type AddressLookup } from "./solana-tx.js";
+import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, V1_PACKET, compileV1 } from "./solana-v1.js";
 
 export const SWAP_CU_LIMIT = 1_400_000;
@@ -174,30 +174,31 @@ export function formatAmount(amount: string, decimals: number): string {
 }
 
 /** CPI action for the route. Signed, together with the header, before the transaction is compiled. */
-export function swapCpiAction(vault: Uint8Array, inner: JupiterInstruction[]): Uint8Array {
-  const vaultKey = b58encode(vault);
-  const cpi: CpiIx[] = inner.map((ix) => ({
-    program: b58decode(ix.programId),
-    data: fromB64(ix.data),
-    accounts: ix.accounts.map((account) => {
-      if (account.isSigner && account.pubkey !== vaultKey) throw new Error("the route asks another account to sign");
-      return { key: b58decode(account.pubkey), signer: account.isSigner, writable: account.isWritable };
-    }),
-  }));
-  const order = accountOrder(vault, cpi);
-  return cpiAction(cpi, order);
-}
-
-function accountOrder(vault: Uint8Array, cpi: CpiIx[]): Uint8Array[] {
+export function cpiOrder(vault: Uint8Array, inner: JupiterInstruction[], purse?: Uint8Array): Uint8Array[] {
   const order = [vault];
   const push = (key: Uint8Array) => {
     if (!order.some((have) => same(have, key))) order.push(key);
   };
-  for (const ix of cpi) {
-    push(ix.program);
-    for (const account of ix.accounts) push(account.key);
+  if (purse) push(purse);
+  for (const ix of inner) {
+    push(b58decode(ix.programId));
+    for (const account of ix.accounts) push(b58decode(account.pubkey));
   }
   return order;
+}
+
+export function swapCpiAction(vault: Uint8Array, inner: JupiterInstruction[], purse?: Uint8Array): Uint8Array {
+  const vaultKey = b58encode(vault);
+  const purseKey = purse ? b58encode(purse) : "";
+  const cpi: CpiIx[] = inner.map((ix) => ({
+    program: b58decode(ix.programId),
+    data: fromB64(ix.data),
+    accounts: ix.accounts.map((account) => {
+      if (account.isSigner && account.pubkey !== vaultKey && account.pubkey !== purseKey) throw new Error("the route asks another account to sign");
+      return { key: b58decode(account.pubkey), signer: account.isSigner, writable: account.isWritable };
+    }),
+  }));
+  return cpiAction(cpi, cpiOrder(vault, inner, purse));
 }
 
 /**
@@ -278,6 +279,82 @@ export function compileVaultSwap(args: {
   place(program);
   return compileV1({
     signers,
+    writableUnsigned,
+    readonlyUnsigned,
+    blockhash: args.blockhash,
+    instructions,
+    computeUnitLimit: SWAP_CU_LIMIT,
+    loadedAccountsDataSizeLimit: SWAP_LOADED_DATA,
+    priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
+  });
+}
+
+/**
+ * A dApp wrap. v0 with the app's lookup tables, so the app can serialize the
+ * signed result. web3.js 1.x throws if it is handed a v1 message. v1 is only
+ * the fallback when the route does not fit in 1232 bytes.
+ */
+export function compileDappWrap(args: {
+  feePayer: Uint8Array;
+  vault: Uint8Array;
+  purse: Uint8Array;
+  blockhash: Uint8Array;
+  spendData: Uint8Array;
+  inner: JupiterInstruction[];
+  lookups: AddressLookup[];
+  seedPurse: boolean;
+}): Uint8Array {
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const system = b58decode(SYSTEM_PROGRAM);
+  const compute = b58decode(COMPUTE_BUDGET_PROGRAM);
+  const order = cpiOrder(args.vault, args.inner, args.purse);
+  const writable = new Set<string>([b58encode(args.vault), b58encode(args.purse)]);
+  for (const ix of args.inner) {
+    for (const account of ix.accounts) if (account.isWritable) writable.add(account.pubkey);
+  }
+  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (args.seedPurse) {
+    const data = new Uint8Array(12);
+    new DataView(data.buffer).setUint32(0, 2, true);
+    new DataView(data.buffer).setBigUint64(4, BigInt(PURSE_RENT), true);
+    instructions.push({ program: system, accounts: [args.feePayer, args.purse], data });
+    writable.add(b58encode(args.purse));
+  }
+  instructions.push(
+    { program: compute, accounts: [], data: setComputeUnitLimit(SWAP_CU_LIMIT) },
+    { program: compute, accounts: [], data: setComputeUnitPrice(SWAP_CU_PRICE) },
+    { program, accounts: order, data: args.spendData },
+  );
+  const invoked = new Set<string>([b58encode(program), b58encode(system), b58encode(compute), ...args.inner.map((ix) => ix.programId)]);
+  const v0ix = (ix: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }) => ({
+    programId: ix.program,
+    data: ix.data,
+    keys: ix.accounts.map((key) => ({
+      pubkey: key,
+      isSigner: same(key, args.feePayer),
+      isWritable: writable.has(b58encode(key)) && !invoked.has(b58encode(key)),
+    })),
+  });
+  try {
+    return compileV0({ payer: args.feePayer, blockhash: args.blockhash, instructions: instructions.map(v0ix), lookups: args.lookups });
+  } catch (error) {
+    if (!(error instanceof Error) || !/1232/.test(error.message)) throw error;
+  }
+  const writableUnsigned: Uint8Array[] = [];
+  const readonlyUnsigned: Uint8Array[] = [];
+  for (const key of order) {
+    if (same(key, args.feePayer)) continue;
+    (writable.has(b58encode(key)) ? writableUnsigned : readonlyUnsigned).push(key);
+  }
+  for (const ix of instructions) {
+    if (same(ix.program, args.feePayer)) continue;
+    const list = writable.has(b58encode(ix.program)) ? writableUnsigned : readonlyUnsigned;
+    if (!list.some((have) => same(have, ix.program)) && !writableUnsigned.some((have) => same(have, ix.program)) && !readonlyUnsigned.some((have) => same(have, ix.program))) {
+      readonlyUnsigned.push(ix.program);
+    }
+  }
+  return compileV1({
+    signers: [args.feePayer],
     writableUnsigned,
     readonlyUnsigned,
     blockhash: args.blockhash,

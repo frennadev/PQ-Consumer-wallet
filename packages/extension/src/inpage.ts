@@ -271,7 +271,17 @@ async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ 
   if (prepared?.error) throw new Error(prepared.error);
   const txs = prepared?.transactions ?? [];
   const sigs = prepared?.signatures ?? [];
-  return txs.map((tx, i) => ({ signedTransaction: b64ToBytes(tx), signature: b58(sigs[i] ?? "") }));
+  return txs.map((tx, i) => {
+    if (!tx) {
+      if (send) return { signedTransaction: new Uint8Array(), signature: b58(sigs[i] ?? "") };
+      throw new Error("Submitted. This app cannot read the larger transaction format. The wallet already sent it.");
+    }
+    const signedTransaction = b64ToBytes(tx);
+    if (!send && signedTransaction[0] === 0x81) {
+      throw new Error("Submitted. This app cannot read the larger transaction format. The wallet already sent it.");
+    }
+    return { signedTransaction, signature: b58(sigs[i] ?? "") };
+  });
 }
 
 const registerWith = (api: { register?: (w: unknown) => unknown } | undefined) => {
