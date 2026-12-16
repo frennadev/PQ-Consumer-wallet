@@ -22,6 +22,7 @@ const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
   [/^this vault is not on chain yet\.?$/i, () => "This vault is not on chain yet. Create it first."],
   [/^No relayer set, so this cannot be sent\.?$/i, () => "No relayer is set, so this cannot be sent."],
   [/^a relayer has to pay the rent/i, () => "A relayer has to pay the rent for a new vault, and none is set."],
+  [/MaxLoadedAccountsDataSizeExceeded/i, () => "This route's programs do not fit in the 8 MiB limit. Try a smaller amount or a different pair."],
   [/^Simulation:/i, () => "The simulation failed, so nothing was signed."],
   [/base64 encoded data too large|1232-byte packet limit|4096-byte packet limit/i, () => "This transaction is too large for the network, so nothing was signed."],
   [/^RPC error$/i, () => "The network did not answer. Try again."],

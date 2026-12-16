@@ -27,7 +27,14 @@ describe("Solana vault codec", () => {
     expect(() => spendMessageV2(program, cluster, vault, 1, 1n, 0n, action)).toThrow(/expiry is required/);
     expect(() => expiryFor(-1n)).toThrow(/expiry is required/);
     const expiry = expiryFor(10n);
-    expect(expiry).toBe(310n);
+    expect(expiry).toBe(160n);
+    const slot = 1_000_000n;
+    const deadline = expiryFor(slot);
+    const behind = slot - 40n;
+    const ahead = slot + 40n;
+    expect(deadline - behind).toBeLessThanOrEqual(300n);
+    expect(ahead < deadline).toBe(true);
+    expect(deadline - ahead).toBeLessThanOrEqual(300n);
     const message = spendMessageV2(program, cluster, vault, 1, 4n, expiry, action);
     expect(new TextDecoder().decode(message.subarray(0, SIGN_DOMAIN_V2.length))).toBe(SIGN_DOMAIN_V2);
     const other = spendMessageV2(program, new Uint8Array(32).fill(9), vault, 1, 4n, expiry, action);

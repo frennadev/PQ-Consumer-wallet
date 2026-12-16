@@ -170,6 +170,24 @@ describe("chain history", () => {
     }, vaultKey);
     expect(tokenSwap?.title).toBe("Swapped 0.5 USDC for 0.4966 USDT");
     expect(tokenSwap?.detail).toBe("Swap");
+    const withRent = parseChainTransaction("rent-swap", {
+      slot: 9,
+      meta: {
+        err: null,
+        preBalances: [0, 30_000_000],
+        postBalances: [754_475, 29_245_525],
+        preTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "400000", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+        ],
+        postTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "397278", decimals: 6 } },
+        ],
+      },
+      transaction: { message: { accountKeys: ["signer", vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(withRent?.title).toBe("Swapped 0.4 USDC for 0.397278 USDT");
     const owner = "BfYYT1wDDBjCjp98q8a2XWfKWSJT9nVKkzfyQ7KXP6LN";
     const ata = "DiWC3oE2TfWeb8EvG3L4CBhPo4BrM6n5jX9PsKXvMx6y";
     const sentToken = parseChainTransaction("spl", {

@@ -5,7 +5,7 @@ import {
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -294,6 +294,10 @@ describe("Solana swap transaction", () => {
     expect(jupiterQuotePath(WSOL, usdc, "1", 80, "V2")).toContain("instructionVersion=V2");
     expect(jupiterQuotePath(WSOL, usdc, "1", 80)).not.toContain("instructionVersion");
     expect(jupiterQuotePath(WSOL, usdc, "1", null, "V2")).not.toContain("instructionVersion");
+    expect(jupiterQuotePath(WSOL, usdc, "1", null)).toContain("excludeDexes=Whirlpool");
+    expect(jupiterQuotePath(WSOL, usdc, "1", null, null, 50, [])).not.toContain("excludeDexes");
+    expect(loadedAccountsMessage({ InstructionError: [0, "MaxLoadedAccountsDataSizeExceeded"] })).toMatch(/8 MiB/);
+    expect(loadedAccountsMessage("ok")).toBeNull();
     expect(swapFeeRaw("1000000000", "999", 80, "input")).toBe("8000000");
   });
 

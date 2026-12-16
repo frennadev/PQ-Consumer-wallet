@@ -24,7 +24,7 @@ import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, submitWithFreshSignature, swapActivityText,
 } from "../shared/solana-ux.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -72,9 +72,9 @@ async function compileSigned(args: {
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]),
     relayerInfo(),
   ]);
-  // The slot is read after everything else, and the signatures are made immediately.
-  // Confirmed lags the slot the program sees; processed is the bank's current slot.
-  const slot = await rpc<number>("getSlot", [{ commitment: "processed" }]);
+  // Confirmed, then a deadline only 150 slots out. A simulator or leader a few
+  // dozen slots away still sees the signature inside the program's 300-slot window.
+  const slot = await rpc<number>("getSlot", [{ commitment: "confirmed" }]);
   const expiry = expiryFor(BigInt(slot));
   const program = b58decode(SOLANA_PROGRAM_ID);
   const clusterId = b58decode(genesis);
@@ -483,11 +483,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
       })
       : compile(feePayer, blockhash, datas[0], vault),
   });
-  const bytes = await build();
-  const sim = await rpc<{ value: { err: unknown; logs?: string[] } }>("simulateTransaction", [
-    bytesToBase64(bytes),
-    { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true },
-  ]).catch((e: Error) => ({ value: { err: e.message, logs: [] as string[] } }));
+  const reviewed = await simulateBuilt(build);
   const lines = describeAction(action).filter((line) => line.label !== "From");
   for (const line of lines) {
     if (line.label === "To") line.value = destText;
@@ -506,13 +502,13 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     lines,
     signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
-    simulation: sim.value.err ? `Simulation: ${JSON.stringify(sim.value.err)}` : "Simulation succeeded",
+    simulation: simulationLine(reviewed.err),
     relayer: info?.url,
   };
-  if (sim.value.err || !info) return { ...preview, holdId: "" };
+  if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
   held.set(holdId, {
-    bytes,
+    bytes: reviewed.bytes,
     preview,
     build,
     book: { accountId, kind: "send", symbol, amount: amountText, to: destText },
@@ -1245,14 +1241,38 @@ function plainSpendError(error: string | undefined): string {
   return error;
 }
 
+function simText(err: unknown): string {
+  if (!err) return "";
+  return typeof err === "string" ? err : JSON.stringify(err);
+}
+
+function simulationLine(err: unknown): string {
+  if (!err) return "Simulation succeeded";
+  const loaded = loadedAccountsMessage(err);
+  if (loaded) return loaded;
+  const plain = plainSpendError(simText(err));
+  if (plain !== simText(err)) return plain;
+  return `Simulation: ${plain}`;
+}
+
+/** Sign for the review. If that signature is already outside the program window, sign once more. */
+async function simulateBuilt(build: () => Promise<Uint8Array>): Promise<{ bytes: Uint8Array; err: unknown }> {
+  let bytes = await build();
+  let err = await simulate(bytes);
+  if (isExpiredSpend(simText(err))) {
+    bytes = await build();
+    err = await simulate(bytes);
+  }
+  return { bytes, err };
+}
+
 async function finishHold(preview: SolanaPreview, bytesOrBuild: Uint8Array | (() => Promise<Uint8Array>), info: { url: string } | null, book?: SolanaBook): Promise<SolanaPreview & { holdId: string }> {
   const build = typeof bytesOrBuild === "function" ? bytesOrBuild : async () => bytesOrBuild;
-  const bytes = await build();
-  const err = await simulate(bytes);
-  preview.simulation = err ? `Simulation: ${typeof err === "string" ? err : JSON.stringify(err)}` : "Simulation succeeded";
-  if (err || !info) return { ...preview, holdId: "" };
+  const reviewed = await simulateBuilt(build);
+  preview.simulation = simulationLine(reviewed.err);
+  if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
-  held.set(holdId, { bytes, preview, book, build });
+  held.set(holdId, { bytes: reviewed.bytes, preview, book, build });
   return { ...preview, holdId };
 }
 
@@ -1753,11 +1773,12 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
-  const err = await simulate(jobs[0].bytes);
-  preview.simulation = err ? `Simulation: ${plainSpendError(typeof err === "string" ? err : JSON.stringify(err))}` : "Simulation succeeded";
-  if (err || !info) return { ...preview, holdId: "" };
+  const reviewed = await simulateBuilt(jobs[0].build);
+  jobs[0].bytes = reviewed.bytes;
+  preview.simulation = simulationLine(reviewed.err);
+  if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
-  held.set(holdId, { bytes: jobs[0].bytes, build: jobs[0].build, preview, book: { accountId, kind: "send", symbol: "dapp", amount: `${plans.length} request${plans.length === 1 ? "" : "s"}` } });
+  held.set(holdId, { bytes: reviewed.bytes, build: jobs[0].build, preview, book: { accountId, kind: "send", symbol: "dapp", amount: `${plans.length} request${plans.length === 1 ? "" : "s"}` } });
   for (const extra of jobs.slice(1)) {
     const id = crypto.randomUUID();
     held.set(id, { bytes: extra.bytes, build: extra.build, preview });
