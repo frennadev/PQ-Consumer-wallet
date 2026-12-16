@@ -5,7 +5,7 @@ import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-v
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, swapActivityText, tokenActivity, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, swapActivityText, swapQuoteCopy, tokenActivity, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -60,6 +60,7 @@ describe("solana send and quote decisions", () => {
     expect(spendableLamports(BigInt(VAULT_RENT) + 10_000_000n)).toBe(10_000_000n);
     expect(spendableLamports(BigInt(VAULT_RENT))).toBe(0n);
     expect(formatToken(10_000_000n, 9)).toBe("0.01");
+    expect(formatToken(19_245_525n, 9, 9)).toBe("0.019245525");
     expect(formatToken(1n, 9)).toBe("<0.000001");
     expect(formatToken(1n, 9, 9)).toBe("0.000000001");
     expect(parseDecimal("0.01", 9)).toBe(10_000_000n);
@@ -95,7 +96,9 @@ describe("solana send and quote decisions", () => {
       ...base, raw: FEE_PAYER, sol: false, symbol: "USDC", decimals: 6,
       check: { address: FEE_PAYER, exists: true, executable: false, owner: "", kind: "wallet", offCurve: false, tokenAccount: "missing" },
     });
-    expect(missingAta.block).toMatch(/0\.000754 SOL of rent/);
+    expect(missingAta.block).toBeNull();
+    expect(missingAta.warns.join(" ")).toMatch(/vault will open one/);
+    expect(missingAta.warns.join(" ")).toMatch(/Rent comes from the vault/);
     expect(sendGate({ ...base, raw: FEE_PAYER, amount: 2_000_000_000n }).block).toMatch(/Not enough SOL/);
     expect(sendGate({
       ...base, raw: FEE_PAYER, amount: 1n,
@@ -103,6 +106,20 @@ describe("solana send and quote decisions", () => {
     }).block).toMatch(/too small to create/);
     expect(sendGate({ ...base, raw: "bonfida.sol", domainMissing: true }).block).toMatch(/No \.sol name/);
     expect(sendGate({ ...base, raw: "bonfida.sol", resolved: FEE_PAYER }).address).toBe(FEE_PAYER);
+  });
+
+  it("quotes a token pair in that pair's symbols and keeps an added mint", () => {
+    const usdt = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+    const copy = swapQuoteCopy({
+      paySymbol: "USDC", payDecimals: 6, receiveSymbol: "USDT", receiveDecimals: 6,
+      inAmount: "500000", outAmount: "496600", minimum: "494000",
+    });
+    expect(copy.pay).toBe("0.5 USDC");
+    expect(copy.receive).toBe("0.4966 USDT");
+    expect(copy.minimum).toBe("0.494 USDT");
+    expect(copy.rate).toBe("1 USDC ≈ 0.9932 USDT");
+    const choices = receiveMintChoices(USDC, WSOL, [], [{ mint: usdt, symbol: "USDT", decimals: 6 }]);
+    expect(choices.map((row) => row.symbol)).toEqual(["USDC", "SOL", "USDT"]);
   });
 
   it("reads a price impact and keeps the default slippage at 0.5%", () => {
@@ -177,7 +194,8 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain("name.sol");
     expect(ui).toContain("solanaActivity");
     expect(ui).toContain("activityTitle(item.kind, item.amount)");
-    expect(ui).toContain("heldAmount(overview.tokens, usdc");
+    expect(ui).toContain("swapQuoteCopy");
+    expect(ui).toContain("receiveMintChoices");
     expect(ui).not.toContain("Receive USDC{solBalance");
     expect(ui).toContain("Try again");
     expect(ui).toContain("sendGate");
@@ -208,8 +226,8 @@ describe("solana send and quote decisions", () => {
     const components = readFileSync(resolve(__dirname, "../src/ui/components.tsx"), "utf8");
     expect(components).toContain("bundledTokenLogo(t.symbol)");
     expect(ui).toContain("TokenLogo t={{ symbol: row.symbol }}");
-    expect(ui).toContain('TokenLogo t={{ symbol: "SOL" }}');
-    expect(ui).toContain('TokenLogo t={{ symbol: "USDC" }}');
+    expect(ui).toContain("TokenLogo t={{ symbol: payToken.symbol }}");
+    expect(ui).toContain("TokenLogo t={{ symbol: receiveToken.symbol }}");
     expect(ui).toContain("recentTokenSymbols(item.kind, item.amount, item.symbol)");
     expect(ui).toContain("bundledSymbolsIn");
     expect(ui).toContain('class="asset__chain"');
@@ -231,8 +249,8 @@ describe("solana send and quote decisions", () => {
     expect(tokenActivity(rows, "USDT").map((row) => row.amount)).toEqual(["2 USDT"]);
     expect(tokenActivity(rows, "BONK")).toEqual([]);
     expect(canSwapToken("solana", "SOL")).toBe(true);
-    expect(canSwapToken("solana", "USDC")).toBe(false);
-    expect(canSwapToken("solana", "usdt")).toBe(false);
+    expect(canSwapToken("solana", "USDC")).toBe(true);
+    expect(canSwapToken("solana", "usdt")).toBe(true);
     expect(canSwapToken("starknet", "STRK")).toBe(true);
     expect(solscanToken("Mainnet", WSOL)).toBe(`https://solscan.io/token/${WSOL}`);
     expect(solscanToken("Devnet", USDC)).toBe(`https://solscan.io/token/${USDC}?cluster=devnet`);

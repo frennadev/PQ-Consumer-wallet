@@ -41,7 +41,7 @@ if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";
   m.description = "The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.";
-  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://lite-api.jup.ag/*", "https://aether-relayer.onrender.com/*"];
+  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://lite-api.jup.ag/*", "https://api.geckoterminal.com/*", "https://aether-relayer.onrender.com/*"];
   if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
 }
@@ -53,6 +53,19 @@ if (MAINNET) {
     if (!m.host_permissions.includes(host)) { m.host_permissions.push(host); changed = true; }
   }
   if (changed) writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n");
+}
+// Opt-in. The Web Store public key makes an unpacked build use the published extension id
+// (fpdpncdcckpddippjlpgdiefoojmfchf). Without it, Chrome assigns a new id and the relayer
+// answers "origin is not allowed". The value is public; it is not committed.
+const extensionKey = (process.env.PQ_EXTENSION_KEY ?? "").trim();
+if (extensionKey) {
+  if (!/^[A-Za-z0-9+/=]+$/.test(extensionKey) || extensionKey.length < 80) {
+    throw new Error("PQ_EXTENSION_KEY must be the Chrome Web Store public key");
+  }
+  const manifestPath = resolve(out, "manifest.json");
+  const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+  m.key = extensionKey;
+  writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n");
 }
 
 const common = {

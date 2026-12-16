@@ -1,0 +1,262 @@
+import { describe, expect, it } from "vitest";
+import { ed25519 } from "@noble/curves/ed25519";
+import { compileLegacy, compileV0 } from "../src/shared/solana-tx.js";
+import { b58decode, b58encode, solTransferAction } from "../src/shared/solana-vault.js";
+import { readDappTransaction } from "../src/shared/solana-dapp.js";
+import { flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
+import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-history.js";
+import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
+import { bodyMentionsSecret, paymasterHost, sponsoredDeploy, sponsoredInvoke } from "../src/shared/paymaster.js";
+import { mldsaFromSeed, mldsaSign, mldsaVerify, MLDSA_PK, MLDSA_SIG } from "../src/shared/mldsa.js";
+import { COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
+
+const vault = ed25519.getPublicKey(new Uint8Array(32).fill(4));
+const other = ed25519.getPublicKey(new Uint8Array(32).fill(5));
+const hash = new Uint8Array(32).fill(9);
+
+function legacy(payer: Uint8Array, ix: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }, signers: Uint8Array[] = [payer]) {
+  return compileLegacy({
+    signers,
+    writableUnsigned: ix.accounts.filter((key) => !signers.some((s) => b58encode(s) === b58encode(key))),
+    readonlyUnsigned: [ix.program],
+    blockhash: hash,
+    instructions: [ix],
+  });
+}
+
+describe("dapp wrap", () => {
+  it("wraps a SOL transfer from the vault", () => {
+    const data = new Uint8Array(12);
+    new DataView(data.buffer).setUint32(0, 2, true);
+    new DataView(data.buffer).setBigUint64(4, 1_500_000n, true);
+    const tx = legacy(vault, { program: b58decode(SYSTEM_PROGRAM), accounts: [vault, other], data });
+    const read = readDappTransaction(tx, vault);
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(read.plan).toEqual({ kind: "sol", dest: other, lamports: 1_500_000n });
+  });
+
+  it("wraps an SPL transfer the vault authorises", () => {
+    const data = new Uint8Array(9);
+    data[0] = 3;
+    new DataView(data.buffer).setBigUint64(1, 42n, true);
+    const source = new Uint8Array(32).fill(6);
+    const dest = new Uint8Array(32).fill(7);
+    const tx = legacy(vault, { program: b58decode(TOKEN_PROGRAM), accounts: [source, dest, vault], data });
+    const read = readDappTransaction(tx, vault);
+    expect(read.ok).toBe(true);
+    if (read.ok && read.plan.kind === "spl") expect(read.plan.amount).toBe(42n);
+  });
+
+  it("refuses a lookup table, the wrong fee payer, another signer, and v1", () => {
+    const table = new Uint8Array(32).fill(3);
+    const v0 = compileV0({
+      payer: vault,
+      blockhash: hash,
+      lookups: [{ key: table, addresses: [other] }],
+      instructions: [{ programId: b58decode(SYSTEM_PROGRAM), keys: [{ pubkey: vault, isSigner: true, isWritable: true }, { pubkey: other, isSigner: false, isWritable: true }], data: solTransferAction(other, 1n).slice(0, 0) }],
+    });
+    // compileV0 drops the lookup when the address is also static. Force the message bit by using a tx whose only extra account is looked up.
+    const looked = readDappTransaction(v0, vault);
+    expect(looked.ok).toBe(false);
+    if (!looked.ok) expect(looked.message).toMatch(/lookup table/);
+    const wrong = legacy(other, { program: b58decode(SYSTEM_PROGRAM), accounts: [other, vault], data: new Uint8Array(12) });
+    const refused = readDappTransaction(wrong, vault);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.message).toMatch(/fee payer/);
+    const two = legacy(vault, { program: b58decode(TOKEN_PROGRAM), accounts: [vault], data: Uint8Array.of(1) }, [vault, other]);
+    const extra = readDappTransaction(two, vault);
+    expect(extra.ok).toBe(false);
+    if (!extra.ok) expect(extra.message).toMatch(/another account/);
+    expect(readDappTransaction(Uint8Array.of(0x81, 1), vault).ok).toBe(false);
+  });
+
+  it("names an address lookup table when the message has one", () => {
+    // Minimal v0: prefix, one signature slot, versioned header, one key, empty ix, one lookup.
+    const body = [
+      0x80, 1, 0, 0, 1, ...vault, ...hash, 0, 1, ...new Uint8Array(32).fill(8), 1, 1, 2,
+    ];
+    const tx = new Uint8Array(1 + 64 + body.length);
+    tx[0] = 1;
+    tx.set(body, 65);
+    const read = readDappTransaction(tx, vault);
+    expect(read.ok).toBe(false);
+    if (!read.ok) expect(read.message).toMatch(/lookup table/);
+  });
+});
+
+describe("risk flags", () => {
+  it("flags unknown programs, owner changes, authority changes, and unlimited approve", () => {
+    const approve = new Uint8Array(9);
+    approve[0] = 4;
+    new DataView(approve.buffer).setBigUint64(1, (1n << 64n) - 1n, true);
+    const flags = flagsForInstructions([
+      { program: "11111111111111111111111111111111", data: Uint8Array.of(1, 0, 0, 0), accounts: [] },
+      { program: TOKEN_PROGRAM, data: Uint8Array.of(6), accounts: [] },
+      { program: TOKEN_PROGRAM, data: approve, accounts: [] },
+      { program: "NotARealProgram111111111111111111111111111", data: Uint8Array.of(1), accounts: [] },
+    ]);
+    expect(flags.map((flag) => flag.code).sort()).toEqual(["authority-change", "owner-change", "unknown-program", "unlimited-approve"]);
+    expect(mergeFlags([...flags, ...flags]).length).toBe(flags.length);
+  });
+
+  it("flags a large outflow and ignores dust", () => {
+    const big = flagsForDeltas([{ mint: "SOL", symbol: "SOL", decimals: 9, delta: -600_000_000n }], { SOL: 1_000_000_000n });
+    expect(big[0]?.code).toBe("large-outflow");
+    expect(flagsForDeltas([{ mint: "SOL", symbol: "SOL", decimals: 9, delta: -1000n }], { SOL: 1500n })).toEqual([]);
+  });
+});
+
+describe("chain history", () => {
+  it("parses a vault send and a failed transaction", () => {
+    const vaultAddress = b58encode(vault);
+    const row = parseChainTransaction("sig", {
+      slot: 12,
+      blockTime: 1_700_000_000,
+      meta: { err: null },
+      transaction: { message: { instructions: [{ program: "system", programId: "11111111111111111111111111111111", parsed: { type: "transfer", info: { source: vaultAddress, destination: "dest", lamports: 2_000_000_000 } } }] } },
+    }, vaultAddress);
+    expect(row?.title).toBe("Sent 2 SOL");
+    expect(row?.status).toBe("confirmed");
+    const failed = parseChainTransaction("bad", { slot: 1, meta: { err: { InstructionError: [0, "Custom"] } }, transaction: { message: { instructions: [] } } }, vaultAddress);
+    expect(failed?.status).toBe("failed");
+    const vaultKey = vaultAddress;
+    const payer = "payer";
+    const dest = "dest";
+    const incoming = parseChainTransaction("in", {
+      slot: 4,
+      meta: { err: null, preBalances: [2_000_000_000, 0], postBalances: [1_000_000_000, 1_000_000_000] },
+      transaction: { message: { accountKeys: [payer, vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(incoming?.title).toBe("Received 1 SOL");
+    expect(incoming?.detail).toBe("From payer");
+    const sent = parseChainTransaction("out", {
+      slot: 5,
+      meta: { err: null, preBalances: [0, 19_245_525], postBalances: [19_245_525, 0] },
+      transaction: { message: { accountKeys: [dest, vaultKey], instructions: [{ programId: "vault" }] } },
+    }, vaultKey);
+    expect(sent?.title).toBe("Sent 0.019245525 SOL");
+    expect(sent?.detail).toBe("To dest");
+    const swapped = parseChainTransaction("swap", {
+      slot: 6,
+      meta: {
+        err: null,
+        preBalances: [0, 50_000_000],
+        postBalances: [0, 30_000_000],
+        preTokenBalances: [{ mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } }],
+        postTokenBalances: [{ mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", owner: vaultKey, uiTokenAmount: { amount: "1200000", decimals: 6 } }],
+      },
+      transaction: { message: { accountKeys: ["relayer", vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(swapped?.title).toBe("Swapped 0.02 SOL for 1.2 USDC");
+    expect(swapped?.detail).toBe("Swap");
+    const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const usdt = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+    const tokenSwap = parseChainTransaction("usdc-usdt", {
+      slot: 7,
+      meta: {
+        err: null,
+        preBalances: [0, 20_000_000],
+        postBalances: [0, 20_000_000],
+        preTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "500000", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+        ],
+        postTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "496600", decimals: 6 } },
+        ],
+      },
+      transaction: { message: { accountKeys: ["relayer", vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(tokenSwap?.title).toBe("Swapped 0.5 USDC for 0.4966 USDT");
+    expect(tokenSwap?.detail).toBe("Swap");
+    expect(parseSignatureList([{ signature: "abc", slot: 3, err: null }])).toEqual([{ signature: "abc", slot: 3, err: false }]);
+  });
+});
+
+describe("phantom import", () => {
+  it("derives the same key from the words and never keeps the phrase in the public key", () => {
+    const words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const a = keyFromMnemonic(words, 0);
+    const b = keyFromMnemonic(words, 0);
+    expect(b58encode(a.publicKey)).toBe(b58encode(b.publicKey));
+    expect(b58encode(a.publicKey)).not.toContain("abandon");
+    expect(publicFromSecret(a.secretKey)).toBe(b58encode(a.publicKey));
+    const otherAccount = keyFromMnemonic(words, 1);
+    expect(b58encode(otherAccount.publicKey)).not.toBe(b58encode(a.publicKey));
+    const imported = keyFromPrivate(b58encode(a.secretKey));
+    expect(b58encode(imported.publicKey)).toBe(b58encode(a.publicKey));
+    a.secretKey.fill(0);
+    b.secretKey.fill(0);
+    otherAccount.secretKey.fill(0);
+    imported.secretKey.fill(0);
+    expect(QUANTUM_EXPOSURE).toMatch(/quantum/i);
+  });
+
+  it("batches token moves and puts SOL on the last transaction", () => {
+    const token = (mint: string) => ({ kind: "token" as const, mint, amount: 5n, decimals: 6, symbol: mint });
+    const batches = planSweep([
+      token("A"), token("B"), token("C"), token("D"), token("E"),
+      { kind: "sol", mint: "SOL", amount: 9n, decimals: 9, symbol: "SOL" },
+      { kind: "nft", mint: "N", amount: 1n, decimals: 0, symbol: "NFT" },
+    ], 4);
+    expect(batches.length).toBe(2);
+    expect(batches[0].sol).toBe(0n);
+    expect(batches[1].sol).toBe(9n);
+    expect(batches[0].tokens.length + batches[1].tokens.length).toBe(6);
+  });
+});
+
+describe("paymaster bodies", () => {
+  it("builds a sponsored deploy without putting the API key in the body", () => {
+    const secret = "paymaster-secret-value";
+    const body = sponsoredDeploy({ address: "0x1", classHash: "0x2", salt: "0x3", calldata: ["0x4"] });
+    expect(body.params.parameters).toEqual({ version: "0x1", fee_mode: { mode: "sponsored" } });
+    expect(bodyMentionsSecret(body, secret)).toBe(false);
+    expect(sponsoredInvoke("0x1", []).method).toBe("paymaster_buildTransaction");
+    expect(paymasterHost("sepolia")).toBe("https://sepolia.paymaster.avnu.fi");
+    expect(paymasterHost("mainnet", "https://example.com/pay")).toBe("https://example.com");
+    expect(() => paymasterHost("mainnet", "http://example.com")).toThrow(/https/);
+  });
+});
+
+describe("ML-DSA-44", () => {
+  it("derives a stable key and verifies its own signature", () => {
+    const seed = new Uint8Array(64).fill(7);
+    const a = mldsaFromSeed(seed, 0);
+    const b = mldsaFromSeed(seed, 0);
+    expect(b58encode(a.publicKey)).toBe(b58encode(b.publicKey));
+    expect(a.publicKey.length).toBe(MLDSA_PK);
+    const message = new TextEncoder().encode("aetherbase-vault-v1");
+    const sig = mldsaSign(message, a.secretKey);
+    expect(sig.length).toBe(MLDSA_SIG);
+    expect(mldsaVerify(sig, message, a.publicKey)).toBe(true);
+    sig[0] ^= 1;
+    expect(mldsaVerify(sig, message, a.publicKey)).toBe(false);
+    expect(b58encode(mldsaFromSeed(seed, 1).publicKey)).not.toBe(b58encode(a.publicKey));
+    a.secretKey.fill(0);
+    b.secretKey.fill(0);
+  });
+});
+
+describe("compute budget is ignored", () => {
+  it("still wraps the transfer under a compute-budget instruction", () => {
+    const transfer = new Uint8Array(12);
+    new DataView(transfer.buffer).setUint32(0, 2, true);
+    new DataView(transfer.buffer).setBigUint64(4, 10n, true);
+    const limit = Uint8Array.of(2, 1, 0, 0, 0);
+    const tx = compileLegacy({
+      signers: [vault],
+      writableUnsigned: [other],
+      readonlyUnsigned: [b58decode(SYSTEM_PROGRAM), b58decode(COMPUTE_BUDGET_PROGRAM)],
+      blockhash: hash,
+      instructions: [
+        { program: b58decode(COMPUTE_BUDGET_PROGRAM), accounts: [], data: limit },
+        { program: b58decode(SYSTEM_PROGRAM), accounts: [vault, other], data: transfer },
+      ],
+    });
+    const read = readDappTransaction(tx, vault);
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(read.plan.kind).toBe("sol");
+  });
+});

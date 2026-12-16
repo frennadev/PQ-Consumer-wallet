@@ -51,7 +51,7 @@ and ships two public RPCs (zan, publicnode); add your own in Settings. Solana ma
 through the relayer at `https://aether-relayer.onrender.com/v1/rpc`, so the node URL is not in
 the package. Still unaudited: use small amounts only. Audit request: [`docs/audit-scope.md`](docs/audit-scope.md).
 Chrome Web Store package and listing: `node scripts/package-extension.mjs`, [`store/listing.md`](store/listing.md).
-Version 0.2.4.
+Version 0.3.0.
 
 Large declares are sent gzip-compressed (`deploy-mainnet.mts`): RPC plans that refuse a 4 MB
 body accept the ~0.7 MB compressed one.
@@ -92,6 +92,18 @@ PQ_DEVNET=http://127.0.0.1:5050 npx vitest run --root packages/kit test/devnet.e
 
 Load in Chrome/Brave/Edge: `chrome://extensions` → Developer mode → **Load unpacked** →
 `packages/extension/dist`. During development use `npm run watch -w packages/extension`.
+
+An unpacked `dist-mainnet` build gets a different extension id on every machine. The relayer only
+accepts `chrome-extension://fpdpncdcckpddippjlpgdiefoojmfchf`, which is the Chrome Web Store id, and
+answers `origin is not allowed` to anything else. That check stays. For a local mainnet test, build
+with the store's public key so the unpacked folder keeps that id:
+
+```sh
+PQ_NETWORK=SN_MAIN PQ_EXTENSION_KEY="<Web Store public key>" npm run build --workspace packages/extension
+```
+
+`PQ_EXTENSION_KEY` is the manifest `key` (a public key, not a secret). Leave it unset for a normal
+build. Do not loosen the relayer to accept other origins.
 
 ### Try the full flow on Sepolia
 

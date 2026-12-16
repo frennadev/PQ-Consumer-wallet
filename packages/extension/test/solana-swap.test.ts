@@ -79,7 +79,7 @@ describe("Solana swap transaction", () => {
     const inner = [
       ix(programs[1], 4, "AQ=="),
       ix(programs[0], 2, "AQ=="),
-      ix(programs[2], 24, Buffer.from(new Uint8Array(36)).toString("base64")),
+      ix(programs[2], 24, Buffer.from(new Uint8Array(4)).toString("base64")),
       ix(programs[0], 2, "AQ=="),
       ix(programs[1], 4, "AQ=="),
       ix(programs[0], 1, "AQ=="),
@@ -99,9 +99,9 @@ describe("Solana swap transaction", () => {
       inner,
       lookups,
     });
-    expect(bytes.length).toBeLessThanOrEqual(1232);
-    expect(bytes[0]).toBe(1);
-    expect(bytes[1 + 64]).toBe(0x80);
+    expect(bytes.length).toBeLessThanOrEqual(4096);
+    expect(bytes.length).toBeGreaterThan(1232);
+    expect(bytes[0]).toBe(0x81);
     // The live route does not fit, and the system program will not debit the vault.
     // The swap withdraws to the signing key and Jupiter runs from there.
     const user = Keypair.generate().publicKey;
@@ -235,6 +235,15 @@ describe("Solana swap transaction", () => {
       2,
     );
     expect(plain.some((line) => /fee/i.test(line.label))).toBe(false);
+    const withRent = swapPreviewLines(
+      { symbol: "SOL", amount: "20000000", decimals: 9, mint: WSOL },
+      { symbol: "USDC", amount: "1000000", decimals: 6, mint: usdc },
+      2,
+      undefined,
+      2_039_280n,
+    );
+    expect(withRent.find((line) => line.label === "You pay")?.value).toBe("0.02 SOL");
+    expect(withRent.find((line) => line.label === "Token account rent")?.value).toBe("0.00203928 SOL");
     expect(jupiterQuotePath(WSOL, usdc, "1", 80, "V2")).toContain("instructionVersion=V2");
     expect(jupiterQuotePath(WSOL, usdc, "1", 80)).not.toContain("instructionVersion");
     expect(jupiterQuotePath(WSOL, usdc, "1", null, "V2")).not.toContain("instructionVersion");

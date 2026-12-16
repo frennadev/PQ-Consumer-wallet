@@ -1,11 +1,15 @@
 // What the relayer is willing to sign. It is the fee payer and nothing else.
 // TODO(owner): whether this relayer charges, and how a charge would be collected,
 // is undecided (Dec 14, 2026). Do not add a fee, a treasury account, or a payout.
+import { createHash, createPublicKey, verify as verifyEd25519 } from "node:crypto";
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { parseV1 } from "./v1.js";
 
 export const VAULT_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 export const VAULT_LEN = 3300;
+/** ML-DSA-44 vault. Falcon vaults stay 3300 bytes. */
+export const VAULT_LEN_MLDSA = 4164;
+const MLDSA_RENT = (128 + VAULT_LEN_MLDSA) * 6960;
 /** Falcon verify plus a swap CPI. Above this, the relayer will not sign. */
 export const MAX_COMPUTE_UNITS = 1_400_000;
 /** price * units / 1_000_000, in lamports. An abuse cap, not a charge. On v1 this is the total priority fee. */
@@ -19,7 +23,8 @@ export const MAX_LOADED_ACCOUNTS_DATA = 8 * 1024 * 1024;
 /** Same rent formula as the program: (128 + size) * 6960. */
 export const VAULT_RENT = (128 + VAULT_LEN) * 6960;
 /** An init may ask the relayer for the rent, with a little room if the cluster's rent moves. Not a fee. */
-export const MAX_INIT_LAMPORTS = VAULT_RENT * 2;
+/** Covers a Falcon vault and the larger ML-DSA vault, with the same headroom. */
+export const MAX_INIT_LAMPORTS = MLDSA_RENT * 2;
 const COMPUTE = ComputeBudgetProgram.programId.toBase58();
 
 export class RelayRefuse extends Error {}
@@ -139,6 +144,18 @@ const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const SWAP_PROGRAMS = new Set([SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, ATA_PROGRAM_ID, JUPITER_PROGRAM_ID]);
 /** Tag, nonce, expiry, ed25519, Falcon. The action starts here. */
 const SPEND_ACTION = 1 + 8 + 8 + 64 + 666;
+/** Same header with an ML-DSA-44 signature (2420 bytes) instead of Falcon. */
+const MLDSA_SPEND_ACTION = 1 + 8 + 8 + 64 + 2420;
+
+/** Scheme byte in a vault account. Missing data is treated as Falcon. */
+export function schemeOfVault(data: Uint8Array | null | undefined): 1 | 2 {
+  if (!data || data.length < 10 || data[0] !== 0x41) return 1;
+  return data[9] === 2 ? 2 : 1;
+}
+
+function actionOffset(data: Uint8Array, scheme: 1 | 2): number {
+  return scheme === 2 ? MLDSA_SPEND_ACTION : SPEND_ACTION;
+}
 
 function inspectV1(
   bytes: Uint8Array,
@@ -162,10 +179,106 @@ function inspectV1(
     throw new RelayRefuse("compute budget is too high");
   }
   if (parsed.numRequiredSignatures === 2) {
+    if (parsed.instructions.some((ix) => ix.programId.equals(programId))) {
+      if (parsed.instructions.some((ix) => ix.programId.toBase58() === JUPITER_PROGRAM_ID)) {
+        return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
+      }
+      return Promise.resolve(inspectTokenSend(parsed, feePayer, programId));
+    }
+    if (isImport(parsed)) return inspectImport(parsed, feePayer, programId, accountOwner);
     if (isSignerSweep(parsed)) return inspectSweep(parsed, feePayer, programId, accountOwner);
     return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
   }
   return applyInstructions(parsed.instructions, feePayer, programId, tokenAccounts, true);
+}
+
+const IMPORT_PROGRAMS = new Set([SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, ATA_PROGRAM_ID]);
+
+function isImport(parsed: ReturnType<typeof parseV1>): boolean {
+  return parsed.instructions.some((ix) => {
+    const id = ix.programId.toBase58();
+    return (id === TOKEN_PROGRAM_ID || id === TOKEN_2022_PROGRAM_ID) && (ix.data[0] === 3 || ix.data[0] === 12);
+  }) && parsed.instructions.every((ix) => IMPORT_PROGRAMS.has(ix.programId.toBase58()));
+}
+
+/** A send that opens the recipient's token account. Rent is withdrawn from the vault to the signing key, which pays the create. */
+function inspectTokenSend(parsed: ReturnType<typeof parseV1>, feePayer: PublicKey, programId: PublicKey): Inspected {
+  const user = parsed.addresses[1];
+  if (!user || user.equals(feePayer)) throw new RelayRefuse("the token send signer is not allowed");
+  let vault = "";
+  let spl = 0;
+  let sol = 0;
+  for (const ix of parsed.instructions) {
+    if (ix.keys.some((key) => key.equals(feePayer))) throw new RelayRefuse("the token send would spend the relayer's SOL");
+    const id = ix.programId.toBase58();
+    if (ix.programId.equals(programId)) {
+      const offset = actionOffset(ix.data, ix.data.length > MLDSA_SPEND_ACTION ? 2 : 1);
+      const kind = ix.data[offset];
+      if (ix.data[0] !== 1 || (kind !== 0 && kind !== 1)) throw new RelayRefuse("a token send has an unknown vault action");
+      if (kind === 0) {
+        if (sol) throw new RelayRefuse("a token send may withdraw SOL once");
+        const amount = new DataView(ix.data.buffer, ix.data.byteOffset + offset + 33, 8).getBigUint64(0, true);
+        if (amount <= 0n || amount > 20_000_000n) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
+        sol += 1;
+      } else spl += 1;
+      if (!ix.keys[0]) throw new RelayRefuse("vault instruction has no account");
+      vault = ix.keys[0].toBase58();
+    } else if (!IMPORT_PROGRAMS.has(id)) {
+      throw new RelayRefuse("only the vault program is sponsored");
+    }
+  }
+  if (!vault || spl !== 1) throw new RelayRefuse("nothing for the vault to do");
+  return { vaults: [vault], inits: [], initLamports: 0 };
+}
+
+/**
+ * Sweep an imported Ed25519 wallet into one vault. SOL and closed-account rent go to that vault.
+ * Token transfers must be authorised by the imported key. The relayer only pays the network fee.
+ */
+async function inspectImport(
+  parsed: ReturnType<typeof parseV1>,
+  feePayer: PublicKey,
+  programId: PublicKey,
+  accountOwner?: AccountOwnerLoader,
+): Promise<Inspected> {
+  const user = parsed.addresses[1];
+  if (!user || user.equals(feePayer)) throw new RelayRefuse("the import signer is not allowed");
+  if (!accountOwner) throw new RelayRefuse("import destination was not checked");
+  let vault: PublicKey | null = null;
+  const remember = (key: PublicKey) => {
+    if (!vault) vault = key;
+    else if (!vault.equals(key)) throw new RelayRefuse("the import must pay one vault");
+  };
+  for (const ix of parsed.instructions) {
+    if (ix.keys.some((key) => key.equals(feePayer) && ix.programId.toBase58() !== ATA_PROGRAM_ID)) {
+      throw new RelayRefuse("the import would spend the relayer's SOL");
+    }
+    const id = ix.programId.toBase58();
+    if (id === SYSTEM_PROGRAM_ID) {
+      if (ix.data.length !== 12 || ix.data[0] !== 2 || !ix.keys[0]?.equals(user) || !ix.keys[1]) throw new RelayRefuse("bad import");
+      remember(ix.keys[1]);
+    } else if (id === ATA_PROGRAM_ID) {
+      const owner = ix.keys[2];
+      if (!owner) throw new RelayRefuse("bad import");
+      remember(owner);
+    } else if (id === TOKEN_PROGRAM_ID || id === TOKEN_2022_PROGRAM_ID) {
+      if (ix.data[0] === 9) {
+        if (!ix.keys[1] || !ix.keys[2]?.equals(user)) throw new RelayRefuse("a closed account must return its rent to the vault");
+        remember(ix.keys[1]);
+      } else if (ix.data[0] === 3 || ix.data[0] === 12) {
+        const authority = ix.data[0] === 3 ? ix.keys[2] : ix.keys[3];
+        if (!authority?.equals(user)) throw new RelayRefuse("the import must be signed by the imported key");
+      } else {
+        throw new RelayRefuse("bad import");
+      }
+    } else {
+      throw new RelayRefuse("only the vault program is sponsored");
+    }
+  }
+  if (!vault) throw new RelayRefuse("nothing for the vault to do");
+  const owner = await accountOwner(vault);
+  if (owner !== programId.toBase58()) throw new RelayRefuse("the import must pay a vault");
+  return { vaults: [vault.toBase58()], inits: [], initLamports: 0 };
 }
 
 function isSignerSweep(parsed: ReturnType<typeof parseV1>): boolean {
@@ -232,16 +345,27 @@ function inspectSplitSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKe
   if (!user || user.equals(feePayer)) throw new RelayRefuse("the swap signer is not allowed");
   let vaults: string[] = [];
   let jupiter = 0;
+  let solWithdraws = 0;
+  let tokenWithdraws = 0;
   for (const ix of parsed.instructions) {
     if (ix.keys.some((key) => key.equals(feePayer))) throw new RelayRefuse("the swap would spend the relayer's SOL");
     const id = ix.programId.toBase58();
     if (ix.programId.equals(programId)) {
-      if (vaults.length) throw new RelayRefuse("a swap may withdraw once");
-      if (ix.data.length < SPEND_ACTION + 1 + 32 + 8 || ix.data[0] !== 1 || ix.data[SPEND_ACTION] !== 0) {
-        throw new RelayRefuse("a swap may only withdraw SOL");
+      const offset = actionOffset(ix.data, ix.data.length > MLDSA_SPEND_ACTION ? 2 : 1);
+      const kind = ix.data[offset];
+      if (ix.data.length < offset + 1 || ix.data[0] !== 1 || (kind !== 0 && kind !== 1)) {
+        throw new RelayRefuse("a swap may only withdraw SOL or a token");
       }
-      const dest = new PublicKey(ix.data.subarray(SPEND_ACTION + 1, SPEND_ACTION + 33));
-      if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the withdraw must pay the swap signer");
+      if (kind === 0) {
+        if (solWithdraws) throw new RelayRefuse("a swap may withdraw SOL once");
+        if (ix.data.length < offset + 1 + 32 + 8) throw new RelayRefuse("a swap may only withdraw SOL or a token");
+        const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
+        if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the withdraw must pay the swap signer");
+        solWithdraws += 1;
+      } else {
+        if (tokenWithdraws) throw new RelayRefuse("a swap may withdraw a token once");
+        tokenWithdraws += 1;
+      }
       if (!ix.keys[0]) throw new RelayRefuse("vault instruction has no account");
       vaults = [ix.keys[0].toBase58()];
     } else if (SWAP_PROGRAMS.has(id)) {
@@ -250,7 +374,7 @@ function inspectSplitSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKe
       throw new RelayRefuse("only the vault program is sponsored");
     }
   }
-  if (!vaults.length || jupiter < 1) throw new RelayRefuse("nothing for the vault to do");
+  if (!vaults.length || jupiter < 1 || (!solWithdraws && !tokenWithdraws)) throw new RelayRefuse("nothing for the vault to do");
   return { vaults, inits: [], initLamports: 0 };
 }
 
@@ -273,10 +397,14 @@ async function applyInstructions(
     }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
     const tag = ix.data[0];
+    if (tag === 7) throw new RelayRefuse("ML-DSA vaults are not available");
     if (tag === 0) {
-      if (ix.data.length < 946 || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
-      const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(938, true));
+      const lamportAt = 938;
+      const minLen = 946;
+      if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
+      const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(lamportAt, true));
       if (lamports > MAX_INIT_LAMPORTS) throw new RelayRefuse("init asks for more than vault rent");
+      requireVaultCreate(ix, programId);
       out.initLamports += lamports;
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
       out.vaults.push(ix.keys[1].toBase58());
@@ -304,4 +432,53 @@ async function applyInstructions(
   }
   if (!out.vaults.length) throw new RelayRefuse("nothing for the vault to do");
   return out;
+}
+
+const INIT_DOMAIN = Buffer.from("aetherbase-vault-init-v1");
+const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
+
+/** A create the vault program would accept: the right length, the vault PDA, and an Ed25519 signature over the init message. */
+function requireVaultCreate(ix: Ix, programId: PublicKey): void {
+  const tag = ix.data[0];
+  const falcon = tag === 0;
+  const wireLen = falcon ? 897 : 1312;
+  const delayAt = falcon ? 930 : 1345;
+  const lamportAt = falcon ? 938 : 1353;
+  const sigAt = falcon ? 946 : 1361;
+  const len = sigAt + 64;
+  if ((tag !== 0 && tag !== 7) || ix.data.length !== len || ix.keys.length < 2) {
+    throw new RelayRefuse("not an aetherbase vault create");
+  }
+  const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
+  const ed = Buffer.from(ix.data.subarray(1, 33));
+  const wire = ix.data.subarray(33, 33 + wireLen);
+  const delay = view.getBigUint64(delayAt, true);
+  const lamports = view.getBigUint64(lamportAt, true);
+  const sig = ix.data.subarray(sigAt, sigAt + 64);
+  let pda: PublicKey;
+  try {
+    [pda] = PublicKey.findProgramAddressSync([Buffer.from("vault"), ed], programId);
+  } catch {
+    throw new RelayRefuse("not an aetherbase vault create");
+  }
+  if (!ix.keys[1].equals(pda)) throw new RelayRefuse("not an aetherbase vault create");
+  const digest = createHash("sha256");
+  digest.update(programId.toBytes());
+  digest.update(ed);
+  digest.update(wire);
+  const delayBytes = Buffer.alloc(8);
+  delayBytes.writeBigUInt64LE(delay);
+  const lamportBytes = Buffer.alloc(8);
+  lamportBytes.writeBigUInt64LE(lamports);
+  digest.update(delayBytes);
+  digest.update(lamportBytes);
+  const message = Buffer.concat([INIT_DOMAIN, digest.digest()]);
+  let ok = false;
+  try {
+    const key = createPublicKey({ key: Buffer.concat([ED25519_SPKI, ed]), format: "der", type: "spki" });
+    ok = verifyEd25519(null, message, key, sig);
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new RelayRefuse("not an aetherbase vault create");
 }

@@ -10,6 +10,7 @@ import { parseV1, signV1Untouched } from "../src/v1.js";
 import { compileV1 } from "../../extension/src/shared/solana-v1.ts";
 import { compileSignerSweep } from "../../extension/src/shared/solana-swap.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { createHash } from "node:crypto";
 import http from "node:http";
 
 const program = new PublicKey(VAULT_PROGRAM_ID);
@@ -59,23 +60,42 @@ describe("relayer policy", () => {
     await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toThrow(/more than vault rent/);
   });
 
-  it("allows an init at the rent amount", async () => {
-    const data = Buffer.alloc(1010);
-    data[0] = 0;
-    data[1] = 7;
-    data.writeBigUInt64LE(BigInt(VAULT_RENT), 938);
-    const vault = Keypair.generate().publicKey;
+  it("allows an init at the rent amount and refuses one that is not a vault create", async () => {
+    const created = signedVaultInit();
     const tx = new Transaction().add(new TransactionInstruction({
       programId: program,
       keys: [
         { pubkey: payer.publicKey, isSigner: true, isWritable: true },
-        { pubkey: vault, isSigner: false, isWritable: true },
+        { pubkey: created.vault, isSigner: false, isWritable: true },
       ],
-      data,
+      data: Buffer.from(created.data),
     }));
     const seen = await inspect(bytesOf(tx, payer), payer.publicKey);
     expect(seen.initLamports).toBe(VAULT_RENT);
-    expect(seen.vaults).toEqual([vault.toBase58()]);
+    expect(seen.vaults).toEqual([created.vault.toBase58()]);
+    expect(seen.inits).toEqual([Buffer.from(created.ed).toString("hex")]);
+
+    const stranger = new Transaction().add(new TransactionInstruction({
+      programId: program,
+      keys: [
+        { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+        { pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: true },
+      ],
+      data: Buffer.from(created.data),
+    }));
+    await expect(inspect(bytesOf(stranger, payer), payer.publicKey)).rejects.toThrow(/not an aetherbase vault create/);
+
+    const flipped = Uint8Array.from(created.data);
+    flipped[946] ^= 0xff;
+    const badSig = new Transaction().add(new TransactionInstruction({
+      programId: program,
+      keys: [
+        { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+        { pubkey: created.vault, isSigner: false, isWritable: true },
+      ],
+      data: Buffer.from(flipped),
+    }));
+    await expect(inspect(bytesOf(badSig, payer), payer.publicKey)).rejects.toThrow(/not an aetherbase vault create/);
   });
 
   it("sponsors a versioned swap once the lookup table is loaded, and caps compute", async () => {
@@ -145,6 +165,26 @@ describe("rate limits", () => {
     limits.hit(["vault-a"], []);
     expect(() => limits.hit(["vault-a"], [])).toThrow(/this vault/);
     expect(() => limits.hit(["vault-b"], [])).not.toThrow();
+  });
+
+  it("caps relays per IP, inits per address, and the hourly create budget", () => {
+    let now = 1_000_000;
+    const limits = new RateLimits(5, 10, 5, () => now, 60, 2, 1, 100);
+    limits.hitRelay("1.1.1.1", ["vault-a"], [], 0);
+    limits.hitRelay("1.1.1.1", ["vault-b"], [], 0);
+    expect(() => limits.hitRelay("1.1.1.1", ["vault-c"], [], 0)).toThrow(/from this address/);
+    expect(() => limits.hitRelay("8.8.8.8", ["vault-c"], [], 0)).not.toThrow();
+
+    const creates = new RateLimits(5, 10, 1, () => now, 60, 10, 1, 1_000);
+    creates.hitRelay("1.1.1.1", ["vault-a"], ["aa"], 40);
+    expect(() => creates.hitRelay("1.1.1.1", ["vault-b"], ["bb"], 40)).toThrow(/new vaults from this address/);
+    expect(() => creates.hitRelay("8.8.8.8", ["vault-b"], ["aa"], 40)).toThrow(/this key/);
+
+    const budget = new RateLimits(5, 10, 5, () => now, 60, 10, 5, 100);
+    budget.hitRelay("1.1.1.1", ["vault-a"], ["aa"], 60);
+    expect(() => budget.hitRelay("8.8.8.8", ["vault-b"], ["bb"], 60)).toThrow(/budget is spent/);
+    now += 3_600_001;
+    expect(() => budget.hitRelay("8.8.8.8", ["vault-b"], ["bb"], 60)).not.toThrow();
   });
 
   it("caps RPC calls per IP and leaves another IP alone", () => {
@@ -297,18 +337,21 @@ describe("rpc proxy", () => {
     const one = await rpc.post({ jsonrpc: "2.0", id: 7, method: "getAccountInfo", params: ["vault", { encoding: "base64" }] });
     expect(one.status).toBe(200);
     expect(JSON.parse(rpc.forwarded[0]).method).toBe("getAccountInfo");
+    const balance = await rpc.post({ jsonrpc: "2.0", id: 9, method: "getBalance", params: ["vault"] });
+    expect(balance.status).toBe(200);
+    expect(JSON.parse(rpc.forwarded[1]).method).toBe("getBalance");
     const tokens = await rpc.post({
       jsonrpc: "2.0", id: 8, method: "getTokenAccountsByOwner",
       params: ["vault", { programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" }, { encoding: "jsonParsed" }],
     });
     expect(tokens.status).toBe(200);
-    expect(JSON.parse(rpc.forwarded[1]).method).toBe("getTokenAccountsByOwner");
+    expect(JSON.parse(rpc.forwarded[2]).method).toBe("getTokenAccountsByOwner");
     const batch = await rpc.post([
       { jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [{ commitment: "confirmed" }] },
       { jsonrpc: "2.0", id: 2, method: "simulateTransaction", params: ["AQID", { encoding: "base64", sigVerify: false }] },
     ]);
     expect(batch.status).toBe(200);
-    const sent = JSON.parse(rpc.forwarded[2]) as { method: string }[];
+    const sent = JSON.parse(rpc.forwarded[3]) as { method: string }[];
     expect(sent.map((call) => call.method)).toEqual(["getLatestBlockhash", "simulateTransaction"]);
     const v1 = Buffer.from(Uint8Array.of(0x81, 1, 2, 3)).toString("base64");
     const simulated = await rpc.post({
@@ -316,7 +359,7 @@ describe("rpc proxy", () => {
       params: [v1, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true }],
     });
     expect(simulated.status).toBe(200);
-    const forwarded = JSON.parse(rpc.forwarded[3]) as { method: string; params: [string, { encoding: string }] };
+    const forwarded = JSON.parse(rpc.forwarded[4]) as { method: string; params: [string, { encoding: string }] };
     expect(forwarded.method).toBe("simulateTransaction");
     expect(forwarded.params[0]).toBe(v1);
     expect(forwarded.params[1].encoding).toBe("base64");
@@ -325,7 +368,7 @@ describe("rpc proxy", () => {
 
   it("refuses sendTransaction and any other method without calling upstream", async () => {
     const rpc = await listen({});
-    for (const method of ["sendTransaction", "getBalance", "requestAirdrop"]) {
+    for (const method of ["sendTransaction", "requestAirdrop"]) {
       const res = await rpc.post({ jsonrpc: "2.0", id: 1, method, params: [] });
       expect(res.status).toBe(400);
       const body = await res.json() as { error: { message: string } };
@@ -405,7 +448,39 @@ describe("rpc proxy", () => {
   });
 });
 
-function v1Init(payer: Keypair, vault: PublicKey, extra?: { computeUnitLimit?: number; loadedAccountsDataSizeLimit?: number; priorityFeeLamports?: number; program?: Uint8Array }) {
+function u64(n: bigint): Uint8Array {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, n, true);
+  return out;
+}
+
+/** A Falcon create the program would accept: PDA of the Ed25519 identity, signed init message. */
+function signedVaultInit(lamports = VAULT_RENT): { data: Uint8Array; vault: PublicKey; ed: Uint8Array } {
+  const secret = new Uint8Array(32).fill(4);
+  const ed = ed25519.getPublicKey(secret);
+  const wire = new Uint8Array(897);
+  const delay = u64(0n);
+  const rent = u64(BigInt(lamports));
+  const digest = createHash("sha256");
+  digest.update(program.toBytes());
+  digest.update(ed);
+  digest.update(wire);
+  digest.update(delay);
+  digest.update(rent);
+  const message = Buffer.concat([Buffer.from("aetherbase-vault-init-v1"), digest.digest()]);
+  const sig = ed25519.sign(message, secret);
+  const data = new Uint8Array(1010);
+  data[0] = 0;
+  data.set(ed, 1);
+  data.set(wire, 33);
+  data.set(delay, 930);
+  data.set(rent, 938);
+  data.set(sig, 946);
+  const [vault] = PublicKey.findProgramAddressSync([Buffer.from("vault"), ed], program);
+  return { data, vault, ed };
+}
+
+function v1Init(payer: Keypair, vault: PublicKey, extra?: { computeUnitLimit?: number; loadedAccountsDataSizeLimit?: number; priorityFeeLamports?: number; program?: Uint8Array; data?: Uint8Array }) {
   const data = new Uint8Array(1010);
   data[0] = 0;
   const view = new DataView(data.buffer);
@@ -419,7 +494,7 @@ function v1Init(payer: Keypair, vault: PublicKey, extra?: { computeUnitLimit?: n
     instructions: [{
       program: programId,
       accounts: [payer.publicKey.toBytes(), vault.toBytes(), SystemProgram.programId.toBytes()],
-      data,
+      data: extra?.data ?? data,
     }],
     computeUnitLimit: extra?.computeUnitLimit ?? 200_000,
     loadedAccountsDataSizeLimit: extra?.loadedAccountsDataSizeLimit ?? 512 * 1024,
@@ -429,10 +504,11 @@ function v1Init(payer: Keypair, vault: PublicKey, extra?: { computeUnitLimit?: n
 
 describe("v1 transactions", () => {
   const payer = Keypair.generate();
-  const vault = Keypair.generate().publicKey;
+  const created = signedVaultInit();
+  const vault = created.vault;
 
   it("reads a v1 create, caps its config, and co-signs without changing the message", async () => {
-    const raw = v1Init(payer, vault);
+    const raw = v1Init(payer, vault, { data: created.data });
     expect(raw[0]).toBe(0x81);
     expect(raw.length).toBeLessThanOrEqual(4096);
     const seen = await inspect(raw, payer.publicKey);

@@ -20,6 +20,8 @@ import { formatUnits, isAddress } from "../shared/format.js";
 import { addrKey } from "../shared/calls.js";
 import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
 import { CHAIN_ID, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
+import { configuredRelayerUrl } from "../shared/solana-net.js";
+import { executeSponsored, sponsoredDeploy, sponsoredInvoke } from "../shared/paymaster.js";
 import { ECDSA_ACK_REQUIRED, JUST_UPGRADED, UPGRADE_HOLD, signingGate, upgradeInFlight } from "../shared/signing-policy.js";
 import { keepForFee } from "../shared/fee-reserve.js";
 
@@ -804,6 +806,7 @@ export async function publicState(withBalances: boolean): Promise<PublicState> {
     selectedId: (await store.getLocal("selectedId")) ?? accounts[0]?.id ?? null,
     settings: await store.getSettings(),
     connections: Object.keys(await store.getConnections()),
+    connectionChains: (await store.getLocal("dappChains")) ?? {},
   };
 }
 
@@ -2105,6 +2108,96 @@ async function deployAccount(accountId: string) {
   }
   await store.updateAccount(accountId, { status: "classical", kind: "openzeppelin" });
   return null;
+}
+
+async function paymasterEndpoint(): Promise<string> {
+  const saved = ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
+  if (!saved) throw new Error("No relayer is set, so a sponsored transaction is not available.");
+  const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean };
+  if (!info.paymaster) throw new Error("Sponsored transactions are not configured. Set PAYMASTER_API_KEY on the relayer. You can still pay with STRK.");
+  return saved;
+}
+
+async function paymasterRpc(url: string, method: string, params: unknown): Promise<any> {
+  const res = await fetch(`${url}/v1/paymaster`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ method, params, network: IS_MAINNET ? "mainnet" : "sepolia" }),
+  });
+  const body = await res.json() as { result?: any; error?: { message?: string } | string };
+  if (!res.ok || body.error) {
+    const message = typeof body.error === "string" ? body.error : body.error?.message;
+    throw new Error(message || "The paymaster did not accept this.");
+  }
+  return body.result;
+}
+
+/** Deploy with a paymaster so the new account does not need STRK. The API key stays on the relayer. */
+export function activateSponsored(accountId: string) {
+  return once(`activate:${accountId}`, () => sponsoredDeployAccount(accountId));
+}
+
+async function sponsoredDeployAccount(accountId: string): Promise<string> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "undeployed") throw new Error("account is already deployed");
+  const url = await paymasterEndpoint();
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const deployment = {
+    address: num.toHex(acc.address),
+    classHash: num.toHex(OZ_ACCOUNT_CLASS),
+    salt: num.toHex(keys.ecdsaPublicKey),
+    calldata: [num.toHex(keys.ecdsaPublicKey)],
+  };
+  const built = await paymasterRpc(url, "paymaster_buildTransaction", sponsoredDeploy(deployment).params);
+  const executed = await paymasterRpc(url, "paymaster_executeTransaction", executeSponsored({
+    type: "deploy",
+    deployment: built?.deployment ?? {
+      address: deployment.address,
+      class_hash: deployment.classHash,
+      salt: deployment.salt,
+      calldata: deployment.calldata,
+      version: 1,
+      unique: "0x0",
+    },
+  }, built?.parameters).params);
+  const hash = String(executed?.transaction_hash ?? "");
+  if (!hash) throw new Error("The paymaster did not return a transaction. Nothing was sent.");
+  await waitTx(hash);
+  await store.updateAccount(accountId, { status: "classical", kind: "openzeppelin" });
+  return hash;
+}
+
+/**
+ * Upgrade while the account is still classical, so the paymaster can use its SNIP-9 support.
+ * After this transaction the account is hybrid and cannot use a paymaster.
+ */
+export async function upgradeSponsored(accountId: string): Promise<string> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "classical") throw new Error("Sponsored upgrade is only for an account that is not hybrid yet.");
+  const url = await paymasterEndpoint();
+  const info = await inspect(accountId);
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const calls = migrationCalls(info, keys, { verifierClass: VERIFIERS[DEFAULT_VERIFIER], acceptDroppedProtections: true }).map((call) => ({
+    to: num.toHex(call.contractAddress),
+    selector: hash.getSelectorFromName(call.entrypoint),
+    calldata: (Array.isArray(call.calldata) ? call.calldata : []).map((item) => typeof item === "string" ? item : num.toHex(item as bigint)),
+  }));
+  const built = await paymasterRpc(url, "paymaster_buildTransaction", sponsoredInvoke(num.toHex(acc.address), calls).params);
+  const typed = built?.typed_data;
+  if (!typed) throw new Error("The paymaster did not return a message to sign. Nothing was sent.");
+  const account = await classicalAccount(acc);
+  const signature = stark.formatSignature(await account.signMessage(typed));
+  const executed = await paymasterRpc(url, "paymaster_executeTransaction", executeSponsored({
+    type: "invoke",
+    invoke: { user_address: num.toHex(acc.address), typed_data: typed, signature },
+  }, built.parameters).params);
+  const txHash = String(executed?.transaction_hash ?? "");
+  if (!txHash) throw new Error("The paymaster did not return a transaction. Nothing was sent.");
+  await waitTx(txHash);
+  const progress: MigrationProgress = { accountId, step: 1, txHash };
+  await setProgress(progress);
+  await finishMigration(accountId, progress);
+  return txHash;
 }
 
 // ---------------------------------------------------------------- key rotation

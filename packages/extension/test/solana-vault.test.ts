@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils";
 import { SOLANA_SPEND } from "../src/shared/signing-policy.js";
 import { SOLANA_PROGRAM_ID, DEFAULT_SOLANA_CLUSTER, solanaClusterOf } from "../src/shared/solana-net.js";
-import { associatedTokenAddress, b58decode, b58encode, findVaultPda, isVaultDomain, SIGN_DOMAIN, solTransferAction, spendMessage } from "../src/shared/solana-vault.js";
+import { associatedTokenAddress, b58decode, b58encode, cpiAction, cpiBinding, expiryFor, findVaultPda, isVaultDomain, ixBinding, SIGN_DOMAIN, SIGN_DOMAIN_V2, solTransferAction, spendMessage, spendMessageV2 } from "../src/shared/solana-vault.js";
 
 describe("Solana vault codec", () => {
   it("derives the frozen program address for a fixed identity", () => {
@@ -17,6 +17,40 @@ describe("Solana vault codec", () => {
     expect(new TextDecoder().decode(message.subarray(0, SIGN_DOMAIN.length))).toBe(SIGN_DOMAIN);
     expect(isVaultDomain(message)).toBe(true);
     expect(SOLANA_SPEND).toBe("hybrid-vault");
+  });
+
+  it("refuses a v2 spend with no expiry and binds the cluster", () => {
+    const action = solTransferAction(new Uint8Array(32).fill(2), 5n);
+    const program = new Uint8Array(32).fill(1);
+    const vault = new Uint8Array(32).fill(3);
+    const cluster = new Uint8Array(32).fill(8);
+    expect(() => spendMessageV2(program, cluster, vault, 1, 1n, 0n, action)).toThrow(/expiry is required/);
+    expect(() => expiryFor(-1n)).toThrow(/expiry is required/);
+    const expiry = expiryFor(10n);
+    expect(expiry).toBe(310n);
+    const message = spendMessageV2(program, cluster, vault, 1, 4n, expiry, action);
+    expect(new TextDecoder().decode(message.subarray(0, SIGN_DOMAIN_V2.length))).toBe(SIGN_DOMAIN_V2);
+    const other = spendMessageV2(program, new Uint8Array(32).fill(9), vault, 1, 4n, expiry, action);
+    expect(Array.from(message)).not.toEqual(Array.from(other));
+    expect(isVaultDomain(message)).toBe(true);
+  });
+
+  it("commits a CPI action to each program and account, matching the vault program", () => {
+    const program = new Uint8Array(32).fill(1);
+    const marker = new Uint8Array(32).fill(2);
+    const vault = new Uint8Array(32).fill(4);
+    const data = Uint8Array.of(9, 8, 7);
+    const ix = ixBinding(program, [{ key: marker, flags: 3 }, { key: vault, flags: 1 }], data);
+    const swapped = ixBinding(program, [{ key: vault, flags: 1 }, { key: marker, flags: 3 }], data);
+    const otherProgram = ixBinding(new Uint8Array(32).fill(5), [{ key: marker, flags: 3 }, { key: vault, flags: 1 }], data);
+    expect(Array.from(ix)).not.toEqual(Array.from(swapped));
+    expect(Array.from(ix)).not.toEqual(Array.from(otherProgram));
+    expect(Array.from(cpiBinding([ix]))).toEqual([
+      194, 21, 229, 49, 246, 135, 57, 234, 24, 177, 253, 157, 133, 67, 92, 10, 142, 54, 131, 190, 54, 202, 213, 145, 54, 83, 38, 167, 149, 35, 63, 153,
+    ]);
+    const action = cpiAction([{ program, accounts: [{ key: marker, signer: true, writable: true }, { key: vault, signer: true, writable: false }], data }], [program, marker, vault]);
+    expect(action[0]).toBe(2);
+    expect(Array.from(action.subarray(action.length - 32))).toEqual(Array.from(cpiBinding([ix])));
   });
 
   it("derives the USDC token account the same way as Solana", () => {

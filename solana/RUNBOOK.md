@@ -161,6 +161,75 @@ Blueshift's `solana-falcon512` (crate 0.2.1, commit `0ee114f`) rejects the walle
 
 `ready_slot == 0` means recovery is not armed. A delay of 0 at slot 0 therefore cannot finish. Tests warp the clock past slot 0.
 
+## 0.3.0 upgrade (not deployed by this repository)
+
+Version 0.3.0 changes the vault program and the relayer. Existing Falcon vaults stay 3300-byte accounts and keep the same instruction layout. Do not deploy this from a laptop without the upgrade authority, and do not pass `--final`.
+
+What changed on chain:
+
+- Tag 7 is refused. An ML-DSA-44 verify was measured at 3,061,188 compute units, above the 1,400,000 limit, so the program will not create a vault that cannot be spent. The wallet offers Falcon-512 only.
+- Falcon init (tag 0) is unchanged. Falcon account layout, the PDA, and the upgrade authority are unchanged. Do not pass `--final`.
+- Falcon spends signed with `aetherbase-vault-v1` still verify, including an expiry of 0. An extension built before this change can still send SOL and SPL tokens after the upgrade.
+- The SBF build of this program is 159,864 bytes. Extend the program data account by 7,960 bytes before upgrading. If you rebuild, measure again: extra bytes are the new ELF length minus 151,904.
+
+### Spend message v2
+
+New extension builds sign `aetherbase-vault-v2`. The message is that domain plus sha256 of:
+
+`program id || cluster genesis || vault || tag || nonce || expiry || action`
+
+`CLUSTER_ID` in `solana/vault/src/lib.rs` is the mainnet-beta genesis (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`). A signature for any other genesis does not verify. A devnet binary has to replace that constant with the devnet genesis before it is compiled:
+
+`EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG` as bytes `206, 89, 219, 80, 128, 252, 44, 109, 59, 207, 124, 169, 7, 18, 211, 194, 229, 230, 194, 143, 39, 240, 223, 187, 153, 83, 189, 176, 137, 76, 3, 171`.
+
+The wallet reads `getGenesisHash` from the RPC it is using, so the signed cluster has to be the one this binary was built for.
+
+Expiry is a slot. The wallet sets `getSlot + 300` (about two minutes). v2 rejects expiry 0, a slot already in the past, and a deadline more than 300 slots ahead. The nonce check is unchanged and still moves before any CPI.
+
+A generic invoke (action byte 2) must end with 32 bytes: sha256 of the count of inner instructions and, for each one, sha256 of the program id, every account pubkey with its signer/writable flags, and the instruction data. The program checks that hash against the accounts it is about to call, and returns custom error 12 (`E_BIND`) on a mismatch. It does this before the inner call. An action with no hash is also error 12, so a signature collected before this upgrade cannot be replayed with a different program or different accounts. v1 and v2 both require the hash.
+
+This build's sends, swaps, and dApp requests all use v2. They do not succeed on the program that is live until that program is upgraded. Creating a vault does not use v2.
+
+### Relayer create budget
+
+`/v1/relay` refuses an init that is not a real Aetherbase create: tag 0 must be 1010 bytes, tag 7 must be 1425 bytes, the vault account must be the PDA of the Ed25519 identity, and that key must have signed the init message. It also refuses when a limit is spent. Defaults, all overridable:
+
+| Variable | Default | What it stops |
+|---|---|---|
+| `RELAY_PER_VAULT_PER_MINUTE` | 6 | repeats for one vault |
+| `RELAY_PER_IP_PER_MINUTE` | 20 | relays from one address |
+| `RELAY_GLOBAL_PER_MINUTE` | 60 | relays on this instance |
+| `RELAY_INITS_PER_HOUR` | 3 | new vaults for one Ed25519 identity |
+| `RELAY_INITS_PER_IP_PER_HOUR` | 3 | new vaults from one address |
+| `RELAY_INIT_LAMPORTS_PER_HOUR` | 1000000000 | rent the relayer will lock in an hour (1 SOL) |
+| `RELAY_RPC_PER_IP_PER_MINUTE` | 60 | `/v1/rpc` calls from one address |
+
+The relayer also proxies `getSlot` and `getGenesisHash`, which the wallet needs to build a v2 message. Redeploy the relayer with the program upgrade. A wallet that can sign v2 still cannot land a spend if the relayer is the old one and the RPC proxy rejects those two methods. The wallet can also talk to a full node directly when `PQ_SOLANA_RPC` is unset and a configured URL is present.
+
+```bash
+# From solana/, after measuring the new ELF
+ADDITIONAL_BYTES=$(($(wc -c < target/deploy/aether_vault.so) - 151904))
+# only if ADDITIONAL_BYTES is positive
+solana program extend FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK "$ADDITIONAL_BYTES" --url "$SOLANA_RPC_URL"
+```
+
+Then deploy with the same command as the first deploy, still without `--final`. Redeploy the relayer after that. It must accept v2 spends, the CPI account hash, token sends that open an associated token account, closing an empty vault token account, import sweeps, `getSignaturesForAddress`, `getTransaction`, `getSlot`, `getGenesisHash`, and `PAYMASTER_API_KEY` if sponsored Starknet deploys should work. It refuses tag 7. Leave the key out of git. Set `RELAY_INIT_LAMPORTS_PER_HOUR` if 1 SOL of new-vault rent per hour is the wrong cap.
+
+### Before the live checklist
+
+`cargo test --manifest-path solana/vault/Cargo.toml --test vault hybrid_vault_on_local_svm` was run against the SBF build. It passed, and it shows:
+
+- a CPI signature replayed with the marker and the probe swapped returns error 12
+- the same signature with a different program in the program slot returns error 12
+- a v2 signature whose expiry slot is already past returns error 4
+- a v2 signature whose deadline is more than 300 slots ahead returns error 4
+- a v2 signature for a different genesis returns error 2
+- the original v1 SOL spend, with expiry 0, still succeeds
+
+Do not run those replays against mainnet. Sends from this extension use v2, so they fail on the program that is live today. An older extension can still send SOL after the upgrade.
+
+`mldsa_vault_spends_on_local_svm` checks that tag 7 is refused. A full verify was measured at 3,061,188 CU before that gate, which is above 1,400,000, so the program does not create ML-DSA vaults.
+
 ## Relayer
 
 The relayer is `packages/relayer`. Render runs it as the `aether-relayer` web service in `render.yaml` (plan: starter, health check `GET /health`, bind `0.0.0.0:$PORT`).

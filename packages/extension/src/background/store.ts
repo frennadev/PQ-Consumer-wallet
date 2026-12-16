@@ -53,6 +53,8 @@ interface LocalShape {
   solanaActivity?: SolanaActivity[];
   /** Solana addresses this wallet has sent to, per account. */
   solanaRecents?: SolanaRecent[];
+  /** Mints the user added. Shown even at a zero balance. */
+  solanaCustomMints?: Record<string, { mint: string; symbol: string; decimals: number; program: string }[]>;
 }
 
 export interface SolanaVaultRecord {
@@ -60,6 +62,8 @@ export interface SolanaVaultRecord {
   signingIndex: number;
   recoveryIndex?: number;
   pending?: { role: "rotate" | "recover"; index: number; hash: string };
+  /** Chosen when the vault is created. Absent means Falcon-512. The chain wins once the account exists. */
+  scheme?: "falcon" | "mldsa";
 }
 
 export interface PendingKeyChange {

@@ -130,6 +130,53 @@ export function formatToken(amount: bigint, decimals: number, maxFrac = 6): stri
   return neg ? `-${body}` : body;
 }
 
+export interface MintChoice {
+  mint: string;
+  symbol: string;
+  decimals: number;
+}
+
+/** Receive list: USDC, SOL, tokens the vault holds, then a mint the user added by address. */
+export function receiveMintChoices(usdc: string, wsol: string, held: MintChoice[], added: MintChoice[]): MintChoice[] {
+  const out: MintChoice[] = [
+    { mint: usdc, symbol: "USDC", decimals: 6 },
+    { mint: wsol, symbol: "SOL", decimals: 9 },
+  ];
+  const seen = new Set(out.map((row) => row.mint));
+  for (const row of [...held, ...added]) {
+    if (!row.mint || seen.has(row.mint)) continue;
+    seen.add(row.mint);
+    out.push({ mint: row.mint, symbol: row.symbol, decimals: row.decimals });
+  }
+  return out;
+}
+
+/** Quote rows in the pay and receive mints. Decimals follow those mints, not SOL and USDC. */
+export function swapQuoteCopy(args: {
+  paySymbol: string;
+  payDecimals: number;
+  receiveSymbol: string;
+  receiveDecimals: number;
+  inAmount: string;
+  outAmount: string;
+  minimum?: string;
+}): { pay: string; receive: string; minimum: string | null; rate: string } {
+  const pay = `${formatToken(BigInt(args.inAmount), args.payDecimals, args.payDecimals)} ${args.paySymbol}`;
+  const receive = `${formatToken(BigInt(args.outAmount), args.receiveDecimals, args.receiveDecimals)} ${args.receiveSymbol}`;
+  const minimum = args.minimum
+    ? `${formatToken(BigInt(args.minimum), args.receiveDecimals, args.receiveDecimals)} ${args.receiveSymbol}`
+    : null;
+  const inn = Number(args.inAmount) / 10 ** args.payDecimals;
+  const out = Number(args.outAmount) / 10 ** args.receiveDecimals;
+  const rate = inn > 0 && Number.isFinite(out) ? out / inn : 0;
+  return {
+    pay,
+    receive,
+    minimum,
+    rate: `1 ${args.paySymbol} ≈ ${rate.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${args.receiveSymbol}`,
+  };
+}
+
 /** Decimal text to raw units. Null when the text is not a plain number or has too many places. */
 export function parseDecimal(text: string, decimals: number): bigint | null {
   const t = text.trim();
@@ -279,10 +326,10 @@ export function tokenActivity<T extends { kind: "send" | "swap"; amount: string;
   return items.filter((item) => recentTokenSymbols(item.kind, item.amount, item.symbol).some((name) => name.toUpperCase() === want));
 }
 
-/** Solana swaps are SOL to USDC. Any other Solana token has no swap yet. Starknet swap already lists its tokens. */
+/** Any Solana token the vault holds can be swapped. Starknet already lists its tokens. */
 export function canSwapToken(chain: "solana" | "starknet", symbol: string): boolean {
   if (chain === "starknet") return true;
-  return symbol.trim().toUpperCase() === "SOL";
+  return symbol.trim().length > 0;
 }
 
 /** Solscan page for a mint. Native SOL uses the wrapped-SOL mint. */
@@ -373,7 +420,7 @@ export function sendGate(args: {
   else if (args.check?.kind === "token") block = "This is a token account, not a wallet. Paste the owner's address instead.";
   if (!block && args.check?.offCurve) warns.push("This address is off the ed25519 curve. It can still be a program-derived address. Check it before sending.");
   if (!args.sol && args.check?.tokenAccount === "missing") {
-    block = `This address has no ${args.symbol} account. Opening one costs about 0.000754 SOL of rent, and this wallet cannot open it yet.`;
+    warns.push(`This address has no ${args.symbol} account yet. The vault will open one. Rent comes from the vault.`);
   }
   if (!block && args.check && args.check.kind !== "empty" && !args.recents.includes(address)) {
     warns.push("First time sending to this address. Check it carefully.");

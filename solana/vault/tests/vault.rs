@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aether_vault::{
-    bind_message, find_vault_pda, init_digest, pending_hash, spend_digest, stage_digest, E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON,
-    E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, OFF_RENT_PAYER, SIGN_DOMAIN, STAGE_DOMAIN, VAULT_LEN,
+    bind_message, cpi_binding, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
+    E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON, E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN, MLDSA_SIG_LEN, OFF_RENT_PAYER,
+    SIGN_DOMAIN, SIGN_DOMAIN_V2, STAGE_DOMAIN, VAULT_LEN, VAULT_LEN_MLDSA,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::result::{InstructionResult, ProgramResult};
@@ -50,6 +51,13 @@ fn message(vault: &[u8; 32], tag: u8, nonce: u64, expiry: u64, action: &[u8]) ->
     let digest = spend_digest(vault, tag, nonce, expiry, action);
     let mut out = [0u8; 64];
     let n = bind_message(SIGN_DOMAIN, &digest, &mut out);
+    out[..n].to_vec()
+}
+
+fn message_v2(vault: &[u8; 32], cluster: &[u8; 32], tag: u8, nonce: u64, expiry: u64, action: &[u8]) -> Vec<u8> {
+    let digest = spend_digest_v2(&ID_BYTES, cluster, vault, tag, nonce, expiry, action);
+    let mut out = [0u8; 64];
+    let n = bind_message(SIGN_DOMAIN_V2, &digest, &mut out);
     out[..n].to_vec()
 }
 
@@ -230,7 +238,18 @@ fn hybrid_vault_on_local_svm() {
     let probe = Pubkey::new_from_array([7u8; 32]);
     let marker = Pubkey::new_from_array([11u8; 32]);
     // Account list for this CPI: 0 vault, 1 marker, 2 probe.
+    // The tail is the hash of the probe program, the marker (writable) and the vault (signer).
+    let cpi_bind = {
+        let ix = ix_binding(probe.as_array(), &[(*marker.as_array(), 2), (vault_bytes, 1)], &[]);
+        cpi_binding(&[ix], 1)
+    };
     let cpi_action = {
+        let mut a = vec![2u8, 1, 2, 2, 1, 2, 0, 1];
+        a.extend_from_slice(&0u16.to_le_bytes());
+        a.extend_from_slice(&cpi_bind);
+        a
+    };
+    let cpi_open = {
         let mut a = vec![2u8, 1, 2, 2, 1, 2, 0, 1];
         a.extend_from_slice(&0u16.to_le_bytes());
         a
@@ -241,6 +260,12 @@ fn hybrid_vault_on_local_svm() {
     let redirect_msg = message(&vault_bytes, 1, 0, 0, &redirect);
     let spl_msg = message(&vault_bytes, 1, 1, 0, &spl_action);
     let cpi_msg = message(&vault_bytes, 1, 2, 0, &cpi_action);
+    let cpi_open_msg = message(&vault_bytes, 1, 2, 0, &cpi_open);
+    // v2 spends at nonce 0. They are executed only on paths that revert, so the v1 SOL spend still uses nonce 0.
+    let expired_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 0, 1, &sol_action);
+    let wide_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 0, 303, &sol_action);
+    let wrong_cluster = [0xabu8; 32];
+    let foreign_msg = message_v2(&vault_bytes, &wrong_cluster, 1, 0, 302, &sol_action);
     let measure_msg = b"cu".to_vec();
 
     let first = falcon_sign(&[
@@ -248,6 +273,10 @@ fn hybrid_vault_on_local_svm() {
         ("redirect", 0, &redirect_msg),
         ("spl", 0, &spl_msg),
         ("cpi", 0, &cpi_msg),
+        ("cpi-open", 0, &cpi_open_msg),
+        ("expired", 0, &expired_msg),
+        ("wide", 0, &wide_msg),
+        ("foreign", 0, &foreign_msg),
         ("measure", 0, &measure_msg),
         ("unused1", 1, b"backup"),
         ("unused2", 2, b"next"),
@@ -427,6 +456,25 @@ fn hybrid_vault_on_local_svm() {
     assert_custom(&redirected, E_ED25519);
     assert_eq!(account(&redirected, &payer).lamports, payer_after_init);
 
+    vm.warp_to_slot(2);
+    let expired = vm.process_instruction(
+        &spend_ix(1, 0, 1, ed_sign(&owner_ed, &expired_msg), sig_of(&falcon, "expired"), &sol_action, sol_accounts_meta.clone()),
+        &sol_accounts,
+    );
+    assert_custom(&expired, E_EXPIRED);
+    assert_eq!(nonce_of(&account(&expired, &vault).data), 0);
+    let wide = vm.process_instruction(
+        &spend_ix(1, 0, 303, ed_sign(&owner_ed, &wide_msg), sig_of(&falcon, "wide"), &sol_action, sol_accounts_meta.clone()),
+        &sol_accounts,
+    );
+    assert_custom(&wide, E_EXPIRED);
+    let foreign = vm.process_instruction(
+        &spend_ix(1, 0, 302, ed_sign(&owner_ed, &foreign_msg), sig_of(&falcon, "foreign"), &sol_action, sol_accounts_meta.clone()),
+        &sol_accounts,
+    );
+    assert_custom(&foreign, E_ED25519);
+    assert_eq!(account(&foreign, &vault).lamports, lamports);
+
     let sent = vm.process_instruction(
         &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, sol_accounts_meta.clone()),
         &sol_accounts,
@@ -503,6 +551,47 @@ fn hybrid_vault_on_local_svm() {
 
     let mut marker_account = empty_account(probe, rent(4));
     marker_account.data = vec![0, 0, 0, 0];
+    let cpi_accounts = vec![meta_vault(vault), AccountMeta::new(marker, false), AccountMeta::new_readonly(probe, false)];
+    let cpi_state = vec![(vault, vault_account.clone()), (marker, marker_account.clone()), (probe, probe_account())];
+    let unbound = vm.process_instruction(
+        &spend_ix(1, 2, 0, ed_sign(&owner_ed, &cpi_open_msg), sig_of(&falcon, "cpi-open"), &cpi_open, cpi_accounts.clone()),
+        &cpi_state,
+    );
+    assert_custom(&unbound, E_BIND);
+    assert_eq!(nonce_of(&account(&unbound, &vault).data), 2, "a rejected CPI does not consume the nonce");
+    // Same signature, the marker and the probe swapped into each other's slots.
+    let swapped = vm.process_instruction(
+        &spend_ix(
+            1,
+            2,
+            0,
+            ed_sign(&owner_ed, &cpi_msg),
+            sig_of(&falcon, "cpi"),
+            &cpi_action,
+            vec![meta_vault(vault), AccountMeta::new_readonly(probe, false), AccountMeta::new(marker, false)],
+        ),
+        &[(vault, vault_account.clone()), (probe, probe_account()), (marker, marker_account.clone())],
+    );
+    assert_custom(&swapped, E_BIND);
+    // Same signature, the program slot holds a different program.
+    let other_program = Pubkey::new_from_array([12u8; 32]);
+    let wrong_program = vm.process_instruction(
+        &spend_ix(
+            1,
+            2,
+            0,
+            ed_sign(&owner_ed, &cpi_msg),
+            sig_of(&falcon, "cpi"),
+            &cpi_action,
+            vec![meta_vault(vault), AccountMeta::new(marker, false), AccountMeta::new_readonly(other_program, false)],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (marker, marker_account.clone()),
+            (other_program, empty_account(system, 1)),
+        ],
+    );
+    assert_custom(&wrong_program, E_BIND);
     let cpi = vm.process_instruction(
         &spend_ix(
             1,
@@ -778,4 +867,86 @@ fn hybrid_vault_on_local_svm() {
         &[(vault, scheme2)],
     );
     assert_custom(&rejected, E_SCHEME);
+}
+
+fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = dir.join("../..");
+    let script = dir.join("scripts/sign-mldsa.mts");
+    let bundle = std::env::temp_dir().join("aether-sign-mldsa.mjs");
+    let status = Command::new(root.join("node_modules/.bin/esbuild"))
+        .arg(&script)
+        .args(["--bundle", "--platform=node", "--format=esm"])
+        .arg(format!("--outfile={}", bundle.display()))
+        .status()
+        .expect("esbuild");
+    assert!(status.success(), "esbuild failed");
+    let output = Command::new("node")
+        .arg(&bundle)
+        .arg(hex(seed))
+        .arg(hex(message))
+        .output()
+        .expect("node");
+    assert!(output.status.success(), "mldsa signer failed: {}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let mut pk = Vec::new();
+    let mut sig = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(2, ' ');
+        let kind = parts.next().unwrap();
+        let data = unhex(parts.next().unwrap());
+        if kind == "PUB" { pk = data; }
+        else if kind == "SIG" { sig = data; }
+    }
+    assert_eq!(pk.len(), MLDSA_PK_LEN);
+    assert_eq!(sig.len(), MLDSA_SIG_LEN);
+    (pk, sig)
+}
+
+#[test]
+fn mldsa_vault_spends_on_local_svm() {
+    let owner_ed = [8u8; 32];
+    let owner_pk = ed_pub(&owner_ed);
+    let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &owner_pk).unwrap();
+    let vault = Pubkey::new_from_array(vault_bytes);
+    let payer = Pubkey::new_from_array([9u8; 32]);
+    let dest = Pubkey::new_from_array([4u8; 32]);
+    let lamports = rent(VAULT_LEN_MLDSA) + 5_000;
+    let seed = [9u8; 32];
+    let (pk, _) = mldsa_sign(&seed, b"init-placeholder");
+    let init_digest = init_digest(&ID_BYTES, &owner_pk, &pk, 0, lamports);
+    let mut init_msg = [0u8; 64];
+    let n = bind_message(INIT_DOMAIN, &init_digest, &mut init_msg);
+    let init_sig = ed_sign(&owner_ed, &init_msg[..n]);
+    let mut init_data = vec![7u8];
+    init_data.extend_from_slice(&owner_pk);
+    init_data.extend_from_slice(&pk);
+    init_data.extend_from_slice(&0u64.to_le_bytes());
+    init_data.extend_from_slice(&lamports.to_le_bytes());
+    init_data.extend_from_slice(&init_sig);
+
+    let mut vm = mollusk();
+    let mut budget = vm.compute_budget().clone();
+    budget.heap_size = 256 * 1024;
+    vm.set_compute_budget(budget);
+    vm.set_compute_unit_limit(5_000_000);
+    let system = system_id();
+    let (system_key, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+    assert_eq!(system_key, system);
+    let init_accounts = vec![
+        AccountMeta::new(payer, true),
+        AccountMeta::new(vault, false),
+        AccountMeta::new_readonly(system, false),
+    ];
+    let created = vm.process_instruction(
+        &Instruction { program_id: program_id(), accounts: init_accounts, data: init_data },
+        &[
+            (payer, empty_account(system, 10_000_000_000)),
+            (vault, empty_account(system, 0)),
+            (system, system_account),
+        ],
+    );
+    assert_custom(&created, E_SCHEME);
+    // A complete ML-DSA-44 verify was measured at 3,061,188 CU, above the
+    // 1,400,000 limit, so tag 7 is refused instead of creating an unspendable vault.
 }

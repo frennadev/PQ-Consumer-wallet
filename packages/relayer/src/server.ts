@@ -16,6 +16,8 @@ export interface RelayerOptions {
   send?: (bytes: Uint8Array) => Promise<string>;
   /** Test double for POST /v1/rpc. Production forwards to rpcUrl and never returns that URL. */
   rpcForward?: (body: string) => Promise<string>;
+  /** SNIP-29 paymaster. The key is never written to a response or a log. */
+  paymaster?: { url: string; apiKey: string; forward?: (url: string, body: string, apiKey: string) => Promise<string> } | null;
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown, extra?: Record<string, string>) {
@@ -40,7 +42,12 @@ async function readBody(req: http.IncomingMessage, max = 4096, tooLarge = "trans
 export const RPC_METHODS = new Set([
   "getAccountInfo",
   "getLatestBlockhash",
+  "getSlot",
+  "getGenesisHash",
   "getTokenAccountsByOwner",
+  "getSignaturesForAddress",
+  "getTransaction",
+  "getBalance",
   "simulateTransaction",
 ]);
 export const RPC_BATCH_LIMIT = 8;
@@ -177,7 +184,12 @@ export function createServer(opts: RelayerOptions) {
       }
       if (req.method === "GET" && url === "/v1/info") {
         if (!opts.feePayer) return json(res, 503, { error: "relayer is not configured" });
-        json(res, 200, { feePayer: opts.feePayer.publicKey.toBase58(), programId: opts.programId, cluster: opts.cluster });
+        json(res, 200, {
+          feePayer: opts.feePayer.publicKey.toBase58(),
+          programId: opts.programId,
+          cluster: opts.cluster,
+          paymaster: !!opts.paymaster?.apiKey,
+        });
         return;
       }
       if ((req.method === "POST" || req.method === "OPTIONS") && url === "/v1/rpc") {
@@ -222,10 +234,36 @@ export function createServer(opts: RelayerOptions) {
         }
         return;
       }
+      if ((req.method === "POST" || req.method === "OPTIONS") && url === "/v1/paymaster") {
+        const cors = corsHeaders(req);
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, cors ?? { vary: "Origin" });
+          res.end();
+          return;
+        }
+        if (!opts.paymaster?.apiKey) return json(res, 503, { error: "paymaster is not configured" }, cors ?? undefined);
+        const payload = await readBody(req, 64 * 1024, "request is too large");
+        let parsed: { method?: unknown; params?: unknown; network?: unknown };
+        try { parsed = JSON.parse(payload) as { method?: unknown; params?: unknown; network?: unknown }; }
+        catch { throw new RelayRefuse("bad request"); }
+        const method = parsed.method;
+        if (method !== "paymaster_isAvailable" && method !== "paymaster_buildTransaction" && method !== "paymaster_executeTransaction" && method !== "paymaster_getSupportedTokens") {
+          throw new RelayRefuse("method is not allowed");
+        }
+        const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: parsed.params });
+        const host = opts.paymaster.url || (parsed.network === "sepolia" ? "https://sepolia.paymaster.avnu.fi" : "https://starknet.paymaster.avnu.fi");
+        const upstream = opts.paymaster.forward
+          ? await opts.paymaster.forward(host, body, opts.paymaster.apiKey)
+          : await forwardPaymaster(host, body, opts.paymaster.apiKey);
+        const raw = Buffer.from(upstream);
+        res.writeHead(200, { "content-type": "application/json", "content-length": raw.length, ...(cors ?? {}) });
+        res.end(raw);
+        return;
+      }
       if (req.method === "POST" && url === "/v1/relay") {
         if (!opts.feePayer || !opts.rpcUrl) return json(res, 503, { error: "relayer is not configured" });
         // A 4,096-byte v1 transaction is 5,464 characters of base64, plus the JSON wrapper.
-        const payload = JSON.parse(await readBody(req, 8192)) as { transaction?: string };
+        const payload = JSON.parse(await readBody(req, 8192)) as { transaction?: string; broadcast?: boolean };
         if (!payload.transaction) throw new RelayRefuse("missing transaction");
         const bytes = Buffer.from(payload.transaction, "base64");
         const rpcUrl = opts.rpcUrl;
@@ -237,9 +275,13 @@ export function createServer(opts: RelayerOptions) {
           (owner) => loadTokenAccounts(rpcUrl, owner),
           (key) => loadOwner(rpcUrl, key),
         );
-        opts.limits.hit(seen.vaults, seen.inits);
+        opts.limits.hitRelay(clientAddress(req), seen.vaults, seen.inits, seen.initLamports);
         const txBytes = Uint8Array.from(bytes);
         const signed = signUntouched(txBytes, opts.feePayer);
+        if (payload.broadcast === false) {
+          json(res, 200, { signature: feePayerSignature(signed), transaction: Buffer.from(signed).toString("base64") });
+          return;
+        }
         const signature = opts.send ? await opts.send(signed) : await sendRpc(opts.rpcUrl, signed);
         json(res, 200, { signature });
         return;
@@ -270,6 +312,47 @@ function signUntouched(bytes: Uint8Array, feePayer: Keypair): Uint8Array {
     if (!tx.serializeMessage().equals(before)) throw new RelayRefuse("message changed");
     return tx.serialize();
   }
+}
+
+async function forwardPaymaster(url: string, body: string, apiKey: string): Promise<string> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-paymaster-api-key": apiKey },
+    body,
+  });
+  const text = await res.text();
+  if (text.includes(apiKey)) return text.split(apiKey).join("[key]");
+  return text;
+}
+
+function feePayerSignature(bytes: Uint8Array): string {
+  // The first signature is 64 bytes. v1 keeps it at the tail; legacy keeps it after the count.
+  const raw = bytes[0] === 0x81 ? bytes.subarray(bytes.length - 64) : bytes.subarray(1, 65);
+  return base58(raw);
+}
+
+function base58(bytes: Uint8Array): string {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
+  const size = Math.ceil(bytes.length * 138 / 100) + 1;
+  const b = new Uint8Array(size);
+  let length = 0;
+  for (let i = zeros; i < bytes.length; i++) {
+    let carry = bytes[i];
+    let j = 0;
+    for (let k = size - 1; (carry !== 0 || j < length) && k >= 0; k--, j++) {
+      carry += 256 * b[k];
+      b[k] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    length = j;
+  }
+  let it = size - length;
+  while (it < size && b[it] === 0) it += 1;
+  let out = "1".repeat(zeros);
+  for (; it < size; it++) out += alphabet[b[it]];
+  return out;
 }
 
 async function sendRpc(rpcUrl: string, bytes: Uint8Array): Promise<string> {

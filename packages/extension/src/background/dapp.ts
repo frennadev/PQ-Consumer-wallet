@@ -334,7 +334,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "create an account in the wallet first");
       if (!(await hasGrant(origin))) {
         if (params?.silent) return { address: null };
-        const shown = await askUser<string>({ id: newId(), origin, kind: "solanaConnect", accountId: acc.id });
+        const overview = await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
+        const shown = await askUser<string>({ id: newId(), origin, kind: "solanaConnect", accountId: acc.id, vault: overview?.address || "" });
         if (shown !== acc.id) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet changed while the request was open: connect again");
         await grant(origin, acc.address);
       }
@@ -353,7 +354,13 @@ export async function handleRequest(origin: string, type: string, params: any): 
       try { bytes = Uint8Array.from(atob(message), (c) => c.charCodeAt(0)); }
       catch { throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "message must be base64"); }
       if (isVaultDomain(bytes)) throw new WalletApiError(ERR.USER_REFUSED_OP, "this message is a vault authorization, so it is not signed here");
-      return askUser<string>({ id: newId(), origin, kind: "solanaMessage", accountId: acc.id, keyIndex: acc.keyIndex, message });
+      const overview = await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
+      return askUser<string>({ id: newId(), origin, kind: "solanaMessage", accountId: acc.id, keyIndex: acc.keyIndex, message, vault: overview?.address || "" });
+    }
+
+    case "solana_disconnect": {
+      await disconnect(origin);
+      return true;
     }
 
     case "solana_signTransaction": {
@@ -361,16 +368,27 @@ export async function handleRequest(origin: string, type: string, params: any): 
       if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
       const acc = await selectedAccount();
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no account selected");
-      // A site cannot ask for an Ed25519 signature on its own transaction. A spend is built
-      // by the wallet, signed by both keys, and reviewed here. This request can only be rejected.
-      await askUser({
-        id: newId(),
-        origin,
-        kind: "solanaTx",
-        accountId: acc.id,
-        note: "This site asked the wallet to sign its own transaction. Solana spends go through the hybrid vault and need both an Ed25519 signature and a Falcon-512 signature. There is no Ed25519-only path, so this request cannot be signed.",
+      const transactions = Array.isArray(params?.transactions) ? params.transactions.map(String) : [];
+      if (!transactions.length) throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "transaction is missing");
+      const preview = await solana.prepareDappTransactions(acc.id, acc.keyIndex, transactions);
+      if (preview.blocked || !preview.holdId) {
+        await askUser({
+          id: newId(), origin, kind: "solanaTx", accountId: acc.id,
+          vault: preview.address,
+          lines: preview.lines,
+          note: preview.blocked || preview.simulation || "This transaction cannot be wrapped through the vault.",
+        });
+        throw new WalletApiError(ERR.USER_REFUSED_OP, preview.blocked || "This transaction cannot be wrapped through the vault.");
+      }
+      const send = params?.send !== false;
+      return askUser({
+        id: newId(), origin, kind: "solanaTx", accountId: acc.id,
+        vault: preview.address,
+        lines: preview.lines,
+        note: preview.lines.map((line) => `${line.label}: ${line.value}`).join("\n"),
+        holdId: preview.holdId,
+        send,
       });
-      throw new WalletApiError(ERR.USER_REFUSED_OP, "Solana spends go through the hybrid vault");
     }
 
     default:
