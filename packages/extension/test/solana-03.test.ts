@@ -119,6 +119,36 @@ describe("chain history", () => {
     expect(row?.status).toBe("confirmed");
     const failed = parseChainTransaction("bad", { slot: 1, meta: { err: { InstructionError: [0, "Custom"] } }, transaction: { message: { instructions: [] } } }, vaultAddress);
     expect(failed?.status).toBe("failed");
+    const vaultKey = vaultAddress;
+    const payer = "payer";
+    const dest = "dest";
+    const incoming = parseChainTransaction("in", {
+      slot: 4,
+      meta: { err: null, preBalances: [2_000_000_000, 0], postBalances: [1_000_000_000, 1_000_000_000] },
+      transaction: { message: { accountKeys: [payer, vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(incoming?.title).toBe("Received 1 SOL");
+    expect(incoming?.detail).toBe("From payer");
+    const sent = parseChainTransaction("out", {
+      slot: 5,
+      meta: { err: null, preBalances: [0, 19_245_525], postBalances: [19_245_525, 0] },
+      transaction: { message: { accountKeys: [dest, vaultKey], instructions: [{ programId: "vault" }] } },
+    }, vaultKey);
+    expect(sent?.title).toBe("Sent 0.019245525 SOL");
+    expect(sent?.detail).toBe("To dest");
+    const swapped = parseChainTransaction("swap", {
+      slot: 6,
+      meta: {
+        err: null,
+        preBalances: [0, 50_000_000],
+        postBalances: [0, 30_000_000],
+        preTokenBalances: [{ mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } }],
+        postTokenBalances: [{ mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", owner: vaultKey, uiTokenAmount: { amount: "1200000", decimals: 6 } }],
+      },
+      transaction: { message: { accountKeys: ["relayer", vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(swapped?.title).toBe("Swapped 0.02 SOL for 1.2 USDC");
+    expect(swapped?.detail).toBe("Swap");
     expect(parseSignatureList([{ signature: "abc", slot: 3, err: null }])).toEqual([{ signature: "abc", slot: 3, err: false }]);
   });
 });

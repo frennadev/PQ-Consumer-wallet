@@ -30,6 +30,8 @@ export interface V1Budget {
   loadedAccountsDataSizeLimit: number;
   /** Total lamports, not micro-lamports per compute unit. Omit for zero. */
   priorityFeeLamports?: number;
+  /** Heap frame, 32–256 KB and a multiple of 1024. ML-DSA spends ask for 256 KB. */
+  heapSize?: number;
 }
 
 function same(a: Uint8Array, b: Uint8Array): boolean {
@@ -94,6 +96,13 @@ export function compileV1(tx: CompiledAccounts & V1Budget): Uint8Array {
   }
   mask |= 0b1000;
   pushU32(config, tx.loadedAccountsDataSizeLimit);
+  if (tx.heapSize != null) {
+    if (tx.heapSize < 32 * 1024 || tx.heapSize > 256 * 1024 || tx.heapSize % 1024 !== 0) {
+      throw new Error("heap size is not allowed");
+    }
+    mask |= 0b10000;
+    pushU32(config, tx.heapSize);
+  }
 
   const body: number[] = [V1_PREFIX, tx.signers.length, 0, tx.readonlyUnsigned.length];
   pushU32(body, mask);

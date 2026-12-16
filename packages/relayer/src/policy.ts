@@ -397,9 +397,10 @@ async function applyInstructions(
     }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
     const tag = ix.data[0];
-    if (tag === 0 || tag === 7) {
-      const lamportAt = tag === 7 ? 1353 : 938;
-      const minLen = tag === 7 ? 1425 : 946;
+    if (tag === 7) throw new RelayRefuse("ML-DSA vaults are not available");
+    if (tag === 0) {
+      const lamportAt = 938;
+      const minLen = 946;
       if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
       const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(lamportAt, true));
       if (lamports > MAX_INIT_LAMPORTS) throw new RelayRefuse("init asks for more than vault rent");

@@ -93,6 +93,18 @@ PQ_DEVNET=http://127.0.0.1:5050 npx vitest run --root packages/kit test/devnet.e
 Load in Chrome/Brave/Edge: `chrome://extensions` → Developer mode → **Load unpacked** →
 `packages/extension/dist`. During development use `npm run watch -w packages/extension`.
 
+An unpacked `dist-mainnet` build gets a different extension id on every machine. The relayer only
+accepts `chrome-extension://fpdpncdcckpddippjlpgdiefoojmfchf`, which is the Chrome Web Store id, and
+answers `origin is not allowed` to anything else. That check stays. For a local mainnet test, build
+with the store's public key so the unpacked folder keeps that id:
+
+```sh
+PQ_NETWORK=SN_MAIN PQ_EXTENSION_KEY="<Web Store public key>" npm run build --workspace packages/extension
+```
+
+`PQ_EXTENSION_KEY` is the manifest `key` (a public key, not a secret). Leave it unset for a normal
+build. Do not loosen the relayer to accept other origins.
+
 ### Try the full flow on Sepolia
 
 1. Open the popup → **Create a new vault account** → write down the 24 words → set a password.

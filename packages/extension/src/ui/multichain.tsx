@@ -152,7 +152,7 @@ export function useStarknetTokenLines(accountId: string | undefined, symbol: str
 
 /** One token: balance, mint or contract, and the actions that already exist. */
 export function TokenPage({
-  symbol, chain, balance, raw, decimals, usd: givenUsd, address, addressLabel, explorerHref, explorerName, activity, accountId, onBack, onSend, onSwap, onReceive,
+  symbol, chain, balance, raw, decimals, usd: givenUsd, address, addressLabel, explorerHref, explorerName, activity, accountId, onBack, onSend, onSwap, onReceive, onCloseAccount,
 }: {
   symbol: string;
   chain: "solana" | "starknet";
@@ -170,6 +170,7 @@ export function TokenPage({
   onSend: () => void;
   onSwap?: () => void;
   onReceive: () => void;
+  onCloseAccount?: () => void;
 }) {
   const swap = canSwapToken(chain, symbol);
   const priceMint = chain === "solana" ? (symbol === "SOL" ? WSOL : address) : "";
@@ -229,6 +230,12 @@ export function TokenPage({
           <span class="tile__text"><span class="tile__label">Receive</span></span>
         </button>
       </nav>
+      {onCloseAccount && (
+        <>
+          <p class="muted small">This token account is empty. Closing it returns its rent to the vault.</p>
+          <Btn kind="ghost" onClick={onCloseAccount}>Close token account</Btn>
+        </>
+      )}
       {!swap && <p class="muted small">Swaps aren't available for {symbol} yet.</p>}
       <section aria-label="Recent">
         <span class="label">Recent</span>
@@ -348,7 +355,6 @@ export function SolanaHome({
   const [tray, setTray] = useState(false);
   const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string } | null>(null);
   const [sendMint, setSendMint] = useState<string | null>(null);
-  const [scheme, setScheme] = useState<"falcon" | "mldsa">("falcon");
   const [importing, setImporting] = useState(false);
   const [chainRows, setChainRows] = useState<{ signature: string; title: string; detail: string; status: string }[]>([]);
   const [tokenSwap, setTokenSwap] = useState(false);
@@ -386,7 +392,7 @@ export function SolanaHome({
   const create = async () => {
     setCreating(true);
     setErr(null);
-    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme })); }
+    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme: "falcon" })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
@@ -444,6 +450,12 @@ export function SolanaHome({
         }}
         onSwap={swap ? () => { if (held.chain === "starknet") onStarknet?.("swap", held.symbol); else setTokenSwap(true); } : undefined}
         onReceive={() => { if (held.chain === "starknet") onStarknet?.("receive"); else setReceiving(true); }}
+        onCloseAccount={held.chain === "solana" && held.symbol !== "SOL" && BigInt(held.raw || "0") === 0n ? () => {
+          setErr(null);
+          rpc<SolanaPreview & { holdId: string }>("solanaCloseToken", { index, accountId: selected?.id ?? "", mint: held.address })
+            .then(setPreview)
+            .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
+        } : undefined}
       />
     );
   }
@@ -523,12 +535,7 @@ export function SolanaHome({
         )}
       </Sky>
       {overview && !overview.exists && !overview.error && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
-      {overview && !overview.exists && (
-        <div class="slip-row" role="radiogroup" aria-label="Post-quantum scheme">
-          <button type="button" class={`chip-opt${scheme === "falcon" ? " is-on" : ""}`} onClick={() => setScheme("falcon")}>Falcon-512</button>
-          <button type="button" class={`chip-opt${scheme === "mldsa" ? " is-on" : ""}`} onClick={() => setScheme("mldsa")}>ML-DSA-44</button>
-        </div>
-      )}
+      {overview && !overview.exists && <p class="muted small">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>}
       {overview && !overview.exists && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
       {overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
       {overview && (
@@ -576,7 +583,7 @@ export function SolanaHome({
               })}
               {chainRows.filter((row) => !activity.some((item) => item.signature === row.signature)).slice(0, 8).map((row) => (
                 <li class="asset" key={row.signature}>
-                  <span class="asset__name"><span>{row.title}</span><small>{row.status} · {row.detail}</small></span>
+                  <span class="asset__name"><span>{row.title}</span><small>{row.status === "confirmed" ? "Confirmed" : row.status === "failed" ? "Failed" : row.status} · {row.detail}</small></span>
                   <span class="asset__value"><a class="link" href={solscan(overview.clusterLabel, row.signature)} target="_blank" rel="noreferrer">Explorer</a></span>
                 </li>
               ))}
@@ -879,7 +886,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
           </span>
         </div>
         <input id="sol-amt" inputMode="decimal" value={amount} onInput={(e) => { setPinMax(false); setAmount((e.target as HTMLInputElement).value); }} placeholder="0" />
-        <span class="muted small">Balance: {balance == null ? <Skeleton w="6ch" /> : <>{balance} {selected.symbol}{balanceUsd ? ` · ${balanceUsd}` : ""}</>}{equivalent ? ` · ${equivalent}` : ""}</span>
+        <span class="muted small">Balance: {balance == null ? <Skeleton w="6ch" /> : <>{balance} {selected.symbol}{balanceUsd ? ` · ${balanceUsd}` : ""}</>}{equivalent ? ` · this amount ${equivalent}` : ""}</span>
         {sendingSol && <span class="muted small">{vaultKeepLine()}</span>}
       </div>
       <label class="label" for="sol-to">To</label>

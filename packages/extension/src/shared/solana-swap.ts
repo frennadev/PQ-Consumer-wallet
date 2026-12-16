@@ -447,13 +447,22 @@ export function aetherFeeLine(amountRaw: string, decimals: number, symbol: strin
   return { label: "Aetherbase fee 0.8%", value: `${formatAmount(amountRaw, decimals)} ${symbol}` };
 }
 
-export function swapPreviewLines(pay: SwapLeg, receive: SwapLeg, instructions: number, fee?: { amount: string; decimals: number; symbol: string }): { label: string; value: string }[] {
+export function swapPreviewLines(
+  pay: SwapLeg,
+  receive: SwapLeg,
+  instructions: number,
+  fee?: { amount: string; decimals: number; symbol: string },
+  tokenAccountRent?: bigint,
+): { label: string; value: string }[] {
   const paySymbol = pay.mint === WSOL ? "SOL" : pay.symbol;
   const receiveSymbol = receive.mint === WSOL ? "SOL" : receive.symbol;
   const lines = [
     { label: "You pay", value: `${formatAmount(pay.amount, pay.decimals)} ${paySymbol}` },
     { label: "You receive", value: `at least ${formatAmount(receive.amount, receive.decimals)} ${receiveSymbol}` },
   ];
+  if (tokenAccountRent && tokenAccountRent > 0n) {
+    lines.splice(1, 0, { label: "Token account rent", value: `${formatAmount(tokenAccountRent.toString(), 9)} SOL` });
+  }
   if (fee) lines.push(aetherFeeLine(fee.amount, fee.decimals, fee.symbol));
   lines.push({ label: "Route", value: `${instructions} Jupiter instruction${instructions === 1 ? "" : "s"}` });
   return lines;

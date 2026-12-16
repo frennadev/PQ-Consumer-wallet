@@ -250,6 +250,12 @@ export function readBump(data: Uint8Array): number {
   return data[OFF_BUMP] ?? 0;
 }
 
+function solText(lamports: bigint): string {
+  const whole = lamports / 1_000_000_000n;
+  const frac = (lamports % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
+  return `${whole.toString()}${frac ? `.${frac}` : ""}`;
+}
+
 export function solTransferAction(dest: Uint8Array, lamports: bigint): Uint8Array {
   return concat(u8(0), dest, u64(lamports));
 }
@@ -277,7 +283,7 @@ export function describeAction(action: Uint8Array): PreviewLine[] {
     return [
       { label: "Action", value: "Send SOL from the vault" },
       { label: "To", value: dest },
-      { label: "Amount", value: `${Number(lamports) / 1e9} SOL` },
+      { label: "Amount", value: `${solText(lamports)} SOL` },
     ];
   }
   if (kind === 1 && action.length === 105) {

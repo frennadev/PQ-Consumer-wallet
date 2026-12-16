@@ -16,7 +16,6 @@ solana-address = { version = "2.6.0", features = ["curve25519"] }
 solana-falcon512 = { git = "https://github.com/blueshift-gg/solana-falcon512", rev = "0ee114f669c08bbaa37a607eb596db0214bd762f" }
 solana-nostd-sha256 = { version = "0.2.0", features = ["static-syscalls"] }
 brine-ed25519 = "1.0.0"
-fips204 = { version = "0.4.6", default-features = false, features = ["ml-dsa-44"] }
 
 [dev-dependencies]
 ed25519-dalek = "=2.1.1"

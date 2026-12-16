@@ -60,6 +60,7 @@ describe("solana send and quote decisions", () => {
     expect(spendableLamports(BigInt(VAULT_RENT) + 10_000_000n)).toBe(10_000_000n);
     expect(spendableLamports(BigInt(VAULT_RENT))).toBe(0n);
     expect(formatToken(10_000_000n, 9)).toBe("0.01");
+    expect(formatToken(19_245_525n, 9, 9)).toBe("0.019245525");
     expect(formatToken(1n, 9)).toBe("<0.000001");
     expect(formatToken(1n, 9, 9)).toBe("0.000000001");
     expect(parseDecimal("0.01", 9)).toBe(10_000_000n);

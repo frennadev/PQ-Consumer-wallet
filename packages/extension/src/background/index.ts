@@ -212,6 +212,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaRecents: ({ accountId }) => solana.listSolanaRecents(String(accountId ?? "")),
   solanaStatus: ({ signature }) => solana.signatureStatus(String(signature ?? "")),
   solanaHistory: ({ accountId, index }) => solana.vaultHistory(String(accountId ?? ""), Number(index) || 0),
+  solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken(Number(index) || 0, String(accountId ?? ""), String(mint ?? "")),
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
   solanaChart: ({ mint }) => solana.tokenChart(String(mint ?? "")),
   solanaAddMint: ({ accountId, mint }) => solana.addCustomMint(String(accountId ?? ""), String(mint ?? "")),

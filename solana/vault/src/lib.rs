@@ -293,6 +293,7 @@ pub fn init_digest(
     ])
 }
 
+/// ML-DSA-44 keeps the expanded matrix on the heap. 256 KB is the largest frame Solana allows.
 pub fn process_instruction(
     program_id: &Address,
     accounts: &mut [AccountView],
@@ -388,69 +389,11 @@ fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
     Ok(())
 }
 
-/// Tag 7. Same accounts as Falcon init. The account is [`VAULT_LEN_MLDSA`] and the
-/// signature over the init message is still Ed25519 only. The first spend proves the key.
+/// Tag 7 is refused. A spend measured 3,061,188 CU, over the 1,400,000 limit,
+/// so creating one of these accounts would leave a vault that cannot move funds.
 #[inline(never)]
-fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-    const BODY: usize = 1 + 32 + MLDSA_PK_LEN + 8 + 8 + 64;
-    if data.len() != BODY {
-        return Err(ProgramError::InvalidInstructionData);
-    }
-    let ed: [u8; 32] = data[1..33].try_into().unwrap();
-    let pk = &data[33..33 + MLDSA_PK_LEN];
-    let delay = u64::from_le_bytes(data[1345..1353].try_into().unwrap());
-    let lamports = u64::from_le_bytes(data[1353..1361].try_into().unwrap());
-    let sig: [u8; 64] = data[1361..1425].try_into().unwrap();
-
-    let digest = init_digest(program_id.as_array(), &ed, pk, delay, lamports);
-    let mut msg = [0u8; 64];
-    let n = bind_message(INIT_DOMAIN, &digest, &mut msg);
-    verify_ed25519(&ed, &sig, &msg[..n])?;
-
-    let min = Rent::get()?.try_minimum_balance(VAULT_LEN_MLDSA).map_err(|_| ProgramError::InvalidArgument)?;
-    if lamports < min {
-        return Err(ProgramError::Custom(E_RENT));
-    }
-    let (pda, bump) = find_vault_pda(program_id.as_array(), &ed).ok_or(ProgramError::Custom(E_PDA))?;
-    let [payer, vault, system] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
-    };
-    if !payer.is_signer() || !payer.is_writable() || !vault.is_writable() {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    if vault.address() != &Address::new_from_array(pda) || system.address() != &SYSTEM {
-        return Err(ProgramError::Custom(E_PDA));
-    }
-    if vault.owned_by(program_id) {
-        return Err(ProgramError::AccountAlreadyInitialized);
-    }
-    let payer_key = *payer.address().as_array();
-    let bump_seed = [bump];
-    let seeds = [
-        Seed::from(b"vault".as_slice()),
-        Seed::from(ed.as_slice()),
-        Seed::from(bump_seed.as_slice()),
-    ];
-    let signer = Signer::from(&seeds);
-    pinocchio_system::instructions::CreateAccount {
-        from: payer,
-        to: vault,
-        lamports,
-        space: VAULT_LEN_MLDSA as u64,
-        owner: program_id,
-    }
-    .invoke_signed(&[signer])?;
-    let mut body = vault.try_borrow_mut()?;
-    body[..8].copy_from_slice(DISC);
-    body[OFF_VERSION] = 1;
-    body[OFF_SCHEME] = SCHEME_ML_DSA_44;
-    body[OFF_BUMP] = bump;
-    body[OFF_ID..OFF_ID + 32].copy_from_slice(&ed);
-    body[OFF_ED..OFF_ED + 32].copy_from_slice(&ed);
-    body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN].copy_from_slice(pk);
-    body[ML_OFF_DELAY..ML_OFF_DELAY + 8].copy_from_slice(&delay.to_le_bytes());
-    body[ML_OFF_RENT_PAYER..ML_OFF_RENT_PAYER + 32].copy_from_slice(&payer_key);
-    Ok(())
+fn init_mldsa(_program_id: &Address, _accounts: &mut [AccountView], _data: &[u8]) -> ProgramResult {
+    Err(ProgramError::Custom(E_SCHEME))
 }
 
 #[inline(never)]
@@ -1031,27 +974,9 @@ fn verify_pq(scheme: u8, prepared: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResu
                 Err(ProgramError::Custom(E_FALCON))
             }
         }
-        SCHEME_ML_DSA_44 => verify_mldsa(prepared, sig, msg),
+        // Measured at about 3,061,188 CU, over the 1,400,000 limit. Creation is refused too.
+        SCHEME_ML_DSA_44 => Err(ProgramError::Custom(E_SCHEME)),
         _ => Err(ProgramError::Custom(E_SCHEME)),
-    }
-}
-
-/// FIPS 204 ML-DSA-44, empty context, the same bytes noble's `ml_dsa44` verifies.
-/// Own frame: the expanded key does not share the caller's stack.
-#[inline(never)]
-fn verify_mldsa(pk: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResult {
-    use fips204::ml_dsa_44::{self, PK_LEN, SIG_LEN};
-    use fips204::traits::{SerDes, Verifier};
-    if pk.len() != PK_LEN || sig.len() != SIG_LEN {
-        return Err(ProgramError::InvalidInstructionData);
-    }
-    let pk_bytes: [u8; PK_LEN] = pk.try_into().unwrap();
-    let sig_bytes: [u8; SIG_LEN] = sig.try_into().unwrap();
-    let public = ml_dsa_44::PublicKey::try_from_bytes(pk_bytes).map_err(|_| ProgramError::Custom(E_FALCON))?;
-    if public.verify(msg, &sig_bytes, b"") {
-        Ok(())
-    } else {
-        Err(ProgramError::Custom(E_FALCON))
     }
 }
 

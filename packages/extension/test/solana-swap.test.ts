@@ -235,6 +235,15 @@ describe("Solana swap transaction", () => {
       2,
     );
     expect(plain.some((line) => /fee/i.test(line.label))).toBe(false);
+    const withRent = swapPreviewLines(
+      { symbol: "SOL", amount: "20000000", decimals: 9, mint: WSOL },
+      { symbol: "USDC", amount: "1000000", decimals: 6, mint: usdc },
+      2,
+      undefined,
+      2_039_280n,
+    );
+    expect(withRent.find((line) => line.label === "You pay")?.value).toBe("0.02 SOL");
+    expect(withRent.find((line) => line.label === "Token account rent")?.value).toBe("0.00203928 SOL");
     expect(jupiterQuotePath(WSOL, usdc, "1", 80, "V2")).toContain("instructionVersion=V2");
     expect(jupiterQuotePath(WSOL, usdc, "1", 80)).not.toContain("instructionVersion");
     expect(jupiterQuotePath(WSOL, usdc, "1", null, "V2")).not.toContain("instructionVersion");

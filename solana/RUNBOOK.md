@@ -167,11 +167,10 @@ Version 0.3.0 changes the vault program and the relayer. Existing Falcon vaults 
 
 What changed on chain:
 
-- Tag 7 creates an ML-DSA-44 vault. The account is 4164 bytes. The public key is 1312 bytes and the signature is 2420 bytes, so spends use a v1 packet.
+- Tag 7 is refused. An ML-DSA-44 verify was measured at 3,061,188 compute units, above the 1,400,000 limit, so the program will not create a vault that cannot be spent. The wallet offers Falcon-512 only.
 - Falcon init (tag 0) is unchanged. Falcon account layout, the PDA, and the upgrade authority are unchanged. Do not pass `--final`.
 - Falcon spends signed with `aetherbase-vault-v1` still verify, including an expiry of 0. An extension built before this change can still send SOL and SPL tokens after the upgrade.
-- An ML-DSA vault cannot rotate or arm recovery in this build. Those instructions return the scheme error.
-- The ELF is larger because it links an ML-DSA-44 verifier. If the new binary is longer than 151,904 bytes, extend the program data account before upgrading.
+- The SBF build of this program is 159,864 bytes. Extend the program data account by 7,960 bytes before upgrading. If you rebuild, measure again: extra bytes are the new ELF length minus 151,904.
 
 ### Spend message v2
 
@@ -214,7 +213,7 @@ ADDITIONAL_BYTES=$(($(wc -c < target/deploy/aether_vault.so) - 151904))
 solana program extend FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK "$ADDITIONAL_BYTES" --url "$SOLANA_RPC_URL"
 ```
 
-Then deploy with the same command as the first deploy, still without `--final`. Redeploy the relayer after that. It must accept tag 7, the larger init rent, ML-DSA spend headers, v2 spends, the CPI account hash, token sends that open an associated token account, import sweeps, `getSignaturesForAddress`, `getTransaction`, `getSlot`, `getGenesisHash`, and `PAYMASTER_API_KEY` if sponsored Starknet deploys should work. Leave the key out of git. Set `RELAY_INIT_LAMPORTS_PER_HOUR` if 1 SOL of new-vault rent per hour is the wrong cap.
+Then deploy with the same command as the first deploy, still without `--final`. Redeploy the relayer after that. It must accept v2 spends, the CPI account hash, token sends that open an associated token account, closing an empty vault token account, import sweeps, `getSignaturesForAddress`, `getTransaction`, `getSlot`, `getGenesisHash`, and `PAYMASTER_API_KEY` if sponsored Starknet deploys should work. It refuses tag 7. Leave the key out of git. Set `RELAY_INIT_LAMPORTS_PER_HOUR` if 1 SOL of new-vault rent per hour is the wrong cap.
 
 ### Before the live checklist
 
@@ -229,7 +228,7 @@ Then deploy with the same command as the first deploy, still without `--final`. 
 
 Do not run those replays against mainnet. Sends from this extension use v2, so they fail on the program that is live today. An older extension can still send SOL after the upgrade.
 
-`mldsa_vault_spends_on_local_svm` does not complete. The ML-DSA verifier's stack frame is larger than the 4096-byte limit, and the spend ends with `ProgramFailedToComplete`. Creating an ML-DSA vault does not run that verifier. Do not treat an ML-DSA spend as working on chain until that frame is fixed. Falcon spends in the test above do complete.
+`mldsa_vault_spends_on_local_svm` checks that tag 7 is refused. A full verify was measured at 3,061,188 CU before that gate, which is above 1,400,000, so the program does not create ML-DSA vaults.
 
 ## Relayer
 

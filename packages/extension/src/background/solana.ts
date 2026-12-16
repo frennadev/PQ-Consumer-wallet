@@ -17,7 +17,7 @@ import {
 } from "../shared/solana-net.js";
 import {
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
-  describeAction, expiryFor, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, splTransferAction,
+  cpiAction, describeAction, expiryFor, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, splTransferAction,
   spendMessageV2, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import {
@@ -133,7 +133,7 @@ async function tokenBalances(owner: Uint8Array, usdcMint: string): Promise<Solan
     for (const row of page.value ?? []) {
       const info = row.account?.data?.parsed?.info;
       const amount = info?.tokenAmount?.amount;
-      if (!info?.mint || !amount || amount === "0") continue;
+      if (!info?.mint || amount == null) continue;
       tokens.push({ mint: info.mint, amount, decimals: info.tokenAmount?.decimals ?? 0, symbol: symbolFor(info.mint) });
     }
   }
@@ -210,6 +210,12 @@ async function relayerInfo(): Promise<{ url: string; feePayer: string } | null> 
   return { url, feePayer: info.feePayer };
 }
 
+/** ML-DSA-44 verification needs the 256 KB heap. Falcon stays on the default. */
+const MLDSA_HEAP = 256 * 1024;
+function heapFor(data: Uint8Array): number | undefined {
+  return data.length > 2_000 ? MLDSA_HEAP : undefined;
+}
+
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
@@ -231,6 +237,7 @@ function splSpendTx(feePayer: Uint8Array, vault: Uint8Array, source: Uint8Array,
     instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, source, dest, tokenProgram], data }],
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(data),
   });
 }
 
@@ -255,6 +262,7 @@ function compileOpeningSend(args: {
     ],
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(args.transferData),
   });
 }
 
@@ -276,6 +284,7 @@ function solSpendTx(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, b
     instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, dest, b58decode(SYSTEM_PROGRAM)], data }],
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(data),
   });
 }
 
@@ -349,8 +358,8 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
       throw new Error("This amount is too small to create a new account. Send at least 0.00033 SOL, or pick an address that already exists.");
     }
     action = solTransferAction(dest, lamports);
-    amountText = `${formatToken(lamports, 9)} SOL`;
-    afterText = `${formatToken(balance - lamports, 9)} SOL`;
+    amountText = `${formatToken(lamports, 9, 9)} SOL`;
+    afterText = `${formatToken(balance - lamports, 9, 9)} SOL`;
     symbol = "SOL";
     compile = (feePayer, blockhash, data, vault) => solSpendTx(feePayer, vault, dest, blockhash, data);
   } else {
@@ -369,8 +378,8 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     const source = associatedTokenAddress(b58decode(overview.address), b58decode(mint), program);
     const destAta = associatedTokenAddress(dest, b58decode(mint), program);
     action = splTransferAction(program, source, destAta, raw);
-    amountText = `${formatToken(raw, token.decimals)} ${token.symbol}`;
-    afterText = `${formatToken(BigInt(token.amount) - raw, token.decimals)} ${token.symbol}`;
+    amountText = `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol}`;
+    afterText = `${formatToken(BigInt(token.amount) - raw, token.decimals, token.decimals)} ${token.symbol}`;
     symbol = token.symbol;
     compile = (feePayer, blockhash, data, vault) => splSpendTx(feePayer, vault, source, destAta, program, blockhash, data);
   }
@@ -616,6 +625,7 @@ export async function listSolanaActivity(accountId: string): Promise<SolanaActiv
 }
 
 export async function createVault(index: number, accountId = "", scheme: PqScheme = "falcon"): Promise<SolanaPreview & { holdId: string }> {
+  if (scheme === "mldsa") throw new Error("ML-DSA-44 is not available. A spend does not fit in Solana's compute limit. Choose Falcon-512.");
   const pq = schemeOf(scheme);
   const id = await identity(index);
   const program = b58decode(SOLANA_PROGRAM_ID);
@@ -986,11 +996,13 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
       const after = BigInt(overview.sol || "0") - plan.net;
       const outDecimals = outputMintText === meta.usdc || outputMintText === USDT_MINT ? 6 : outputMintText === WSOL ? 9 : 6;
       const outSymbol = outputMintText === meta.usdc ? "USDC" : outputMintText === USDT_MINT ? "USDT" : outputMintText === WSOL ? "SOL" : "token";
+      const tokenRent = plan.net > lamports ? plan.net - lamports : 0n;
       const lines = swapPreviewLines(
-        { symbol: "SOL", amount: plan.net.toString(), decimals: 9, mint: WSOL },
+        { symbol: "SOL", amount: lamports.toString(), decimals: 9, mint: WSOL },
         { symbol: outSymbol, amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: outDecimals, mint: outputMintText },
         inner.length,
         aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol } : undefined,
+        tokenRent,
       );
       const receive = lines.find((line) => line.label === "You receive");
       if (receive) receive.value = `${formatAmount(quote.outAmount, outDecimals)} ${outSymbol}`;
@@ -1018,7 +1030,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
         feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
         relayer: info?.url,
       };
-      const activity = { amount: `${formatToken(plan.net, 9)} SOL to ${outSymbol}`, received: `${formatAmount(quote.outAmount, outDecimals)} ${outSymbol}` };
+      const activity = { amount: `${formatToken(lamports, 9, 9)} SOL to ${outSymbol}`, received: `${formatAmount(quote.outAmount, outDecimals)} ${outSymbol}` };
       return finishHold(preview, bytes, info, {
         accountId,
         kind: "swap",
@@ -1207,6 +1219,7 @@ function closeTx(
     instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts, data }],
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(data),
   });
 }
 
@@ -1220,6 +1233,7 @@ function vaultOnlyTx(feePayer: Uint8Array, vault: Uint8Array, data: Uint8Array, 
     instructions: [{ program, accounts: [vault], data }],
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(data),
   });
 }
 
@@ -1653,6 +1667,84 @@ export async function signHeld(holdId: string): Promise<{ transaction: string; s
   return { transaction: body.transaction, signature: body.signature };
 }
 
+/** Close one empty vault token account. The rent comes back to the vault. */
+export async function prepareCloseToken(index: number, accountId: string, mint: string): Promise<SolanaPreview & { holdId: string }> {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) throw new Error("That is not a mint address.");
+  const rec = await vaultRecord(accountId, index);
+  const overview = await solanaOverview(rec.identityIndex, accountId);
+  if (!overview.exists) throw new Error("this vault is not on chain yet");
+  let found: { address: string; program: string; amount: bigint; lamports: bigint } | null = null;
+  for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+    const page = await rpc<{ value: { pubkey: string; account: { lamports?: number; data: { parsed?: { info?: { mint?: string; tokenAmount?: { amount?: string } } } } } }[] }>(
+      "getTokenAccountsByOwner",
+      [overview.address, { programId }, { encoding: "jsonParsed" }],
+    );
+    for (const row of page.value ?? []) {
+      const info = row.account?.data?.parsed?.info;
+      if (info?.mint !== mint) continue;
+      found = {
+        address: row.pubkey,
+        program: programId,
+        amount: BigInt(info.tokenAmount?.amount || "0"),
+        lamports: BigInt(row.account.lamports ?? 0),
+      };
+    }
+  }
+  if (!found) throw new Error("This vault has no token account for that mint.");
+  if (found.amount !== 0n) throw new Error("Send the tokens before closing the account. The rent comes back only when it is empty.");
+  const vault = b58decode(overview.address);
+  const ata = b58decode(found.address);
+  const program = b58decode(found.program);
+  const action = cpiAction([{
+    program,
+    data: Uint8Array.of(9),
+    accounts: [
+      { key: ata, signer: false, writable: true },
+      { key: vault, signer: false, writable: true },
+      { key: vault, signer: true, writable: false },
+    ],
+  }], [vault, ata, program]);
+  const nonce = BigInt(overview.nonce);
+  const pq = schemeOf(rec.scheme);
+  const spend = await v2Spend(vault, 1, nonce, action);
+  const signed = await signBoth(rec.identityIndex, rec.signingIndex, spend.message, pq);
+  const data = concatBytes(Uint8Array.of(1), u64(nonce), u64(spend.expiry), signed.edSig, signed.falcon, action);
+  const info = await relayerInfo();
+  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const feePayer = info ? b58decode(info.feePayer) : signed.edPublic;
+  const bytes = compileV1({
+    signers: [feePayer],
+    writableUnsigned: [vault, ata],
+    readonlyUnsigned: [program, b58decode(SOLANA_PROGRAM_ID)],
+    blockhash: b58decode(blockhash.value.blockhash),
+    instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, ata, program], data }],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(data),
+  });
+  const rentText = `${formatToken(found.lamports, 9, 9)} SOL`;
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  const preview: SolanaPreview = {
+    cluster: meta.label,
+    address: overview.address,
+    nonce: overview.nonce,
+    lines: [
+      { label: "Action", value: "Close an empty token account" },
+      { label: "Token account rent", value: `${rentText} returns to the vault` },
+      { label: "Network fee", value: "Paid by the relayer" },
+    ],
+    signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
+    feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
+    relayer: info?.url,
+  };
+  const err = await simulate(bytes);
+  preview.simulation = err ? `Simulation: ${typeof err === "string" ? err : JSON.stringify(err)}` : "Simulation succeeded";
+  if (err || !info) return { ...preview, holdId: "" };
+  const holdId = crypto.randomUUID();
+  held.set(holdId, { bytes, preview, book: { accountId, kind: "send", symbol: "token", amount: `close ${rentText}` } });
+  return { ...preview, holdId };
+}
+
 export async function vaultHistory(accountId: string, index: number): Promise<{ signature: string; slot: number; time: number | null; status: string; title: string; detail: string }[]> {
   const rec = await vaultRecord(accountId, index);
   const overview = await solanaOverview(rec.identityIndex, accountId);
@@ -1671,7 +1763,9 @@ export async function vaultHistory(accountId: string, index: number): Promise<{ 
   for (const item of list.slice(0, 12)) {
     try {
       const tx = await rpc<Parameters<typeof parseChainTransaction>[1]>("getTransaction", [item.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }]);
-      const parsed = parseChainTransaction(item.signature, tx, overview.address);
+      const symbols: Record<string, string> = { [WSOL]: "SOL" };
+      for (const token of overview.tokens) symbols[token.mint] = token.symbol;
+      const parsed = parseChainTransaction(item.signature, tx, overview.address, symbols);
       if (parsed) rows.push(parsed);
     } catch {
       rows.push({ signature: item.signature, slot: item.slot, time: null, status: item.err ? "failed" : "confirmed", title: "Vault transaction", detail: "On-chain" });

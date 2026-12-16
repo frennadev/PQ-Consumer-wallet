@@ -54,6 +54,19 @@ if (MAINNET) {
   }
   if (changed) writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n");
 }
+// Opt-in. The Web Store public key makes an unpacked build use the published extension id
+// (fpdpncdcckpddippjlpgdiefoojmfchf). Without it, Chrome assigns a new id and the relayer
+// answers "origin is not allowed". The value is public; it is not committed.
+const extensionKey = (process.env.PQ_EXTENSION_KEY ?? "").trim();
+if (extensionKey) {
+  if (!/^[A-Za-z0-9+/=]+$/.test(extensionKey) || extensionKey.length < 80) {
+    throw new Error("PQ_EXTENSION_KEY must be the Chrome Web Store public key");
+  }
+  const manifestPath = resolve(out, "manifest.json");
+  const m = JSON.parse(readFileSync(manifestPath, "utf8"));
+  m.key = extensionKey;
+  writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n");
+}
 
 const common = {
   bundle: true,
