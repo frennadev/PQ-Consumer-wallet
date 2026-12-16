@@ -486,10 +486,12 @@ fn hybrid_vault_on_local_svm() {
     assert_eq!(account(&sent, &payer).lamports, payer_after_init, "fee payer cannot move vault funds, and this spend does not charge it");
     assert_eq!(nonce_of(&account(&sent, &vault).data), 1);
 
-    // Same signature, from the pre-send vault. The fourth account is the purse, not the fee payer.
+    // Same signature, from a vault already swept. The purse holds the SOL and a
+    // System transfer moves it. Leftover lamports on the data account are swept after.
     let (purse_bytes, _) = find_purse_pda(&ID_BYTES, vault.as_array()).unwrap();
     let purse = Pubkey::new_from_array(purse_bytes);
-    let purse_rent = rent(0);
+    let mut at_rent = vault_account.clone();
+    at_rent.lamports = rent(VAULT_LEN) + 400;
     let via_purse = vm.process_instruction(
         &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, vec![
             meta_vault(vault),
@@ -498,15 +500,15 @@ fn hybrid_vault_on_local_svm() {
             AccountMeta::new(purse, false),
         ]),
         &[
-            (vault, vault_account.clone()),
+            (vault, at_rent),
             (dest, empty_account(system, 1_000_000)),
             (system, system_account.clone()),
-            (purse, empty_account(system, purse_rent)),
+            (purse, empty_account(system, 2_000_000)),
         ],
     );
     assert_ok(&via_purse);
     assert_eq!(account(&via_purse, &vault).lamports, rent(VAULT_LEN), "the data account keeps only its rent");
-    assert_eq!(account(&via_purse, &purse).lamports, purse_rent + 2_000_000 - 1_000);
+    assert_eq!(account(&via_purse, &purse).lamports, 2_000_000 - 1_000 + 400);
     assert_eq!(account(&via_purse, &dest).lamports, 1_001_000);
 
     let replay = vm.process_instruction(

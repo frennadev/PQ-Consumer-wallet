@@ -10,6 +10,9 @@ export const SOLANA_ACCOUNT_FEATURES = Object.freeze([
   "solana:signMessage",
 ]);
 
+/** Legacy, version 0, and version 1. Jupiter and Raydium build version 1 packets. */
+export const SOLANA_TX_VERSIONS = Object.freeze(["legacy", 0, 1] as const);
+
 export const WRAP_IX_LIMIT = 8;
 export const WRAP_ACCOUNT_LIMIT = 64;
 
@@ -44,7 +47,7 @@ export type DappRead = { ok: true; tx: ParsedTx; plan: DappPlan } | { ok: false;
 const ALT = "This transaction uses an address lookup table that could not be loaded. The accounts in that table have to be named in the vault transaction.";
 const FEE = "This transaction's fee payer is not your vault. Aetherbase only wraps transactions that spend from the connected vault, then the relayer pays the network fee.";
 const EXTRA = "This transaction needs a signature from another account besides your vault. Aetherbase cannot add that signature.";
-const V1 = "This transaction uses the v1 packet format. Apps should send a standard legacy or v0 transaction; Aetherbase wraps that into the vault.";
+const V1 = "This version 1 transaction could not be read.";
 const EMPTY = "This transaction has no instructions to run.";
 const UNREADABLE = "This transaction could not be read.";
 
@@ -76,11 +79,75 @@ function u64(data: Uint8Array, offset: number): bigint {
   return new DataView(data.buffer, data.byteOffset + offset, 8).getBigUint64(0, true);
 }
 
-/** Legacy or v0 transaction. Pass the loaded lookup tables, in message order, to name those accounts. */
+/** Version 1 packet (SIMD-0385). No lookup tables; the accounts are all listed. */
+function parseV1Dapp(bytes: Uint8Array): { ok: true; tx: ParsedTx } | { ok: false; message: string } {
+  try {
+    if (bytes[0] !== 0x81 || bytes.length < 42) return { ok: false, message: V1 };
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const numRequired = bytes[1];
+    const readonlySigned = bytes[2];
+    const readonlyUnsigned = bytes[3];
+    const mask = view.getUint32(4, true);
+    const feeBits = mask & 0b11;
+    if ((mask & ~0b11111) !== 0 || (feeBits !== 0 && feeBits !== 0b11)) return { ok: false, message: V1 };
+    const nIx = bytes[40];
+    const keyCount = bytes[41];
+    if (numRequired < 1 || numRequired > 12 || keyCount < numRequired || keyCount > 64) return { ok: false, message: V1 };
+    if (readonlySigned > numRequired || readonlyUnsigned > keyCount - numRequired) return { ok: false, message: V1 };
+    let o = 42;
+    const keys: Uint8Array[] = [];
+    for (let i = 0; i < keyCount; i++) {
+      if (o + 32 > bytes.length) return { ok: false, message: V1 };
+      keys.push(bytes.slice(o, o + 32));
+      o += 32;
+    }
+    if (feeBits === 0b11) o += 8;
+    if (mask & 0b100) o += 4;
+    if (mask & 0b1000) o += 4;
+    if (mask & 0b10000) o += 4;
+    if (o + nIx * 4 > bytes.length) return { ok: false, message: V1 };
+    const headers: { program: number; accounts: number; dataLen: number }[] = [];
+    for (let i = 0; i < nIx; i++) {
+      headers.push({ program: bytes[o], accounts: bytes[o + 1], dataLen: view.getUint16(o + 2, true) });
+      o += 4;
+    }
+    const writableSigners = numRequired - readonlySigned;
+    const meta = (index: number): { signer: boolean; writable: boolean } => {
+      if (index < writableSigners) return { signer: true, writable: true };
+      if (index < numRequired) return { signer: true, writable: false };
+      if (index >= keys.length - readonlyUnsigned) return { signer: false, writable: false };
+      return { signer: false, writable: true };
+    };
+    const instructions: ParsedIx[] = [];
+    for (const header of headers) {
+      const program = keys[header.program];
+      if (!program) return { ok: false, message: V1 };
+      const accounts: ParsedAccount[] = [];
+      for (let i = 0; i < header.accounts; i++) {
+        const index = bytes[o++];
+        const key = keys[index];
+        if (!key) return { ok: false, message: V1 };
+        accounts.push({ key, ...meta(index) });
+      }
+      if (o + header.dataLen > bytes.length) return { ok: false, message: V1 };
+      instructions.push({ program, accounts, data: bytes.slice(o, o + header.dataLen) });
+      o += header.dataLen;
+    }
+    if (o + numRequired * 64 !== bytes.length) return { ok: false, message: V1 };
+    return {
+      ok: true,
+      tx: { version: "v0", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, lookupTables: 0 },
+    };
+  } catch {
+    return { ok: false, message: V1 };
+  }
+}
+
+/** Legacy, v0, or v1 transaction. Pass the loaded lookup tables, in message order, to name those accounts. */
 export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][]): { ok: true; tx: ParsedTx } | { ok: false; message: string; lookupKeys?: Uint8Array[] } {
   try {
     if (!bytes.length) return { ok: false, message: UNREADABLE };
-    if (bytes[0] === 0x81) return { ok: false, message: V1 };
+    if (bytes[0] === 0x81) return parseV1Dapp(bytes);
     const sigs = bytes[0];
     if (sigs < 1 || sigs > 8) return { ok: false, message: UNREADABLE };
     let o = 1 + sigs * 64;
@@ -256,19 +323,19 @@ function acceptSigners(tx: ParsedTx, vault: Uint8Array, body: ParsedIx[]): strin
 }
 
 /**
- * SOL leaves the purse, not the data account. Token authority stays the vault.
- * A writable vault signer on any other program is the payer, so it becomes the purse.
+ * The purse pays SOL. The vault data account stays the token owner and the
+ * user/authority on every other program. Replacing that slot makes Kamino and
+ * Raydium reject the route.
  */
 export function payWithPurse(instructions: ParsedIx[], vault: Uint8Array, purse: Uint8Array): ParsedIx[] {
   return instructions.map((ix) => {
     const program = b58encode(ix.program);
-    const token = program === TOKEN_PROGRAM || program === TOKEN_2022_PROGRAM;
     const accounts = ix.accounts.map((account, index) => {
       if (!same(account.key, vault)) return account;
-      if (token && ix.data[0] === 9 && index === 1) return { key: purse, signer: false, writable: true };
-      if (token) return account;
-      const funder = (program === SYSTEM_PROGRAM || program === ATA_PROGRAM) && index === 0;
-      if (funder || (account.writable && account.signer)) return { key: purse, signer: true, writable: true };
+      const paysSol = (program === SYSTEM_PROGRAM || program === ATA_PROGRAM) && index === 0;
+      const receivesSol = (program === TOKEN_PROGRAM || program === TOKEN_2022_PROGRAM) && ix.data[0] === 9 && index === 1;
+      if (paysSol) return { key: purse, signer: true, writable: true };
+      if (receivesSol) return { key: purse, signer: false, writable: true };
       return account;
     });
     return { ...ix, accounts };

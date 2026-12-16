@@ -227,6 +227,8 @@ export function compileVaultSwap(args: {
   user?: Uint8Array;
   rentData?: Uint8Array;
   opens?: AtaOpen[];
+  /** Output-account rent is withdrawn from here, not from the data account. */
+  purse?: Uint8Array;
 }): Uint8Array {
   void args.lookups;
   const action = swapCpiAction(args.vault, args.inner);
@@ -249,7 +251,12 @@ export function compileVaultSwap(args: {
   if (opens.length) {
     if (!args.user || !args.rentData) throw new Error("opening a token account needs the signing key");
     writable.add(b58encode(args.user));
-    instructions.push({ program, accounts: [args.vault, args.user, system], data: args.rentData });
+    if (args.purse) writable.add(b58encode(args.purse));
+    instructions.push({
+      program,
+      accounts: args.purse ? [args.vault, args.user, system, args.purse] : [args.vault, args.user, system],
+      data: args.rentData,
+    });
     for (const open of opens) {
       writable.add(b58encode(open.ata));
       instructions.push({
@@ -386,6 +393,8 @@ export function compileSplitSwap(args: {
   sweepLamports?: bigint;
   /** Init and funding, in tests. Accounts must already be the fee payer, the vault, or the system program. */
   leading?: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[];
+  /** SOL is withdrawn from the purse. The data account is already at rent. */
+  purse?: Uint8Array;
 }): Uint8Array {
   const system = b58decode(SYSTEM_PROGRAM);
   const token = b58decode(TOKEN_PROGRAM);
@@ -393,11 +402,15 @@ export function compileSplitSwap(args: {
   const vaultProgram = b58decode(SOLANA_PROGRAM_ID);
   const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [{
     program: vaultProgram,
-    accounts: [args.vault, args.user, system],
+    accounts: args.purse ? [args.vault, args.user, system, args.purse] : [args.vault, args.user, system],
     data: args.withdrawData,
   }];
   const writable = new Set<string>([b58encode(args.vault)]);
   const mentioned: Uint8Array[] = [args.vault, system, vaultProgram];
+  if (args.purse) {
+    writable.add(b58encode(args.purse));
+    mentioned.push(args.purse);
+  }
   const push = (key: Uint8Array) => { if (!mentioned.some((have) => same(have, key))) mentioned.push(key); };
   const add = (program: Uint8Array, accounts: { key: Uint8Array; writable: boolean }[], data: Uint8Array) => {
     if (writable.has(b58encode(program))) throw new Error("a program account was marked writable");

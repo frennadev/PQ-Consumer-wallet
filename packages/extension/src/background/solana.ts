@@ -22,7 +22,7 @@ import {
   spendMessageV2, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, submitWithFreshSignature, swapActivityText,
+  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, submitWithFreshSignature, swapActivityText,
 } from "../shared/solana-ux.js";
 import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
@@ -228,8 +228,12 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
       base.exists = true;
       const purse = findPursePda(id.pda.address).address;
       const purseLamports = await lamportsOf(purse).catch(() => 0n);
-      const spendable = purseLamports > BigInt(PURSE_RENT) ? purseLamports - BigInt(PURSE_RENT) : 0n;
-      base.sol = String(BigInt(info.value.lamports) + spendable);
+      const vaultLamports = BigInt(info.value.lamports);
+      // Once the purse exists, the data account holds only its rent. That rent is
+      // the whole reserve. Every lamport in the purse can be spent.
+      const locked = purseLamports > 0n ? vaultLamports : (vaultLamports > BigInt(VAULT_RENT) ? BigInt(VAULT_RENT) : vaultLamports);
+      const spendable = vaultLamports + purseLamports - locked;
+      base.sol = String(spendable > 0n ? spendable : 0n);
       const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
       if (raw.length >= VAULT_LEN) base.nonce = readNonce(raw).toString();
     }
@@ -444,7 +448,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     if (lamports == null) throw new Error(sol.trim() ? "Use at most 9 decimal places." : "enter an amount");
     if (lamports <= 0n) throw new Error("enter an amount");
     const balance = BigInt(overview.sol || "0");
-    if (lamports > spendableLamports(balance)) throw new Error("Not enough SOL. Max leaves a reserve in the vault for rent.");
+    if (lamports > balance) throw new Error("Not enough SOL. Max leaves the vault account its rent.");
     if (check.kind === "empty" && lamports < ACCOUNT_RENT_LAMPORTS) {
       throw new Error("This amount is too small to create a new account. Send at least 0.00033 SOL, or pick an address that already exists.");
     }
@@ -1018,7 +1022,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
   const rec = await vaultRecord(accountId, index);
   const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
-  if (lamports > spendableLamports(BigInt(overview.sol || "0"))) throw new Error("Not enough SOL. Max leaves a reserve in the vault for rent.");
+  if (lamports > BigInt(overview.sol || "0")) throw new Error("Not enough SOL. Max leaves the vault account its rent.");
   const compile = async (quote: Awaited<ReturnType<typeof jupiterQuote>>) => {
     const { aetherFee, ...quoteResponse } = quote;
     const keys = await pair(rec.identityIndex, rec.signingIndex);
@@ -1076,6 +1080,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
           feePayer, user: signer, vault, blockhash, withdrawData: datas[0], outputMint, inner,
           closeUserAta,
           sweepLamports: info ? signerRow.lamports : 0n,
+          purse: findPursePda(vault).address,
         }),
       });
       const impact = Number(quote.priceImpactPct);
@@ -1198,8 +1203,8 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   }
   const ataRent = missing.length ? await tokenAccountRent() : 0n;
   const rentTotal = ataRent * BigInt(missing.length);
-  if (missing.length && BigInt(overview.sol || "0") < rentTotal + BigInt(VAULT_RENT)) {
-    throw new Error(`Opening the output token account needs ${formatToken(rentTotal, 9, 9)} SOL in the vault for rent.`);
+  if (missing.length && BigInt(overview.sol || "0") < rentTotal) {
+    throw new Error(`Opening the output token account needs ${formatToken(rentTotal, 9, 9)} SOL. It is paid from the purse.`);
   }
   const rentAction = missing.length ? solTransferAction(payer, rentTotal) : null;
   const build = () => compileSigned({
@@ -1211,6 +1216,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
         return compileVaultSwap({
           feePayer, vault, blockhash, spendData: datas[datas.length - 1], inner: routeInner, lookups: [],
           user, rentData: datas.length > 1 ? datas[0] : undefined, opens: missing,
+          purse: missing.length ? findPursePda(vault).address : undefined,
         });
       } catch (e) {
         const text = e instanceof Error ? e.message : String(e);
@@ -1457,7 +1463,6 @@ export async function prepareSolanaKey(
     const rentPayer = readRentPayer(raw);
     const held = BigInt(infoAccount.value.lamports);
     if (held > BigInt(VAULT_RENT)) throw new Error("withdraw the SOL above rent before closing the vault");
-    if (held < BigInt(VAULT_RENT)) throw new Error("the vault is below rent");
     const tokenAccounts = await tokenAccountsForClose(vault);
     if (tokenAccounts.some((row) => row.amount > 0n)) throw new Error("withdraw every token before closing the vault");
     const nonce = BigInt(overview.nonce);

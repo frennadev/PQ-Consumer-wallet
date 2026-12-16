@@ -684,20 +684,12 @@ fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         {
             if accounts[3].address().as_array() == &purse_key {
                 let vault_key = *accounts[0].address().as_array();
+                // Move the payment before any direct lamport edit. A System transfer
+                // after a sweep sees a stale balance and the instruction does not balance.
+                // The purse may be spent down to zero; only the data account keeps rent.
+                system_transfer(&accounts[3], &accounts[1], lamports, &auth.id, auth.bump, &vault_key, purse_bump)?;
                 let (left, right) = accounts.split_at_mut(3);
                 sweep_excess(&mut left[0], &mut right[0])?;
-                let reserve = Rent::get()?.try_minimum_balance(0).map_err(|_| ProgramError::InvalidArgument)?;
-                let next = right[0].lamports().checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
-                if next < reserve {
-                    return Err(ProgramError::Custom(E_RENT));
-                }
-                // A System CPI in this same instruction would see a stale balance and
-                // unbalance the instruction. Debit the purse directly, the same way a
-                // legacy send debits the data account.
-                let dest_next = left[1].lamports().checked_add(lamports).ok_or(ProgramError::ArithmeticOverflow)?;
-                right[0].set_lamports(next);
-                left[1].set_lamports(dest_next);
-                let _ = (vault_key, purse_bump);
                 return ensure_unchanged(&left[0], &before);
             }
         }
@@ -765,7 +757,6 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         return Err(ProgramError::InvalidInstructionData);
     }
     let before = snapshot(&accounts[0])?;
-    sweep_if_present(accounts)?;
     let vault_key = *accounts[0].address().as_array();
     let owner = *accounts[0].owner().as_array();
     let mut ix_hashes = [[0u8; 32]; MAX_CPI_IX];
@@ -789,6 +780,8 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if rest.len() != 32 {
         return Err(ProgramError::Custom(E_BIND));
     }
+    // After the inner calls, so a sweep cannot make the runtime reject the CPI.
+    sweep_if_present(accounts)?;
     ensure_unchanged(&accounts[0], &before)
 }
 

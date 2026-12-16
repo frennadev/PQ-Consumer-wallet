@@ -7,7 +7,7 @@
 //     and starknet.js WalletAccountV5 use. Same name as (1), so get-starknet shows one entry.
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
-import { SOLANA_ACCOUNT_FEATURES } from "./shared/solana-dapp.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS } from "./shared/solana-dapp.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -208,7 +208,7 @@ const solanaWallet = Object.freeze({
     // Dapps that verify the signature against the vault address will fail: that address is a program address.
     "solana:signMessage": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
       async signMessage(...inputs: { account?: { address?: string }; message: Uint8Array }[]) {
         const out = [];
         for (const input of inputs) {
@@ -222,7 +222,7 @@ const solanaWallet = Object.freeze({
     }),
     "solana:signTransaction": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
       async signTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
         for (const input of inputs) sameVault(input.account);
         return signSolana(inputs.map((input) => input.transaction), false);
@@ -230,7 +230,7 @@ const solanaWallet = Object.freeze({
     }),
     "solana:signAllTransactions": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
       async signAllTransactions(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
         for (const input of inputs) sameVault(input.account);
         return signSolana(inputs.map((input) => input.transaction), false);
@@ -238,7 +238,7 @@ const solanaWallet = Object.freeze({
     }),
     "solana:signAndSendTransaction": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
       async signAndSendTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
         for (const input of inputs) sameVault(input.account);
         const signed = await signSolana(inputs.map((input) => input.transaction), true);

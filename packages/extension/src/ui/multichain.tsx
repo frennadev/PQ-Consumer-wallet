@@ -10,7 +10,7 @@ import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.
 import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, spendableLamports, swapQuoteCopy, tokenActivity, usdText, usdToRaw, vaultKeepLine,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, tokenActivity, usdText, usdToRaw, vaultKeepLine,
 } from "../shared/solana-ux.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
@@ -990,7 +990,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
     return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onRefresh={onRefresh} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
   const sendingSol = selected.mint === "SOL";
-  const cap = sendingSol ? spendableLamports(BigInt(overview?.sol || "0")) : BigInt(selected.amount || "0");
+  const cap = sendingSol ? BigInt(overview?.sol || "0") : BigInt(selected.amount || "0");
   const raw = pinMax ? cap : usd ? (price ? usdToRaw(amount, selected.decimals, price, cap) : null) : parseDecimal(amount, selected.decimals);
   const amountInvalid = amount.trim() !== "" && (usd ? parseDecimal(amount, 2) : parseDecimal(amount, selected.decimals)) == null;
   const spendable = cap;
@@ -1155,7 +1155,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const receiveToken = choices.find((row) => row.mint === receive) ?? { mint: receive, symbol: receive.slice(0, 4), decimals: 6 };
   const raw = parseDecimal(amount, payToken.decimals);
   const payBalance = pay === "SOL"
-    ? spendableLamports(BigInt(overview?.sol || "0"))
+    ? BigInt(overview?.sol || "0")
     : BigInt(overview?.tokens.find((row) => row.mint === pay)?.amount || "0");
   const short = !!overview && raw != null && raw > payBalance;
   const badAmount = amount.trim() !== "" && raw == null;
