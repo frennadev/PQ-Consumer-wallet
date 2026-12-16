@@ -334,7 +334,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "create an account in the wallet first");
       if (!(await hasGrant(origin))) {
         if (params?.silent) return { address: null };
-        const shown = await askUser<string>({ id: newId(), origin, kind: "solanaConnect", accountId: acc.id });
+        const overview = await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
+        const shown = await askUser<string>({ id: newId(), origin, kind: "solanaConnect", accountId: acc.id, vault: overview?.address || "" });
         if (shown !== acc.id) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet changed while the request was open: connect again");
         await grant(origin, acc.address);
       }
@@ -353,7 +354,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
       try { bytes = Uint8Array.from(atob(message), (c) => c.charCodeAt(0)); }
       catch { throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "message must be base64"); }
       if (isVaultDomain(bytes)) throw new WalletApiError(ERR.USER_REFUSED_OP, "this message is a vault authorization, so it is not signed here");
-      return askUser<string>({ id: newId(), origin, kind: "solanaMessage", accountId: acc.id, keyIndex: acc.keyIndex, message });
+      const overview = await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
+      return askUser<string>({ id: newId(), origin, kind: "solanaMessage", accountId: acc.id, keyIndex: acc.keyIndex, message, vault: overview?.address || "" });
     }
 
     case "solana_disconnect": {
@@ -372,6 +374,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
       if (preview.blocked || !preview.holdId) {
         await askUser({
           id: newId(), origin, kind: "solanaTx", accountId: acc.id,
+          vault: preview.address,
+          lines: preview.lines,
           note: preview.blocked || preview.simulation || "This transaction cannot be wrapped through the vault.",
         });
         throw new WalletApiError(ERR.USER_REFUSED_OP, preview.blocked || "This transaction cannot be wrapped through the vault.");
@@ -379,6 +383,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
       const send = params?.send !== false;
       return askUser({
         id: newId(), origin, kind: "solanaTx", accountId: acc.id,
+        vault: preview.address,
+        lines: preview.lines,
         note: preview.lines.map((line) => `${line.label}: ${line.value}`).join("\n"),
         holdId: preview.holdId,
         send,

@@ -20,6 +20,7 @@ function App() {
   const [quote, setQuote] = useState<FeeQuote | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [pw, setPw] = useState("");
+  const [vaultLookup, setVaultLookup] = useState("");
 
   const load = async () => {
     const s = await rpc<PublicState>("state", { balances: false });
@@ -44,6 +45,17 @@ function App() {
   }, []);
   // Keep the service worker, and this request waiting in it, alive while the window is open.
   useEffect(() => { const t = setInterval(() => { rpc("ping").catch(() => {}); }, 20_000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    if (!state?.unlocked || !req) return;
+    if (req.kind !== "solanaConnect" && req.kind !== "solanaMessage" && req.kind !== "solanaTx") return;
+    const acc = state.accounts.find((a) => a.id === req.accountId);
+    if (!acc) return;
+    let live = true;
+    rpc<{ address?: string }>("solanaOverview", { index: acc.keyIndex, accountId: acc.id })
+      .then((row) => { if (live && row.address) setVaultLookup(row.address); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [state?.unlocked, req, state?.accounts]);
 
   if (req === undefined || !state) return <main class="center"><span class="spinner" /></main>;
   if (req === null) return <main><Header title="Request" /><p>This request is no longer pending.</p></main>;
@@ -95,18 +107,27 @@ function App() {
     window.close();
   };
   const blocked = gate?.kind === "hold-upgrading" || gate?.kind === "register-keys";
+  const solanaKind = req.kind === "solanaConnect" || req.kind === "solanaMessage" || req.kind === "solanaTx";
+  const vault = (solanaKind && "vault" in req ? req.vault || "" : "") || vaultLookup;
 
   return (
     <main class="approval">
       <Header title={req.kind === "connect" || req.kind === "solanaConnect" ? "Connect" : req.kind === "invoke" ? "Approve transaction" : req.kind === "solanaTx" ? "Review" : "Sign message"} right={<NetworkBadge />} />
       <Origin origin={req.origin} />
-      {selected && (
+      {selected && !solanaKind && (
         <div class="signer">
           <SkyDot seed={selected.address} size={28} />
           <span class="signer__name">{selected.label}<small><code>{shortAddr(selected.address)}</code></small></span>
           <span class="signer__status"><LightBars lights={lightsOf(selected)} />{statusText(selected)}</span>
         </div>
       )}
+      {solanaKind && (
+        <div class="signer">
+          <span class="signer__name">Solana vault<small><code title={vault}>{vault ? shortAddr(vault) : "Address unavailable"}</code></small></span>
+          <span class="signer__status">Solana</span>
+        </div>
+      )}
+      {solanaKind && vault && <code class="addr-full" aria-label={vault}>{vault}</code>}
       {req.kind === "connect" && (
         <section class="stack">
           {canSign ? (
@@ -171,7 +192,9 @@ function App() {
       {req.kind === "solanaTx" && (
         <section class="stack">
           <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? "Both signatures. The relayer pays the fee." : req.note}</span></div>
-          {req.holdId && <pre class="typed">{req.note}</pre>}
+          {req.lines?.length ? req.lines.map((line) => (
+            <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
+          )) : req.holdId && <pre class="typed">{req.note}</pre>}
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
             {req.holdId && <Btn onClick={() => approve()}>{req.send === false ? "Sign" : "Sign and send"}</Btn>}

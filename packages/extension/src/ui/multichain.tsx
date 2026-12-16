@@ -7,9 +7,9 @@ import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
 import { shortAddr } from "../shared/format.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
-import { aetherFeeLine, formatAmount } from "../shared/solana-swap.js";
+import { aetherFeeLine } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, recentTokenSymbols, routeLabel, sendGate, solscanToken, spendableLamports, tokenActivity, usdText, usdToRaw, vaultKeepLine,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, spendableLamports, swapQuoteCopy, tokenActivity, usdText, usdToRaw, vaultKeepLine,
 } from "../shared/solana-ux.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
@@ -557,9 +557,13 @@ export function SolanaHome({
       {rows > 0 && (
         <ul class="assets" aria-label="Assets">
           {showSol && <AssetLine symbol="SOL" note="Solana" amount={solAmount} chain="chainSolana" onOpen={overview ? () => setHeld({ symbol: "SOL", chain: "solana", address: WSOL, addressLabel: "Mint", raw: overview.sol, decimals: 9, balance: solAmount }) : undefined} />}
-          {showSol && overview?.tokens.map((t) => (
-            <AssetLine key={t.mint} symbol={t.symbol} note={shortAddr(t.mint)} amount={tokenText(t.amount, t.decimals)} chain="chainSolana" onOpen={() => setHeld({ symbol: t.symbol, chain: "solana", address: t.mint, addressLabel: "Mint", raw: t.amount, decimals: t.decimals, balance: tokenText(t.amount, t.decimals) })} />
-          ))}
+          {showSol && overview?.tokens.map((t) => {
+            const empty = BigInt(t.amount || "0") === 0n;
+            const shown = empty ? "0" : tokenText(t.amount, t.decimals);
+            return (
+              <AssetLine key={t.mint} symbol={t.symbol} note={empty ? "Empty · close to reclaim rent" : shortAddr(t.mint)} amount={shown} chain="chainSolana" onOpen={() => setHeld({ symbol: t.symbol, chain: "solana", address: t.mint, addressLabel: "Mint", raw: t.amount, decimals: t.decimals, balance: shown })} />
+            );
+          })}
           {showStrk && selected && <AssetLine symbol="STRK" note="Starknet" amount={strkText} chain="chainStarknet" onOpen={() => setHeld({ symbol: "STRK", chain: "starknet", address: CORE_TOKENS.STRK, addressLabel: "Contract", raw: strk ?? "0", decimals: 18, balance: strkText })} />}
         </ul>
       )}
@@ -938,6 +942,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const [pay, setPay] = useState("SOL");
   const [receive, setReceive] = useState(usdc);
   const [custom, setCustom] = useState("");
+  const [added, setAdded] = useState<MintChoice[]>([]);
   useEffect(() => {
     let live = true;
     rpc<SolanaOverview>("solanaOverview", { index, accountId }).then((row) => { if (live) setOverview(row); }).catch(() => {});
@@ -948,10 +953,16 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [quote]);
-  const payToken = pay === "SOL" ? { mint: "SOL", decimals: 9, symbol: "SOL" } : (overview?.tokens.find((row) => row.mint === pay) ?? { mint: pay, decimals: 6, symbol: pay.slice(0, 4) });
+  const choices = receiveMintChoices(usdc, WSOL, overview?.tokens ?? [], added);
+  const payToken = pay === "SOL"
+    ? { mint: "SOL", decimals: 9, symbol: "SOL" }
+    : (overview?.tokens.find((row) => row.mint === pay) ?? added.find((row) => row.mint === pay) ?? { mint: pay, decimals: 6, symbol: pay.slice(0, 4) });
+  const receiveToken = choices.find((row) => row.mint === receive) ?? { mint: receive, symbol: receive.slice(0, 4), decimals: 6 };
   const raw = parseDecimal(amount, payToken.decimals);
-  const spendable = spendableLamports(BigInt(overview?.sol || "0"));
-  const short = !!overview && raw != null && raw > spendable;
+  const payBalance = pay === "SOL"
+    ? spendableLamports(BigInt(overview?.sol || "0"))
+    : BigInt(overview?.tokens.find((row) => row.mint === pay)?.amount || "0");
+  const short = !!overview && raw != null && raw > payBalance;
   const badAmount = amount.trim() !== "" && raw == null;
   const quoteNow = async (units: bigint) => {
     const id = ++gen.current;
@@ -977,7 +988,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
     const units = raw;
     const timer = setTimeout(() => { void quoteNow(units); }, 400);
     return () => clearTimeout(timer);
-  }, [amount, slip, short]);
+  }, [amount, slip, short, pay, receive]);
   const refreshed = useRef<number | null>(null);
   useEffect(() => {
     if (!quote || short || raw == null || raw <= 0n) return;
@@ -998,10 +1009,15 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const impact = Number(quote?.priceImpactPct);
   const level = priceImpactLevel(impact);
   const fee = quote?.aetherFee ? aetherFeeLine(quote.aetherFee.amount, quote.aetherFee.decimals, quote.aetherFee.symbol) : null;
-  const rate = quote && Number(quote.inAmount) > 0 ? (Number(quote.outAmount) / 1e6) / (Number(quote.inAmount) / 1e9) : 0;
-  const minimum = quote?.otherAmountThreshold ?? quote?.outAmount;
-  const solBalance = overview ? formatToken(BigInt(overview.sol || "0"), 9) : null;
-  const usdcBalance = overview ? heldAmount(overview.tokens, usdc, 6) : null;
+  const copy = quote ? swapQuoteCopy({
+    paySymbol: payToken.symbol,
+    payDecimals: payToken.decimals,
+    receiveSymbol: receiveToken.symbol,
+    receiveDecimals: receiveToken.decimals,
+    inAmount: quote.inAmount,
+    outAmount: quote.outAmount,
+    minimum: quote.otherAmountThreshold ?? quote.outAmount,
+  }) : null;
   const reviewQuote = async () => {
     if (!quote) return;
     setErr(null);
@@ -1021,21 +1037,21 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
           </label>
           <label class="with-logo">Receive
             <select class="set-select" value={receive} onChange={(e) => setReceive((e.target as HTMLSelectElement).value)}>
-              <option value={usdc}>USDC</option>
-              <option value={WSOL}>SOL</option>
-              {overview?.tokens.filter((row) => row.mint !== usdc).map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
+              {choices.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
             </select>
           </label>
         </div>
         <label class="label" for="custom-mint">Add a mint</label>
         <div class="addr-line">
           <input id="custom-mint" class="field input--mono" value={custom} placeholder="Mint address" onInput={(e) => setCustom((e.target as HTMLInputElement).value)} />
-          <button type="button" class="btn btn--ghost" onClick={async () => { try { const row = await rpc<{ mint: string; symbol: string }>("solanaAddMint", { accountId, mint: custom.trim() }); setReceive(row.mint); setCustom(""); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } }}>Add</button>
+          <button type="button" class="btn btn--ghost" onClick={async () => { try { const row = await rpc<MintChoice>("solanaAddMint", { accountId, mint: custom.trim() }); setAdded((have) => have.some((item) => item.mint === row.mint) ? have : [...have, { mint: row.mint, symbol: row.symbol, decimals: row.decimals }]); setReceive(row.mint); setCustom(""); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } }}>Add</button>
         </div>
         <div class="sol-amount">
-          <span class="label">{payToken.symbol} to {receive === usdc ? "USDC" : receive === WSOL ? "SOL" : "token"}</span>
+          <span class="label">{payToken.symbol} to {receiveToken.symbol}</span>
           <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-          {solBalance == null && <span class="muted small"><Skeleton w="6ch" /></span>}
+          {overview
+            ? <span class="muted small">{`Balance ${formatToken(pay === "SOL" ? BigInt(overview.sol || "0") : payBalance, payToken.decimals, payToken.decimals)} ${payToken.symbol}`}</span>
+            : <span class="muted small"><Skeleton w="6ch" /></span>}
         </div>
         <div class="slip-row" role="radiogroup" aria-label="Slippage">
           {SLIPPAGE.map((row) => (
@@ -1045,17 +1061,17 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
             </label>
           ))}
         </div>
-        {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>Not enough SOL. Max leaves a reserve in the vault for rent.</span></p>}
-        {badAmount && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>Use at most 9 decimal places.</span></p>}
-        {quote && !short && (
+        {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{pay === "SOL" ? "Not enough SOL. Max leaves a reserve in the vault for rent." : `Not enough ${payToken.symbol} for this swap.`}</span></p>}
+        {badAmount && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{`Use at most ${payToken.decimals} decimal places.`}</span></p>}
+        {quote && copy && !short && (
           <section class="sol-quote">
-            <div class="preview__row"><span>You pay</span><b class="with-logo"><TokenLogo t={{ symbol: "SOL" }} size={16} />{formatAmount(quote.inAmount, 9)} SOL</b></div>
-            <div class="preview__row sol-quote__receive"><span>You receive</span><b class="with-logo"><TokenLogo t={{ symbol: "USDC" }} size={16} />{formatAmount(quote.outAmount, 6)} USDC</b></div>
-            {minimum && <div class="preview__row"><span>Minimum received</span><b class="with-logo"><TokenLogo t={{ symbol: "USDC" }} size={16} />{formatAmount(minimum, 6)} USDC</b></div>}
+            <div class="preview__row"><span>You pay</span><b class="with-logo"><TokenLogo t={{ symbol: payToken.symbol }} size={16} />{copy.pay}</b></div>
+            <div class="preview__row sol-quote__receive"><span>You receive</span><b class="with-logo"><TokenLogo t={{ symbol: receiveToken.symbol }} size={16} />{copy.receive}</b></div>
+            {copy.minimum && <div class="preview__row"><span>Minimum received</span><b class="with-logo"><TokenLogo t={{ symbol: receiveToken.symbol }} size={16} />{copy.minimum}</b></div>}
             <div class="preview__row"><span>Price impact</span><b>{formatImpact(impact)}</b></div>
             <div class="preview__row"><span>Venue</span><b>{routeLabel(quote.routePlan)}</b></div>
             {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
-            <p class="sol-rate">{`1 SOL ≈ ${rate.toLocaleString("en-US", { maximumFractionDigits: 4 })} USDC · ${quoting ? "Refreshing quote…" : fresh ? `Expires in ${left}s` : "This quote expired. Refresh it."}`}</p>
+            <p class="sol-rate">{`${copy.rate} · ${quoting ? "Refreshing quote…" : fresh ? `Expires in ${left}s` : "This quote expired. Refresh it."}`}</p>
             {(level === "high" || level === "severe") && (
               <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>Price impact is {formatImpact(impact)}. The price moved a lot for this size. Swap less, or wait.</span></p>
             )}

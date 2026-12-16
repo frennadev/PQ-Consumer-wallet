@@ -337,18 +337,21 @@ describe("rpc proxy", () => {
     const one = await rpc.post({ jsonrpc: "2.0", id: 7, method: "getAccountInfo", params: ["vault", { encoding: "base64" }] });
     expect(one.status).toBe(200);
     expect(JSON.parse(rpc.forwarded[0]).method).toBe("getAccountInfo");
+    const balance = await rpc.post({ jsonrpc: "2.0", id: 9, method: "getBalance", params: ["vault"] });
+    expect(balance.status).toBe(200);
+    expect(JSON.parse(rpc.forwarded[1]).method).toBe("getBalance");
     const tokens = await rpc.post({
       jsonrpc: "2.0", id: 8, method: "getTokenAccountsByOwner",
       params: ["vault", { programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" }, { encoding: "jsonParsed" }],
     });
     expect(tokens.status).toBe(200);
-    expect(JSON.parse(rpc.forwarded[1]).method).toBe("getTokenAccountsByOwner");
+    expect(JSON.parse(rpc.forwarded[2]).method).toBe("getTokenAccountsByOwner");
     const batch = await rpc.post([
       { jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [{ commitment: "confirmed" }] },
       { jsonrpc: "2.0", id: 2, method: "simulateTransaction", params: ["AQID", { encoding: "base64", sigVerify: false }] },
     ]);
     expect(batch.status).toBe(200);
-    const sent = JSON.parse(rpc.forwarded[2]) as { method: string }[];
+    const sent = JSON.parse(rpc.forwarded[3]) as { method: string }[];
     expect(sent.map((call) => call.method)).toEqual(["getLatestBlockhash", "simulateTransaction"]);
     const v1 = Buffer.from(Uint8Array.of(0x81, 1, 2, 3)).toString("base64");
     const simulated = await rpc.post({
@@ -356,7 +359,7 @@ describe("rpc proxy", () => {
       params: [v1, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true }],
     });
     expect(simulated.status).toBe(200);
-    const forwarded = JSON.parse(rpc.forwarded[3]) as { method: string; params: [string, { encoding: string }] };
+    const forwarded = JSON.parse(rpc.forwarded[4]) as { method: string; params: [string, { encoding: string }] };
     expect(forwarded.method).toBe("simulateTransaction");
     expect(forwarded.params[0]).toBe(v1);
     expect(forwarded.params[1].encoding).toBe("base64");
@@ -365,7 +368,7 @@ describe("rpc proxy", () => {
 
   it("refuses sendTransaction and any other method without calling upstream", async () => {
     const rpc = await listen({});
-    for (const method of ["sendTransaction", "getBalance", "requestAirdrop"]) {
+    for (const method of ["sendTransaction", "requestAirdrop"]) {
       const res = await rpc.post({ jsonrpc: "2.0", id: 1, method, params: [] });
       expect(res.status).toBe(400);
       const body = await res.json() as { error: { message: string } };

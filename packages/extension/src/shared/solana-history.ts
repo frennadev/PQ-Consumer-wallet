@@ -155,6 +155,9 @@ export function parseChainTransaction(signature: string, raw: ParsedTx, vault: s
   } else if (solDelta > 0n && spent) {
     title = `Swapped ${units(-spent[1].delta, spent[1].decimals)} ${tokenName(spent[0], symbols)} for ${units(solDelta, 9)} SOL`;
     detail = "Swap";
+  } else if (spent && gained) {
+    title = `Swapped ${units(-spent[1].delta, spent[1].decimals)} ${tokenName(spent[0], symbols)} for ${units(gained[1].delta, gained[1].decimals)} ${tokenName(gained[0], symbols)}`;
+    detail = "Swap";
   } else if (tokens.length === 1) {
     const [mint, row] = tokens[0];
     const out = row.delta < 0n;

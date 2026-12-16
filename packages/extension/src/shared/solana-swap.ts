@@ -3,7 +3,7 @@
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { DEFAULT_SLIPPAGE_BPS, slippageBpsOf } from "./solana-ux.js";
-import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
+import { type AddressLookup } from "./solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, V1_PACKET, compileV1 } from "./solana-v1.js";
 
 export const SWAP_CU_LIMIT = 1_400_000;
@@ -16,7 +16,7 @@ export const SWAP_CU_PRICE = 1_000n;
  */
 export const SWAP_LOADED_DATA = 8 * 1024 * 1024;
 /** Same cost as SWAP_CU_PRICE micro-lamports across SWAP_CU_LIMIT units. v1 wants the total. */
-const SWAP_PRIORITY_LAMPORTS = 1_400;
+const SWAP_PRIORITY_LAMPORTS = Number(SWAP_CU_PRICE * BigInt(SWAP_CU_LIMIT) / 1_000_000n);
 /** SPL token account. The cluster's rent sysvar says what it costs. */
 export const TOKEN_ACCOUNT_SIZE = 165;
 
@@ -136,7 +136,11 @@ function accountOrder(vault: Uint8Array, cpi: CpiIx[]): Uint8Array[] {
   return order;
 }
 
-/** Outer transaction: compute budget, then one vault instruction that CPIs the route. Kept for a route that still fits. */
+/**
+ * One v1 transaction (4096 bytes). The vault spend alone is about 788 bytes, so a
+ * token-input route never fit the old 1232-byte v0 packet. v1 has no lookup tables;
+ * `lookups` is accepted and ignored so callers do not have to change.
+ */
 export function compileVaultSwap(args: {
   feePayer: Uint8Array;
   vault: Uint8Array;
@@ -145,6 +149,7 @@ export function compileVaultSwap(args: {
   inner: JupiterInstruction[];
   lookups: AddressLookup[];
 }): Uint8Array {
+  void args.lookups;
   const action = swapCpiAction(args.vault, args.inner);
   if (action[0] !== 2) throw new Error("bad swap action");
   const writable = new Set<string>();
@@ -157,21 +162,27 @@ export function compileVaultSwap(args: {
       push(b58decode(account.pubkey));
     }
   }
-  const compute = b58decode(COMPUTE_BUDGET_PROGRAM);
   const program = b58decode(SOLANA_PROGRAM_ID);
-  return compileV0({
-    payer: args.feePayer,
+  const fee = b58encode(args.feePayer);
+  const writableUnsigned: Uint8Array[] = [];
+  const readonlyUnsigned: Uint8Array[] = [];
+  const place = (key: Uint8Array) => {
+    if (b58encode(key) === fee) return;
+    if (writableUnsigned.some((have) => same(have, key)) || readonlyUnsigned.some((have) => same(have, key))) return;
+    const write = same(key, args.vault) || writable.has(b58encode(key));
+    (write ? writableUnsigned : readonlyUnsigned).push(key);
+  };
+  for (const key of order) place(key);
+  place(program);
+  return compileV1({
+    signers: [args.feePayer],
+    writableUnsigned,
+    readonlyUnsigned,
     blockhash: args.blockhash,
-    lookups: args.lookups,
-    instructions: [
-      { programId: compute, keys: [], data: setComputeUnitLimit(SWAP_CU_LIMIT) },
-      { programId: compute, keys: [], data: setComputeUnitPrice(SWAP_CU_PRICE) },
-      {
-        programId: program,
-        data: args.spendData,
-        keys: order.map((key) => ({ pubkey: key, isSigner: false, isWritable: same(key, args.vault) || writable.has(b58encode(key)) })),
-      },
-    ],
+    instructions: [{ program, accounts: order, data: args.spendData }],
+    computeUnitLimit: SWAP_CU_LIMIT,
+    loadedAccountsDataSizeLimit: SWAP_LOADED_DATA,
+    priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
   });
 }
 

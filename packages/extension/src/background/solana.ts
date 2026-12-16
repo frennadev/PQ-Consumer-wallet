@@ -24,7 +24,7 @@ import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, swapActivityText,
 } from "../shared/solana-ux.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -110,6 +110,24 @@ function symbolFor(mint: string): string {
   return mint.slice(0, 4);
 }
 
+function mintMeta(mint: string, held: SolanaToken[]): { symbol: string; decimals: number } {
+  if (mint === WSOL) return { symbol: "SOL", decimals: 9 };
+  const row = held.find((item) => item.mint === mint);
+  if (row) return { symbol: row.symbol, decimals: row.decimals };
+  if (mint === SOLANA_CLUSTERS["mainnet-beta"].usdc || mint === SOLANA_CLUSTERS.devnet.usdc) return { symbol: "USDC", decimals: 6 };
+  if (mint === USDT_MINT) return { symbol: "USDT", decimals: 6 };
+  return { symbol: symbolFor(mint), decimals: 6 };
+}
+
+/** The relayer must allow getBalance. A refusal is an error, not an empty wallet. */
+async function lamportsOf(owner: Uint8Array): Promise<bigint> {
+  const sol = await rpc<{ value: number }>("getBalance", [b58encode(owner)]);
+  if (typeof sol?.value !== "number" || !Number.isFinite(sol.value) || sol.value < 0) {
+    throw new Error("Could not read the SOL balance.");
+  }
+  return BigInt(Math.trunc(sol.value));
+}
+
 async function usdcBalance(owner: Uint8Array, usdcMint: string): Promise<SolanaToken[]> {
   const ata = b58encode(associatedTokenAddress(owner, b58decode(usdcMint)));
   const usdc = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [ata, { encoding: "base64" }]).catch(() => ({ value: null }));
@@ -117,7 +135,6 @@ async function usdcBalance(owner: Uint8Array, usdcMint: string): Promise<SolanaT
   const raw = Uint8Array.from(atob(usdc.value.data[0]), (ch) => ch.charCodeAt(0));
   if (raw.length < 72) return [];
   const amount = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getBigUint64(64, true);
-  if (amount === 0n) return [];
   return [{ mint: usdcMint, amount: amount.toString(), decimals: 6, symbol: "USDC" }];
 }
 
@@ -133,8 +150,9 @@ async function tokenBalances(owner: Uint8Array, usdcMint: string): Promise<Solan
     for (const row of page.value ?? []) {
       const info = row.account?.data?.parsed?.info;
       const amount = info?.tokenAmount?.amount;
-      if (!info?.mint || amount == null) continue;
-      tokens.push({ mint: info.mint, amount, decimals: info.tokenAmount?.decimals ?? 0, symbol: symbolFor(info.mint) });
+      // A zero balance stays. The home row is how the user reaches Close token account.
+      if (!info?.mint || amount == null || amount === "") continue;
+      tokens.push({ mint: info.mint, amount: String(amount), decimals: info.tokenAmount?.decimals ?? 0, symbol: symbolFor(info.mint) });
     }
   }
   return tokens;
@@ -428,7 +446,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     { label: "Total", value: amountText },
     { label: "Balance after", value: afterText },
   );
-  if (openAta) lines.push({ label: "Token account", value: "Creates the recipient account. Rent comes from the vault." });
+  if (openAta) lines.push({ label: "Token account rent", value: `${formatToken(2_039_280n, 9, 9)} SOL from the vault, to open the recipient account` });
   const preview: SolanaPreview = {
     cluster: overview.clusterLabel,
     address: overview.address,
@@ -1106,19 +1124,20 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
     });
   } catch (e) {
     const text = e instanceof Error ? e.message : String(e);
-    if (/1232|4096|too large|lookup/i.test(text)) {
+    if (/1232|4096|too large|lookup|too many addresses/i.test(text)) {
       throw new Error("This route is too large to wrap through the vault. Try a smaller amount or a more direct pair. Address lookup tables cannot be used on this path.");
     }
     throw e;
   }
-  const outSymbol = outputMint === meta.usdc ? "USDC" : outputMint === USDT_MINT ? "USDT" : outputMint.slice(0, 4);
+  const out = mintMeta(outputMint, overview.tokens);
+  const outText = formatToken(BigInt(quote.outAmount), out.decimals, out.decimals);
   const preview: SolanaPreview = {
     cluster: meta.label,
     address: overview.address,
     nonce: overview.nonce,
     lines: [
-      { label: "You pay", value: `${formatToken(raw, token.decimals)} ${token.symbol}` },
-      { label: "You receive", value: `${formatAmount(quote.outAmount, token.decimals === 0 ? 0 : 6)} ${outSymbol}` },
+      { label: "You pay", value: `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol}` },
+      { label: "You receive", value: `${outText} ${out.symbol}` },
       { label: "Venue", value: routeLabel(quote.routePlan) },
       { label: "Network fee", value: "Paid by the relayer" },
     ],
@@ -1128,8 +1147,8 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   };
   return finishHold(preview, bytes, info, {
     accountId, kind: "swap", symbol: token.symbol,
-    amount: `${formatToken(raw, token.decimals)} ${token.symbol} to ${outSymbol}`,
-    received: formatAmount(quote.outAmount, 6),
+    amount: `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol} to ${out.symbol}`,
+    received: outText,
   });
 }
 
@@ -1432,10 +1451,10 @@ export async function previewImport(accountId: string, index: number, mnemonic =
   const derived = mnemonic.trim() ? keyFromMnemonic(mnemonic, 0) : keyFromPrivate(privateKey);
   rememberImport(derived.secretKey);
   const owner = derived.publicKey;
-  const sol = await rpc<{ value: number }>("getBalance", [b58encode(owner)]).catch(() => ({ value: 0 }));
+  const sol = await lamportsOf(owner);
   const tokens = await tokenBalances(owner, SOLANA_CLUSTERS[await cluster()].usdc);
   const assets: ImportAsset[] = [
-    { kind: "sol", mint: "SOL", amount: BigInt(sol.value || 0), decimals: 9, symbol: "SOL" },
+    { kind: "sol", mint: "SOL", amount: sol, decimals: 9, symbol: "SOL" },
     ...tokens.map((row) => ({
       kind: (row.decimals === 0 ? "nft" : "token") as "nft" | "token",
       mint: row.mint, amount: BigInt(row.amount), decimals: row.decimals, symbol: row.symbol,
@@ -1444,7 +1463,7 @@ export async function previewImport(accountId: string, index: number, mnemonic =
   return {
     address: publicFromSecret(derived.secretKey),
     explanation: QUANTUM_EXPOSURE,
-    sol: String(sol.value || 0),
+    sol: sol.toString(),
     tokens: tokens.map((row) => ({ ...row, nft: row.decimals === 0 })),
     batches: planSweep(assets).length,
   };
@@ -1452,21 +1471,21 @@ export async function previewImport(accountId: string, index: number, mnemonic =
 
 export async function runImport(accountId: string, index: number): Promise<{ signatures: string[] }> {
   const secret = currentImport();
-  try {
+  const signatures: string[] = [];
+  {
     const rec = await vaultRecord(accountId, index);
     const overview = await solanaOverview(rec.identityIndex, accountId);
     if (!overview.exists) throw new Error("Create the vault first, then move the funds in.");
     const info = await relayerInfo();
     if (!info) throw new Error("no relayer");
     const owner = secret.slice(32);
-    const sol = await rpc<{ value: number }>("getBalance", [b58encode(owner)]).catch(() => ({ value: 0 }));
+    const sol = await lamportsOf(owner);
     const tokens = await tokenBalances(owner, SOLANA_CLUSTERS[await cluster()].usdc);
     const assets: ImportAsset[] = [
-      { kind: "sol", mint: "SOL", amount: BigInt(sol.value || 0), decimals: 9, symbol: "SOL" },
+      { kind: "sol", mint: "SOL", amount: sol, decimals: 9, symbol: "SOL" },
       ...tokens.map((row) => ({ kind: (row.decimals === 0 ? "nft" : "token") as "nft" | "token", mint: row.mint, amount: BigInt(row.amount), decimals: row.decimals, symbol: row.symbol })),
     ];
     const batches = planSweep(assets);
-    const signatures: string[] = [];
     for (const batch of batches) {
       if (batch.sol <= 0n && batch.tokens.length === 0) continue;
       const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
@@ -1490,9 +1509,7 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
         writable.push(source, destAta);
         rentForCreates += 2_039_280n;
       }
-      const solNow = batch.sol > 0n
-        ? BigInt((await rpc<{ value: number }>("getBalance", [b58encode(owner)]).catch(() => ({ value: 0 }))).value || 0)
-        : 0n;
+      const solNow = batch.sol > 0n ? await lamportsOf(owner) : 0n;
       const solSend = solNow > rentForCreates ? solNow - rentForCreates : 0n;
       if (solSend > 0n) {
         const data = new Uint8Array(12);
@@ -1515,7 +1532,7 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
         blockhash: b58decode(blockhash.value.blockhash),
         instructions,
         computeUnitLimit: V1_COMPUTE_UNITS,
-        loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+        loadedAccountsDataSizeLimit: SWAP_LOADED_DATA,
       });
       const messageLen = bytes.length - bytes[1] * 64;
       const seed = secret.slice(0, 32);
@@ -1530,10 +1547,9 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
       if (!res.ok || !body.signature) throw new Error(body.error || "the relayer refused the sweep");
       signatures.push(body.signature);
     }
-    return { signatures };
-  } finally {
-    wipeImportedKey();
   }
+  wipeImportedKey();
+  return { signatures };
 }
 
 export async function prepareDappTransactions(accountId: string, index: number, transactions: string[]): Promise<SolanaPreview & { holdId: string; blocked?: string }> {
@@ -1615,6 +1631,17 @@ export async function prepareDappTransactions(accountId: string, index: number, 
   flags.push(...flagsForDeltas(deltas, { SOL: BigInt(overview.sol || "0") }));
   const risk = mergeFlags(flags);
   const lines = [
+    ...(first?.kind === "sol"
+      ? [
+        { label: "Amount", value: `${formatToken(first.lamports, 9, 9)} SOL` },
+        { label: "To", value: b58encode(first.dest) },
+      ]
+      : first?.kind === "spl"
+        ? [
+          { label: "Amount", value: `${first.amount.toString()} token units` },
+          { label: "To", value: b58encode(first.dest) },
+        ]
+        : []),
     { label: "Transactions", value: String(plans.length) },
     { label: "Action", value: first?.kind === "sol" ? "Send SOL from the vault" : first?.kind === "spl" ? "Send a token from the vault" : "Run a program from the vault" },
     ...risk.map((flag) => ({ label: flag.level === "danger" ? "Risk" : "Check", value: flag.text })),
@@ -1762,7 +1789,7 @@ export async function vaultHistory(accountId: string, index: number): Promise<{ 
   const rows = [];
   for (const item of list.slice(0, 12)) {
     try {
-      const tx = await rpc<Parameters<typeof parseChainTransaction>[1]>("getTransaction", [item.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }]);
+      const tx = await rpc<Parameters<typeof parseChainTransaction>[1]>("getTransaction", [item.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1 }]);
       const symbols: Record<string, string> = { [WSOL]: "SOL" };
       for (const token of overview.tokens) symbols[token.mint] = token.symbol;
       const parsed = parseChainTransaction(item.signature, tx, overview.address, symbols);

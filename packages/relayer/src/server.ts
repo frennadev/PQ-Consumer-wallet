@@ -47,6 +47,7 @@ export const RPC_METHODS = new Set([
   "getTokenAccountsByOwner",
   "getSignaturesForAddress",
   "getTransaction",
+  "getBalance",
   "simulateTransaction",
 ]);
 export const RPC_BATCH_LIMIT = 8;

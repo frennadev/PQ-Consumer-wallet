@@ -99,9 +99,9 @@ describe("Solana swap transaction", () => {
       inner,
       lookups,
     });
-    expect(bytes.length).toBeLessThanOrEqual(1232);
-    expect(bytes[0]).toBe(1);
-    expect(bytes[1 + 64]).toBe(0x80);
+    expect(bytes.length).toBeLessThanOrEqual(4096);
+    expect(bytes.length).toBeGreaterThan(1232);
+    expect(bytes[0]).toBe(0x81);
     // The live route does not fit, and the system program will not debit the vault.
     // The swap withdraws to the signing key and Jupiter runs from there.
     const user = Keypair.generate().publicKey;

@@ -149,6 +149,27 @@ describe("chain history", () => {
     }, vaultKey);
     expect(swapped?.title).toBe("Swapped 0.02 SOL for 1.2 USDC");
     expect(swapped?.detail).toBe("Swap");
+    const usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const usdt = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+    const tokenSwap = parseChainTransaction("usdc-usdt", {
+      slot: 7,
+      meta: {
+        err: null,
+        preBalances: [0, 20_000_000],
+        postBalances: [0, 20_000_000],
+        preTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "500000", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+        ],
+        postTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "496600", decimals: 6 } },
+        ],
+      },
+      transaction: { message: { accountKeys: ["relayer", vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(tokenSwap?.title).toBe("Swapped 0.5 USDC for 0.4966 USDT");
+    expect(tokenSwap?.detail).toBe("Swap");
     expect(parseSignatureList([{ signature: "abc", slot: 3, err: null }])).toEqual([{ signature: "abc", slot: 3, err: false }]);
   });
 });
