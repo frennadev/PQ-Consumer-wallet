@@ -215,6 +215,86 @@ describe("dapp wrap", () => {
     expect(small[0]).not.toBe(0x81);
     expect(small.length).toBeLessThanOrEqual(1232);
   });
+
+  it("pays nested System and ATA funding from the purse and keeps the owner", () => {
+    const purse = findPursePda(vault).address;
+    const router = new Uint8Array(32).fill(12);
+    const system = b58decode(SYSTEM_PROGRAM);
+    const token = b58decode(TOKEN_PROGRAM);
+    const ata = new Uint8Array(32).fill(10);
+    const mint = new Uint8Array(32).fill(11);
+    const authority = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(1),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: token, signer: false, writable: false },
+        { key: system, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(authority[0].accounts[0].key)).toBe(b58encode(vault));
+    const created = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(2),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: vault, signer: true, writable: true },
+        { key: other, signer: false, writable: true },
+        { key: system, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(created[0].accounts[0].key)).toBe(b58encode(vault));
+    expect(b58encode(created[0].accounts[1].key)).toBe(b58encode(purse));
+    expect(created[0].accounts[1].signer).toBe(true);
+    const wrapped = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(1),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: ata, signer: false, writable: true },
+        { key: system, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(wrapped[0].accounts[0].key)).toBe(b58encode(purse));
+    const nestedAta = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(1),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: ata, signer: false, writable: true },
+        { key: vault, signer: true, writable: true },
+        { key: mint, signer: false, writable: false },
+        { key: system, signer: false, writable: false },
+        { key: token, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(nestedAta[0].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(nestedAta[0].accounts[2].key)).toBe(b58encode(vault));
+    const transfer = new Uint8Array(9);
+    transfer[0] = 3;
+    const tokenMove = payWithPurse([{
+      program: token,
+      data: transfer,
+      accounts: [
+        { key: ata, signer: false, writable: true },
+        { key: other, signer: false, writable: true },
+        { key: vault, signer: true, writable: true },
+      ],
+    }], vault, purse);
+    expect(b58encode(tokenMove[0].accounts[2].key)).toBe(b58encode(vault));
+    const closed = payWithPurse([{
+      program: token,
+      data: Uint8Array.of(9),
+      accounts: [
+        { key: ata, signer: false, writable: true },
+        { key: vault, signer: false, writable: true },
+        { key: vault, signer: true, writable: true },
+      ],
+    }], vault, purse);
+    expect(b58encode(closed[0].accounts[1].key)).toBe(b58encode(purse));
+    expect(closed[0].accounts[1].signer).toBe(false);
+    expect(b58encode(closed[0].accounts[2].key)).toBe(b58encode(vault));
+  });
 });
 
 describe("risk flags", () => {

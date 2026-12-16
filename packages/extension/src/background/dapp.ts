@@ -8,6 +8,7 @@ import type { ApprovalRequest } from "../shared/types.js";
 import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
 import * as solana from "./solana.js";
 import { isVaultDomain, b58decode } from "../shared/solana-vault.js";
+import { isJupiterHost } from "../shared/solana-swap.js";
 
 // Wallet API error codes (starknet-io/types-js).
 export const ERR = {
@@ -363,6 +364,19 @@ export async function handleRequest(origin: string, type: string, params: any): 
       return true;
     }
 
+    case "solana_jupiterOrder": {
+      await solana.rememberChain(origin, "solana");
+      if (!isJupiterHost(origin)) return null;
+      if (!(await hasGrant(origin)) || !(await wallet.isUnlocked())) return null;
+      const acc = await selectedAccount();
+      if (!acc) return null;
+      try {
+        return await solana.jupiterLiteOrder(String(params?.url ?? ""), acc.id, acc.keyIndex, String(params?.body ?? ""));
+      } catch {
+        return null;
+      }
+    }
+
     case "solana_signTransaction": {
       await solana.rememberChain(origin, "solana");
       if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
@@ -380,7 +394,9 @@ export async function handleRequest(origin: string, type: string, params: any): 
         });
         throw new WalletApiError(ERR.USER_REFUSED_OP, preview.blocked || "This transaction cannot be wrapped through the vault.");
       }
-      const send = params?.send !== false;
+      // jup.ag submits the signed bytes to its own order engine, which rejects a
+      // vault-wrapped transaction. The relayer broadcasts it here instead.
+      const send = isJupiterHost(origin) ? true : params?.send !== false;
       return askUser({
         id: newId(), origin, kind: "solanaTx", accountId: acc.id,
         vault: preview.address,

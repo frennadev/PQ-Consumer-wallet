@@ -322,21 +322,89 @@ function acceptSigners(tx: ParsedTx, vault: Uint8Array, body: ParsedIx[]): strin
   return null;
 }
 
+function isProgram(account: ParsedAccount | undefined, id: string): boolean {
+  return !!account && b58encode(account.key) === id;
+}
+
+function isTokenProgramAccount(account: ParsedAccount | undefined): boolean {
+  return isProgram(account, TOKEN_PROGRAM) || isProgram(account, TOKEN_2022_PROGRAM);
+}
+
 /**
- * The purse pays SOL. The vault data account stays the token owner and the
- * user/authority on every other program. Replacing that slot makes Kamino and
- * Raydium reject the route.
+ * Associated Token create, at any offset in an outer account list:
+ * payer, new account, owner, mint, System program, token program.
+ * The payer funds the account. The owner stays the vault.
+ */
+function ataLayout(ix: ParsedIx, vault: Uint8Array): { payers: Set<number>; owners: Set<number> } {
+  const payers = new Set<number>();
+  const owners = new Set<number>();
+  for (let i = 0; i + 5 < ix.accounts.length; i++) {
+    if (!isProgram(ix.accounts[i + 4], SYSTEM_PROGRAM) || !isTokenProgramAccount(ix.accounts[i + 5])) continue;
+    owners.add(i + 2);
+    const payer = ix.accounts[i];
+    if (payer && same(payer.key, vault) && payer.writable && payer.signer) payers.add(i);
+  }
+  return { payers, owners };
+}
+
+/**
+ * Accounts this instruction uses to fund lamports. Direct System and ATA
+ * calls use account 0. A token close pays rent to account 1. A nested call
+ * hands the outer instruction's own accounts to System or ATA: a writable
+ * signer followed by a writable destination, with the System program beside
+ * that pair or with an earlier copy of the vault left as the owner.
+ */
+export function lamportSourceIndexes(ix: ParsedIx, vault: Uint8Array): number[] {
+  const program = b58encode(ix.program);
+  const sources = new Set<number>();
+  const isVault = (index: number) => {
+    const account = ix.accounts[index];
+    return !!account && same(account.key, vault);
+  };
+  if (program === SYSTEM_PROGRAM) {
+    if (isVault(0)) sources.add(0);
+    return [...sources];
+  }
+  if (program === ATA_PROGRAM) {
+    if (isVault(0)) sources.add(0);
+    return [...sources];
+  }
+  if (program === TOKEN_PROGRAM || program === TOKEN_2022_PROGRAM) {
+    if (ix.data[0] === 9 && isVault(1)) sources.add(1);
+    return [...sources];
+  }
+  const layout = ataLayout(ix, vault);
+  for (const index of layout.payers) sources.add(index);
+  const hasSystem = ix.accounts.some((account) => isProgram(account, SYSTEM_PROGRAM));
+  if (!hasSystem) return [...sources];
+  const vaultIndexes: number[] = [];
+  ix.accounts.forEach((account, index) => { if (same(account.key, vault)) vaultIndexes.push(index); });
+  for (let i = 0; i + 1 < ix.accounts.length; i++) {
+    if (layout.owners.has(i) || sources.has(i)) continue;
+    const from = ix.accounts[i];
+    const to = ix.accounts[i + 1];
+    if (!from.writable || !from.signer || !same(from.key, vault)) continue;
+    if (!to.writable || same(to.key, vault)) continue;
+    const systemNear = ix.accounts.slice(i + 1, i + 6).some((account) => isProgram(account, SYSTEM_PROGRAM));
+    const earlierVault = vaultIndexes.some((at) => at < i);
+    if (systemNear || earlierVault) sources.add(i);
+  }
+  return [...sources];
+}
+
+/**
+ * The purse pays SOL. The vault stays the token owner and the user authority.
+ * Funding slots are replaced at any depth: a top-level System or ATA payer,
+ * and the outer account an inner program passes down to those programs.
  */
 export function payWithPurse(instructions: ParsedIx[], vault: Uint8Array, purse: Uint8Array): ParsedIx[] {
   return instructions.map((ix) => {
-    const program = b58encode(ix.program);
+    const sources = new Set(lamportSourceIndexes(ix, vault));
+    const close = (b58encode(ix.program) === TOKEN_PROGRAM || b58encode(ix.program) === TOKEN_2022_PROGRAM) && ix.data[0] === 9;
     const accounts = ix.accounts.map((account, index) => {
-      if (!same(account.key, vault)) return account;
-      const paysSol = (program === SYSTEM_PROGRAM || program === ATA_PROGRAM) && index === 0;
-      const receivesSol = (program === TOKEN_PROGRAM || program === TOKEN_2022_PROGRAM) && ix.data[0] === 9 && index === 1;
-      if (paysSol) return { key: purse, signer: true, writable: true };
-      if (receivesSol) return { key: purse, signer: false, writable: true };
-      return account;
+      if (!sources.has(index)) return account;
+      if (close) return { key: purse, signer: false, writable: true };
+      return { key: purse, signer: true, writable: true };
     });
     return { ...ix, accounts };
   });

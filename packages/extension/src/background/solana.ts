@@ -26,7 +26,7 @@ import {
 } from "../shared/solana-ux.js";
 import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileDappWrap, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterOrderQuery, jupiterQuotePath, loadedAccountsMessage, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -899,6 +899,67 @@ export async function jupiterQuote(inputMint: string, outputMint: string, amount
   };
 }
 
+/**
+ * A jup.ag order, rebuilt from the public lite quote and swap-instructions
+ * APIs. The vault is `userPublicKey`. RFQ and JupiterZ are excluded. The
+ * returned transaction is unsigned; the wallet wraps it on the sign request.
+ */
+export async function jupiterLiteOrder(rawUrl: string, accountId: string, index: number, bodyText = ""): Promise<Record<string, unknown> | null> {
+  const query = jupiterOrderQuery(rawUrl, bodyText);
+  if (!query) return null;
+  const rec = await vaultRecord(accountId, index);
+  const overview = await solanaOverview(rec.identityIndex, accountId);
+  if (!overview.address) return null;
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  if (!meta.jupiter) return null;
+  const path = jupiterQuotePath(query.inputMint, query.outputMint, query.amount, null, null, query.slippageBps, undefined, 64, false);
+  const quote = await fetchJupiterQuote(`${meta.jupiter}${path}`);
+  const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      quoteResponse: quote,
+      userPublicKey: overview.address,
+      wrapAndUnwrapSol: true,
+      dynamicComputeUnitLimit: false,
+    }),
+  });
+  if (!ixRes.ok) return null;
+  const route = await ixRes.json() as JupiterSwapInstructions;
+  const instructions = quotedSwapInstructions(route);
+  const ids = instructions.map((ix) => ix.programId);
+  if (rfqRouteMessage(ids)) return null;
+  const lookups = [];
+  for (const key of route.addressLookupTableAddresses ?? []) {
+    lookups.push({ key: b58decode(key), addresses: await lookupTableAddresses(b58decode(key)) });
+  }
+  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const tx = compileQuotedSwap({
+    vault: b58decode(overview.address),
+    blockhash: b58decode(blockhash.value.blockhash),
+    instructions,
+    lookups,
+  });
+  return {
+    inputMint: query.inputMint,
+    outputMint: query.outputMint,
+    inAmount: quote.inAmount,
+    outAmount: quote.outAmount,
+    otherAmountThreshold: quote.otherAmountThreshold ?? quote.outAmount,
+    swapMode: "ExactIn",
+    slippageBps: query.slippageBps,
+    priceImpactPct: quote.priceImpactPct ?? "0",
+    routePlan: quote.routePlan ?? [],
+    router: "metis",
+    swapType: "aggregator",
+    requestId: crypto.randomUUID(),
+    transaction: bytesToBase64(tx),
+    gasless: false,
+    taker: overview.address,
+    mode: "manual",
+  };
+}
+
 function feeMadeRouteUnusable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /8 instructions|32 accounts|1232-byte|another account to sign|no swap instruction|did not return a route|bad swap action/.test(message);
@@ -1765,6 +1826,17 @@ export async function prepareDappTransactions(accountId: string, index: number, 
       };
     }
     plans.push({ plan: read.plan, lookups });
+  }
+  const rfqIds = plans.flatMap((item) => item.plan.kind === "cpi"
+    ? item.plan.instructions.map((ix) => b58encode(ix.program))
+    : []);
+  const rfq = rfqRouteMessage(rfqIds);
+  if (rfq) {
+    return {
+      cluster: overview.clusterLabel, address: overview.address, nonce: overview.nonce,
+      lines: [{ label: "JupiterZ", value: rfq }],
+      signatures: [], feePayer: "", simulation: rfq, holdId: "", blocked: rfq,
+    };
   }
   const info = await relayerInfo();
   const pq = schemeOf(rec.scheme);

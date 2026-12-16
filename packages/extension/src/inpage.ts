@@ -263,6 +263,13 @@ function sameVault(account?: { address?: string }) {
   }
 }
 
+function onJupiter(): boolean {
+  const host = window.location?.hostname?.toLowerCase() ?? "";
+  return host === "jup.ag" || host.endsWith(".jup.ag");
+}
+
+let lastJupSignature = "";
+
 async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> {
   const prepared = await request({
     type: "solana_signTransaction",
@@ -272,8 +279,13 @@ async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ 
   const txs = prepared?.transactions ?? [];
   const sigs = prepared?.signatures ?? [];
   return txs.map((tx, i) => {
+    if (onJupiter() && sigs[i]) lastJupSignature = sigs[i];
     if (!tx) {
       if (send) return { signedTransaction: new Uint8Array(), signature: b58(sigs[i] ?? "") };
+      // jup.ag's order engine cannot submit a vault transaction. The relayer
+      // already broadcast it. Hand the original bytes back so the page can
+      // finish, and answer its execute call with the real signature.
+      if (onJupiter() && sigs[i]) return { signedTransaction: transactions[i], signature: b58(sigs[i]) };
       throw new Error("Submitted. This app cannot read the larger transaction format. The wallet already sent it.");
     }
     const signedTransaction = b64ToBytes(tx);
@@ -282,6 +294,46 @@ async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ 
     }
     return { signedTransaction, signature: b58(sigs[i] ?? "") };
   });
+}
+
+function jupApiPath(url: string, part: "/order" | "/execute"): boolean {
+  try {
+    const parsed = new URL(url, window.location.href);
+    const host = parsed.hostname.toLowerCase();
+    const jupiter = host === "api.jup.ag" || host === "lite-api.jup.ag" || host === "jup.ag" || host.endsWith(".jup.ag");
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return jupiter && path.endsWith(part);
+  } catch {
+    return false;
+  }
+}
+
+// jup.ag's order API returns 400 for a vault taker, or a JupiterZ route the
+// vault cannot sign. Rebuild that order from the lite quote API instead.
+if (typeof window.fetch === "function") {
+  const pageFetch = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (onJupiter() && jupApiPath(url, "/order")) {
+      let body = "";
+      if (typeof init?.body === "string") body = init.body;
+      try {
+        const built = await request({ type: "solana_jupiterOrder", params: { url, body } });
+        if (built && typeof built === "object" && typeof built.transaction === "string") {
+          return new Response(JSON.stringify(built), { status: 200, headers: { "content-type": "application/json" } });
+        }
+      } catch { /* the site's own order call still runs */ }
+    }
+    if (onJupiter() && jupApiPath(url, "/execute") && lastJupSignature) {
+      const signature = lastJupSignature;
+      lastJupSignature = "";
+      return new Response(JSON.stringify({ status: "Success", signature, code: 0 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return pageFetch(input, init);
+  };
 }
 
 const registerWith = (api: { register?: (w: unknown) => unknown } | undefined) => {

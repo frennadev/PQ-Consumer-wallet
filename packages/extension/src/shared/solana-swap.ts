@@ -17,9 +17,16 @@ export const SWAP_CU_PRICE = 1_000n;
 export const SWAP_LOADED_DATA = 8 * 1024 * 1024;
 /**
  * Whirlpool's program data is 10 MiB, so every Whirlpool route exceeds the
- * 8 MiB loaded-accounts cap the relayer allows. Jupiter's label for that dex.
+ * 8 MiB loaded-accounts cap the relayer allows. JupiterRfqV2 is the Metis
+ * RFQ label. JupiterZ itself is not a Metis dex: the lite quote API never
+ * returns it. Ultra's order API does, and that route needs the maker's signature.
  */
-export const ROUTE_EXCLUDED_DEXES = ["Whirlpool"];
+export const ROUTE_EXCLUDED_DEXES = ["Whirlpool", "JupiterRfqV2"];
+/** Ultra RFQ order engine. Rewrapping drops the maker signature. */
+export const JUPITERZ_PROGRAM = "61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH";
+/** Metis RFQ program. Same maker-signature problem as JupiterZ. */
+export const JUPITER_RFQ_PROGRAM = "fd3nMFYTQjX1yr5ER8u7tPdHJB7qt8RpDpNtLQX2Br5";
+export const JUPITERZ_MESSAGE = "This is a JupiterZ quote. It needs the market maker's signature, which a vault cannot add. Use a standard Jupiter route instead.";
 export const ROUTE_TOO_LARGE = "This route's programs do not fit in the 8 MiB limit. Try a smaller amount or a different pair.";
 /** Same cost as SWAP_CU_PRICE micro-lamports across SWAP_CU_LIMIT units. v1 wants the total. */
 const SWAP_PRIORITY_LAMPORTS = Number(SWAP_CU_PRICE * BigInt(SWAP_CU_LIMIT) / 1_000_000n);
@@ -69,6 +76,7 @@ export interface SwapLeg { symbol: string; amount: string; decimals: number; min
 export interface JupiterAccount { pubkey: string; isSigner: boolean; isWritable: boolean }
 export interface JupiterInstruction { programId: string; accounts: JupiterAccount[]; data: string }
 export interface JupiterSwapInstructions {
+  computeBudgetInstructions?: JupiterInstruction[] | null;
   setupInstructions?: JupiterInstruction[] | null;
   swapInstruction: JupiterInstruction;
   cleanupInstruction?: JupiterInstruction | null;
@@ -591,13 +599,109 @@ export function feeMintDisplay(mint: string, decimals?: number): { symbol: strin
  * charges nothing. `instructionVersion=V2` is added only with a fee, and only
  * for a Token-2022 fee mint.
  */
-export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS, excludeDexes: string[] = ROUTE_EXCLUDED_DEXES): string {
+export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS, excludeDexes: string[] = ROUTE_EXCLUDED_DEXES, maxAccounts = 32, directOnly = true): string {
   const fee = feeBps && feeBps > 0 ? `&platformFeeBps=${feeBps}` : "";
   const version = fee && instructionVersion === "V2" ? "&instructionVersion=V2" : "";
   const slip = slippageBpsOf(slippageBps);
   const excluded = excludeDexes.filter(Boolean);
   const without = excluded.length ? `&excludeDexes=${encodeURIComponent(excluded.join(","))}` : "";
-  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=${slip}&onlyDirectRoutes=true&maxAccounts=32${without}${fee}${version}`;
+  const accounts = maxAccounts >= 8 && maxAccounts <= 64 ? maxAccounts : 32;
+  const direct = directOnly ? "&onlyDirectRoutes=true" : "";
+  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=${slip}${direct}&maxAccounts=${accounts}${without}${fee}${version}`;
+}
+
+/** jup.ag and its subdomains. The order API on those pages is rebuilt from the lite quote. */
+export function isJupiterHost(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return host === "jup.ag" || host.endsWith(".jup.ag");
+  } catch {
+    return false;
+  }
+}
+
+export function rfqRouteMessage(ids: string[]): string | null {
+  for (const id of ids) {
+    if (id === JUPITERZ_PROGRAM || id === JUPITER_RFQ_PROGRAM) return JUPITERZ_MESSAGE;
+  }
+  return null;
+}
+
+export interface JupiterOrderQuery {
+  inputMint: string;
+  outputMint: string;
+  amount: string;
+  taker: string;
+  slippageBps: number;
+}
+
+/** Parameters from a jup.ag `/order` request. The body fills anything the query omitted. */
+export function jupiterOrderQuery(url: string, body?: string): JupiterOrderQuery | null {
+  let parsed: URL;
+  try { parsed = new URL(url); }
+  catch { return null; }
+  const host = parsed.hostname.toLowerCase();
+  const jupiterApi = host === "api.jup.ag" || host === "lite-api.jup.ag" || host === "jup.ag" || host.endsWith(".jup.ag");
+  if (!jupiterApi || !parsed.pathname.includes("/order")) return null;
+  let extra: Record<string, unknown> = {};
+  if (body) {
+    try {
+      const json = JSON.parse(body) as Record<string, unknown>;
+      if (json && typeof json === "object") extra = json;
+    } catch { /* query string only */ }
+  }
+  const read = (key: string) => {
+    const fromQuery = parsed.searchParams.get(key);
+    if (fromQuery) return fromQuery;
+    const value = extra[key];
+    return typeof value === "string" || typeof value === "number" ? String(value) : "";
+  };
+  const inputMint = read("inputMint");
+  const outputMint = read("outputMint");
+  const amount = read("amount");
+  const taker = read("taker") || read("userPublicKey");
+  const slippage = Number(read("slippageBps") || "50");
+  if (!inputMint || !outputMint || !/^[0-9]+$/.test(amount)) return null;
+  return { inputMint, outputMint, amount, taker, slippageBps: Number.isFinite(slippage) && slippage > 0 ? slippage : 50 };
+}
+
+/**
+ * Unsigned swap the jup.ag page hands back to the wallet. The vault is the
+ * fee payer and the only signer. The wallet then wraps these instructions.
+ */
+export function compileQuotedSwap(args: {
+  vault: Uint8Array;
+  blockhash: Uint8Array;
+  instructions: JupiterInstruction[];
+  lookups?: AddressLookup[];
+}): Uint8Array {
+  const vaultKey = b58encode(args.vault);
+  return compileV0({
+    payer: args.vault,
+    blockhash: args.blockhash,
+    lookups: args.lookups,
+    instructions: args.instructions.map((ix) => ({
+      programId: b58decode(ix.programId),
+      data: fromB64(ix.data),
+      keys: ix.accounts.map((account) => ({
+        pubkey: b58decode(account.pubkey),
+        isSigner: account.isSigner && account.pubkey === vaultKey,
+        isWritable: account.isWritable,
+      })),
+    })),
+  });
+}
+
+/** Every instruction Jupiter returned, including setup and cleanup. */
+export function quotedSwapInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return [
+    ...(body.computeBudgetInstructions ?? []),
+    ...(body.setupInstructions ?? []),
+    body.swapInstruction,
+    ...(body.otherInstructions ?? []),
+    body.cleanupInstruction ?? undefined,
+    body.tokenLedgerInstruction ?? undefined,
+  ].filter((ix): ix is JupiterInstruction => !!ix);
 }
 
 /** Simulation text for a route whose programs exceed the loaded-accounts cap. */
