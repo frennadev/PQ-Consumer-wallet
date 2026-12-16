@@ -1,7 +1,7 @@
 // Decisions for the Solana send and swap screens. Pure: no network, no storage.
 // Address checks, the .sol name account, spendable SOL, dust, and quote freshness.
 import { sha256 } from "@noble/hashes/sha2";
-import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
+import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { VAULT_RENT, b58decode, b58encode, findProgramAddress, onCurve } from "./solana-vault.js";
 
 /** SPL Name Service program. The name account is read with getAccountInfo. */
@@ -353,6 +353,13 @@ export function tokenActivity<T extends { kind: "send" | "swap"; amount: string;
 export function canSwapToken(chain: "solana" | "starknet", symbol: string): boolean {
   if (chain === "starknet") return true;
   return symbol.trim().length > 0;
+}
+
+/** Native SOL is the vault balance. A wSOL token account can be closed at any balance; other token accounts only when empty. */
+export function canCloseTokenAccount(args: { chain: string; mint: string; native?: boolean; amount: bigint }): boolean {
+  if (args.chain !== "solana" || args.native) return false;
+  if (args.mint === WSOL) return true;
+  return args.amount === 0n;
 }
 
 /** Solscan page for a mint. Native SOL uses the wrapped-SOL mint. */

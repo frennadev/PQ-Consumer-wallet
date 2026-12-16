@@ -40,6 +40,7 @@ interface ParsedTx {
 
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+const WSOL = "So11111111111111111111111111111111111111112";
 
 function units(raw: bigint, decimals: number): string {
   const neg = raw < 0n;
@@ -58,6 +59,7 @@ function keyAt(keys: unknown[] | undefined, index: number): string {
 }
 
 function tokenName(mint: string, symbols?: Record<string, string>): string {
+  if (mint === WSOL) return "Wrapped SOL";
   if (symbols?.[mint]) return symbols[mint];
   if (mint === USDC) return "USDC";
   if (mint === USDT) return "USDT";

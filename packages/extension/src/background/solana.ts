@@ -24,7 +24,7 @@ import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, submitWithFreshSignature, swapActivityText,
 } from "../shared/solana-ux.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -143,12 +143,12 @@ async function saveVaultRecord(accountId: string, rec: SolanaVaultRecord) {
 function symbolFor(mint: string): string {
   if (mint === SOLANA_CLUSTERS["mainnet-beta"].usdc || mint === SOLANA_CLUSTERS.devnet.usdc) return "USDC";
   if (mint === USDT_MINT) return "USDT";
-  if (mint === WSOL) return "SOL";
+  if (mint === WSOL) return "Wrapped SOL";
   return mint.slice(0, 4);
 }
 
 function mintMeta(mint: string, held: SolanaToken[]): { symbol: string; decimals: number } {
-  if (mint === WSOL) return { symbol: "SOL", decimals: 9 };
+  if (mint === WSOL) return { symbol: "Wrapped SOL", decimals: 9 };
   const row = held.find((item) => item.mint === mint);
   if (row) return { symbol: row.symbol, decimals: row.decimals };
   if (mint === SOLANA_CLUSTERS["mainnet-beta"].usdc || mint === SOLANA_CLUSTERS.devnet.usdc) return { symbol: "USDC", decimals: 6 };
@@ -1160,7 +1160,10 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   if (!ixRes.ok) throw new Error("Jupiter did not return a route for this pair.");
   const route = await ixRes.json() as JupiterSwapInstructions;
   let inner;
-  try { inner = innerSwapInstructions(route); }
+  try {
+    inner = innerSwapInstructions(route);
+    if (outputMint === WSOL) inner = withSolUnwrap(overview.address, inner);
+  }
   catch (e) { throw new Error(e instanceof Error ? e.message : "This route does not fit in the vault."); }
   const routeInner = withoutVaultAtaCreates(overview.address, inner);
   const action = swapCpiAction(vault, routeInner);
@@ -1204,7 +1207,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
       }
     },
   });
-  const out = mintMeta(outputMint, overview.tokens);
+  const out = outputMint === WSOL ? { symbol: "SOL", decimals: 9 } : mintMeta(outputMint, overview.tokens);
   const outText = formatToken(BigInt(quote.outAmount), out.decimals, out.decimals);
   const preview: SolanaPreview = {
     cluster: meta.label,
@@ -1214,6 +1217,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
       { label: "You pay", value: `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol}` },
       { label: "You receive", value: `${outText} ${out.symbol}` },
       ...(missing.length ? [{ label: "Token account rent", value: `${formatToken(rentTotal, 9, 9)} SOL from the vault, to open the output account` }] : []),
+      ...(outputMint === WSOL ? [{ label: "Unwrap", value: "Wrapped SOL is closed into the vault as native SOL" }] : []),
       { label: "Venue", value: routeLabel(quote.routePlan) },
       { label: "Network fee", value: "Paid by the relayer" },
     ],
@@ -1839,7 +1843,8 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     }
   }
   if (!found) throw new Error("This vault has no token account for that mint.");
-  if (found.amount !== 0n) throw new Error("Send the tokens before closing the account. The rent comes back only when it is empty.");
+  const wrapped = mint === WSOL;
+  if (!wrapped && found.amount !== 0n) throw new Error("Send the tokens before closing the account. The rent comes back only when it is empty.");
   const vault = b58decode(overview.address);
   const ata = b58decode(found.address);
   const program = b58decode(found.program);
@@ -1876,11 +1881,17 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     cluster: meta.label,
     address: overview.address,
     nonce: overview.nonce,
-    lines: [
-      { label: "Action", value: "Close an empty token account" },
-      { label: "Token account rent", value: `${rentText} returns to the vault` },
-      { label: "Network fee", value: "Paid by the relayer" },
-    ],
+    lines: wrapped
+      ? [
+        { label: "Action", value: "Unwrap wrapped SOL" },
+        { label: "To the vault", value: `${rentText} native SOL` },
+        { label: "Network fee", value: "Paid by the relayer" },
+      ]
+      : [
+        { label: "Action", value: "Close an empty token account" },
+        { label: "Token account rent", value: `${rentText} returns to the vault` },
+        { label: "Network fee", value: "Paid by the relayer" },
+      ],
     signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
@@ -1906,7 +1917,7 @@ export async function vaultHistory(accountId: string, index: number): Promise<{ 
   for (const item of list.slice(0, 12)) {
     try {
       const tx = await chainTransaction(item.signature);
-      const symbols: Record<string, string> = { [WSOL]: "SOL" };
+      const symbols: Record<string, string> = { [WSOL]: "Wrapped SOL" };
       for (const token of overview.tokens) symbols[token.mint] = token.symbol;
       const parsed = tx ? parseChainTransaction(item.signature, tx, overview.address, symbols) : null;
       if (parsed && parsed.title !== "Vault transaction") rows.push(parsed);

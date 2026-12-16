@@ -121,6 +121,33 @@ export function withoutVaultAtaCreates(vault: string, inner: JupiterInstruction[
   });
 }
 
+/** Close the vault's wrapped-SOL account into the vault. The lamports, including the wrapped balance, become native SOL. */
+export function unwrapVaultSol(vault: string): JupiterInstruction {
+  const ata = b58encode(associatedTokenAddress(b58decode(vault), b58decode(WSOL)));
+  return {
+    programId: TOKEN_PROGRAM,
+    data: btoa(String.fromCharCode(9)),
+    accounts: [
+      { pubkey: ata, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: true, isWritable: false },
+    ],
+  };
+}
+
+/** Append one close of the vault wSOL account when the route has not already closed it. */
+export function withSolUnwrap(vault: string, inner: JupiterInstruction[]): JupiterInstruction[] {
+  const ata = b58encode(associatedTokenAddress(b58decode(vault), b58decode(WSOL)));
+  const closed = inner.some((ix) => {
+    if (ix.programId !== TOKEN_PROGRAM && ix.programId !== TOKEN_2022_PROGRAM) return false;
+    const data = fromB64(ix.data);
+    return data.length === 1 && data[0] === 9 && ix.accounts[0]?.pubkey === ata;
+  });
+  const next = closed ? inner : [...inner, unwrapVaultSol(vault)];
+  if (next.length > 8) throw new Error("this route needs more than 8 instructions");
+  return next;
+}
+
 export function innerSwapInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
   const all = [
     ...(body.setupInstructions ?? []),
