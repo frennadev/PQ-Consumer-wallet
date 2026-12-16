@@ -66,6 +66,7 @@ interface SolanaOverview {
   sol: string;
   tokens: { mint: string; amount: string; decimals: number; symbol: string }[];
   error?: string;
+  unreadable?: boolean;
 }
 
 interface Quote {
@@ -363,7 +364,16 @@ export function SolanaHome({
   useEffect(() => {
     let live = true;
     setRefreshing(true);
-    rpc<SolanaOverview>("solanaOverview", { index, accountId: selected?.id ?? "" }).then((o) => { if (live) setOverview(o); }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); }).finally(() => { if (live) setRefreshing(false); });
+    rpc<SolanaOverview>("solanaOverview", { index, accountId: selected?.id ?? "" }).then((o) => {
+      if (!live) return;
+      if (o.unreadable) {
+        setOverview((prev) => (prev?.exists ? prev : o));
+        setErr(o.error ?? "Could not reach Solana. Try again.");
+        return;
+      }
+      setOverview(o);
+      if (o.error && !o.exists) setErr(o.error);
+    }).catch((e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); }).finally(() => { if (live) setRefreshing(false); });
     if (selected?.id) {
       rpc<SolanaActivity[]>("solanaActivity", { accountId: selected.id }).then((rows) => { if (live) setActivity(rows); }).catch(() => {});
       rpc<{ signature: string; title: string; detail: string; status: string }[]>("solanaHistory", { accountId: selected.id, index }).then((rows) => { if (live) setChainRows(rows); }).catch(() => {});
@@ -462,7 +472,7 @@ export function SolanaHome({
   const showSol = view !== "starknet";
   const showStrk = view === "all";
   const loadingBalance = !overview && !err;
-  const solAmount = overview?.error ? "—" : overview ? solText(overview.sol) : "";
+  const solAmount = overview?.exists ? solText(overview.sol) : overview?.error || overview?.unreadable ? "—" : overview ? solText(overview.sol) : "";
   const rows = (showSol ? 1 + (overview?.tokens.length ?? 0) : 0) + (showStrk && selected ? 1 : 0);
   return (
     <main class="home solana-home">
@@ -534,9 +544,9 @@ export function SolanaHome({
           </span>
         )}
       </Sky>
-      {overview && !overview.exists && !overview.error && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
-      {overview && !overview.exists && <p class="muted small">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>}
-      {overview && !overview.exists && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
+      {overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
+      {overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>}
+      {overview && !overview.exists && !overview.error && !overview.unreadable && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
       {overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
       {overview && (
         <nav class="tiles" aria-label="Actions">

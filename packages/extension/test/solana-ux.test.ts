@@ -5,7 +5,7 @@ import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-v
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, swapActivityText, swapQuoteCopy, tokenActivity, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapQuoteCopy, tokenActivity, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -106,6 +106,40 @@ describe("solana send and quote decisions", () => {
     }).block).toMatch(/too small to create/);
     expect(sendGate({ ...base, raw: "bonfida.sol", domainMissing: true }).block).toMatch(/No \.sol name/);
     expect(sendGate({ ...base, raw: "bonfida.sol", resolved: FEE_PAYER }).address).toBe(FEE_PAYER);
+  });
+
+  it("signs again at approval, including after the review signature has expired", async () => {
+    let slot = 1_000n;
+    const sign = async () => {
+      const expiry = slot + 300n;
+      const out = new Uint8Array(8);
+      new DataView(out.buffer).setBigUint64(0, expiry, true);
+      return out;
+    };
+    const reviewed = await sign();
+    slot += 400n;
+    const sent = await submitWithFreshSignature(sign, async (bytes) => {
+      const expiry = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+      if (expiry <= slot) throw new Error('{"InstructionError":[0,{"Custom":4}]}');
+      return bytes;
+    });
+    expect(Buffer.from(sent)).not.toEqual(Buffer.from(reviewed));
+    expect(new DataView(sent.buffer).getBigUint64(0, true)).toBe(slot + 300n);
+    let tries = 0;
+    slot = 5_000n;
+    const retried = await submitWithFreshSignature(sign, async (bytes) => {
+      tries += 1;
+      const expiry = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+      if (tries === 1) {
+        slot = expiry + 1n;
+        throw new Error("Transaction simulation failed: Error processing Instruction 0: custom program error: 0x4");
+      }
+      if (expiry <= slot) throw new Error("still expired");
+      return "sent";
+    });
+    expect(retried).toBe("sent");
+    expect(tries).toBe(2);
+    expect(isExpiredSpend('{"Custom":4}')).toBe(true);
   });
 
   it("quotes a token pair in that pair's symbols and keeps an added mint", () => {

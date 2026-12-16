@@ -130,6 +130,29 @@ export function formatToken(amount: bigint, decimals: number, maxFrac = 6): stri
   return neg ? `-${body}` : body;
 }
 
+/** Vault error 4: the signed slot deadline is already behind the cluster. */
+export function isExpiredSpend(message: string): boolean {
+  return /custom program error: 0x4\b|"Custom"\s*:\s*4\b/i.test(message);
+}
+
+/**
+ * Sign, then submit. The signature is made inside this call, never taken from an
+ * earlier review. If that submit is expired, sign once more and submit that.
+ */
+export async function submitWithFreshSignature<T>(
+  sign: () => Promise<Uint8Array>,
+  send: (bytes: Uint8Array) => Promise<T>,
+): Promise<T> {
+  const attempt = () => sign().then(send);
+  try {
+    return await attempt();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!isExpiredSpend(message)) throw error;
+    return attempt();
+  }
+}
+
 export interface MintChoice {
   mint: string;
   symbol: string;
