@@ -5,7 +5,7 @@
 import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-vault/kit";
 import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mldsa.js";
 import { readDappTransaction, type DappPlan } from "../shared/solana-dapp.js";
-import { flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
+import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE, type ImportAsset } from "../shared/solana-import.js";
 import { batchProtect, compileProtectTransaction, type ProtectToken } from "../shared/solana-protect.js";
@@ -24,6 +24,7 @@ import {
 import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, submitWithFreshSignature, swapActivityText,
 } from "../shared/solana-ux.js";
+import { lookupAddresses } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
 import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
@@ -1677,6 +1678,31 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
   return { signatures };
 }
 
+function cpiBalanceLines(plan: DappPlan): { label: string; value: string }[] {
+  if (plan.kind !== "cpi") return [];
+  const lines: { label: string; value: string }[] = [];
+  for (const ix of plan.instructions) {
+    const id = b58encode(ix.program);
+    if (id === SYSTEM_PROGRAM && ix.data.length >= 12) {
+      const lamports = new DataView(ix.data.buffer, ix.data.byteOffset + 4, 8).getBigUint64(0, true);
+      lines.push({ label: "SOL move", value: `${formatToken(lamports, 9, 9)} SOL` });
+    }
+    if ((id === TOKEN_PROGRAM || id === TOKEN_2022_PROGRAM) && (ix.data[0] === 3 || ix.data[0] === 12) && ix.data.length >= 9) {
+      const amount = new DataView(ix.data.buffer, ix.data.byteOffset + 1, 8).getBigUint64(0, true);
+      lines.push({ label: "Token move", value: amount.toString() });
+    }
+  }
+  if (!lines.length) lines.push({ label: "Balance changes", value: "Not listed as a plain transfer. Check the programs and the simulation." });
+  return lines;
+}
+
+async function lookupTableAddresses(key: Uint8Array): Promise<Uint8Array[]> {
+  const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(key), { encoding: "base64" }]);
+  if (!info.value?.data?.[0]) throw new Error("An address lookup table could not be loaded.");
+  const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+  return lookupAddresses(raw);
+}
+
 export async function prepareDappTransactions(accountId: string, index: number, transactions: string[]): Promise<SolanaPreview & { holdId: string; blocked?: string }> {
   const rec = await vaultRecord(accountId, index);
   const overview = await solanaOverview(rec.identityIndex, accountId);
@@ -1685,7 +1711,21 @@ export async function prepareDappTransactions(accountId: string, index: number, 
   const plans: DappPlan[] = [];
   for (const tx of transactions) {
     const bytes = Uint8Array.from(atob(tx), (c) => c.charCodeAt(0));
-    const read = readDappTransaction(bytes, vault);
+    let read = readDappTransaction(bytes, vault);
+    if (!read.ok && read.lookupKeys?.length) {
+      try {
+        const tables = [];
+        for (const key of read.lookupKeys) tables.push(await lookupTableAddresses(key));
+        read = readDappTransaction(bytes, vault, tables);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "An address lookup table could not be loaded.";
+        return {
+          cluster: overview.clusterLabel, address: overview.address, nonce: overview.nonce,
+          lines: [{ label: "Cannot wrap", value: message }],
+          signatures: [], feePayer: "", simulation: message, holdId: "", blocked: message,
+        };
+      }
+    }
     if (!read.ok) {
       return {
         cluster: overview.clusterLabel, address: overview.address, nonce: overview.nonce,
@@ -1772,6 +1812,7 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     { label: "Action", value: first?.kind === "sol" ? "Send SOL from the vault" : first?.kind === "spl" ? "Send a token from the vault" : "Run a program from the vault" },
     ...risk.map((flag) => ({ label: flag.level === "danger" ? "Risk" : "Check", value: flag.text })),
     { label: "Programs", value: first?.kind === "cpi" ? first.instructions.map((ix) => programName(b58encode(ix.program))).join(", ") : "Vault" },
+    ...(first?.kind === "cpi" ? cpiBalanceLines(first) : []),
     { label: "Network fee", value: "Paid by the relayer" },
   ];
   const preview: SolanaPreview = {
@@ -1783,10 +1824,14 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
+  const blocked = dappHardBlock(risk);
+  if (blocked || !info || !jobs.length) {
+    return { ...preview, simulation: blocked || preview.simulation || "This transaction cannot be wrapped through the vault.", holdId: "", blocked: blocked || "This transaction cannot be wrapped through the vault." };
+  }
   const reviewed = await simulateBuilt(jobs[0].build);
   jobs[0].bytes = reviewed.bytes;
   preview.simulation = simulationLine(reviewed.err);
-  if (reviewed.err || !info) return { ...preview, holdId: "" };
+  if (reviewed.err) preview.lines = [...preview.lines, { label: "Simulation", value: simulationLine(reviewed.err) }];
   const holdId = crypto.randomUUID();
   held.set(holdId, { bytes: reviewed.bytes, build: jobs[0].build, preview, book: { accountId, kind: "send", symbol: "dapp", amount: `${plans.length} request${plans.length === 1 ? "" : "s"}` } });
   for (const extra of jobs.slice(1)) {

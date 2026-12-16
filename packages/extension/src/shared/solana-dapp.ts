@@ -3,6 +3,13 @@
 import { COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
 import { b58encode } from "./solana-vault.js";
 
+/** What a connected Solana account must list. Jupiter will not call a wallet whose account omits these. */
+export const SOLANA_ACCOUNT_FEATURES = Object.freeze([
+  "solana:signAndSendTransaction",
+  "solana:signTransaction",
+  "solana:signMessage",
+]);
+
 export const WRAP_IX_LIMIT = 8;
 export const WRAP_ACCOUNT_LIMIT = 32;
 
@@ -31,9 +38,10 @@ export type DappPlan =
   | { kind: "spl"; program: Uint8Array; source: Uint8Array; dest: Uint8Array; amount: bigint }
   | { kind: "cpi"; instructions: ParsedIx[] };
 
-export type DappRead = { ok: true; tx: ParsedTx; plan: DappPlan } | { ok: false; message: string };
+export interface LookupRef { key: Uint8Array; writable: number[]; readonly: number[] }
+export type DappRead = { ok: true; tx: ParsedTx; plan: DappPlan } | { ok: false; message: string; lookupKeys?: Uint8Array[] };
 
-const ALT = "This transaction uses an address lookup table. Aetherbase cannot wrap it: the vault has to name every account in the transaction, and a lookup table hides them. The app needs to send a transaction without lookup tables.";
+const ALT = "This transaction uses an address lookup table that could not be loaded. The accounts in that table have to be named in the vault transaction.";
 const FEE = "This transaction's fee payer is not your vault. Aetherbase only wraps transactions that spend from the connected vault, then the relayer pays the network fee.";
 const EXTRA = "This transaction needs a signature from another account besides your vault. Aetherbase cannot add that signature.";
 const V1 = "This transaction uses the v1 packet format. Apps should send a standard legacy or v0 transaction; Aetherbase wraps that into the vault.";
@@ -69,8 +77,8 @@ function u64(data: Uint8Array, offset: number): bigint {
   return new DataView(data.buffer, data.byteOffset + offset, 8).getBigUint64(0, true);
 }
 
-/** Legacy or v0 transaction. v1 and lookup tables come back as a reason, not a throw. */
-export function parseDappTransaction(bytes: Uint8Array): { ok: true; tx: ParsedTx } | { ok: false; message: string } {
+/** Legacy or v0 transaction. Pass the loaded lookup tables, in message order, to name those accounts. */
+export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][]): { ok: true; tx: ParsedTx } | { ok: false; message: string; lookupKeys?: Uint8Array[] } {
   try {
     if (!bytes.length) return { ok: false, message: UNREADABLE };
     if (bytes[0] === 0x81) return { ok: false, message: V1 };
@@ -104,37 +112,99 @@ export function parseDappTransaction(bytes: Uint8Array): { ok: true; tx: ParsedT
       if (index >= keys.length - readonlyUnsigned) return { signer: false, writable: false };
       return { signer: false, writable: true };
     };
-    const instructions: ParsedIx[] = [];
+    const rawIx: { program: number; accounts: number[]; data: Uint8Array }[] = [];
     for (let i = 0; i < nIx.value; i++) {
       if (o >= bytes.length) return { ok: false, message: UNREADABLE };
-      const program = keys[bytes[o]];
-      if (!program) return { ok: false, message: UNREADABLE };
+      const program = bytes[o];
       o += 1;
       const nAcc = readCompact(bytes, o);
       o = nAcc.next;
-      const accounts: ParsedAccount[] = [];
+      const accounts: number[] = [];
       for (let a = 0; a < nAcc.value; a++) {
-        if (bytes[o] >= keys.length) return { ok: false, message: ALT };
-        const key = keys[bytes[o]];
-        if (!key) return { ok: false, message: UNREADABLE };
-        accounts.push({ key, ...flags(bytes[o]) });
+        if (o >= bytes.length) return { ok: false, message: UNREADABLE };
+        accounts.push(bytes[o]);
         o += 1;
       }
       const nData = readCompact(bytes, o);
       o = nData.next;
       if (o + nData.value > bytes.length) return { ok: false, message: UNREADABLE };
-      instructions.push({ program, accounts, data: bytes.slice(o, o + nData.value) });
+      rawIx.push({ program, accounts, data: bytes.slice(o, o + nData.value) });
       o += nData.value;
     }
-    let lookups = 0;
-    if (versioned) {
+    const lookups: LookupRef[] = [];
+    if (versioned && o < bytes.length) {
       const nTables = readCompact(bytes, o);
-      lookups = nTables.value;
-      if (lookups > 0) return { ok: false, message: ALT };
+      o = nTables.next;
+      for (let t = 0; t < nTables.value; t++) {
+        if (o + 32 > bytes.length) return { ok: false, message: tables ? UNREADABLE : ALT };
+        const key = bytes.slice(o, o + 32);
+        o += 32;
+        const nWritable = readCompact(bytes, o);
+        o = nWritable.next;
+        const writable: number[] = [];
+        for (let i = 0; i < nWritable.value; i++) {
+          if (o >= bytes.length) return { ok: false, message: tables ? UNREADABLE : ALT, lookupKeys: [key] };
+          writable.push(bytes[o]);
+          o += 1;
+        }
+        const nReadonly = readCompact(bytes, o);
+        o = nReadonly.next;
+        const readonly: number[] = [];
+        for (let i = 0; i < nReadonly.value; i++) {
+          if (o >= bytes.length) return { ok: false, message: tables ? UNREADABLE : ALT, lookupKeys: [key] };
+          readonly.push(bytes[o]);
+          o += 1;
+        }
+        lookups.push({ key, writable, readonly });
+      }
     }
+    const staticLen = keys.length;
+    const loadedWritable: Uint8Array[] = [];
+    const loadedReadonly: Uint8Array[] = [];
+    if (lookups.length) {
+      if (!tables || tables.length !== lookups.length) {
+        return { ok: false, message: ALT, lookupKeys: lookups.map((row) => row.key) };
+      }
+      for (let t = 0; t < lookups.length; t++) {
+        const addrs = tables[t] ?? [];
+        for (const index of lookups[t].writable) {
+          const key = addrs[index];
+          if (!key || key.length !== 32) return { ok: false, message: ALT };
+          loadedWritable.push(key);
+        }
+      }
+      for (let t = 0; t < lookups.length; t++) {
+        const addrs = tables[t] ?? [];
+        for (const index of lookups[t].readonly) {
+          const key = addrs[index];
+          if (!key || key.length !== 32) return { ok: false, message: ALT };
+          loadedReadonly.push(key);
+        }
+      }
+    }
+    const full = [...keys, ...loadedWritable, ...loadedReadonly];
+    const writableEnd = staticLen + loadedWritable.length;
+    const meta = (index: number): { signer: boolean; writable: boolean } => {
+      if (index < staticLen) return flags(index);
+      if (index < writableEnd) return { signer: false, writable: true };
+      return { signer: false, writable: false };
+    };
+    const instructions: ParsedIx[] = [];
+    for (const ix of rawIx) {
+      const program = full[ix.program];
+      if (!program) return { ok: false, message: lookups.length ? ALT : UNREADABLE };
+      const accounts: ParsedAccount[] = [];
+      for (const index of ix.accounts) {
+        const key = full[index];
+        if (!key) return { ok: false, message: lookups.length && !tables ? ALT : UNREADABLE };
+        accounts.push({ key, ...meta(index) });
+      }
+      instructions.push({ program, accounts, data: ix.data });
+    }
+    if (lookups.length && !tables) return { ok: false, message: ALT, lookupKeys: lookups.map((row) => row.key) };
     return {
       ok: true,
-      tx: { version: versioned ? "v0" : "legacy", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, lookupTables: lookups },
+      tx: { version: versioned ? "v0" : "legacy", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, lookupTables: lookups.length },
     };
   } catch (e) {
     return { ok: false, message: e instanceof Error && e.message.startsWith("This transaction") ? e.message : UNREADABLE };
@@ -160,8 +230,8 @@ function isSplTransfer(ix: ParsedIx, vault: Uint8Array): { program: Uint8Array; 
 }
 
 /** Classify a dapp transaction against the connected vault. */
-export function readDappTransaction(bytes: Uint8Array, vault: Uint8Array): DappRead {
-  const parsed = parseDappTransaction(bytes);
+export function readDappTransaction(bytes: Uint8Array, vault: Uint8Array, tables?: Uint8Array[][]): DappRead {
+  const parsed = parseDappTransaction(bytes, tables);
   if (!parsed.ok) return parsed;
   const tx = parsed.tx;
   if (!same(tx.feePayer, vault)) return { ok: false, message: FEE };

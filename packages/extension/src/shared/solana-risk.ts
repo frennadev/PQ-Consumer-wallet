@@ -63,7 +63,7 @@ export function flagsForInstructions(instructions: InspectedIx[]): RiskFlag[] {
       flags.push({
         level: "warn",
         code: "unknown-program",
-        text: `Unknown program ${ix.program.slice(0, 4)}…${ix.program.slice(-4)}. It is not System, Token, Jupiter, or the vault.`,
+        text: `Unknown program ${ix.program.slice(0, 4)}…${ix.program.slice(-4)}. Check it before you sign. You can still approve it.`,
       });
     }
     const op = u32(ix.data);
@@ -102,6 +102,11 @@ export function flagsForDeltas(deltas: TokenDelta[], balances: Record<string, bi
     }
   }
   return flags;
+}
+
+/** A hard stop. An unknown program is a warning, not one of these. */
+export function dappHardBlock(flags: RiskFlag[]): string | null {
+  return flags.find((flag) => flag.level === "danger")?.text ?? null;
 }
 
 export function mergeFlags(flags: RiskFlag[]): RiskFlag[] {

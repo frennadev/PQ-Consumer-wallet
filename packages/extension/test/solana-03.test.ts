@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
-import { compileLegacy, compileV0 } from "../src/shared/solana-tx.js";
+import { compileLegacy, compileV0, lookupAddresses } from "../src/shared/solana-tx.js";
 import { b58decode, b58encode, solTransferAction } from "../src/shared/solana-vault.js";
-import { readDappTransaction } from "../src/shared/solana-dapp.js";
-import { flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
+import { SOLANA_ACCOUNT_FEATURES, readDappTransaction } from "../src/shared/solana-dapp.js";
+import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
 import { bodyMentionsSecret, paymasterHost, sponsoredDeploy, sponsoredInvoke } from "../src/shared/paymaster.js";
@@ -81,6 +81,41 @@ describe("dapp wrap", () => {
     const read = readDappTransaction(tx, vault);
     expect(read.ok).toBe(false);
     if (!read.ok) expect(read.message).toMatch(/lookup table/);
+  });
+
+  it("uses a loaded lookup table and still blocks a dangerous instruction", () => {
+    expect([...SOLANA_ACCOUNT_FEATURES]).toEqual([
+      "solana:signAndSendTransaction",
+      "solana:signTransaction",
+      "solana:signMessage",
+    ]);
+    const table = new Uint8Array(32).fill(3);
+    const data = new Uint8Array(12);
+    new DataView(data.buffer).setUint32(0, 2, true);
+    new DataView(data.buffer).setBigUint64(4, 5n, true);
+    const v0 = compileV0({
+      payer: vault,
+      blockhash: hash,
+      lookups: [{ key: table, addresses: [other] }],
+      instructions: [{
+        programId: b58decode(SYSTEM_PROGRAM),
+        keys: [
+          { pubkey: vault, isSigner: true, isWritable: true },
+          { pubkey: other, isSigner: false, isWritable: true },
+        ],
+        data,
+      }],
+    });
+    const account = new Uint8Array(56 + 32);
+    account.set(other, 56);
+    const read = readDappTransaction(v0, vault, [lookupAddresses(account)]);
+    expect(read.ok).toBe(true);
+    if (read.ok && read.plan.kind === "sol") expect(read.plan.lamports).toBe(5n);
+    const danger = flagsForInstructions([{ program: SYSTEM_PROGRAM, data: Uint8Array.of(1, 0, 0, 0), accounts: [] }]);
+    expect(dappHardBlock(danger)).toMatch(/new owner/);
+    const unknown = flagsForInstructions([{ program: "Moook87DzJ25dELx3LXJ3dnu5a4ERVFwKo1PWWF4p7Y", data: Uint8Array.of(1), accounts: [] }]);
+    expect(dappHardBlock(unknown)).toBeNull();
+    expect(unknown[0]?.level).toBe("warn");
   });
 });
 

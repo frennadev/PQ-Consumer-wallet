@@ -7,6 +7,7 @@
 //     and starknet.js WalletAccountV5 use. Same name as (1), so get-starknet shows one entry.
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
+import { SOLANA_ACCOUNT_FEATURES } from "./shared/solana-dapp.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -174,11 +175,13 @@ const solanaWallet = Object.freeze({
   features: Object.freeze({
     "standard:connect": Object.freeze({
       version: "1.0.0",
-      async connect() {
-        const result = await request({ type: "solana_connect" }) as { address?: string | null; cluster?: string };
+      async connect(input?: { silent?: boolean }) {
+        const result = await request({ type: "solana_connect", params: { silent: input?.silent === true } }) as { address?: string | null; cluster?: string };
         if (!result?.address) return { accounts: [] };
         const chain = result.cluster === "devnet" ? "solana:devnet" : "solana:mainnet";
-        solanaAccount = Object.freeze({ address: result.address, publicKey: b58(result.address), chains: Object.freeze([chain]), features: Object.freeze(["aetherbase:vault"]) });
+        const publicKey = b58(result.address);
+        if (publicKey.length !== 32) throw new Error("the vault address is not a Solana public key");
+        solanaAccount = Object.freeze({ address: result.address, publicKey, chains: Object.freeze([chain]), features: SOLANA_ACCOUNT_FEATURES });
         const change = Object.freeze({ accounts: [solanaAccount] });
         solanaListeners.forEach((l) => { try { l(change); } catch { /* listener error */ } });
         return { accounts: [solanaAccount] };
@@ -206,7 +209,7 @@ const solanaWallet = Object.freeze({
     "solana:signMessage": Object.freeze({
       version: "1.0.0",
       supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signMessage(...inputs: { message: Uint8Array }[]) {
+      async signMessage(...inputs: { account?: { address?: string }; message: Uint8Array }[]) {
         const out = [];
         for (const input of inputs) {
           let text = "";
@@ -220,21 +223,24 @@ const solanaWallet = Object.freeze({
     "solana:signTransaction": Object.freeze({
       version: "1.0.0",
       supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signTransaction(...inputs: { transaction: Uint8Array }[]) {
+      async signTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
+        for (const input of inputs) sameVault(input.account);
         return signSolana(inputs.map((input) => input.transaction), false);
       },
     }),
     "solana:signAllTransactions": Object.freeze({
       version: "1.0.0",
       supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signAllTransactions(...inputs: { transaction: Uint8Array }[]) {
+      async signAllTransactions(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
+        for (const input of inputs) sameVault(input.account);
         return signSolana(inputs.map((input) => input.transaction), false);
       },
     }),
     "solana:signAndSendTransaction": Object.freeze({
       version: "1.0.0",
       supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signAndSendTransaction(...inputs: { transaction: Uint8Array }[]) {
+      async signAndSendTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
+        for (const input of inputs) sameVault(input.account);
         const signed = await signSolana(inputs.map((input) => input.transaction), true);
         return signed.map((row) => ({ signature: row.signature }));
       },
@@ -249,6 +255,12 @@ function bytesToB64(bytes: Uint8Array): string {
 }
 function b64ToBytes(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+}
+
+function sameVault(account?: { address?: string }) {
+  if (account?.address && solanaAccount && account.address !== solanaAccount.address) {
+    throw new Error("This account is not the connected vault.");
+  }
 }
 
 async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> {
