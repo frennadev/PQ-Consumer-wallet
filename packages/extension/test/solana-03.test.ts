@@ -170,6 +170,35 @@ describe("chain history", () => {
     }, vaultKey);
     expect(tokenSwap?.title).toBe("Swapped 0.5 USDC for 0.4966 USDT");
     expect(tokenSwap?.detail).toBe("Swap");
+    const withRent = parseChainTransaction("rent-swap", {
+      slot: 9,
+      meta: {
+        err: null,
+        preBalances: [0, 30_000_000],
+        postBalances: [754_475, 29_245_525],
+        preTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "400000", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+        ],
+        postTokenBalances: [
+          { mint: usdc, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 6 } },
+          { mint: usdt, owner: vaultKey, uiTokenAmount: { amount: "397278", decimals: 6 } },
+        ],
+      },
+      transaction: { message: { accountKeys: ["signer", vaultKey], instructions: [] } },
+    }, vaultKey);
+    expect(withRent?.title).toBe("Swapped 0.4 USDC for 0.397278 USDT");
+    const wrapped = "So11111111111111111111111111111111111111112";
+    const wsolRow = parseChainTransaction("wsol", {
+      slot: 10,
+      meta: {
+        err: null,
+        preTokenBalances: [{ mint: wrapped, owner: vaultKey, uiTokenAmount: { amount: "0", decimals: 9 } }],
+        postTokenBalances: [{ mint: wrapped, owner: vaultKey, uiTokenAmount: { amount: "500000000", decimals: 9 } }],
+      },
+      transaction: { message: { accountKeys: [vaultKey], instructions: [] } },
+    }, vaultKey, { [wrapped]: "SOL" });
+    expect(wsolRow?.title).toBe("Received 0.5 Wrapped SOL");
     const owner = "BfYYT1wDDBjCjp98q8a2XWfKWSJT9nVKkzfyQ7KXP6LN";
     const ata = "DiWC3oE2TfWeb8EvG3L4CBhPo4BrM6n5jX9PsKXvMx6y";
     const sentToken = parseChainTransaction("spl", {

@@ -9,7 +9,7 @@ import { shortAddr } from "../shared/format.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, spendableLamports, swapQuoteCopy, tokenActivity, usdText, usdToRaw, vaultKeepLine,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, spendableLamports, swapQuoteCopy, tokenActivity, usdText, usdToRaw, vaultKeepLine,
 } from "../shared/solana-ux.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
@@ -233,8 +233,8 @@ export function TokenPage({
       </nav>
       {onCloseAccount && (
         <>
-          <p class="muted small">This token account is empty. Closing it returns its rent to the vault.</p>
-          <Btn kind="ghost" onClick={onCloseAccount}>Close token account</Btn>
+          <p class="muted small">{address === WSOL ? "Closing this account unwraps the wrapped SOL into the vault." : "This token account is empty. Closing it returns its rent to the vault."}</p>
+          <Btn kind="ghost" onClick={onCloseAccount}>{address === WSOL ? "Close wrapped SOL" : "Close token account"}</Btn>
         </>
       )}
       {!swap && <p class="muted small">Swaps aren't available for {symbol} yet.</p>}
@@ -354,7 +354,7 @@ export function SolanaHome({
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [tray, setTray] = useState(false);
-  const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string } | null>(null);
+  const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string; native?: boolean } | null>(null);
   const [sendMint, setSendMint] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [chainRows, setChainRows] = useState<{ signature: string; title: string; detail: string; status: string }[]>([]);
@@ -460,7 +460,7 @@ export function SolanaHome({
         }}
         onSwap={swap ? () => { if (held.chain === "starknet") onStarknet?.("swap", held.symbol); else setTokenSwap(true); } : undefined}
         onReceive={() => { if (held.chain === "starknet") onStarknet?.("receive"); else setReceiving(true); }}
-        onCloseAccount={held.chain === "solana" && held.symbol !== "SOL" && BigInt(held.raw || "0") === 0n ? () => {
+        onCloseAccount={canCloseTokenAccount({ chain: held.chain, mint: held.address, native: held.native, amount: BigInt(held.raw || "0") }) ? () => {
           setErr(null);
           rpc<SolanaPreview & { holdId: string }>("solanaCloseToken", { index, accountId: selected?.id ?? "", mint: held.address })
             .then(setPreview)
@@ -566,12 +566,14 @@ export function SolanaHome({
       )}
       {rows > 0 && (
         <ul class="assets" aria-label="Assets">
-          {showSol && <AssetLine symbol="SOL" note="Solana" amount={solAmount} chain="chainSolana" onOpen={overview ? () => setHeld({ symbol: "SOL", chain: "solana", address: WSOL, addressLabel: "Mint", raw: overview.sol, decimals: 9, balance: solAmount }) : undefined} />}
+          {showSol && <AssetLine symbol="SOL" note="Solana" amount={solAmount} chain="chainSolana" onOpen={overview ? () => setHeld({ symbol: "SOL", chain: "solana", address: WSOL, addressLabel: "Mint", raw: overview.sol, decimals: 9, balance: solAmount, native: true }) : undefined} />}
           {showSol && overview?.tokens.map((t) => {
             const empty = BigInt(t.amount || "0") === 0n;
+            const wrapped = t.mint === WSOL;
             const shown = empty ? "0" : tokenText(t.amount, t.decimals);
+            const note = wrapped ? (empty ? "Empty · close to unwrap" : "Close to unwrap into SOL") : empty ? "Empty · close to reclaim rent" : shortAddr(t.mint);
             return (
-              <AssetLine key={t.mint} symbol={t.symbol} note={empty ? "Empty · close to reclaim rent" : shortAddr(t.mint)} amount={shown} chain="chainSolana" onOpen={() => setHeld({ symbol: t.symbol, chain: "solana", address: t.mint, addressLabel: "Mint", raw: t.amount, decimals: t.decimals, balance: shown })} />
+              <AssetLine key={t.mint} symbol={t.symbol} note={note} amount={shown} chain="chainSolana" onOpen={() => setHeld({ symbol: t.symbol, chain: "solana", address: t.mint, addressLabel: "Mint", raw: t.amount, decimals: t.decimals, balance: shown })} />
             );
           })}
           {showStrk && selected && <AssetLine symbol="STRK" note="Starknet" amount={strkText} chain="chainStarknet" onOpen={() => setHeld({ symbol: "STRK", chain: "starknet", address: CORE_TOKENS.STRK, addressLabel: "Contract", raw: strk ?? "0", decimals: 18, balance: strkText })} />}

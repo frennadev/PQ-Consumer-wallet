@@ -15,6 +15,12 @@ export const SWAP_CU_PRICE = 1_000n;
  * them. 4 MiB was not enough on mainnet. The relayer allows 8 MiB.
  */
 export const SWAP_LOADED_DATA = 8 * 1024 * 1024;
+/**
+ * Whirlpool's program data is 10 MiB, so every Whirlpool route exceeds the
+ * 8 MiB loaded-accounts cap the relayer allows. Jupiter's label for that dex.
+ */
+export const ROUTE_EXCLUDED_DEXES = ["Whirlpool"];
+export const ROUTE_TOO_LARGE = "This route's programs do not fit in the 8 MiB limit. Try a smaller amount or a different pair.";
 /** Same cost as SWAP_CU_PRICE micro-lamports across SWAP_CU_LIMIT units. v1 wants the total. */
 const SWAP_PRIORITY_LAMPORTS = Number(SWAP_CU_PRICE * BigInt(SWAP_CU_LIMIT) / 1_000_000n);
 /** SPL token account. The cluster's rent sysvar says what it costs. */
@@ -113,6 +119,33 @@ export function withoutVaultAtaCreates(vault: string, inner: JupiterInstruction[
     if (data.length !== 1 || data[0] !== 0) return true;
     return ix.accounts[0]?.pubkey !== vault;
   });
+}
+
+/** Close the vault's wrapped-SOL account into the vault. The lamports, including the wrapped balance, become native SOL. */
+export function unwrapVaultSol(vault: string): JupiterInstruction {
+  const ata = b58encode(associatedTokenAddress(b58decode(vault), b58decode(WSOL)));
+  return {
+    programId: TOKEN_PROGRAM,
+    data: btoa(String.fromCharCode(9)),
+    accounts: [
+      { pubkey: ata, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: true, isWritable: false },
+    ],
+  };
+}
+
+/** Append one close of the vault wSOL account when the route has not already closed it. */
+export function withSolUnwrap(vault: string, inner: JupiterInstruction[]): JupiterInstruction[] {
+  const ata = b58encode(associatedTokenAddress(b58decode(vault), b58decode(WSOL)));
+  const closed = inner.some((ix) => {
+    if (ix.programId !== TOKEN_PROGRAM && ix.programId !== TOKEN_2022_PROGRAM) return false;
+    const data = fromB64(ix.data);
+    return data.length === 1 && data[0] === 9 && ix.accounts[0]?.pubkey === ata;
+  });
+  const next = closed ? inner : [...inner, unwrapVaultSol(vault)];
+  if (next.length > 8) throw new Error("this route needs more than 8 instructions");
+  return next;
 }
 
 export function innerSwapInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
@@ -468,11 +501,19 @@ export function feeMintDisplay(mint: string, decimals?: number): { symbol: strin
  * charges nothing. `instructionVersion=V2` is added only with a fee, and only
  * for a Token-2022 fee mint.
  */
-export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS): string {
+export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS, excludeDexes: string[] = ROUTE_EXCLUDED_DEXES): string {
   const fee = feeBps && feeBps > 0 ? `&platformFeeBps=${feeBps}` : "";
   const version = fee && instructionVersion === "V2" ? "&instructionVersion=V2" : "";
   const slip = slippageBpsOf(slippageBps);
-  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=${slip}&onlyDirectRoutes=true&maxAccounts=32${fee}${version}`;
+  const excluded = excludeDexes.filter(Boolean);
+  const without = excluded.length ? `&excludeDexes=${encodeURIComponent(excluded.join(","))}` : "";
+  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=${slip}&onlyDirectRoutes=true&maxAccounts=32${without}${fee}${version}`;
+}
+
+/** Simulation text for a route whose programs exceed the loaded-accounts cap. */
+export function loadedAccountsMessage(error: unknown): string | null {
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : JSON.stringify(error ?? "");
+  return /MaxLoadedAccountsDataSizeExceeded/i.test(text) ? ROUTE_TOO_LARGE : null;
 }
 
 /**

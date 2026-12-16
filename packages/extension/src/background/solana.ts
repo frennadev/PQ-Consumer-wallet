@@ -24,7 +24,7 @@ import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, submitWithFreshSignature, swapActivityText,
 } from "../shared/solana-ux.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -72,9 +72,9 @@ async function compileSigned(args: {
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]),
     relayerInfo(),
   ]);
-  // The slot is read after everything else, and the signatures are made immediately.
-  // Confirmed lags the slot the program sees; processed is the bank's current slot.
-  const slot = await rpc<number>("getSlot", [{ commitment: "processed" }]);
+  // Confirmed, then a deadline only 150 slots out. A simulator or leader a few
+  // dozen slots away still sees the signature inside the program's 300-slot window.
+  const slot = await rpc<number>("getSlot", [{ commitment: "confirmed" }]);
   const expiry = expiryFor(BigInt(slot));
   const program = b58decode(SOLANA_PROGRAM_ID);
   const clusterId = b58decode(genesis);
@@ -143,12 +143,12 @@ async function saveVaultRecord(accountId: string, rec: SolanaVaultRecord) {
 function symbolFor(mint: string): string {
   if (mint === SOLANA_CLUSTERS["mainnet-beta"].usdc || mint === SOLANA_CLUSTERS.devnet.usdc) return "USDC";
   if (mint === USDT_MINT) return "USDT";
-  if (mint === WSOL) return "SOL";
+  if (mint === WSOL) return "Wrapped SOL";
   return mint.slice(0, 4);
 }
 
 function mintMeta(mint: string, held: SolanaToken[]): { symbol: string; decimals: number } {
-  if (mint === WSOL) return { symbol: "SOL", decimals: 9 };
+  if (mint === WSOL) return { symbol: "Wrapped SOL", decimals: 9 };
   const row = held.find((item) => item.mint === mint);
   if (row) return { symbol: row.symbol, decimals: row.decimals };
   if (mint === SOLANA_CLUSTERS["mainnet-beta"].usdc || mint === SOLANA_CLUSTERS.devnet.usdc) return { symbol: "USDC", decimals: 6 };
@@ -483,11 +483,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
       })
       : compile(feePayer, blockhash, datas[0], vault),
   });
-  const bytes = await build();
-  const sim = await rpc<{ value: { err: unknown; logs?: string[] } }>("simulateTransaction", [
-    bytesToBase64(bytes),
-    { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true },
-  ]).catch((e: Error) => ({ value: { err: e.message, logs: [] as string[] } }));
+  const reviewed = await simulateBuilt(build);
   const lines = describeAction(action).filter((line) => line.label !== "From");
   for (const line of lines) {
     if (line.label === "To") line.value = destText;
@@ -506,13 +502,13 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     lines,
     signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
-    simulation: sim.value.err ? `Simulation: ${JSON.stringify(sim.value.err)}` : "Simulation succeeded",
+    simulation: simulationLine(reviewed.err),
     relayer: info?.url,
   };
-  if (sim.value.err || !info) return { ...preview, holdId: "" };
+  if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
   held.set(holdId, {
-    bytes,
+    bytes: reviewed.bytes,
     preview,
     build,
     book: { accountId, kind: "send", symbol, amount: amountText, to: destText },
@@ -1164,7 +1160,10 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   if (!ixRes.ok) throw new Error("Jupiter did not return a route for this pair.");
   const route = await ixRes.json() as JupiterSwapInstructions;
   let inner;
-  try { inner = innerSwapInstructions(route); }
+  try {
+    inner = innerSwapInstructions(route);
+    if (outputMint === WSOL) inner = withSolUnwrap(overview.address, inner);
+  }
   catch (e) { throw new Error(e instanceof Error ? e.message : "This route does not fit in the vault."); }
   const routeInner = withoutVaultAtaCreates(overview.address, inner);
   const action = swapCpiAction(vault, routeInner);
@@ -1208,7 +1207,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
       }
     },
   });
-  const out = mintMeta(outputMint, overview.tokens);
+  const out = outputMint === WSOL ? { symbol: "SOL", decimals: 9 } : mintMeta(outputMint, overview.tokens);
   const outText = formatToken(BigInt(quote.outAmount), out.decimals, out.decimals);
   const preview: SolanaPreview = {
     cluster: meta.label,
@@ -1218,6 +1217,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
       { label: "You pay", value: `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol}` },
       { label: "You receive", value: `${outText} ${out.symbol}` },
       ...(missing.length ? [{ label: "Token account rent", value: `${formatToken(rentTotal, 9, 9)} SOL from the vault, to open the output account` }] : []),
+      ...(outputMint === WSOL ? [{ label: "Unwrap", value: "Wrapped SOL is closed into the vault as native SOL" }] : []),
       { label: "Venue", value: routeLabel(quote.routePlan) },
       { label: "Network fee", value: "Paid by the relayer" },
     ],
@@ -1245,14 +1245,38 @@ function plainSpendError(error: string | undefined): string {
   return error;
 }
 
+function simText(err: unknown): string {
+  if (!err) return "";
+  return typeof err === "string" ? err : JSON.stringify(err);
+}
+
+function simulationLine(err: unknown): string {
+  if (!err) return "Simulation succeeded";
+  const loaded = loadedAccountsMessage(err);
+  if (loaded) return loaded;
+  const plain = plainSpendError(simText(err));
+  if (plain !== simText(err)) return plain;
+  return `Simulation: ${plain}`;
+}
+
+/** Sign for the review. If that signature is already outside the program window, sign once more. */
+async function simulateBuilt(build: () => Promise<Uint8Array>): Promise<{ bytes: Uint8Array; err: unknown }> {
+  let bytes = await build();
+  let err = await simulate(bytes);
+  if (isExpiredSpend(simText(err))) {
+    bytes = await build();
+    err = await simulate(bytes);
+  }
+  return { bytes, err };
+}
+
 async function finishHold(preview: SolanaPreview, bytesOrBuild: Uint8Array | (() => Promise<Uint8Array>), info: { url: string } | null, book?: SolanaBook): Promise<SolanaPreview & { holdId: string }> {
   const build = typeof bytesOrBuild === "function" ? bytesOrBuild : async () => bytesOrBuild;
-  const bytes = await build();
-  const err = await simulate(bytes);
-  preview.simulation = err ? `Simulation: ${typeof err === "string" ? err : JSON.stringify(err)}` : "Simulation succeeded";
-  if (err || !info) return { ...preview, holdId: "" };
+  const reviewed = await simulateBuilt(build);
+  preview.simulation = simulationLine(reviewed.err);
+  if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
-  held.set(holdId, { bytes, preview, book, build });
+  held.set(holdId, { bytes: reviewed.bytes, preview, book, build });
   return { ...preview, holdId };
 }
 
@@ -1753,11 +1777,12 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
-  const err = await simulate(jobs[0].bytes);
-  preview.simulation = err ? `Simulation: ${plainSpendError(typeof err === "string" ? err : JSON.stringify(err))}` : "Simulation succeeded";
-  if (err || !info) return { ...preview, holdId: "" };
+  const reviewed = await simulateBuilt(jobs[0].build);
+  jobs[0].bytes = reviewed.bytes;
+  preview.simulation = simulationLine(reviewed.err);
+  if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
-  held.set(holdId, { bytes: jobs[0].bytes, build: jobs[0].build, preview, book: { accountId, kind: "send", symbol: "dapp", amount: `${plans.length} request${plans.length === 1 ? "" : "s"}` } });
+  held.set(holdId, { bytes: reviewed.bytes, build: jobs[0].build, preview, book: { accountId, kind: "send", symbol: "dapp", amount: `${plans.length} request${plans.length === 1 ? "" : "s"}` } });
   for (const extra of jobs.slice(1)) {
     const id = crypto.randomUUID();
     held.set(id, { bytes: extra.bytes, build: extra.build, preview });
@@ -1818,7 +1843,8 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     }
   }
   if (!found) throw new Error("This vault has no token account for that mint.");
-  if (found.amount !== 0n) throw new Error("Send the tokens before closing the account. The rent comes back only when it is empty.");
+  const wrapped = mint === WSOL;
+  if (!wrapped && found.amount !== 0n) throw new Error("Send the tokens before closing the account. The rent comes back only when it is empty.");
   const vault = b58decode(overview.address);
   const ata = b58decode(found.address);
   const program = b58decode(found.program);
@@ -1855,11 +1881,17 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     cluster: meta.label,
     address: overview.address,
     nonce: overview.nonce,
-    lines: [
-      { label: "Action", value: "Close an empty token account" },
-      { label: "Token account rent", value: `${rentText} returns to the vault` },
-      { label: "Network fee", value: "Paid by the relayer" },
-    ],
+    lines: wrapped
+      ? [
+        { label: "Action", value: "Unwrap wrapped SOL" },
+        { label: "To the vault", value: `${rentText} native SOL` },
+        { label: "Network fee", value: "Paid by the relayer" },
+      ]
+      : [
+        { label: "Action", value: "Close an empty token account" },
+        { label: "Token account rent", value: `${rentText} returns to the vault` },
+        { label: "Network fee", value: "Paid by the relayer" },
+      ],
     signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
@@ -1885,7 +1917,7 @@ export async function vaultHistory(accountId: string, index: number): Promise<{ 
   for (const item of list.slice(0, 12)) {
     try {
       const tx = await chainTransaction(item.signature);
-      const symbols: Record<string, string> = { [WSOL]: "SOL" };
+      const symbols: Record<string, string> = { [WSOL]: "Wrapped SOL" };
       for (const token of overview.tokens) symbols[token.mint] = token.symbol;
       const parsed = tx ? parseChainTransaction(item.signature, tx, overview.address, symbols) : null;
       if (parsed && parsed.title !== "Vault transaction") rows.push(parsed);

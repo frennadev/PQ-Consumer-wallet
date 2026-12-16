@@ -40,6 +40,7 @@ interface ParsedTx {
 
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+const WSOL = "So11111111111111111111111111111111111111112";
 
 function units(raw: bigint, decimals: number): string {
   const neg = raw < 0n;
@@ -58,6 +59,7 @@ function keyAt(keys: unknown[] | undefined, index: number): string {
 }
 
 function tokenName(mint: string, symbols?: Record<string, string>): string {
+  if (mint === WSOL) return "Wrapped SOL";
   if (symbols?.[mint]) return symbols[mint];
   if (mint === USDC) return "USDC";
   if (mint === USDT) return "USDT";
@@ -170,14 +172,15 @@ export function parseChainTransaction(signature: string, raw: ParsedTx, vault: s
   let detail = hit?.detail;
   const gained = tokens.find(([, row]) => row.delta > 0n);
   const spent = tokens.find(([, row]) => row.delta < 0n);
-  if (solDelta < 0n && gained) {
+  if (spent && gained) {
+    // Rent for the output token account also leaves the vault as SOL. That is not the swap input.
+    title = `Swapped ${units(-spent[1].delta, spent[1].decimals)} ${tokenName(spent[0], symbols)} for ${units(gained[1].delta, gained[1].decimals)} ${tokenName(gained[0], symbols)}`;
+    detail = "Swap";
+  } else if (solDelta < 0n && gained) {
     title = `Swapped ${units(-solDelta, 9)} SOL for ${units(gained[1].delta, gained[1].decimals)} ${tokenName(gained[0], symbols)}`;
     detail = "Swap";
   } else if (solDelta > 0n && spent) {
     title = `Swapped ${units(-spent[1].delta, spent[1].decimals)} ${tokenName(spent[0], symbols)} for ${units(solDelta, 9)} SOL`;
-    detail = "Swap";
-  } else if (spent && gained) {
-    title = `Swapped ${units(-spent[1].delta, spent[1].decimals)} ${tokenName(spent[0], symbols)} for ${units(gained[1].delta, gained[1].decimals)} ${tokenName(gained[0], symbols)}`;
     detail = "Swap";
   } else if (tokens.length === 1) {
     const [mint, row] = tokens[0];

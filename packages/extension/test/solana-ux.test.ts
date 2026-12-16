@@ -5,7 +5,7 @@ import { VAULT_RENT, b58decode, splTransferAction } from "../src/shared/solana-v
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapQuoteCopy, tokenActivity, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapQuoteCopy, tokenActivity, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -140,6 +140,13 @@ describe("solana send and quote decisions", () => {
     expect(retried).toBe("sent");
     expect(tries).toBe(2);
     expect(isExpiredSpend('{"Custom":4}')).toBe(true);
+  });
+
+  it("closes a wrapped SOL account at any balance and never the native SOL row", () => {
+    expect(canCloseTokenAccount({ chain: "solana", mint: WSOL, native: true, amount: 0n })).toBe(false);
+    expect(canCloseTokenAccount({ chain: "solana", mint: WSOL, amount: 400_000_000n })).toBe(true);
+    expect(canCloseTokenAccount({ chain: "solana", mint: USDC, amount: 0n })).toBe(true);
+    expect(canCloseTokenAccount({ chain: "solana", mint: USDC, amount: 1n })).toBe(false);
   });
 
   it("quotes a token pair in that pair's symbols and keeps an added mint", () => {

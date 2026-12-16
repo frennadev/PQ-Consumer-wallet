@@ -11,8 +11,14 @@ export const FALCON_SIG = 666;
 export const SIGN_DOMAIN = "aetherbase-vault-v1";
 /** Program id, cluster genesis, and a real expiry. v1 signatures still verify on chain. */
 export const SIGN_DOMAIN_V2 = "aetherbase-vault-v2";
-/** About two minutes. Solana slots are ~400 ms. */
+/** The program rejects a v2 deadline further than this many slots ahead of its own clock. */
 export const MAX_EXPIRY_SLOTS = 300n;
+/**
+ * Deadline used by the wallet. Half the program window, so a node a little behind
+ * the slot we read still sees expiry - slot <= MAX_EXPIRY_SLOTS, and a node a little
+ * ahead still sees the deadline in the future. Slots are about 400 ms.
+ */
+export const EXPIRY_MARGIN_SLOTS = 150n;
 export const INIT_DOMAIN = "aetherbase-vault-init-v1";
 export const STAGE_DOMAIN = "aetherbase-vault-stage-v1";
 export const MAX_CPI_IX = 8;
@@ -119,11 +125,11 @@ export function spendMessage(vault: Uint8Array, tag: number, nonce: bigint, expi
   return concat(text(SIGN_DOMAIN), digest);
 }
 
-/** Slot deadline for a v2 spend. expiry 0 is the old "never" value and is refused. */
+/** Slot deadline for a v2 spend. Stays inside the program window from a confirmed slot. */
 export function expiryFor(slot: bigint): bigint {
   if (slot < 0n) throw new Error("expiry is required");
-  const expiry = slot + MAX_EXPIRY_SLOTS;
-  if (expiry <= 0n || expiry <= slot) throw new Error("expiry is required");
+  const expiry = slot + EXPIRY_MARGIN_SLOTS;
+  if (expiry <= 0n || expiry <= slot || expiry - slot > MAX_EXPIRY_SLOTS) throw new Error("expiry is required");
   return expiry;
 }
 
