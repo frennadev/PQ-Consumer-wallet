@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aether_vault::{
-    bind_message, cpi_binding, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
+    bind_message, cpi_binding, find_purse_pda, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
     E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON, E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN, MLDSA_SIG_LEN, OFF_RENT_PAYER,
     SIGN_DOMAIN, SIGN_DOMAIN_V2, STAGE_DOMAIN, VAULT_LEN, VAULT_LEN_MLDSA,
 };
@@ -485,6 +485,29 @@ fn hybrid_vault_on_local_svm() {
     assert_eq!(account(&sent, &dest).lamports, 1_001_000);
     assert_eq!(account(&sent, &payer).lamports, payer_after_init, "fee payer cannot move vault funds, and this spend does not charge it");
     assert_eq!(nonce_of(&account(&sent, &vault).data), 1);
+
+    // Same signature, from the pre-send vault. The fourth account is the purse, not the fee payer.
+    let (purse_bytes, _) = find_purse_pda(&ID_BYTES, vault.as_array()).unwrap();
+    let purse = Pubkey::new_from_array(purse_bytes);
+    let purse_rent = rent(0);
+    let via_purse = vm.process_instruction(
+        &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, vec![
+            meta_vault(vault),
+            AccountMeta::new(dest, false),
+            AccountMeta::new_readonly(system, false),
+            AccountMeta::new(purse, false),
+        ]),
+        &[
+            (vault, vault_account.clone()),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, purse_rent)),
+        ],
+    );
+    assert_ok(&via_purse);
+    assert_eq!(account(&via_purse, &vault).lamports, rent(VAULT_LEN), "the data account keeps only its rent");
+    assert_eq!(account(&via_purse, &purse).lamports, purse_rent + 2_000_000 - 1_000);
+    assert_eq!(account(&via_purse, &dest).lamports, 1_001_000);
 
     let replay = vm.process_instruction(
         &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, sol_accounts_meta),
