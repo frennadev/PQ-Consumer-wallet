@@ -1,9 +1,10 @@
 # AetherBase privacy policy
 
-Last updated: December 11, 2026
+Last updated: December 17, 2026
 
-AetherBase is a browser extension wallet for Starknet. It has no servers and no accounts with us.
-We (the developers) receive no data from it.
+AetherBase is a non-custodial browser extension wallet for Solana and Starknet. There are no accounts
+with us, and your keys never reach us. We run one server, the relayer, which some features send
+requests to. What it receives is listed below.
 
 ## What stays on your device
 
@@ -14,7 +15,28 @@ We (the developers) receive no data from it.
 - **Your settings, account list and the websites you allowed to connect.** Stored in the
   extension's local storage.
 
-## What leaves your device, and to whom
+## What our relayer receives
+
+The relayer (`aether-relayer.onrender.com`) is our own server, hosted on Render. It receives your IP
+address with every request, as any server does, and holds it in memory to limit how often it can be
+called.
+
+- **Solana.** On Solana mainnet the extension reads balances and activity, looks up .sol names and
+  sends transactions through the relayer. These requests contain your Solana addresses and the
+  transactions you sign, all of which are public on Solana anyway. The relayer passes them to a
+  Solana RPC provider and pays the network fee on vault transactions. If it does not answer, your
+  activity is read from `solana-rpc.publicnode.com` instead.
+- **Sponsored Starknet transactions.** If you choose to have a Starknet network fee paid for you, the
+  transaction goes through the relayer to AVNU's paymaster (`starknet.paymaster.avnu.fi`).
+- **The key check on our website.** When you check an address at `aetherbase.xyz/checker`, that address
+  is sent to the relayer. It reads the chain through a Solana RPC provider, gets token names and
+  prices from Jupiter, and holds the result in memory so that a repeat check within a minute is
+  quick. The address is also in the page's link, so anyone you share the link with can see it.
+
+The relayer has no database. It does not store your addresses or transactions, and it never receives
+your recovery words, password or keys. You can set a different relayer in the extension's settings.
+
+## What else leaves your device, and to whom
 
 - **Starknet RPC providers.** To show balances and send transactions the extension sends
   requests to Starknet RPC providers: by default Alchemy (`starknet-mainnet.g.alchemy.com`), `starknet-rpc.publicnode.com` and `api.zan.top`,
@@ -43,16 +65,23 @@ We (the developers) receive no data from it.
   token list (`starknet.api.avnu.fi`) for matches. The request contains only what you typed and
   your IP address, never your account address. The token you pick is then read from its own
   contract through the RPC providers.
+- **Solana swaps, prices and charts.** The extension asks Jupiter (`lite-api.jup.ag`) for swap quotes,
+  token names and prices. A swap request contains the tokens, the amount, your Solana address and your
+  IP address; a price request contains only token addresses and your IP address. Price charts come from
+  GeckoTerminal (`api.geckoterminal.com`), which sees the token's address and your IP address.
 - **Websites you connect.** A website you approve can see the account you chose to share and can
   request signatures. Every transaction or message to sign is shown to you in the wallet's own window
   first, and nothing is signed without your approval.
-- **Links you click.** Links to the Voyager block explorer open in a normal browser tab.
+- **Links you click.** Links to block explorers (Voyager, Solana Explorer, Solscan) open in a
+  normal browser tab.
 
 ## What we do not do
 
 No analytics, no telemetry, no advertising, no tracking, no crash reports, no sale or transfer
-of data to anyone. The extension does not read the pages you visit; its content script only
-makes the wallet available to websites that ask for a Starknet wallet.
+of data to anyone. The extension does not collect anything from the pages you visit. Its page
+script makes the wallet available to websites that ask for a Solana or Starknet wallet, and answers a
+few of a site's own transaction requests that a vault needs handled differently, for example on
+Jupiter and Raydium.
 
 ## Notifications
 
