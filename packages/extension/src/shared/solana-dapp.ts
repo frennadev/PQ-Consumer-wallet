@@ -523,21 +523,40 @@ export function stampFirstSignature(bytes: Uint8Array, signature: Uint8Array): U
  * is not the transaction it built. When it then simulates or sends its own
  * bytes, answer with the signature of the wrap that already landed.
  */
-export function rpcStandIn(text: string, pending: { message: string; signature: string }[]): string | null {
+export function rpcStandIn(text: string, pending: { message: string; signature: string }[], loose = false): string | null {
   if (!pending.length) return null;
   let body: { id?: unknown; method?: string; params?: unknown[] };
   try { body = JSON.parse(text) as { id?: unknown; method?: string; params?: unknown[] }; }
   catch { return null; }
   if (body.method !== "sendTransaction" && body.method !== "simulateTransaction") return null;
   const raw = typeof body.params?.[0] === "string" ? body.params[0] : "";
-  let bytes: Uint8Array;
-  try { bytes = Uint8Array.from(atob(raw), (ch) => ch.charCodeAt(0)); }
-  catch { return null; }
-  const message = transactionMessage(bytes);
-  const hit = pending.find((row) => row.message && row.message === message);
+  let hit = loose ? pending[pending.length - 1] : undefined;
+  if (raw) {
+    let bytes: Uint8Array | null = null;
+    try { bytes = Uint8Array.from(atob(raw), (ch) => ch.charCodeAt(0)); }
+    catch { bytes = null; }
+    if (bytes) {
+      const message = transactionMessage(bytes);
+      const matched = pending.find((row) => row.message && row.message === message);
+      if (matched) hit = matched;
+      else if (!loose) hit = undefined;
+    }
+  }
   if (!hit) return null;
   const result = body.method === "sendTransaction"
     ? hit.signature
     : { context: { slot: 0 }, value: { err: null, logs: [] } };
   return JSON.stringify({ jsonrpc: "2.0", id: body.id ?? null, result });
+}
+
+/** Raydium asks its own service whether the signed bytes are the swap it built. A vault wrap is not those bytes, and the swap has already landed. */
+export function raydiumCheckPass(url: string, pending: number): string | null {
+  if (!pending) return null;
+  try {
+    const path = new URL(url, "https://raydium.io").pathname.replace(/\/+$/, "");
+    if (!path.endsWith("/check-tx")) return null;
+  } catch {
+    return null;
+  }
+  return JSON.stringify({ id: "", success: true });
 }

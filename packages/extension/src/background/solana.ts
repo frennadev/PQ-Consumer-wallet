@@ -2206,7 +2206,8 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
         blockhash,
         instructions,
         computeUnitLimit: V1_COMPUTE_UNITS,
-        loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+        // Token-2022 is about 1.38 MB. The 512 KiB default cannot load it.
+        loadedAccountsDataSizeLimit: found.program === TOKEN_2022_PROGRAM ? SWAP_LOADED_DATA : V1_LOADED_DATA,
         heapSize: heapFor(datas[0]),
       });
     },

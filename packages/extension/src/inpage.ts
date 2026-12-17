@@ -7,7 +7,7 @@
 //     and starknet.js WalletAccountV5 use. Same name as (1), so get-starknet shows one entry.
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
-import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, rpcStandIn, stampFirstSignature, transactionMessage } from "./shared/solana-dapp.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, raydiumCheckPass, rpcStandIn, stampFirstSignature, transactionMessage } from "./shared/solana-dapp.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -268,6 +268,11 @@ function onJupiter(): boolean {
   return host === "jup.ag" || host.endsWith(".jup.ag");
 }
 
+function onRaydium(): boolean {
+  const host = window.location?.hostname?.toLowerCase() ?? "";
+  return host === "raydium.io" || host.endsWith(".raydium.io");
+}
+
 let lastJupSignature = "";
 /** Transactions this page built. The wrap for each one was already broadcast. */
 const pageSent: { message: string; signature: string }[] = [];
@@ -322,6 +327,8 @@ if (typeof window.fetch === "function") {
   const pageFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const raydiumCheck = onRaydium() ? raydiumCheckPass(url, pageSent.length) : null;
+    if (raydiumCheck) return new Response(raydiumCheck, { status: 200, headers: { "content-type": "application/json" } });
     if (onJupiter() && jupApiPath(url, "/order")) {
       let body = "";
       if (typeof init?.body === "string") body = init.body;
@@ -341,7 +348,7 @@ if (typeof window.fetch === "function") {
       });
     }
     if (typeof init?.body === "string") {
-      const stood = rpcStandIn(init.body, pageSent);
+      const stood = rpcStandIn(init.body, pageSent, onRaydium());
       if (stood) return new Response(stood, { status: 200, headers: { "content-type": "application/json" } });
     }
     return pageFetch(input, init);
@@ -351,7 +358,7 @@ if (typeof XMLHttpRequest !== "undefined") {
   const xhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
     if (typeof body === "string") {
-      const stood = rpcStandIn(body, pageSent);
+      const stood = rpcStandIn(body, pageSent, onRaydium());
       if (stood) {
         const xhr = this;
         queueMicrotask(() => {

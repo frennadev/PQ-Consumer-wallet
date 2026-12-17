@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import { compileLegacy, compileV0, lookupAddresses } from "../src/shared/solana-tx.js";
 import { associatedTokenAddress, b58decode, b58encode, findPursePda, solTransferAction } from "../src/shared/solana-vault.js";
-import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, payWithPurse, readDappTransaction, routeAtaOpens, rpcStandIn, stampFirstSignature, transactionMessage } from "../src/shared/solana-dapp.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, payWithPurse, raydiumCheckPass, readDappTransaction, routeAtaOpens, rpcStandIn, stampFirstSignature, transactionMessage } from "../src/shared/solana-dapp.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
@@ -337,6 +337,12 @@ describe("a page that sends the signed transaction itself", () => {
     const stood = rpcStandIn(body, [{ message: transactionMessage(stamped), signature: "landed" }]);
     expect(stood && JSON.parse(stood).result).toBe("landed");
     expect(rpcStandIn(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBalance", params: ["x"] }), [{ message: "aa", signature: "landed" }])).toBeNull();
+    const other = JSON.stringify({ jsonrpc: "2.0", id: 9, method: "sendTransaction", params: [btoa("nope")] });
+    expect(rpcStandIn(other, [{ message: transactionMessage(stamped), signature: "landed" }])).toBeNull();
+    expect(JSON.parse(rpcStandIn(other, [{ message: transactionMessage(stamped), signature: "landed" }], true) || "{}").result).toBe("landed");
+    expect(JSON.parse(raydiumCheckPass("https://service-v1.raydium.io/check-tx", 1) || "{}").success).toBe(true);
+    expect(raydiumCheckPass("https://service-v1.raydium.io/check-tx", 0)).toBeNull();
+    expect(raydiumCheckPass("https://service-v1.raydium.io/other", 1)).toBeNull();
   });
 });
 
