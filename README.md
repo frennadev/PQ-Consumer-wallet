@@ -16,6 +16,7 @@ signature. Built from build spec v0.1 (`Quantum-safe vault for Starknet_ build s
 | `upstream/` | Git submodule, fork base (D1): `0xjuno/starknet-pq-account` at `b92ee9c` (MIT). Cairo contracts, verifiers, guard, release manifest, original JS kit. Unmodified. |
 | `packages/kit/` | TypeScript port of the upstream kit (`pq_account_kit.mjs`, `pq_keys.mjs`, `falcon_adapter.mjs`) plus pinned release classes. Browser-safe. |
 | `packages/extension/` | MV3 extension: service worker (vault, signing, wallet API), popup, approval window, content scripts. |
+| `packages/checker/` | Public page. Paste a Solana address and see the key, how long it has been public, and the balances. It calls `GET /exposure/:address` on the relayer. |
 | `packages/kit/wasm/` | Falcon-512 from the PQClean reference (pinned commit) compiled to WebAssembly; `build.sh` regenerates `kit/src/falcon_wasm.ts`. |
 | `contracts/` | Our Cairo package (Scarb 2.22, snforge 0.65): `ClassicalRollback` (gate 7) and the on-chain fuzz/rollback tests (gate 11) against the pinned upstream classes. |
 | `tools/independent-deriver/` | Second, independent implementation of the key profile (Python + Falcon reference C), gate 6. |

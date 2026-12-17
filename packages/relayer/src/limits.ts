@@ -15,6 +15,8 @@ export class RateLimits {
   private protectVaultSpends = new Map<string, { t: number; lamports: number }[]>();
   private protectIpSpends = new Map<string, { t: number; lamports: number }[]>();
   private protectSpends: { t: number; lamports: number }[] = [];
+  private exposureIpHits = new Map<string, number[]>();
+  private exposureGlobal: number[] = [];
 
   constructor(
     private perVaultPerMinute = 6,
@@ -32,6 +34,9 @@ export class RateLimits {
     private protectLamportsPerIpPerHour = 200_000_000,
     private protectLamportsPerHour = 1_000_000_000,
     private protectPerIpPerHour = 30,
+    /** Public exposure reads. Separate from relay and RPC proxy quotas. */
+    private exposurePerIpPerMinute = 30,
+    private exposureGlobalPerMinute = 120,
   ) {}
 
   /**
@@ -129,6 +134,19 @@ export class RateLimits {
   admit(ip: string, seen: { vaults: string[]; inits: string[]; initLamports: number; protect?: { rentLamports: number } }) {
     if (seen.protect) this.hitProtect(ip, seen.vaults[0] ?? "", seen.protect.rentLamports);
     this.hitRelay(ip, seen.vaults, seen.inits, seen.initLamports);
+  }
+
+  /** A public exposure read. Does not spend the relay, protect, or RPC proxy budgets. */
+  hitExposure(ip: string) {
+    const t = this.now();
+    this.keep(this.exposureGlobal, t, 60_000);
+    if (this.exposureGlobal.length >= this.exposureGlobalPerMinute) throw new RelayRefuse("too many requests");
+    const list = this.exposureIpHits.get(ip) ?? [];
+    this.keep(list, t, 60_000);
+    if (list.length >= this.exposurePerIpPerMinute) throw new RelayRefuse("too many requests");
+    list.push(t);
+    this.exposureIpHits.set(ip, list);
+    this.exposureGlobal.push(t);
   }
 
   /** One JSON-RPC call counts once. A batch counts as its length. Separate from relay quotas. */

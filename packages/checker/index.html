@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quantum exposure · Aetherbase</title>
+  <meta name="description" content="Paste a Solana address and see what is already public: the key, how long it has been public, and the balances behind it." />
+  <meta name="theme-color" content="#0b0c0e" />
+  <link rel="icon" href="favicon.png" type="image/png" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Quantum exposure · Aetherbase" />
+  <meta property="og:description" content="Paste a Solana address and see what is already public: the key, how long it has been public, and the balances behind it." />
+  <meta property="og:image" content="og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Quantum exposure · Aetherbase" />
+  <meta name="twitter:description" content="Paste a Solana address and see what is already public: the key, how long it has been public, and the balances behind it." />
+  <meta name="twitter:image" content="og.png" />
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="./">
+      <img class="mark" src="mark.png" width="28" height="28" alt="" />
+      <span class="brand__word">Aether<span>Base</span></span>
+    </a>
+  </header>
+  <main>
+    <h1>Quantum exposure</h1>
+    <p class="lede">Paste a Solana address to see what is already public about it: the key, how long that key has been public, and the balances behind it.</p>
+    <form id="check">
+      <label for="address">Solana address</label>
+      <div class="form-row">
+        <input id="address" name="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Address" />
+        <button class="btn" type="submit">Check</button>
+      </div>
+      <p id="form-error" class="notice" role="alert" hidden></p>
+      <p class="hint">Checking sends the address to the Aetherbase relayer. It reads the chain and keeps the result in memory for a minute.</p>
+    </form>
+    <div id="result" hidden aria-live="polite"></div>
+    <section class="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Questions</h2>
+      <details>
+        <summary>Why is the address the key?</summary>
+        <p>On Solana, an address is the Ed25519 public key, written in base58. Sharing the address shares the public key. That is how the chain is built.</p>
+      </details>
+      <details>
+        <summary>What is Falcon-512?</summary>
+        <p>Falcon-512 is a signature algorithm built to stay sound against a large quantum computer. An Aetherbase vault on Solana moves only when both an Ed25519 signature and a Falcon-512 signature sign.</p>
+      </details>
+      <details>
+        <summary>What does Protect do?</summary>
+        <p>After you import a Phantom or Solflare wallet, Protect moves the funds into a vault of program <code>FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK</code>. The vault moves funds only when both signatures are present. The network fee is paid by Aetherbase.</p>
+        <p><a class="btn" href="https://chromewebstore.google.com/detail/aetherbase/fpdpncdcckpddippjlpgdiefoojmfchf" target="_blank" rel="noopener noreferrer">Protect it in Aetherbase</a></p>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

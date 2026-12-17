@@ -1,0 +1,10 @@
+{
+  "name": "@pq-vault/checker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Public page: paste a Solana address, see what is already public, and open Protect in Aetherbase.",
+  "scripts": {
+    "test": "vitest run"
+  }
+}
