@@ -19,6 +19,7 @@ import { History, RecentActivity } from "./activity.js";
 import { Receive, Send, TestTransfer } from "./send.js";
 import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TokenPage, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
 import { configuredRelayerUrl } from "../shared/solana-net.js";
+import { PROTECT_HASH } from "../shared/site.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 
 type Screen =
@@ -36,6 +37,8 @@ function App() {
   // stays mounted underneath until the password is back.
   const [relocked, setRelocked] = useState(false);
   const [chainView, setChainView] = useState<ChainView>("solana");
+  // #protect is how the website's exposure checker opens this page: Solana, on the move-a-wallet screen.
+  const [openProtect, setOpenProtect] = useState(location.hash === PROTECT_HASH);
   const [solTick, setSolTick] = useState(0);
   const bumpSol = () => setSolTick((n) => n + 1);
   useEffect(() => {
@@ -99,6 +102,7 @@ function App() {
   useEffect(() => {
     if (!state?.unlocked) return;
     rpc<{ chain?: ChainView } | null>("suggestedChain").then((s) => {
+      if (location.hash === PROTECT_HASH) return;
       if (s?.chain === "solana" || s?.chain === "starknet") setChainView(s.chain);
     }).catch(() => {});
   }, [state?.unlocked]);
@@ -162,7 +166,7 @@ function App() {
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
     default: return chainView === "starknet"
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} reload={reload} refresh={solTick} onRefresh={bumpSol} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} />;
   }
   }
 }

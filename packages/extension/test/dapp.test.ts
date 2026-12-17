@@ -312,3 +312,38 @@ describe("wallet API compatibility with dapp libraries", () => {
     dapp.setEmitter(() => {});
   });
 });
+
+describe("the website's Protect button", () => {
+  const windows = (globalThis as any).chrome.windows;
+  it("opens the Protect screen for our own site, ignores what the page sends, and reuses the window", async () => {
+    for (const site of ["https://www.aetherbase.xyz", "https://aetherbase.xyz"]) expect(await dapp.handleRequest(site, "aether_canProtect", undefined)).toBe(true);
+    expect(created).toEqual([]);
+    await dapp.handleRequest("https://www.aetherbase.xyz", "aether_openProtect", { url: "https://evil.example", address: "x" });
+    expect(created).toEqual(["chrome-extension://x/popup.html#protect"]);
+    const update = vi.spyOn(windows, "update").mockResolvedValueOnce({ id: 1 });
+    await dapp.handleRequest("https://www.aetherbase.xyz", "aether_openProtect", undefined);
+    expect(update).toHaveBeenCalledWith(1, { focused: true });
+    expect(created).toHaveLength(1);
+    // Closed by the user: the next press opens a new one.
+    update.mockRejectedValueOnce(new Error("No window with id: 1."));
+    await dapp.handleRequest("https://www.aetherbase.xyz", "aether_openProtect", undefined);
+    expect(created).toHaveLength(2);
+    update.mockRestore();
+  });
+
+  it("lets Chrome place the window when the chosen place is off screen", async () => {
+    vi.spyOn(windows, "update").mockRejectedValueOnce(new Error("No window"));
+    windows.create.mockRejectedValueOnce(new Error("Invalid value for bounds."));
+    expect(await dapp.handleRequest("https://www.aetherbase.xyz", "aether_openProtect", undefined)).toBe(true);
+    expect(windows.create.mock.lastCall[0]).not.toHaveProperty("left");
+    vi.restoreAllMocks();
+  });
+
+  it("refuses every other site", async () => {
+    for (const site of ["https://evil.example", "http://www.aetherbase.xyz", "https://aetherbase.xyz.evil.example", "https://app.aetherbase.xyz", "http://localhost:3000"]) {
+      await expect(dapp.handleRequest(site, "aether_canProtect", undefined)).rejects.toThrow();
+      await expect(dapp.handleRequest(site, "aether_openProtect", undefined)).rejects.toThrow();
+    }
+    expect(created).toEqual([]);
+  });
+});

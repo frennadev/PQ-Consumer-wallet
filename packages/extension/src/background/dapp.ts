@@ -9,6 +9,7 @@ import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
 import * as solana from "./solana.js";
 import { isVaultDomain, b58decode } from "../shared/solana-vault.js";
 import { isJupiterHost } from "../shared/solana-swap.js";
+import { PROTECT_HASH, isOwnSite } from "../shared/site.js";
 
 // Wallet API error codes (starknet-io/types-js).
 export const ERR = {
@@ -55,7 +56,7 @@ async function askUser<T>(req: ApprovalRequest): Promise<T> {
     const entry: Pending = { req, resolve: resolve as any, reject };
     pending.set(req.id, entry);
     try {
-      const w = await chrome.windows.create({ url: chrome.runtime.getURL(`approve.html#${req.id}`), type: "popup", ...(await approvalBounds()), focused: true });
+      const w = await openWalletWindow(`approve.html#${req.id}`);
       entry.windowId = w.id;
     } catch (e) {
       pending.delete(req.id);
@@ -251,7 +252,22 @@ export function typedDataAuthorisesActions(data: any): string | null {
   return null;
 }
 
+/** The window the website last opened on the Protect screen, so pressing again returns to it. */
+let protectWindow: number | null = null;
+
+async function openProtect(): Promise<true> {
+  if (protectWindow !== null && (await chrome.windows.update(protectWindow, { focused: true }).catch(() => undefined))) return true;
+  const win = await openWalletWindow(`popup.html${PROTECT_HASH}`);
+  protectWindow = win?.id ?? null;
+  return true;
+}
+
 export async function handleRequest(origin: string, type: string, params: any): Promise<unknown> {
+  // Our own website only. Nothing the page sends is read. Other sites fall through to the refusal below.
+  if (isOwnSite(origin)) {
+    if (type === "aether_canProtect") return true;
+    if (type === "aether_openProtect") return openProtect();
+  }
   // No touchAutoLock here: a site's requests must never keep the wallet unlocked. Only the user's
   // own actions in the wallet's pages do (index.ts).
   switch (type) {
@@ -415,6 +431,14 @@ export async function handleRequest(origin: string, type: string, params: any): 
 
 const APPROVAL_W = 400;
 const APPROVAL_H = 660;
+/** Opens one of the wallet's pages in its own small window. Chrome refuses a position that is mostly off
+ *  screen (a browser window hanging over an edge, a monitor that was unplugged): then it picks the place. */
+async function openWalletWindow(page: string) {
+  const base = { url: chrome.runtime.getURL(page), type: "popup" as const, focused: true };
+  return chrome.windows.create({ ...base, ...(await approvalBounds()) })
+    .catch(() => chrome.windows.create({ ...base, width: APPROVAL_W, height: APPROVAL_H }));
+}
+
 /** Where the approval window opens: the top-right of the browser window the request came from,
  *  just under its toolbar, like the toolbar popup (Chrome otherwise picks the screen's top-left). */
 async function approvalBounds(): Promise<chrome.windows.CreateData> {

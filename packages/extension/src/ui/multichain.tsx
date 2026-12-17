@@ -494,7 +494,7 @@ function ImportSol({ index, accountId, cluster, onBack }: { index: number; accou
 }
 
 export function SolanaHome({
-  state, selected, view, onView, go, onStarknet, reload, refresh = 0, onRefresh,
+  state, selected, view, onView, go, onStarknet, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
 }: {
   state: PublicState;
   selected: AccountView | null;
@@ -507,6 +507,9 @@ export function SolanaHome({
   /** Bumped on popup open, unlock, and after a relay, so a stale overview is fetched again. */
   refresh?: number;
   onRefresh?: () => void;
+  /** Open on the move-a-wallet screen (the website's Protect button). */
+  startImport?: boolean;
+  onImportClosed?: () => void;
 }) {
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [activity, setActivity] = useState<SolanaActivity[]>([]);
@@ -519,7 +522,20 @@ export function SolanaHome({
   const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string; native?: boolean } | null>(null);
   const [closeErr, setCloseErr] = useState<string | null>(null);
   const [sendMint, setSendMint] = useState<string | null>(null);
-  const [importing, setImporting] = useState(false);
+  const [importing, setImporting] = useState(startImport);
+  /** A vault was just submitted from the move screen: look for it until it is on chain. */
+  const [vaultSent, setVaultSent] = useState(false);
+  const vaultOnChain = !!overview?.exists;
+  useEffect(() => {
+    if (!vaultSent || vaultOnChain) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (++tries > 20) setVaultSent(false);
+      else onRefresh?.();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [vaultSent, vaultOnChain]);
+  const closeImport = () => { setImporting(false); onImportClosed?.(); };
   const [chainRows, setChainRows] = useState<{ signature: string; title: string; detail: string; status: string }[]>([]);
   const [tokenSwap, setTokenSwap] = useState(false);
   const addresses = useSolanaAddresses(state.accounts, tray);
@@ -577,7 +593,6 @@ export function SolanaHome({
     rpc<{ from: string; vault: string } | null>("solanaProtectReminder", { accountId: id }).then((row) => { if (live) setReminder(row); }).catch(() => {});
     return () => { live = false; };
   }, [selected?.id, refresh, importing]);
-  if (importing) return <ImportSol index={index} accountId={selected?.id ?? ""} cluster={cluster} onBack={() => setImporting(false)} />;
   if (sendMint !== null) {
     return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
   }
@@ -593,10 +608,40 @@ export function SolanaHome({
         preview={preview}
         confirmLabel="Sign with Ed25519"
         onBack={() => setPreview(null)}
-        onDone={() => { setPreview(null); onRefresh?.(); }}
+        onDone={() => { setPreview(null); if (importing) setVaultSent(true); onRefresh?.(); }}
         onRefresh={onRefresh}
         onSend={() => rpc("solanaSend", { holdId: preview.holdId })}
       />
+    );
+  }
+  // Funds can only move into a vault that exists, so a new wallet creates it here before any key is asked for.
+  if (importing && overview?.exists) return <ImportSol index={index} accountId={selected?.id ?? ""} cluster={cluster} onBack={closeImport} />;
+  if (importing) {
+    const missing = !!overview && !overview.error && !overview.unreadable;
+    return (
+      <main>
+        <Header title="Move a wallet" onBack={closeImport} />
+        <section class="stack">
+          {missing && !vaultSent ? (
+            <>
+              <h2 class="result__title">First, your vault</h2>
+              <p class="lede">Your funds move into a vault that needs an Ed25519 and a Falcon-512 signature. Create it once, then bring in your Phantom or Solflare wallet. The relayer pays the rent.</p>
+              <Err msg={err} />
+              <Btn disabled={creating} onClick={create}>Create vault</Btn>
+            </>
+          ) : (
+            <>
+              <Err msg={err} />
+              {err ? <Btn onClick={() => { setErr(null); onRefresh?.(); }}>Try again</Btn> : (
+                <>
+                  <p class="lede">{vaultSent ? "Creating your vault." : "Reading your vault."}</p>
+                  <span class="spinner" aria-label={vaultSent ? "Creating your vault" : "Reading your vault"} />
+                </>
+              )}
+            </>
+          )}
+        </section>
+      </main>
     );
   }
   if (held && overview) {
