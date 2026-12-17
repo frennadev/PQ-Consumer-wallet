@@ -49,10 +49,23 @@ async function cluster(): Promise<SolanaCluster> {
 
 async function rpcUrl(): Promise<string> {
   const c = await cluster();
-  const configured = configuredSolanaRpc();
-  // The configured URL is a mainnet full node (Helius or similar). Devnet keeps its public URL.
-  if (c === "mainnet-beta" && configured) return configured;
+  if (c === "mainnet-beta") {
+    const configured = configuredSolanaRpc();
+    if (configured) return configured;
+    // A test build that only sets the relayer still has a full node behind /v1/rpc.
+    const saved = (await store.getSettings()).relayerUrl?.replace(/\/$/, "") ?? "";
+    const relayer = saved || configuredRelayerUrl();
+    if (relayer) return `${relayer}/v1/rpc`;
+  }
   return SOLANA_CLUSTERS[c].rpc;
+}
+
+/** getTokenAccountsByOwner needs a full node. The public RPC and a missing build URL do not. */
+async function listsEveryToken(): Promise<boolean> {
+  if ((await cluster()) !== "mainnet-beta") return false;
+  if (configuredSolanaRpc()) return true;
+  const saved = (await store.getSettings()).relayerUrl?.replace(/\/$/, "") ?? "";
+  return !!(saved || configuredRelayerUrl());
 }
 
 /**
@@ -179,7 +192,7 @@ async function usdcBalance(owner: Uint8Array, usdcMint: string): Promise<SolanaT
 
 /** Full token list when a getTokenAccountsByOwner RPC is configured. Otherwise USDC only. */
 async function tokenBalances(owner: Uint8Array, usdcMint: string): Promise<SolanaToken[]> {
-  if ((await cluster()) !== "mainnet-beta" || !configuredSolanaRpc()) return usdcBalance(owner, usdcMint);
+  if (!(await listsEveryToken())) return usdcBalance(owner, usdcMint);
   const tokens: SolanaToken[] = [];
   for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
     const page = await rpc<{ value: { account: { data: { parsed?: { info?: { mint?: string; tokenAmount?: { amount?: string; decimals?: number } } } } } }[] }>(
@@ -1474,7 +1487,7 @@ interface CloseToken { address: Uint8Array; program: Uint8Array; amount: bigint 
 async function tokenAccountsForClose(owner: Uint8Array): Promise<CloseToken[]> {
   const c = await cluster();
   const meta = SOLANA_CLUSTERS[c];
-  if (c === "mainnet-beta" && configuredSolanaRpc()) {
+  if (await listsEveryToken()) {
     const out: CloseToken[] = [];
     for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
       const page = await rpc<{ value: { pubkey: string; account: { data: { parsed?: { info?: { tokenAmount?: { amount?: string } } } } } }[] }>(

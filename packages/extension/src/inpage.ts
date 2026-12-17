@@ -274,38 +274,47 @@ function onRaydium(): boolean {
 }
 
 let lastJupSignature = "";
-/** Transactions this page built. The wrap for each one was already broadcast. */
+/** Every sign path records the wrap that landed, including signAndSend and signAll. */
 const pageSent: { message: string; signature: string }[] = [];
 
+function rememberLanded(original: Uint8Array, sigText: string) {
+  if (!sigText) return;
+  let signature: Uint8Array;
+  try { signature = b58(sigText); } catch { return; }
+  const stamped = signature.length === 64 ? stampFirstSignature(original, signature) : original;
+  const message = transactionMessage(stamped);
+  if (!message) return;
+  pageSent.push({ message, signature: sigText });
+  if (pageSent.length > 8) pageSent.shift();
+}
+
 async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> {
-  // A page that calls signTransaction sends the result itself. Kamino and
-  // Raydium reject a vault wrap, so the wallet broadcasts the wrap and hands
-  // back the page's own bytes. Jupiter keeps the wrap and its execute hook.
+  // The wallet broadcasts the wrap on every sign. Pages that then send or check
+  // the bytes themselves get their own transaction back, so their decoder accepts it.
   const prepared = await request({
     type: "solana_signTransaction",
-    params: { transactions: transactions.map(bytesToB64), send: send || !onJupiter() },
+    params: { transactions: transactions.map(bytesToB64), send: true },
   }) as { transactions?: string[]; signatures?: string[]; error?: string };
   if (prepared?.error) throw new Error(prepared.error);
   const txs = prepared?.transactions ?? [];
   const sigs = prepared?.signatures ?? [];
   return transactions.map((original, i) => {
-    if (onJupiter() && sigs[i]) lastJupSignature = sigs[i];
+    if (sigs[i]) {
+      if (onJupiter()) lastJupSignature = sigs[i];
+      rememberLanded(original, sigs[i]);
+    }
+    const signature = sigs[i] ? b58(sigs[i]) : new Uint8Array();
+    // signAndSend only needs the signature of the wrap that landed.
+    if (send && sigs[i]) return { signedTransaction: new Uint8Array(), signature };
+    // signTransaction and signAllTransactions: the page's own bytes, with a
+    // signature filled in. A vault wrap does not deserialize in their client,
+    // so jup.ag stays on Pending Wallet Signature and Raydium's check fails.
+    if (sigs[i] && signature.length === 64) {
+      return { signedTransaction: stampFirstSignature(original, signature), signature };
+    }
     const tx = txs[i];
-    if (!send && !onJupiter() && sigs[i]) {
-      const signature = b58(sigs[i]);
-      const stamped = signature.length === 64 ? stampFirstSignature(original, signature) : original;
-      const message = transactionMessage(stamped);
-      if (message) pageSent.push({ message, signature: sigs[i] });
-      if (pageSent.length > 8) pageSent.shift();
-      return { signedTransaction: stamped, signature };
-    }
-    if (!tx) {
-      if (send && sigs[i]) return { signedTransaction: new Uint8Array(), signature: b58(sigs[i]) };
-      throw new Error("The wallet could not return the signed transaction.");
-    }
-    // These bytes are the wrapped transaction. Its first signature is the one
-    // that lands, which is what the page confirms.
-    return { signedTransaction: b64ToBytes(tx), signature: b58(sigs[i] ?? "") };
+    if (!tx) throw new Error("The wallet could not return the signed transaction.");
+    return { signedTransaction: b64ToBytes(tx), signature };
   });
 }
 
@@ -354,23 +363,40 @@ if (typeof window.fetch === "function") {
     return pageFetch(input, init);
   };
 }
+function answerXhr(xhr: XMLHttpRequest, body: string) {
+  queueMicrotask(() => {
+    Object.defineProperty(xhr, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(xhr, "status", { configurable: true, get: () => 200 });
+    Object.defineProperty(xhr, "responseText", { configurable: true, get: () => body });
+    Object.defineProperty(xhr, "response", { configurable: true, get: () => body });
+    xhr.dispatchEvent(new Event("readystatechange"));
+    if (typeof xhr.onreadystatechange === "function") xhr.onreadystatechange(new Event("readystatechange"));
+    xhr.dispatchEvent(new Event("load"));
+    xhr.dispatchEvent(new Event("loadend"));
+  });
+}
+
 if (typeof XMLHttpRequest !== "undefined") {
+  const xhrOpen = XMLHttpRequest.prototype.open;
   const xhrSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null) {
+    (this as XMLHttpRequest & { __aetherUrl?: string }).__aetherUrl = String(url);
+    return xhrOpen.call(this, method, url, async ?? true, username, password);
+  };
   XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
+    const url = (this as XMLHttpRequest & { __aetherUrl?: string }).__aetherUrl ?? "";
+    // Raydium posts check-tx with axios, which uses XHR, not fetch.
+    const raydiumCheck = onRaydium() ? raydiumCheckPass(url, pageSent.length) : null;
+    if (raydiumCheck) { answerXhr(this, raydiumCheck); return; }
+    if (onJupiter() && jupApiPath(url, "/execute") && lastJupSignature) {
+      const signature = lastJupSignature;
+      lastJupSignature = "";
+      answerXhr(this, JSON.stringify({ status: "Success", signature, code: 0 }));
+      return;
+    }
     if (typeof body === "string") {
       const stood = rpcStandIn(body, pageSent, onRaydium());
-      if (stood) {
-        const xhr = this;
-        queueMicrotask(() => {
-          Object.defineProperty(xhr, "readyState", { configurable: true, get: () => 4 });
-          Object.defineProperty(xhr, "status", { configurable: true, get: () => 200 });
-          Object.defineProperty(xhr, "responseText", { configurable: true, get: () => stood });
-          Object.defineProperty(xhr, "response", { configurable: true, get: () => stood });
-          xhr.dispatchEvent(new Event("readystatechange"));
-          xhr.dispatchEvent(new Event("load"));
-        });
-        return;
-      }
+      if (stood) { answerXhr(this, stood); return; }
     }
     return xhrSend.call(this, body);
   };

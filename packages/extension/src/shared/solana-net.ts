@@ -66,9 +66,17 @@ declare const __AETHER_SWAP_FEE_WALLET__: string | undefined;
  * /v1/rpc proxy, which can answer getTokenAccountsByOwner. Empty uses the
  * public RPC and a USDC-only balance. A keyed node URL is never inlined.
  */
+/** https, or http to this computer, including a path such as the relayer's /v1/rpc. */
+export function solanaRpcFromBuild(raw: string): string {
+  const url = raw.trim();
+  if (/^https:\/\/\S+$/.test(url)) return url;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/\S*)?$/i.test(url)) return url;
+  return "";
+}
+
 export function configuredSolanaRpc(): string {
-  const raw = typeof __PQ_SOLANA_RPC__ !== "undefined" ? __PQ_SOLANA_RPC__.trim() : "";
-  return /^https:\/\/\S+$/.test(raw) ? raw : "";
+  const raw = typeof __PQ_SOLANA_RPC__ !== "undefined" ? __PQ_SOLANA_RPC__ : "";
+  return solanaRpcFromBuild(raw);
 }
 
 /**

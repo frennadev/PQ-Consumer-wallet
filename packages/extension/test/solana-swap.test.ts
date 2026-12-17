@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
-import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet } from "../src/shared/solana-net.js";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaRpcFromBuild } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, b58encode, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
 import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, innerSwapInstructions, isJupiterHost, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
@@ -247,6 +247,10 @@ describe("Solana swap transaction", () => {
     expect(isVaultDomain(message)).toBe(true);
     expect(pendingHash(new Uint8Array(32), new Uint8Array(4)).length).toBe(32);
     expect(configuredSolanaRpc()).toBe("");
+    expect(solanaRpcFromBuild("http://localhost:8787/v1/rpc")).toBe("http://localhost:8787/v1/rpc");
+    expect(solanaRpcFromBuild("http://127.0.0.1:8787/v1/rpc")).toBe("http://127.0.0.1:8787/v1/rpc");
+    expect(solanaRpcFromBuild("https://rpc.example")).toBe("https://rpc.example");
+    expect(solanaRpcFromBuild("http://evil.example/v1/rpc")).toBe("");
     expect(configuredRelayerUrl()).toBe("");
     expect(configuredSwapFeeWallet()).toBe(DEFAULT_SWAP_FEE_WALLET);
   });
