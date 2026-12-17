@@ -121,18 +121,30 @@ function rateLimited(status: number, message: string): boolean {
   return status === 429 || /too many requests/i.test(message);
 }
 
+function timedOut(error: unknown): boolean {
+  const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name) : "";
+  return name === "TimeoutError" || name === "AbortError";
+}
+
 /** One read. A 429 waits and tries twice more so a form does not fail on a short burst. */
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   const url = await rpcUrl();
   let wait = 700;
   let last = "RPC error";
   for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
-      cache: "no-store",
-    });
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      if (timedOut(error)) throw new Error("Solana took too long to answer. Try again.");
+      throw error;
+    }
     let body: { result?: T; error?: { message?: string } } = {};
     try { body = await res.json() as { result?: T; error?: { message?: string } }; }
     catch { body = {}; }
@@ -636,11 +648,18 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
 }
 
 async function relay(url: string, bytes: Uint8Array, broadcast: boolean): Promise<{ signature?: string; transaction?: string; error?: string; ok: boolean }> {
-  const res = await fetch(`${url}/v1/relay`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transaction: bytesToBase64(bytes), broadcast }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${url}/v1/relay`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ transaction: bytesToBase64(bytes), broadcast }),
+      signal: AbortSignal.timeout(25_000),
+    });
+  } catch (error) {
+    if (timedOut(error)) throw new Error("The relayer took too long. Try again.");
+    throw error;
+  }
   const body = await res.json() as { signature?: string; transaction?: string; error?: string };
   return { ...body, ok: res.ok };
 }
@@ -766,6 +785,7 @@ async function clusterRpc<T>(method: string, params: unknown[]): Promise<T> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
   });
   const body = await res.json() as { result?: T; error?: { message?: string } };
   if (body.error) throw new Error(body.error.message || "RPC error");

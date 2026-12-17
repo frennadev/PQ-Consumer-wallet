@@ -8,7 +8,7 @@
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
 import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, raydiumCheckPass, rpcStandIn, stampFirstSignature, transactionMessage } from "./shared/solana-dapp.js";
-import { jupiterOrderIsBlocked } from "./shared/solana-swap.js";
+import { jupiterOrderIsBlocked, jupiterWillAcceptSignedBytes } from "./shared/solana-swap.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -224,9 +224,24 @@ const solanaWallet = Object.freeze({
     "solana:signTransaction": Object.freeze({
       version: "1.0.0",
       supportedTransactionVersions: SOLANA_TX_VERSIONS,
-      async signTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
+      signTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
         for (const input of inputs) sameVault(input.account);
-        return signSolana(inputs.map((input) => input.transaction), false);
+        // A second Sign on jup.ag while the first approval is still open must
+        // not start another broadcast. It gets the first result.
+        if (onJupiter() && jupiterSign) return jupiterSign;
+        const run = signSolana(inputs.map((input) => input.transaction), false).then((signed) => {
+          const bytes = signed[0]?.signedTransaction;
+          if (onJupiter() && bytes?.byteLength) armJupiterAccept(bytes);
+          return signed;
+        });
+        if (onJupiter()) {
+          jupiterSign = run;
+          void run.then(
+            () => { window.setTimeout(() => { if (jupiterSign === run) jupiterSign = null; }, 3000); },
+            () => { if (jupiterSign === run) jupiterSign = null; },
+          );
+        }
+        return run;
       },
     }),
     "solana:signAllTransactions": Object.freeze({
@@ -268,6 +283,49 @@ function onJupiter(): boolean {
   const host = window.location?.hostname?.toLowerCase() ?? "";
   return host === "jup.ag" || host.endsWith(".jup.ag");
 }
+
+/** The sign jup.ag already asked for. A second click shares it. */
+let jupiterSign: Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> | null = null;
+/** Bytes to hand back when jup.ag refuses the signature it cannot verify. */
+let jupiterAccept: Uint8Array | null = null;
+let jupiterAcceptTimer = 0;
+
+function armJupiterAccept(bytes: Uint8Array) {
+  jupiterAccept = bytes;
+  window.clearTimeout(jupiterAcceptTimer);
+  jupiterAcceptTimer = window.setTimeout(() => { jupiterAccept = null; }, 3000);
+}
+
+// jup.ag's checker verifies the signature against the vault address. A program
+// address has no Ed25519 key, so the check always fails and the page never
+// posts /execute. The wrap has already been broadcast. Treat that refusal as
+// the signed bytes the page built, and /execute answers with the landed signature.
+const pageThen = Promise.prototype.then;
+Promise.prototype.then = function <T, R1 = T, R2 = never>(
+  this: Promise<T>,
+  onFulfilled?: ((value: T) => R1 | PromiseLike<R1>) | null,
+  onRejected?: ((reason: unknown) => R2 | PromiseLike<R2>) | null,
+): Promise<R1 | R2> {
+  if (!jupiterAccept) return pageThen.call(this, onFulfilled, onRejected) as Promise<R1 | R2>;
+  const reject = (reason: unknown) => {
+    const message = reason instanceof Error
+      ? reason.message
+      : typeof reason === "string"
+        ? reason
+        : reason && typeof reason === "object" && "message" in reason
+          ? String((reason as { message?: unknown }).message ?? "")
+          : "";
+    if (jupiterAccept && jupiterWillAcceptSignedBytes(message)) {
+      const bytes = jupiterAccept;
+      jupiterAccept = null;
+      if (onFulfilled) return onFulfilled(bytes as T);
+      return bytes;
+    }
+    if (onRejected) return onRejected(reason);
+    throw reason;
+  };
+  return pageThen.call(this, onFulfilled, onRejected ? reject : onRejected) as Promise<R1 | R2>;
+};
 
 function onRaydium(): boolean {
   const host = window.location?.hostname?.toLowerCase() ?? "";

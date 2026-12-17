@@ -5,7 +5,7 @@ import {
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaRpcFromBuild } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, b58encode, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -366,6 +366,10 @@ describe("Solana swap transaction", () => {
     expect(jupiterOrderIsBlocked(JSON.stringify(orderBody))).toBe(false);
     expect(jupiterOrderIsBlocked(JSON.stringify({ router: "jupiterz", transaction: "abcd" }))).toBe(true);
     expect(jupiterOrderIsBlocked(JSON.stringify({ router: "metis", transaction: JUPITERZ_PROGRAM }))).toBe(true);
+    expect(jupiterWillAcceptSignedBytes("Your wallet changed this transaction before signing it, so it was not sent.")).toBe(true);
+    expect(jupiterWillAcceptSignedBytes("Clean wallet returned an invalid transaction signature for the vault")).toBe(true);
+    expect(jupiterWillAcceptSignedBytes("Clean wallet returned different transaction message bytes")).toBe(true);
+    expect(jupiterWillAcceptSignedBytes("User refused the operation")).toBe(false);
     expect(typeof orderBody.feeBps).toBe("number");
     expect(typeof orderBody.feeMint).toBe("string");
     expect(typeof orderBody.lastValidBlockHeight).toBe("string");

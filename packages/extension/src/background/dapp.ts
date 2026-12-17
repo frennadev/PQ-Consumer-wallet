@@ -68,13 +68,14 @@ async function askUser<T>(req: ApprovalRequest): Promise<T> {
  * Called by the approval page. `result` is whatever that request kind resolves with. `closed`: the
  * window was closed without an answer (not an explicit Reject).
  */
-export function settleApproval(id: string, approved: boolean, result?: unknown, closed = false) {
+export function settleApproval(id: string, approved: boolean, result?: unknown, closed = false, message?: string) {
   const p = pending.get(id);
   if (!p) return;
   pending.delete(id);
-  for (const w of p.also ?? []) approved ? w.resolve(result) : w.reject(refused(closed));
+  const fail = () => message ? new WalletApiError(ERR.UNKNOWN_ERROR, message) : refused(closed);
+  for (const w of p.also ?? []) approved ? w.resolve(result) : w.reject(fail());
   if (approved) p.resolve(result);
-  else p.reject(refused(closed));
+  else p.reject(fail());
   if (p.windowId !== undefined) chrome.windows.remove(p.windowId).catch(() => {});
 }
 

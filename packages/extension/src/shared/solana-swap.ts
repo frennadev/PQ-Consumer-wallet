@@ -654,6 +654,17 @@ export function jupiterOrderIsBlocked(body: string): boolean {
   return /"router"\s*:\s*"jupiterz"/i.test(body);
 }
 
+/**
+ * jup.ag verifies the returned signature against the vault address. That
+ * address is a program address, so the check cannot pass. These are the
+ * refusals that mean "keep the bytes you were given and go on to /execute".
+ */
+export function jupiterWillAcceptSignedBytes(message: string): boolean {
+  return message.includes("changed this transaction before signing it")
+    || message.includes("returned an invalid transaction signature")
+    || message.includes("returned different transaction message bytes");
+}
+
 export interface JupiterOrderQuery {
   inputMint: string;
   outputMint: string;
