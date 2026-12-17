@@ -163,7 +163,7 @@ describe("solana send and quote decisions", () => {
     expect(copy.minimum).toBe("0.494 USDT");
     expect(copy.rate).toBe("1 USDC ≈ 0.9932 USDT");
     const choices = receiveMintChoices(USDC, WSOL, [], [{ mint: usdt, symbol: "USDT", decimals: 6 }]);
-    expect(choices.map((row) => row.symbol)).toEqual(["USDC", "SOL", "USDT"]);
+    expect(choices.map((row) => row.symbol)).toEqual(["USDC", "SOL", "$AETHER", "USDT"]);
   });
 
   it("reads a price impact and keeps the default slippage at 0.5%", () => {
@@ -212,7 +212,10 @@ describe("solana send and quote decisions", () => {
     const swap = readFileSync(resolve(__dirname, "../src/shared/solana-swap.ts"), "utf8");
     const background = readFileSync(resolve(__dirname, "../src/background/solana.ts"), "utf8");
     expect(ui).toContain("aetherFeeLine");
-    expect(swap).toContain('label: "Aetherbase fee 0.8%"');
+    expect(ui).toContain("HOLDER_COPY.swapInto");
+    expect(ui).toContain("HOLDER_COPY.yourTier");
+    expect(ui).toContain("holder-card");
+    expect(swap).toContain("feeLineLabel");
     expect(`${ui}\n${logic}\n${swap}\n${background}`).not.toMatch(/treasury/i);
     expect(logic).toContain("First time sending to this address");
     expect(background).toContain("Paid by the relayer");

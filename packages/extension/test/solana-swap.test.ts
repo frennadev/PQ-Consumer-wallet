@@ -280,6 +280,15 @@ describe("Solana swap transaction", () => {
     );
     expect(lines.find((line) => line.label === "Aetherbase fee 0.8%")?.value).toBe("0.8 USDC");
     expect(aetherFeeLine("800000", 6, "USDC").label).toBe("Aetherbase fee 0.8%");
+    expect(aetherFeeLine("500000", 6, "USDC", 50).label).toBe("Aetherbase fee 0.5%");
+    expect(aetherFeeLine("250000", 6, "USDC", 25).label).toBe("Aetherbase fee 0.25%");
+    expect(aetherFeeLine("0", 6, "USDC", 0).label).toBe("Aetherbase fee 0%");
+    expect(swapPreviewLines(
+      { symbol: "SOL", amount: "1000000000", decimals: 9, mint: WSOL },
+      { symbol: "USDC", amount: "100000000", decimals: 6, mint: usdc },
+      1,
+      { amount: "0", decimals: 6, symbol: "USDC", bps: 0 },
+    ).find((line) => line.label === "Aetherbase fee 0%")?.value).toBe("0 USDC");
     const plain = swapPreviewLines(
       { symbol: "SOL", amount: "1000000000", decimals: 9, mint: WSOL },
       { symbol: "USDC", amount: "100000000", decimals: 6, mint: usdc },

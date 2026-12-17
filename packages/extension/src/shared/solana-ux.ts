@@ -2,6 +2,7 @@
 // Address checks, the .sol name account, spendable SOL, dust, and quote freshness.
 import { sha256 } from "@noble/hashes/sha2";
 import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
+import { AETHER_DECIMALS, AETHER_MINT } from "../../../relayer/src/tiers.js";
 import { VAULT_RENT, b58decode, b58encode, findProgramAddress, onCurve } from "./solana-vault.js";
 
 /** SPL Name Service program. The name account is read with getAccountInfo. */
@@ -164,6 +165,7 @@ export function receiveMintChoices(usdc: string, wsol: string, held: MintChoice[
   const out: MintChoice[] = [
     { mint: usdc, symbol: "USDC", decimals: 6 },
     { mint: wsol, symbol: "SOL", decimals: 9 },
+    { mint: AETHER_MINT, symbol: "$AETHER", decimals: AETHER_DECIMALS },
   ];
   const seen = new Set(out.map((row) => row.mint));
   for (const row of [...held, ...added]) {
