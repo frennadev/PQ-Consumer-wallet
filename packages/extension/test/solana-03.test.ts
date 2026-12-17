@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import { compileLegacy, compileV0, lookupAddresses } from "../src/shared/solana-tx.js";
-import { b58decode, b58encode, findPursePda, solTransferAction } from "../src/shared/solana-vault.js";
-import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, payWithPurse, readDappTransaction } from "../src/shared/solana-dapp.js";
+import { associatedTokenAddress, b58decode, b58encode, findPursePda, solTransferAction } from "../src/shared/solana-vault.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, payWithPurse, readDappTransaction, routeAtaOpens } from "../src/shared/solana-dapp.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
@@ -296,8 +296,8 @@ describe("dapp wrap", () => {
     expect(b58encode(closed[0].accounts[2].key)).toBe(b58encode(vault));
     const token2022 = b58decode(TOKEN_2022_PROGRAM);
     const ataProgram = b58decode(ATA_PROGRAM);
-    const source = new Uint8Array(32).fill(21);
-    const raydium = payWithPurse([{
+    const owned = associatedTokenAddress(vault, mint, token);
+    const route = {
       program: router,
       data: Uint8Array.of(8),
       accounts: [
@@ -306,13 +306,18 @@ describe("dapp wrap", () => {
         { key: ataProgram, signer: false, writable: false },
         { key: system, signer: false, writable: false },
         { key: vault, signer: true, writable: true },
-        { key: source, signer: false, writable: true },
-        { key: ata, signer: false, writable: true },
+        { key: owned, signer: false, writable: true },
+        { key: mint, signer: false, writable: false },
       ],
-    }], vault, purse);
-    expect(b58encode(raydium[0].accounts[4].key)).toBe(b58encode(purse));
-    expect(raydium[0].accounts[4].signer).toBe(true);
-    expect(b58encode(raydium[0].accounts[5].key)).toBe(b58encode(source));
+    };
+    const raydium = payWithPurse([route], vault, purse);
+    expect(b58encode(raydium[0].accounts[4].key)).toBe(b58encode(vault));
+    const opens = routeAtaOpens([route], vault);
+    const prepared = payWithPurse([...opens, route], vault, purse);
+    expect(b58encode(prepared[0].program)).toBe(ATA_PROGRAM);
+    expect(b58encode(prepared[0].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(prepared[0].accounts[2].key)).toBe(b58encode(vault));
+    expect(b58encode(prepared[1].accounts[4].key)).toBe(b58encode(vault));
   });
 });
 

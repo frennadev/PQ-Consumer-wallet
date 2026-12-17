@@ -358,6 +358,13 @@ describe("Solana swap transaction", () => {
     expect(orderBody.rentFeePayer).toBeNull();
     expect(orderBody.signatureFeePayer).toBe("vault");
     expect(orderBody.totalTime).toBe(4);
+    expect(orderBody.guaranteedPrice).toBe(false);
+    expect(typeof orderBody.feeBps).toBe("number");
+    expect(typeof orderBody.feeMint).toBe("string");
+    expect(typeof orderBody.lastValidBlockHeight).toBe("string");
+    expect(typeof orderBody.priceImpactPct).toBe("string");
+    expect(typeof orderBody.transactionVersion).toBe("number");
+    expect((orderBody.platformFee as { feeBps: unknown }).feeBps).toEqual(expect.any(Number));
     expect(loadedAccountsMessage({ InstructionError: [0, "MaxLoadedAccountsDataSizeExceeded"] })).toMatch(/8 MiB/);
     expect(loadedAccountsMessage("ok")).toBeNull();
     const vaultKey = Keypair.generate().publicKey;

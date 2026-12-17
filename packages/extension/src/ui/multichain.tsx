@@ -10,7 +10,7 @@ import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.
 import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, tokenActivity, usdText, usdToRaw, vaultKeepLine,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
@@ -1086,7 +1086,6 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
         </div>
         <input id="sol-amt" inputMode="decimal" value={amount} onInput={(e) => { setPinMax(false); setAmount((e.target as HTMLInputElement).value); }} placeholder="0" />
         <span class="muted small">Balance: {balance == null ? <Skeleton w="6ch" /> : <>{balance} {selected.symbol}{balanceUsd ? ` · ${balanceUsd}` : ""}</>}{equivalent ? ` · this amount ${equivalent}` : ""}</span>
-        {sendingSol && <span class="muted small">{vaultKeepLine()}</span>}
       </div>
       <label class="label" for="sol-to">To</label>
       <div class="addr-line">

@@ -184,9 +184,7 @@ describe("solana send and quote decisions", () => {
     expect(usdToRaw("1.91", 9, price, max)).toBe(max);
     expect(usdToRaw("1.00", 9, price, max)).toBeLessThan(max);
     expect(maxUsdText(max, 9, price)).toBe("1.90");
-    expect(vaultKeepLine()).toBe("Keeps 0.0239 SOL so your vault stays open");
-    expect(vaultKeepLine().toLowerCase()).not.toContain("fee");
-    expect(vaultKeepLine(BigInt(VAULT_RENT))).toContain("0.0239");
+    expect(spendableVaultSol(8_827_100n + 754_475n, BigInt(PURSE_RENT), 8_827_100n, BigInt(PURSE_RENT))).toBe(754_475n);
     const freshQuote = { inAmount: max.toString(), inputMint: WSOL, outputMint: USDC, outAmount: "100", at: 1_000 };
     expect(quoteMatchesSpend(freshQuote, max, WSOL, USDC, 1_000 + 1_000)).toBe(true);
     expect(quoteMatchesSpend({ ...freshQuote, at: 1_000 }, max, WSOL, USDC, 1_000 + 30_000)).toBe(false);
@@ -228,12 +226,12 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain("shortAddr(done)");
     expect(ui).toContain("View on Solscan");
     expect(ui).toContain("swap-dock");
-    expect(ui).toContain("vaultKeepLine()");
+    expect(ui).not.toContain("vaultKeepLine()");
     expect(ui).toContain("Refreshing quote");
     expect(ui).toContain(">Venue<");
     expect(background).toContain("Minimum received");
     expect(background).toContain("quoteMatchesSpend");
-    expect(logic).toContain("so your vault stays open");
+    expect(ui).not.toContain("Keeps 0.0239 SOL");
     expect(ui).toContain(">Paste<");
     expect(ui).toContain("name.sol");
     expect(ui).toContain("solanaActivity");

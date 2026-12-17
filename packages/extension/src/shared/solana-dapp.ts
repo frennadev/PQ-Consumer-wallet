@@ -1,7 +1,7 @@
 // What a dapp transaction can become inside the hybrid vault, and the sentence
 // shown when it cannot. Parsing only. Signing stays in the background.
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
-import { b58encode } from "./solana-vault.js";
+import { associatedTokenAddress, b58decode, b58encode } from "./solana-vault.js";
 
 /** What a connected Solana account must list. Jupiter will not call a wallet whose account omits these. */
 export const SOLANA_ACCOUNT_FEATURES = Object.freeze([
@@ -389,18 +389,43 @@ export function lamportSourceIndexes(ix: ParsedIx, vault: Uint8Array): number[] 
     const earlierVault = vaultIndexes.some((at) => at < i);
     if (systemNear || earlierVault) sources.add(i);
   }
-  // Raydium's router lists the System program, then the wallet. That wallet is
-  // the account the router passes to the associated-token program as the payer.
-  const handsToAta = ix.accounts.some((account) => isProgram(account, ATA_PROGRAM));
-  if (handsToAta) {
-    for (let i = 0; i + 1 < ix.accounts.length; i++) {
-      if (!isProgram(ix.accounts[i], SYSTEM_PROGRAM)) continue;
-      const next = ix.accounts[i + 1];
-      if (!next || !same(next.key, vault) || !next.signer || layout.owners.has(i + 1)) continue;
-      sources.add(i + 1);
+  return [...sources];
+}
+
+/**
+ * Associated-token accounts a route already names. Created beforehand, owned
+ * by the vault, so the router's own create finds them and does not pay rent
+ * from the vault. The payer is rewritten to the purse by `payWithPurse`.
+ */
+export function routeAtaOpens(instructions: ParsedIx[], vault: Uint8Array): ParsedIx[] {
+  const opens: ParsedIx[] = [];
+  const seen = new Set<string>();
+  const programs = [b58decode(TOKEN_PROGRAM), b58decode(TOKEN_2022_PROGRAM)];
+  for (const ix of instructions) {
+    if (b58encode(ix.program) === ATA_PROGRAM) continue;
+    const present = new Set(ix.accounts.map((account) => b58encode(account.key)));
+    for (const account of ix.accounts) {
+      for (const program of programs) {
+        const ata = associatedTokenAddress(vault, account.key, program);
+        const id = b58encode(ata);
+        if (!present.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        opens.push({
+          program: b58decode(ATA_PROGRAM),
+          data: Uint8Array.of(1),
+          accounts: [
+            { key: vault, signer: true, writable: true },
+            { key: ata, signer: false, writable: true },
+            { key: vault, signer: false, writable: false },
+            { key: account.key, signer: false, writable: false },
+            { key: b58decode(SYSTEM_PROGRAM), signer: false, writable: false },
+            { key: program, signer: false, writable: false },
+          ],
+        });
+      }
     }
   }
-  return [...sources];
+  return opens;
 }
 
 /**

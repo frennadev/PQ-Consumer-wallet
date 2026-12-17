@@ -281,9 +281,11 @@ async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ 
   return txs.map((tx, i) => {
     if (onJupiter() && sigs[i]) lastJupSignature = sigs[i];
     if (!tx) {
-      if (sigs[i]) return { signedTransaction: send ? new Uint8Array() : transactions[i], signature: b58(sigs[i]) };
-      throw new Error("Submitted. This app cannot read the larger transaction format. The wallet already sent it.");
+      if (send && sigs[i]) return { signedTransaction: new Uint8Array(), signature: b58(sigs[i]) };
+      throw new Error("The wallet could not return the signed transaction.");
     }
+    // These bytes are the wrapped transaction. Its first signature is the one
+    // that lands, which is what the page confirms.
     return { signedTransaction: b64ToBytes(tx), signature: b58(sigs[i] ?? "") };
   });
 }

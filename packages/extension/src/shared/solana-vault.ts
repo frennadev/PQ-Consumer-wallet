@@ -120,13 +120,10 @@ export const PURSE_RENT = (128 + 0) * 6960;
  * SOL the user can send. The data account keeps its rent. Once the purse
  * exists it keeps its own rent too, so a withdrawal cannot close it.
  */
-export function spendableVaultSol(vaultLamports: bigint, purseLamports: bigint): bigint {
-  const vaultLocked = purseLamports > 0n
-    ? vaultLamports
-    : vaultLamports > BigInt(VAULT_RENT) ? BigInt(VAULT_RENT) : vaultLamports;
-  const purseLocked = purseLamports > BigInt(PURSE_RENT) ? BigInt(PURSE_RENT) : purseLamports;
-  const left = vaultLamports + purseLamports - vaultLocked - purseLocked;
-  return left > 0n ? left : 0n;
+export function spendableVaultSol(vaultLamports: bigint, purseLamports: bigint, vaultRent = BigInt(VAULT_RENT), purseRent = BigInt(PURSE_RENT)): bigint {
+  const vaultFree = vaultLamports > vaultRent ? vaultLamports - vaultRent : 0n;
+  const purseFree = purseLamports > purseRent ? purseLamports - purseRent : 0n;
+  return vaultFree + purseFree;
 }
 
 export function findVaultPda(identity: Uint8Array, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {

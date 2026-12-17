@@ -762,7 +762,6 @@ export function jupiterOrderResponse(args: {
   const impactRaw = Number(args.quote.priceImpactPct ?? 0);
   const priceImpact = Number.isFinite(impactRaw) ? impactRaw * 100 : 0;
   const feeBps = args.quote.platformFee?.feeBps ?? 0;
-  const feeAmount = args.quote.platformFee?.amount ?? "0";
   const swapUsd = typeof args.quote.swapUsdValue === "number" && Number.isFinite(args.quote.swapUsdValue) ? args.quote.swapUsdValue : args.inUsdValue;
   const taken = Number(args.quote.timeTaken ?? 0);
   const totalTime = Number.isFinite(taken) && taken > 0 ? Math.max(1, Math.round(taken < 10 ? taken * 1000 : taken)) : 1;
@@ -781,9 +780,9 @@ export function jupiterOrderResponse(args: {
     swapMode: args.quote.swapMode ?? "ExactIn",
     slippageBps: args.slippageBps,
     routePlan: args.quote.routePlan ?? [],
-    feeMint: args.outputMint,
+    feeMint: args.inputMint,
     feeBps,
-    platformFee: { amount: feeAmount, feeBps, feeMint: args.outputMint },
+    platformFee: { feeBps, feeMint: args.inputMint },
     jitOptimized: false,
     signatureFeeLamports: args.signatureFeeLamports,
     signatureFeePayer: args.taker,
@@ -800,7 +799,7 @@ export function jupiterOrderResponse(args: {
     requestId: args.requestId,
     totalTime,
     taker: args.taker,
-    guaranteedPrice: guaranteedPrice(threshold, args.quote.inAmount),
+    guaranteedPrice: false,
   };
 }
 

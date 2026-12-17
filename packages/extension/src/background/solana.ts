@@ -4,7 +4,7 @@
 // the relayer URL is empty.
 import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-vault/kit";
 import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mldsa.js";
-import { payWithPurse, readDappTransaction, type DappPlan } from "../shared/solana-dapp.js";
+import { payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan } from "../shared/solana-dapp.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE, type ImportAsset } from "../shared/solana-import.js";
@@ -229,8 +229,11 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
       const purse = findPursePda(id.pda.address).address;
       const purseLamports = await lamportsOf(purse).catch(() => 0n);
       const vaultLamports = BigInt(info.value.lamports);
-      base.sol = String(spendableVaultSol(vaultLamports, purseLamports));
       const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+      const sys = await rentSysvarBytes().catch(() => null);
+      const vaultRent = sys ? rentExemptLamports(sys, raw.length) : BigInt(VAULT_RENT);
+      const purseRent = sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);
+      base.sol = String(spendableVaultSol(vaultLamports, purseLamports, vaultRent, purseRent));
       if (raw.length >= VAULT_LEN) base.nonce = readNonce(raw).toString();
     }
     try {
@@ -356,25 +359,56 @@ async function signingSecret(identityIndex: number, signingIndex: number): Promi
   return secret;
 }
 
-function solSpendTx(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, purse: Uint8Array, blockhash: Uint8Array, data: Uint8Array, seedPurse: boolean): Uint8Array {
+function solSpendTx(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, purse: Uint8Array, blockhash: Uint8Array, data: Uint8Array, seedPurse: boolean, fromPurse = true): Uint8Array {
   const system = b58decode(SYSTEM_PROGRAM);
   const program = b58decode(SOLANA_PROGRAM_ID);
-  const writable = [vault, purse];
-  if (!sameBytes(dest, feePayer) && !sameBytes(dest, vault) && !sameBytes(dest, purse)) writable.push(dest);
+  const writable = [vault];
+  if (fromPurse) writable.push(purse);
+  if (!sameBytes(dest, feePayer) && !writable.some((have) => sameBytes(have, dest))) writable.push(dest);
   const seed = new Uint8Array(12);
   new DataView(seed.buffer).setUint32(0, 2, true);
   new DataView(seed.buffer).setBigUint64(4, BigInt(PURSE_RENT), true);
-  const instructions = seedPurse ? [{ program: system, accounts: [feePayer, purse], data: seed }] : [];
-  instructions.push({ program, accounts: [vault, dest, system, purse], data });
+  const instructions = fromPurse && seedPurse ? [{ program: system, accounts: [feePayer, purse], data: seed }] : [];
+  instructions.push({ program, accounts: fromPurse ? [vault, dest, system, purse] : [vault, dest, system], data });
+  const readonly = [system, program].filter((key) => !writable.some((have) => sameBytes(have, key)) && !sameBytes(key, feePayer));
   return compileV1({
     signers: [feePayer],
-    writableUnsigned: writable,
-    readonlyUnsigned: [system, program],
+    writableUnsigned: writable.filter((key) => !sameBytes(key, feePayer)),
+    readonlyUnsigned: readonly,
     blockhash,
     instructions,
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
     heapSize: heapFor(data),
+  });
+}
+
+function solSpendMany(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, purse: Uint8Array, blockhash: Uint8Array, datas: Uint8Array[], fromPurse: boolean[], seedPurse: boolean): Uint8Array {
+  const system = b58decode(SYSTEM_PROGRAM);
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const writable = [vault, purse];
+  if (!sameBytes(dest, feePayer) && !writable.some((have) => sameBytes(have, dest))) writable.push(dest);
+  const seed = new Uint8Array(12);
+  new DataView(seed.buffer).setUint32(0, 2, true);
+  new DataView(seed.buffer).setBigUint64(4, BigInt(PURSE_RENT), true);
+  const instructions = seedPurse ? [{ program: system, accounts: [feePayer, purse], data: seed }] : [];
+  datas.forEach((data, i) => {
+    instructions.push({
+      program,
+      accounts: fromPurse[i] ? [vault, dest, system, purse] : [vault, dest, system],
+      data,
+    });
+  });
+  const readonly = [system, program].filter((key) => !writable.some((have) => sameBytes(have, key)) && !sameBytes(key, feePayer));
+  return compileV1({
+    signers: [feePayer],
+    writableUnsigned: writable.filter((key) => !sameBytes(key, feePayer)),
+    readonlyUnsigned: readonly,
+    blockhash,
+    instructions,
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(datas[0]),
   });
 }
 
@@ -439,12 +473,13 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   let openAta = false;
   let ataRent = 0n;
   let compile: (feePayer: Uint8Array, blockhash: Uint8Array, data: Uint8Array, vault: Uint8Array) => Uint8Array;
+  let solPlan: { parts: { amount: bigint; fromPurse: boolean }[]; seedPurse: boolean; purse: Uint8Array } | null = null;
   if (sendingSol) {
     const lamports = parseDecimal(sol, 9);
     if (lamports == null) throw new Error(sol.trim() ? "Use at most 9 decimal places." : "enter an amount");
     if (lamports <= 0n) throw new Error("enter an amount");
     const balance = BigInt(overview.sol || "0");
-    if (lamports > balance) throw new Error("Not enough SOL. Max leaves the vault account its rent.");
+    if (lamports > balance) throw new Error("Not enough SOL.");
     if (check.kind === "empty" && lamports < ACCOUNT_RENT_LAMPORTS) {
       throw new Error("This amount is too small to create a new account. Send at least 0.00033 SOL, or pick an address that already exists.");
     }
@@ -453,8 +488,32 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     afterText = `${formatToken(balance - lamports, 9, 9)} SOL`;
     symbol = "SOL";
     const purse = findPursePda(b58decode(overview.address)).address;
-    const seedPurse = await purseNeedsSeed(purse);
-    compile = (feePayer, blockhash, data, vault) => solSpendTx(feePayer, vault, dest, purse, blockhash, data, seedPurse);
+    const [purseLamports, vaultInfo, sys] = await Promise.all([
+      lamportsOf(purse).catch(() => 0n),
+      rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [overview.address, { encoding: "base64" }]).catch(() => ({ value: null })),
+      rentSysvarBytes().catch(() => null),
+    ]);
+    const purseRent = sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);
+    const vaultDataLen = vaultInfo.value?.data?.[0] ? atob(vaultInfo.value.data[0]).length : VAULT_LEN;
+    const vaultRent = sys ? rentExemptLamports(sys, vaultDataLen) : BigInt(VAULT_RENT);
+    const vaultLamports = await lamportsOf(b58decode(overview.address)).catch(() => 0n);
+    const purseFree = purseLamports > purseRent ? purseLamports - purseRent : 0n;
+    const vaultFree = vaultLamports > vaultRent ? vaultLamports - vaultRent : 0n;
+    const pursePart = purseFree >= lamports ? lamports : purseFree;
+    const vaultPart = lamports - pursePart;
+    if (vaultPart > vaultFree) throw new Error("Not enough SOL.");
+    solPlan = {
+      purse,
+      seedPurse: pursePart > 0n && await purseNeedsSeed(purse),
+      parts: [
+        ...(vaultPart > 0n ? [{ amount: vaultPart, fromPurse: false }] : []),
+        ...(pursePart > 0n ? [{ amount: pursePart, fromPurse: true }] : []),
+      ],
+    };
+    action = solTransferAction(dest, lamports);
+    compile = (feePayer, blockhash, data, vaultKey) => solSpendTx(
+      feePayer, vaultKey, dest, purse, blockhash, data, solPlan?.seedPurse ?? false, solPlan?.parts.length === 1 && solPlan.parts[0].fromPurse,
+    );
   } else {
     const token = overview.tokens.find((row) => row.mint === mint);
     if (!token) throw new Error("This vault does not hold that token.");
@@ -484,18 +543,27 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   const payer = await signingIdentity(rec.identityIndex, rec.signingIndex);
   const info = await relayerInfo();
   const rentAction = openAta ? solTransferAction(payer, ataRent) : null;
+  const solIxs = solPlan
+    ? solPlan.parts.map((part, i) => ({ nonce: nonce + BigInt(i), action: solTransferAction(dest, part.amount) }))
+    : null;
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
-    ixs: rentAction ? [{ nonce, action: rentAction }, { nonce: nonce + 1n, action }] : [{ nonce, action }],
+    ixs: solIxs ?? (rentAction ? [{ nonce, action: rentAction }, { nonce: nonce + 1n, action }] : [{ nonce, action }]),
     signUser: openAta,
-    compile: ({ feePayer, user, blockhash, datas }) => openAta
-      ? compileOpeningSend({
-        feePayer, user, vault, blockhash, rentData: datas[0], transferData: datas[1],
-        source: associatedTokenAddress(vault, b58decode(mint), b58decode(check.tokenProgram!)),
-        destAta: associatedTokenAddress(dest, b58decode(mint), b58decode(check.tokenProgram!)),
-        owner: dest, mint: b58decode(mint), tokenProgram: b58decode(check.tokenProgram!),
-      })
-      : compile(feePayer, blockhash, datas[0], vault),
+    compile: ({ feePayer, user, blockhash, datas }) => {
+      if (openAta) {
+        return compileOpeningSend({
+          feePayer, user, vault, blockhash, rentData: datas[0], transferData: datas[1],
+          source: associatedTokenAddress(vault, b58decode(mint), b58decode(check.tokenProgram!)),
+          destAta: associatedTokenAddress(dest, b58decode(mint), b58decode(check.tokenProgram!)),
+          owner: dest, mint: b58decode(mint), tokenProgram: b58decode(check.tokenProgram!),
+        });
+      }
+      if (solPlan && solPlan.parts.length > 1) {
+        return solSpendMany(feePayer, vault, dest, solPlan.purse, blockhash, datas, solPlan.parts.map((part) => part.fromPurse), solPlan.seedPurse);
+      }
+      return compile(feePayer, blockhash, datas[0], vault);
+    },
   });
   const reviewed = await simulateBuilt(build);
   const lines = describeAction(action).filter((line) => line.label !== "From");
@@ -990,11 +1058,14 @@ async function accountSnapshot(address: string): Promise<{ exists: boolean; lamp
   return { exists: true, lamports: BigInt(info.value.lamports), amount };
 }
 
-async function tokenAccountRent(): Promise<bigint> {
+async function rentSysvarBytes(): Promise<Uint8Array> {
   const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [RENT_SYSVAR, { encoding: "base64" }]);
-  if (!info.value) throw new Error("could not read rent");
-  const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
-  return rentExemptLamports(raw, TOKEN_ACCOUNT_SIZE);
+  if (!info.value?.data?.[0]) throw new Error("could not read rent");
+  return Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+}
+
+async function tokenAccountRent(): Promise<bigint> {
+  return rentExemptLamports(await rentSysvarBytes(), TOKEN_ACCOUNT_SIZE);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1860,8 +1931,9 @@ export async function prepareDappTransactions(accountId: string, index: number, 
   const jobs: { bytes: Uint8Array; build: () => Promise<Uint8Array> }[] = [];
   for (const item of plans) {
     const purse = findPursePda(vault).address;
+    const opened = item.plan.kind === "cpi" ? routeAtaOpens(item.plan.instructions, vault) : [];
     const plan = item.plan.kind === "cpi"
-      ? { kind: "cpi" as const, instructions: payWithPurse(item.plan.instructions, vault, purse) }
+      ? { kind: "cpi" as const, instructions: payWithPurse([...opened, ...item.plan.instructions], vault, purse) }
       : item.plan;
     const usesPurse = plan.kind === "sol" || (plan.kind === "cpi" && plan.instructions.some((ix) => ix.accounts.some((account) => sameBytes(account.key, purse))));
     let action: Uint8Array;
@@ -2007,12 +2079,11 @@ export async function signHeld(holdId: string, broadcast = false): Promise<{ tra
   if (!info) throw new Error("no relayer");
   try {
     const signed = await submitWithFreshSignature(item.build, async (bytes) => {
-      // A version 1 packet is broadcast here. web3.js 1.x can read it and then
-      // refuses to serialize it, so the page cannot be the one that sends it.
-      const v1 = bytes[0] === 0x81;
-      const body = await relay(info.url, bytes, broadcast || v1);
-      if (!body.ok || !body.signature || (!v1 && !body.transaction)) throw new Error(body.error || "the relayer refused to sign");
-      return { transaction: body.transaction ?? "", signature: body.signature };
+      // Broadcast only when this request asked to send. A sign request returns
+      // the wrapped bytes so the page confirms the signature that will land.
+      const body = await relay(info.url, bytes, broadcast);
+      if (!body.ok || !body.signature || !body.transaction) throw new Error(body.error || "the relayer refused to sign");
+      return { transaction: body.transaction, signature: body.signature };
     });
     held.delete(holdId);
     if (item.book) {
@@ -2052,6 +2123,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
   const wrapped = mint === WSOL;
   if (!wrapped && found.amount !== 0n) throw new Error("Send the tokens before closing the account. The rent comes back only when it is empty.");
   const vault = b58decode(overview.address);
+  const purse = findPursePda(vault).address;
   const ata = b58decode(found.address);
   const program = b58decode(found.program);
   const action = cpiAction([{
@@ -2059,27 +2131,37 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     data: Uint8Array.of(9),
     accounts: [
       { key: ata, signer: false, writable: true },
-      { key: vault, signer: false, writable: true },
+      { key: purse, signer: false, writable: true },
       { key: vault, signer: true, writable: false },
     ],
-  }], [vault, ata, program]);
+  }], [vault, ata, purse, program]);
   const nonce = BigInt(overview.nonce);
   const pq = schemeOf(rec.scheme);
   const info = await relayerInfo();
+  const seedPurse = await purseNeedsSeed(purse);
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
     ixs: [{ nonce, action }],
     signUser: false,
-    compile: ({ feePayer, blockhash, datas }) => compileV1({
-      signers: [feePayer],
-      writableUnsigned: [vault, ata],
-      readonlyUnsigned: [program, b58decode(SOLANA_PROGRAM_ID)],
-      blockhash,
-      instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, ata, program], data: datas[0] }],
-      computeUnitLimit: V1_COMPUTE_UNITS,
-      loadedAccountsDataSizeLimit: V1_LOADED_DATA,
-      heapSize: heapFor(datas[0]),
-    }),
+    compile: ({ feePayer, blockhash, datas }) => {
+      const system = b58decode(SYSTEM_PROGRAM);
+      const vaultProgram = b58decode(SOLANA_PROGRAM_ID);
+      const seed = new Uint8Array(12);
+      new DataView(seed.buffer).setUint32(0, 2, true);
+      new DataView(seed.buffer).setBigUint64(4, BigInt(PURSE_RENT), true);
+      const instructions = seedPurse ? [{ program: system, accounts: [feePayer, purse], data: seed }] : [];
+      instructions.push({ program: vaultProgram, accounts: [vault, ata, purse, program], data: datas[0] });
+      return compileV1({
+        signers: [feePayer],
+        writableUnsigned: [vault, ata, purse].filter((key) => !sameBytes(key, feePayer)),
+        readonlyUnsigned: [program, vaultProgram, system].filter((key) => !sameBytes(key, feePayer)),
+        blockhash,
+        instructions,
+        computeUnitLimit: V1_COMPUTE_UNITS,
+        loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+        heapSize: heapFor(datas[0]),
+      });
+    },
   });
   const rentText = `${formatToken(found.lamports, 9, 9)} SOL`;
   const meta = SOLANA_CLUSTERS[await cluster()];
@@ -2095,7 +2177,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
       ]
       : [
         { label: "Action", value: "Close an empty token account" },
-        { label: "Token account rent", value: `${rentText} returns to the vault` },
+        { label: "Token account rent", value: `${rentText} returns to your balance` },
         { label: "Network fee", value: "Paid by the relayer" },
       ],
     signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
