@@ -237,6 +237,8 @@ export function compileVaultSwap(args: {
   opens?: AtaOpen[];
   /** Output-account rent is withdrawn from here, not from the data account. */
   purse?: Uint8Array;
+  /** A zero transfer that moves the vault's extra SOL onto the purse first. */
+  sweepData?: Uint8Array;
 }): Uint8Array {
   void args.lookups;
   const action = swapCpiAction(args.vault, args.inner);
@@ -256,6 +258,10 @@ export function compileVaultSwap(args: {
   const ataProgram = b58decode(ATA_PROGRAM);
   const opens = args.opens ?? [];
   const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (args.sweepData && args.purse) {
+    writable.add(b58encode(args.purse));
+    instructions.push({ program, accounts: [args.vault, args.vault, system, args.purse], data: args.sweepData });
+  }
   if (opens.length) {
     if (!args.user || !args.rentData) throw new Error("opening a token account needs the signing key");
     writable.add(b58encode(args.user));
@@ -319,6 +325,10 @@ export function compileDappWrap(args: {
   inner: JupiterInstruction[];
   lookups: AddressLookup[];
   seedPurse: boolean;
+  /** Lamports the relayer sends when the purse is under the rent sysvar. */
+  seedLamports?: number;
+  /** A zero transfer that moves the vault's extra SOL onto the purse first. */
+  sweepData?: Uint8Array;
 }): Uint8Array {
   const program = b58decode(SOLANA_PROGRAM_ID);
   const system = b58decode(SYSTEM_PROGRAM);
@@ -333,9 +343,12 @@ export function compileDappWrap(args: {
   if (args.seedPurse && args.purse) {
     const data = new Uint8Array(12);
     new DataView(data.buffer).setUint32(0, 2, true);
-    new DataView(data.buffer).setBigUint64(4, BigInt(PURSE_RENT), true);
+    new DataView(data.buffer).setBigUint64(4, BigInt(args.seedLamports ?? PURSE_RENT), true);
     instructions.push({ program: system, accounts: [args.feePayer, args.purse], data });
     writable.add(b58encode(args.purse));
+  }
+  if (args.sweepData && args.purse) {
+    instructions.push({ program, accounts: [args.vault, args.vault, system, args.purse], data: args.sweepData });
   }
   instructions.push(
     { program: compute, accounts: [], data: setComputeUnitLimit(SWAP_CU_LIMIT) },
@@ -405,16 +418,22 @@ export function compileSplitSwap(args: {
   leading?: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[];
   /** SOL is withdrawn from the purse. The data account is already at rent. */
   purse?: Uint8Array;
+  /** A zero transfer that moves the vault's extra SOL onto the purse first. */
+  sweepData?: Uint8Array;
 }): Uint8Array {
   const system = b58decode(SYSTEM_PROGRAM);
   const token = b58decode(TOKEN_PROGRAM);
   const ataProgram = b58decode(ATA_PROGRAM);
   const vaultProgram = b58decode(SOLANA_PROGRAM_ID);
-  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [{
+  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (args.sweepData && args.purse) {
+    instructions.push({ program: vaultProgram, accounts: [args.vault, args.vault, system, args.purse], data: args.sweepData });
+  }
+  instructions.push({
     program: vaultProgram,
     accounts: args.purse ? [args.vault, args.user, system, args.purse] : [args.vault, args.user, system],
     data: args.withdrawData,
-  }];
+  });
   const writable = new Set<string>([b58encode(args.vault)]);
   const mentioned: Uint8Array[] = [args.vault, system, vaultProgram];
   if (args.purse) {

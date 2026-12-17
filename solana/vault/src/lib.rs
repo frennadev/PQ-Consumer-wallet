@@ -684,10 +684,15 @@ fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         {
             if accounts[3].address().as_array() == &purse_key {
                 let vault_key = *accounts[0].address().as_array();
-                // Move the payment before any direct lamport edit. A System transfer
-                // after a sweep sees a stale balance and the instruction does not balance.
-                // The purse keeps its own rent. Spending the last lamports closes it,
-                // and the next spend then fails the signature check.
+                // A System transfer after a direct lamport edit does not balance, so
+                // the payment runs first. A zero amount is only the sweep: SOL above
+                // the data account's rent moves onto the purse, and nothing is sent.
+                // The rent floor comes from the rent sysvar.
+                if lamports == 0 {
+                    let (head, tail) = accounts.split_at_mut(3);
+                    sweep_excess(&mut head[0], &mut tail[0])?;
+                    return ensure_unchanged(&head[0], &before);
+                }
                 let reserve = Rent::get()?.try_minimum_balance(0).map_err(|_| ProgramError::InvalidArgument)?;
                 let have = accounts[3].lamports();
                 let left = have.checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
@@ -695,9 +700,9 @@ fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
                     return Err(ProgramError::Custom(E_RENT));
                 }
                 system_transfer(&accounts[3], &accounts[1], lamports, &auth.id, auth.bump, &vault_key, purse_bump)?;
-                let (left, right) = accounts.split_at_mut(3);
-                sweep_excess(&mut left[0], &mut right[0])?;
-                return ensure_unchanged(&left[0], &before);
+                let (left_acc, right_acc) = accounts.split_at_mut(3);
+                sweep_excess(&mut left_acc[0], &mut right_acc[0])?;
+                return ensure_unchanged(&left_acc[0], &before);
             }
         }
     }

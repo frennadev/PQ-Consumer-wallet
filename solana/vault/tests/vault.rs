@@ -217,6 +217,12 @@ fn hybrid_vault_on_local_svm() {
         a.extend_from_slice(&1_000u64.to_le_bytes());
         a
     };
+    let sweep_action = {
+        let mut a = vec![0u8];
+        a.extend_from_slice(dest.as_array());
+        a.extend_from_slice(&0u64.to_le_bytes());
+        a
+    };
     let redirect = {
         let mut a = vec![0u8];
         a.extend_from_slice(relayer.as_array());
@@ -257,6 +263,7 @@ fn hybrid_vault_on_local_svm() {
     // Recovery material is filled after Falcon pubkeys come back. Placeholder messages
     // that don't include the wire key are signed here; set/finish are signed in a second pass.
     let sol_msg = message(&vault_bytes, 1, 0, 0, &sol_action);
+    let sweep_msg = message(&vault_bytes, 1, 0, 0, &sweep_action);
     let redirect_msg = message(&vault_bytes, 1, 0, 0, &redirect);
     let spl_msg = message(&vault_bytes, 1, 1, 0, &spl_action);
     let cpi_msg = message(&vault_bytes, 1, 2, 0, &cpi_action);
@@ -270,6 +277,7 @@ fn hybrid_vault_on_local_svm() {
 
     let first = falcon_sign(&[
         ("sol", 0, &sol_msg),
+        ("sweep", 0, &sweep_msg),
         ("redirect", 0, &redirect_msg),
         ("spl", 0, &spl_msg),
         ("cpi", 0, &cpi_msg),
@@ -545,6 +553,29 @@ fn hybrid_vault_on_local_svm() {
     );
     assert_ok(&exact);
     assert_eq!(account(&exact, &purse).lamports, purse_rent + 400);
+
+    // A zero transfer only sweeps. The purse is at its rent and the SOL sits on
+    // the data account. Nothing is sent, and the purse can pay a later instruction.
+    let mut only_vault = vault_account.clone();
+    only_vault.lamports = rent(VAULT_LEN) + 1_000;
+    let swept = vm.process_instruction(
+        &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sweep_msg), sig_of(&falcon, "sweep"), &sweep_action, vec![
+            meta_vault(vault),
+            AccountMeta::new(dest, false),
+            AccountMeta::new_readonly(system, false),
+            AccountMeta::new(purse, false),
+        ]),
+        &[
+            (vault, only_vault),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, purse_rent)),
+        ],
+    );
+    assert_ok(&swept);
+    assert_eq!(account(&swept, &vault).lamports, rent(VAULT_LEN));
+    assert_eq!(account(&swept, &purse).lamports, purse_rent + 1_000);
+    assert_eq!(account(&swept, &dest).lamports, 1_000_000);
 
     let replay = vm.process_instruction(
         &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, sol_accounts_meta),

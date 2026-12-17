@@ -7,7 +7,7 @@
 //     and starknet.js WalletAccountV5 use. Same name as (1), so get-starknet shows one entry.
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
-import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS } from "./shared/solana-dapp.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, rpcStandIn, stampFirstSignature, transactionMessage } from "./shared/solana-dapp.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -269,17 +269,31 @@ function onJupiter(): boolean {
 }
 
 let lastJupSignature = "";
+/** Transactions this page built. The wrap for each one was already broadcast. */
+const pageSent: { message: string; signature: string }[] = [];
 
 async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> {
+  // A page that calls signTransaction sends the result itself. Kamino and
+  // Raydium reject a vault wrap, so the wallet broadcasts the wrap and hands
+  // back the page's own bytes. Jupiter keeps the wrap and its execute hook.
   const prepared = await request({
     type: "solana_signTransaction",
-    params: { transactions: transactions.map(bytesToB64), send },
+    params: { transactions: transactions.map(bytesToB64), send: send || !onJupiter() },
   }) as { transactions?: string[]; signatures?: string[]; error?: string };
   if (prepared?.error) throw new Error(prepared.error);
   const txs = prepared?.transactions ?? [];
   const sigs = prepared?.signatures ?? [];
-  return txs.map((tx, i) => {
+  return transactions.map((original, i) => {
     if (onJupiter() && sigs[i]) lastJupSignature = sigs[i];
+    const tx = txs[i];
+    if (!send && !onJupiter() && sigs[i]) {
+      const signature = b58(sigs[i]);
+      const stamped = signature.length === 64 ? stampFirstSignature(original, signature) : original;
+      const message = transactionMessage(stamped);
+      if (message) pageSent.push({ message, signature: sigs[i] });
+      if (pageSent.length > 8) pageSent.shift();
+      return { signedTransaction: stamped, signature };
+    }
     if (!tx) {
       if (send && sigs[i]) return { signedTransaction: new Uint8Array(), signature: b58(sigs[i]) };
       throw new Error("The wallet could not return the signed transaction.");
@@ -326,7 +340,32 @@ if (typeof window.fetch === "function") {
         headers: { "content-type": "application/json" },
       });
     }
+    if (typeof init?.body === "string") {
+      const stood = rpcStandIn(init.body, pageSent);
+      if (stood) return new Response(stood, { status: 200, headers: { "content-type": "application/json" } });
+    }
     return pageFetch(input, init);
+  };
+}
+if (typeof XMLHttpRequest !== "undefined") {
+  const xhrSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
+    if (typeof body === "string") {
+      const stood = rpcStandIn(body, pageSent);
+      if (stood) {
+        const xhr = this;
+        queueMicrotask(() => {
+          Object.defineProperty(xhr, "readyState", { configurable: true, get: () => 4 });
+          Object.defineProperty(xhr, "status", { configurable: true, get: () => 200 });
+          Object.defineProperty(xhr, "responseText", { configurable: true, get: () => stood });
+          Object.defineProperty(xhr, "response", { configurable: true, get: () => stood });
+          xhr.dispatchEvent(new Event("readystatechange"));
+          xhr.dispatchEvent(new Event("load"));
+        });
+        return;
+      }
+    }
+    return xhrSend.call(this, body);
   };
 }
 

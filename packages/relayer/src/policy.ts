@@ -142,7 +142,10 @@ function isPurseSeed(ix: Ix, feePayer: PublicKey, vault: PublicKey, programId: P
   if (ix.data.length < 12 || !ix.keys[0]?.equals(feePayer) || !ix.keys[1]) return false;
   const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
   if (view.getUint32(0, true) !== 2) return false;
-  if (view.getBigUint64(4, true) !== BigInt(PURSE_RENT)) return false;
+  // The purse's rent comes from the rent sysvar. This constant is only the most
+  // the relayer will fund, not the amount the chain requires.
+  const amount = view.getBigUint64(4, true);
+  if (amount === 0n || amount > BigInt(PURSE_RENT)) return false;
   return ix.keys[1].equals(purseAddress(vault, programId));
 }
 
@@ -399,14 +402,20 @@ function inspectOpeningSwap(parsed: ReturnType<typeof parseV1>, feePayer: Public
     if (ix.programId.equals(programId)) {
       const kind = vaultActionKind(ix.data);
       if (kind === 0) {
-        if (rent) throw new RelayRefuse("a swap may withdraw SOL once");
         const offset = actionOffset(ix.data, ix.data.length > MLDSA_SPEND_ACTION ? 2 : 1);
         if (ix.data.length < offset + 1 + 32 + 8) throw new RelayRefuse("a swap may only withdraw rent");
-        const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
         const amount = new DataView(ix.data.buffer, ix.data.byteOffset + offset + 33, 8).getBigUint64(0, true);
-        if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the rent withdraw must pay the swap signer");
-        if (amount <= 0n || amount > MAX_ATA_RENT_LAMPORTS) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
-        rent += 1;
+        // A zero transfer whose fourth account is the purse only moves the vault's
+        // extra SOL onto the purse. It does not pay the signing key.
+        if (amount === 0n && ix.keys[0] && ix.keys[3]?.equals(purseAddress(ix.keys[0], programId))) {
+          // one such sweep is enough; a second is just another zero transfer
+        } else {
+          if (rent) throw new RelayRefuse("a swap may withdraw SOL once");
+          const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
+          if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the rent withdraw must pay the swap signer");
+          if (amount <= 0n || amount > MAX_ATA_RENT_LAMPORTS) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
+          rent += 1;
+        }
       } else if (kind === 2) {
         if (swaps) throw new RelayRefuse("a swap may run one route");
         swaps += 1;
@@ -450,11 +459,16 @@ function inspectSplitSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKe
         throw new RelayRefuse("a swap may only withdraw SOL or a token");
       }
       if (kind === 0) {
-        if (solWithdraws) throw new RelayRefuse("a swap may withdraw SOL once");
         if (ix.data.length < offset + 1 + 32 + 8) throw new RelayRefuse("a swap may only withdraw SOL or a token");
-        const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
-        if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the withdraw must pay the swap signer");
-        solWithdraws += 1;
+        const amount = new DataView(ix.data.buffer, ix.data.byteOffset + offset + 33, 8).getBigUint64(0, true);
+        if (amount === 0n && ix.keys[0] && ix.keys[3]?.equals(purseAddress(ix.keys[0], programId))) {
+          // The sweep. The real withdraw is the other SOL instruction.
+        } else {
+          if (solWithdraws) throw new RelayRefuse("a swap may withdraw SOL once");
+          const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
+          if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the withdraw must pay the swap signer");
+          solWithdraws += 1;
+        }
       } else {
         if (tokenWithdraws) throw new RelayRefuse("a swap may withdraw a token once");
         tokenWithdraws += 1;

@@ -487,3 +487,57 @@ export function programsIn(plan: DappPlan): Uint8Array[] {
   }
   return out;
 }
+
+function signatureCount(bytes: Uint8Array): { count: number; offset: number } | null {
+  let count = 0;
+  let shift = 0;
+  for (let i = 0; i < bytes.length && i < 3; i++) {
+    const byte = bytes[i];
+    count |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return { count, offset: i + 1 };
+    shift += 7;
+  }
+  return null;
+}
+
+/** The message a page built, which is everything after its signature block. */
+export function transactionMessage(bytes: Uint8Array): string {
+  const head = signatureCount(bytes);
+  if (!head || head.offset + head.count * 64 > bytes.length) return "";
+  let hex = "";
+  for (let i = head.offset + head.count * 64; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+/** Put a 64-byte signature in the fee-payer slot so the page can read one for its own account. */
+export function stampFirstSignature(bytes: Uint8Array, signature: Uint8Array): Uint8Array {
+  const out = new Uint8Array(bytes);
+  const head = signatureCount(out);
+  if (!head || head.count < 1 || signature.length !== 64 || head.offset + 64 > out.length) return out;
+  out.set(signature, head.offset);
+  return out;
+}
+
+/**
+ * A page that sends the transaction itself rejects a vault wrap, because that
+ * is not the transaction it built. When it then simulates or sends its own
+ * bytes, answer with the signature of the wrap that already landed.
+ */
+export function rpcStandIn(text: string, pending: { message: string; signature: string }[]): string | null {
+  if (!pending.length) return null;
+  let body: { id?: unknown; method?: string; params?: unknown[] };
+  try { body = JSON.parse(text) as { id?: unknown; method?: string; params?: unknown[] }; }
+  catch { return null; }
+  if (body.method !== "sendTransaction" && body.method !== "simulateTransaction") return null;
+  const raw = typeof body.params?.[0] === "string" ? body.params[0] : "";
+  let bytes: Uint8Array;
+  try { bytes = Uint8Array.from(atob(raw), (ch) => ch.charCodeAt(0)); }
+  catch { return null; }
+  const message = transactionMessage(bytes);
+  const hit = pending.find((row) => row.message && row.message === message);
+  if (!hit) return null;
+  const result = body.method === "sendTransaction"
+    ? hit.signature
+    : { context: { slot: 0 }, value: { err: null, logs: [] } };
+  return JSON.stringify({ jsonrpc: "2.0", id: body.id ?? null, result });
+}

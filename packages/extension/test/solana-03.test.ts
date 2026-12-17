@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import { compileLegacy, compileV0, lookupAddresses } from "../src/shared/solana-tx.js";
 import { associatedTokenAddress, b58decode, b58encode, findPursePda, solTransferAction } from "../src/shared/solana-vault.js";
-import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, payWithPurse, readDappTransaction, routeAtaOpens } from "../src/shared/solana-dapp.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, payWithPurse, readDappTransaction, routeAtaOpens, rpcStandIn, stampFirstSignature, transactionMessage } from "../src/shared/solana-dapp.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
@@ -318,6 +318,25 @@ describe("dapp wrap", () => {
     expect(b58encode(prepared[0].accounts[0].key)).toBe(b58encode(purse));
     expect(b58encode(prepared[0].accounts[2].key)).toBe(b58encode(vault));
     expect(b58encode(prepared[1].accounts[4].key)).toBe(b58encode(vault));
+  });
+});
+
+describe("a page that sends the signed transaction itself", () => {
+  it("keeps the page's message and answers send with the wrap's signature", () => {
+    const original = new Uint8Array(1 + 64 + 4);
+    original[0] = 1;
+    original[65] = 9;
+    const signature = new Uint8Array(64).fill(7);
+    const stamped = stampFirstSignature(original, signature);
+    expect(stamped[1]).toBe(7);
+    expect(stamped[65]).toBe(9);
+    expect(transactionMessage(stamped)).toBe(transactionMessage(original));
+    let text = "";
+    for (const byte of stamped) text += String.fromCharCode(byte);
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "sendTransaction", params: [btoa(text)] });
+    const stood = rpcStandIn(body, [{ message: transactionMessage(stamped), signature: "landed" }]);
+    expect(stood && JSON.parse(stood).result).toBe("landed");
+    expect(rpcStandIn(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBalance", params: ["x"] }), [{ message: "aa", signature: "landed" }])).toBeNull();
   });
 });
 
