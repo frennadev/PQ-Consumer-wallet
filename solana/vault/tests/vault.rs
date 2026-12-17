@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aether_vault::{
-    bind_message, cpi_binding, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
+    bind_message, cpi_binding, find_purse_pda, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
     E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON, E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN, MLDSA_SIG_LEN, OFF_RENT_PAYER,
     SIGN_DOMAIN, SIGN_DOMAIN_V2, STAGE_DOMAIN, VAULT_LEN, VAULT_LEN_MLDSA,
 };
@@ -217,6 +217,12 @@ fn hybrid_vault_on_local_svm() {
         a.extend_from_slice(&1_000u64.to_le_bytes());
         a
     };
+    let sweep_action = {
+        let mut a = vec![0u8];
+        a.extend_from_slice(dest.as_array());
+        a.extend_from_slice(&0u64.to_le_bytes());
+        a
+    };
     let redirect = {
         let mut a = vec![0u8];
         a.extend_from_slice(relayer.as_array());
@@ -257,6 +263,7 @@ fn hybrid_vault_on_local_svm() {
     // Recovery material is filled after Falcon pubkeys come back. Placeholder messages
     // that don't include the wire key are signed here; set/finish are signed in a second pass.
     let sol_msg = message(&vault_bytes, 1, 0, 0, &sol_action);
+    let sweep_msg = message(&vault_bytes, 1, 0, 0, &sweep_action);
     let redirect_msg = message(&vault_bytes, 1, 0, 0, &redirect);
     let spl_msg = message(&vault_bytes, 1, 1, 0, &spl_action);
     let cpi_msg = message(&vault_bytes, 1, 2, 0, &cpi_action);
@@ -270,6 +277,7 @@ fn hybrid_vault_on_local_svm() {
 
     let first = falcon_sign(&[
         ("sol", 0, &sol_msg),
+        ("sweep", 0, &sweep_msg),
         ("redirect", 0, &redirect_msg),
         ("spl", 0, &spl_msg),
         ("cpi", 0, &cpi_msg),
@@ -485,6 +493,89 @@ fn hybrid_vault_on_local_svm() {
     assert_eq!(account(&sent, &dest).lamports, 1_001_000);
     assert_eq!(account(&sent, &payer).lamports, payer_after_init, "fee payer cannot move vault funds, and this spend does not charge it");
     assert_eq!(nonce_of(&account(&sent, &vault).data), 1);
+
+    // Same signature, from a vault already swept. The purse holds the SOL and a
+    // System transfer moves it. Leftover lamports on the data account are swept after.
+    let (purse_bytes, _) = find_purse_pda(&ID_BYTES, vault.as_array()).unwrap();
+    let purse = Pubkey::new_from_array(purse_bytes);
+    let mut at_rent = vault_account.clone();
+    at_rent.lamports = rent(VAULT_LEN) + 400;
+    let via_purse = vm.process_instruction(
+        &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, vec![
+            meta_vault(vault),
+            AccountMeta::new(dest, false),
+            AccountMeta::new_readonly(system, false),
+            AccountMeta::new(purse, false),
+        ]),
+        &[
+            (vault, at_rent),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, 2_000_000)),
+        ],
+    );
+    assert_ok(&via_purse);
+    assert_eq!(account(&via_purse, &vault).lamports, rent(VAULT_LEN), "the data account keeps only its rent");
+    assert_eq!(account(&via_purse, &purse).lamports, 2_000_000 - 1_000 + 400);
+    assert_eq!(account(&via_purse, &dest).lamports, 1_001_000);
+
+    // The same 1,000-lamport signature. A purse that would fall under rent is refused
+    // and not debited. A purse left at exactly its rent is allowed, then the sweep runs.
+    let purse_rent = rent(0);
+    let purse_ix = spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, vec![
+        meta_vault(vault),
+        AccountMeta::new(dest, false),
+        AccountMeta::new_readonly(system, false),
+        AccountMeta::new(purse, false),
+    ]);
+    let mut rent_vault = vault_account.clone();
+    rent_vault.lamports = rent(VAULT_LEN) + 400;
+    let kept = vm.process_instruction(
+        &purse_ix,
+        &[
+            (vault, rent_vault.clone()),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, purse_rent + 500)),
+        ],
+    );
+    assert_custom(&kept, E_RENT);
+    assert_eq!(account(&kept, &purse).lamports, purse_rent + 500);
+    assert_eq!(nonce_of(&account(&kept, &vault).data), 0, "a failed spend rolls the nonce back");
+    let exact = vm.process_instruction(
+        &purse_ix,
+        &[
+            (vault, rent_vault),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, purse_rent + 1_000)),
+        ],
+    );
+    assert_ok(&exact);
+    assert_eq!(account(&exact, &purse).lamports, purse_rent + 400);
+
+    // A zero transfer only sweeps. The purse is at its rent and the SOL sits on
+    // the data account. Nothing is sent, and the purse can pay a later instruction.
+    let mut only_vault = vault_account.clone();
+    only_vault.lamports = rent(VAULT_LEN) + 1_000;
+    let swept = vm.process_instruction(
+        &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sweep_msg), sig_of(&falcon, "sweep"), &sweep_action, vec![
+            meta_vault(vault),
+            AccountMeta::new(dest, false),
+            AccountMeta::new_readonly(system, false),
+            AccountMeta::new(purse, false),
+        ]),
+        &[
+            (vault, only_vault),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (purse, empty_account(system, purse_rent)),
+        ],
+    );
+    assert_ok(&swept);
+    assert_eq!(account(&swept, &vault).lamports, rent(VAULT_LEN));
+    assert_eq!(account(&swept, &purse).lamports, purse_rent + 1_000);
+    assert_eq!(account(&swept, &dest).lamports, 1_000_000);
 
     let replay = vm.process_instruction(
         &spend_ix(1, 0, 0, ed_sign(&owner_ed, &sol_msg), sig_of(&falcon, "sol"), &sol_action, sol_accounts_meta),

@@ -253,14 +253,29 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
       dapp.settleApproval(id, true, btoa(text));
     }
     else if (req.kind === "solanaTx") {
-      if (!req.holdId) throw new Error(req.note);
-      if (req.send === false) {
-        const signed = await solana.signHeld(req.holdId);
-        dapp.settleApproval(id, true, { transactions: [signed.transaction], signatures: [signed.signature] });
-      } else {
-        const signatures = await solana.sendHeldAll(req.holdId);
-        dapp.settleApproval(id, true, { transactions: signatures.map(() => ""), signatures });
-      }
+      const running = solanaSigning.get(id);
+      if (running) return running;
+      const job = (async () => {
+        try {
+          if (!req.holdId) throw new Error(req.note || "This transaction cannot be signed.");
+          if (req.send === false) {
+            const signed = await solana.signHeldChain(req.holdId);
+            dapp.settleApproval(id, true, signed);
+          } else {
+            const signatures = await solana.sendHeldAll(req.holdId);
+            dapp.settleApproval(id, true, { transactions: signatures.map(() => ""), signatures });
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          // The page is still waiting on this approval. A throw that only the
+          // popup sees leaves jup.ag on Pending Wallet Signature.
+          dapp.settleApproval(id, false, undefined, false, message);
+          throw error;
+        }
+      })();
+      solanaSigning.set(id, job);
+      try { return await job; }
+      finally { solanaSigning.delete(id); }
     }
     else if (req.kind === "invoke") {
       // Only the quote made for this request (same account, same calls) can be sent for it.
@@ -286,6 +301,9 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
 /** Background reads a screen makes on its own (live quotes, token search): they do not count as activity for auto-lock. */
 const NO_TOUCH = new Set(["quoteSwap", "findTokens"]);
 const LOCKED_OK = new Set(["ping", "state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress", "usdPrices", "balancesOf"]);
+
+/** One broadcast per approval. A second click on Sign waits for that broadcast. */
+const solanaSigning = new Map<string, Promise<void>>();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Only our own pages may call the UI RPC. Content scripts use the "dapp" port below.

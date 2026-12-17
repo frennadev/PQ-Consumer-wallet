@@ -1,9 +1,9 @@
 // A swap withdraws SOL to the signing key, then Jupiter swaps from that key.
 // The system program refuses to debit the vault: the vault account carries data.
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
-import { associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
+import { PURSE_RENT, associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { DEFAULT_SLIPPAGE_BPS, slippageBpsOf } from "./solana-ux.js";
-import { type AddressLookup } from "./solana-tx.js";
+import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, V1_PACKET, compileV1 } from "./solana-v1.js";
 
 export const SWAP_CU_LIMIT = 1_400_000;
@@ -17,9 +17,16 @@ export const SWAP_CU_PRICE = 1_000n;
 export const SWAP_LOADED_DATA = 8 * 1024 * 1024;
 /**
  * Whirlpool's program data is 10 MiB, so every Whirlpool route exceeds the
- * 8 MiB loaded-accounts cap the relayer allows. Jupiter's label for that dex.
+ * 8 MiB loaded-accounts cap the relayer allows. JupiterRfqV2 is the Metis
+ * RFQ label. JupiterZ itself is not a Metis dex: the lite quote API never
+ * returns it. Ultra's order API does, and that route needs the maker's signature.
  */
-export const ROUTE_EXCLUDED_DEXES = ["Whirlpool"];
+export const ROUTE_EXCLUDED_DEXES = ["Whirlpool", "JupiterRfqV2"];
+/** Ultra RFQ order engine. Rewrapping drops the maker signature. */
+export const JUPITERZ_PROGRAM = "61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH";
+/** Metis RFQ program. Same maker-signature problem as JupiterZ. */
+export const JUPITER_RFQ_PROGRAM = "fd3nMFYTQjX1yr5ER8u7tPdHJB7qt8RpDpNtLQX2Br5";
+export const JUPITERZ_MESSAGE = "This is a JupiterZ quote. It needs the market maker's signature, which a vault cannot add. Use a standard Jupiter route instead.";
 export const ROUTE_TOO_LARGE = "This route's programs do not fit in the 8 MiB limit. Try a smaller amount or a different pair.";
 /** Same cost as SWAP_CU_PRICE micro-lamports across SWAP_CU_LIMIT units. v1 wants the total. */
 const SWAP_PRIORITY_LAMPORTS = Number(SWAP_CU_PRICE * BigInt(SWAP_CU_LIMIT) / 1_000_000n);
@@ -69,6 +76,7 @@ export interface SwapLeg { symbol: string; amount: string; decimals: number; min
 export interface JupiterAccount { pubkey: string; isSigner: boolean; isWritable: boolean }
 export interface JupiterInstruction { programId: string; accounts: JupiterAccount[]; data: string }
 export interface JupiterSwapInstructions {
+  computeBudgetInstructions?: JupiterInstruction[] | null;
   setupInstructions?: JupiterInstruction[] | null;
   swapInstruction: JupiterInstruction;
   cleanupInstruction?: JupiterInstruction | null;
@@ -174,30 +182,31 @@ export function formatAmount(amount: string, decimals: number): string {
 }
 
 /** CPI action for the route. Signed, together with the header, before the transaction is compiled. */
-export function swapCpiAction(vault: Uint8Array, inner: JupiterInstruction[]): Uint8Array {
-  const vaultKey = b58encode(vault);
-  const cpi: CpiIx[] = inner.map((ix) => ({
-    program: b58decode(ix.programId),
-    data: fromB64(ix.data),
-    accounts: ix.accounts.map((account) => {
-      if (account.isSigner && account.pubkey !== vaultKey) throw new Error("the route asks another account to sign");
-      return { key: b58decode(account.pubkey), signer: account.isSigner, writable: account.isWritable };
-    }),
-  }));
-  const order = accountOrder(vault, cpi);
-  return cpiAction(cpi, order);
-}
-
-function accountOrder(vault: Uint8Array, cpi: CpiIx[]): Uint8Array[] {
+export function cpiOrder(vault: Uint8Array, inner: JupiterInstruction[], purse?: Uint8Array): Uint8Array[] {
   const order = [vault];
   const push = (key: Uint8Array) => {
     if (!order.some((have) => same(have, key))) order.push(key);
   };
-  for (const ix of cpi) {
-    push(ix.program);
-    for (const account of ix.accounts) push(account.key);
+  if (purse) push(purse);
+  for (const ix of inner) {
+    push(b58decode(ix.programId));
+    for (const account of ix.accounts) push(b58decode(account.pubkey));
   }
   return order;
+}
+
+export function swapCpiAction(vault: Uint8Array, inner: JupiterInstruction[], purse?: Uint8Array): Uint8Array {
+  const vaultKey = b58encode(vault);
+  const purseKey = purse ? b58encode(purse) : "";
+  const cpi: CpiIx[] = inner.map((ix) => ({
+    program: b58decode(ix.programId),
+    data: fromB64(ix.data),
+    accounts: ix.accounts.map((account) => {
+      if (account.isSigner && account.pubkey !== vaultKey && account.pubkey !== purseKey) throw new Error("the route asks another account to sign");
+      return { key: b58decode(account.pubkey), signer: account.isSigner, writable: account.isWritable };
+    }),
+  }));
+  return cpiAction(cpi, cpiOrder(vault, inner, purse));
 }
 
 /**
@@ -226,6 +235,10 @@ export function compileVaultSwap(args: {
   user?: Uint8Array;
   rentData?: Uint8Array;
   opens?: AtaOpen[];
+  /** Output-account rent is withdrawn from here, not from the data account. */
+  purse?: Uint8Array;
+  /** A zero transfer that moves the vault's extra SOL onto the purse first. */
+  sweepData?: Uint8Array;
 }): Uint8Array {
   void args.lookups;
   const action = swapCpiAction(args.vault, args.inner);
@@ -245,10 +258,19 @@ export function compileVaultSwap(args: {
   const ataProgram = b58decode(ATA_PROGRAM);
   const opens = args.opens ?? [];
   const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (args.sweepData && args.purse) {
+    writable.add(b58encode(args.purse));
+    instructions.push({ program, accounts: [args.vault, args.vault, system, args.purse], data: args.sweepData });
+  }
   if (opens.length) {
     if (!args.user || !args.rentData) throw new Error("opening a token account needs the signing key");
     writable.add(b58encode(args.user));
-    instructions.push({ program, accounts: [args.vault, args.user, system], data: args.rentData });
+    if (args.purse) writable.add(b58encode(args.purse));
+    instructions.push({
+      program,
+      accounts: args.purse ? [args.vault, args.user, system, args.purse] : [args.vault, args.user, system],
+      data: args.rentData,
+    });
     for (const open of opens) {
       writable.add(b58encode(open.ata));
       instructions.push({
@@ -289,6 +311,91 @@ export function compileVaultSwap(args: {
 }
 
 /**
+ * A dApp wrap. v0 with the app's lookup tables, so the app can serialize the
+ * signed result. web3.js 1.x throws if it is handed a v1 message. v1 is only
+ * the fallback when the route does not fit in 1232 bytes.
+ */
+export function compileDappWrap(args: {
+  feePayer: Uint8Array;
+  vault: Uint8Array;
+  /** Absent when this wrap does not move SOL. A closed purse is then left out. */
+  purse?: Uint8Array;
+  blockhash: Uint8Array;
+  spendData: Uint8Array;
+  inner: JupiterInstruction[];
+  lookups: AddressLookup[];
+  seedPurse: boolean;
+  /** Lamports the relayer sends when the purse is under the rent sysvar. */
+  seedLamports?: number;
+  /** A zero transfer that moves the vault's extra SOL onto the purse first. */
+  sweepData?: Uint8Array;
+}): Uint8Array {
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const system = b58decode(SYSTEM_PROGRAM);
+  const compute = b58decode(COMPUTE_BUDGET_PROGRAM);
+  const order = cpiOrder(args.vault, args.inner, args.purse);
+  const writable = new Set<string>([b58encode(args.vault)]);
+  if (args.purse) writable.add(b58encode(args.purse));
+  for (const ix of args.inner) {
+    for (const account of ix.accounts) if (account.isWritable) writable.add(account.pubkey);
+  }
+  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (args.seedPurse && args.purse) {
+    const data = new Uint8Array(12);
+    new DataView(data.buffer).setUint32(0, 2, true);
+    new DataView(data.buffer).setBigUint64(4, BigInt(args.seedLamports ?? PURSE_RENT), true);
+    instructions.push({ program: system, accounts: [args.feePayer, args.purse], data });
+    writable.add(b58encode(args.purse));
+  }
+  if (args.sweepData && args.purse) {
+    instructions.push({ program, accounts: [args.vault, args.vault, system, args.purse], data: args.sweepData });
+  }
+  instructions.push(
+    { program: compute, accounts: [], data: setComputeUnitLimit(SWAP_CU_LIMIT) },
+    { program: compute, accounts: [], data: setComputeUnitPrice(SWAP_CU_PRICE) },
+    { program, accounts: order, data: args.spendData },
+  );
+  const invoked = new Set<string>([b58encode(program), b58encode(system), b58encode(compute), ...args.inner.map((ix) => ix.programId)]);
+  const v0ix = (ix: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }) => ({
+    programId: ix.program,
+    data: ix.data,
+    keys: ix.accounts.map((key) => ({
+      pubkey: key,
+      isSigner: same(key, args.feePayer),
+      isWritable: writable.has(b58encode(key)) && !invoked.has(b58encode(key)),
+    })),
+  });
+  try {
+    return compileV0({ payer: args.feePayer, blockhash: args.blockhash, instructions: instructions.map(v0ix), lookups: args.lookups });
+  } catch (error) {
+    if (!(error instanceof Error) || !/1232/.test(error.message)) throw error;
+  }
+  const writableUnsigned: Uint8Array[] = [];
+  const readonlyUnsigned: Uint8Array[] = [];
+  for (const key of order) {
+    if (same(key, args.feePayer)) continue;
+    (writable.has(b58encode(key)) ? writableUnsigned : readonlyUnsigned).push(key);
+  }
+  for (const ix of instructions) {
+    if (same(ix.program, args.feePayer)) continue;
+    const list = writable.has(b58encode(ix.program)) ? writableUnsigned : readonlyUnsigned;
+    if (!list.some((have) => same(have, ix.program)) && !writableUnsigned.some((have) => same(have, ix.program)) && !readonlyUnsigned.some((have) => same(have, ix.program))) {
+      readonlyUnsigned.push(ix.program);
+    }
+  }
+  return compileV1({
+    signers: [args.feePayer],
+    writableUnsigned,
+    readonlyUnsigned,
+    blockhash: args.blockhash,
+    instructions,
+    computeUnitLimit: SWAP_CU_LIMIT,
+    loadedAccountsDataSizeLimit: SWAP_LOADED_DATA,
+    priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
+  });
+}
+
+/**
  * One v1 transaction. The vault pays the signing key only what the swap spends.
  * Jupiter swaps from that key into the vault's output account. Wrapped SOL and
  * the signing key's output account close to the vault, and any SOL already on
@@ -309,18 +416,30 @@ export function compileSplitSwap(args: {
   sweepLamports?: bigint;
   /** Init and funding, in tests. Accounts must already be the fee payer, the vault, or the system program. */
   leading?: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[];
+  /** SOL is withdrawn from the purse. The data account is already at rent. */
+  purse?: Uint8Array;
+  /** A zero transfer that moves the vault's extra SOL onto the purse first. */
+  sweepData?: Uint8Array;
 }): Uint8Array {
   const system = b58decode(SYSTEM_PROGRAM);
   const token = b58decode(TOKEN_PROGRAM);
   const ataProgram = b58decode(ATA_PROGRAM);
   const vaultProgram = b58decode(SOLANA_PROGRAM_ID);
-  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [{
+  const instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = [];
+  if (args.sweepData && args.purse) {
+    instructions.push({ program: vaultProgram, accounts: [args.vault, args.vault, system, args.purse], data: args.sweepData });
+  }
+  instructions.push({
     program: vaultProgram,
-    accounts: [args.vault, args.user, system],
+    accounts: args.purse ? [args.vault, args.user, system, args.purse] : [args.vault, args.user, system],
     data: args.withdrawData,
-  }];
+  });
   const writable = new Set<string>([b58encode(args.vault)]);
   const mentioned: Uint8Array[] = [args.vault, system, vaultProgram];
+  if (args.purse) {
+    writable.add(b58encode(args.purse));
+    mentioned.push(args.purse);
+  }
   const push = (key: Uint8Array) => { if (!mentioned.some((have) => same(have, key))) mentioned.push(key); };
   const add = (program: Uint8Array, accounts: { key: Uint8Array; writable: boolean }[], data: Uint8Array) => {
     if (writable.has(b58encode(program))) throw new Error("a program account was marked writable");
@@ -501,13 +620,235 @@ export function feeMintDisplay(mint: string, decimals?: number): { symbol: strin
  * charges nothing. `instructionVersion=V2` is added only with a fee, and only
  * for a Token-2022 fee mint.
  */
-export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS, excludeDexes: string[] = ROUTE_EXCLUDED_DEXES): string {
+export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS, excludeDexes: string[] = ROUTE_EXCLUDED_DEXES, maxAccounts = 32, directOnly = true): string {
   const fee = feeBps && feeBps > 0 ? `&platformFeeBps=${feeBps}` : "";
   const version = fee && instructionVersion === "V2" ? "&instructionVersion=V2" : "";
   const slip = slippageBpsOf(slippageBps);
   const excluded = excludeDexes.filter(Boolean);
   const without = excluded.length ? `&excludeDexes=${encodeURIComponent(excluded.join(","))}` : "";
-  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=${slip}&onlyDirectRoutes=true&maxAccounts=32${without}${fee}${version}`;
+  const accounts = maxAccounts >= 8 && maxAccounts <= 64 ? maxAccounts : 32;
+  const direct = directOnly ? "&onlyDirectRoutes=true" : "";
+  return `/swap/v1/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${encodeURIComponent(amount)}&slippageBps=${slip}${direct}&maxAccounts=${accounts}${without}${fee}${version}`;
+}
+
+/** jup.ag and its subdomains. The order API on those pages is rebuilt from the lite quote. */
+export function isJupiterHost(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return host === "jup.ag" || host.endsWith(".jup.ag");
+  } catch {
+    return false;
+  }
+}
+
+export function rfqRouteMessage(ids: string[]): string | null {
+  for (const id of ids) {
+    if (id === JUPITERZ_PROGRAM || id === JUPITER_RFQ_PROGRAM) return JUPITERZ_MESSAGE;
+  }
+  return null;
+}
+
+/** An Ultra `/order` body the vault must not sign. The page should never receive one. */
+export function jupiterOrderIsBlocked(body: string): boolean {
+  if (body.includes(JUPITERZ_PROGRAM) || body.includes(JUPITER_RFQ_PROGRAM)) return true;
+  return /"router"\s*:\s*"jupiterz"/i.test(body);
+}
+
+/**
+ * jup.ag verifies the returned signature against the vault address. That
+ * address is a program address, so the check cannot pass. These are the
+ * refusals that mean "keep the bytes you were given and go on to /execute".
+ */
+export function jupiterWillAcceptSignedBytes(message: string): boolean {
+  return message.includes("changed this transaction before signing it")
+    || message.includes("returned an invalid transaction signature")
+    || message.includes("returned different transaction message bytes");
+}
+
+export interface JupiterOrderQuery {
+  inputMint: string;
+  outputMint: string;
+  amount: string;
+  taker: string;
+  slippageBps: number;
+}
+
+/** Parameters from a jup.ag `/order` request. The body fills anything the query omitted. */
+export function jupiterOrderQuery(url: string, body?: string): JupiterOrderQuery | null {
+  let parsed: URL;
+  try { parsed = new URL(url); }
+  catch { return null; }
+  const host = parsed.hostname.toLowerCase();
+  const jupiterApi = host === "api.jup.ag" || host === "lite-api.jup.ag" || host === "jup.ag" || host.endsWith(".jup.ag");
+  if (!jupiterApi || !parsed.pathname.includes("/order")) return null;
+  let extra: Record<string, unknown> = {};
+  if (body) {
+    try {
+      const json = JSON.parse(body) as Record<string, unknown>;
+      if (json && typeof json === "object") extra = json;
+    } catch { /* query string only */ }
+  }
+  const read = (key: string) => {
+    const fromQuery = parsed.searchParams.get(key);
+    if (fromQuery) return fromQuery;
+    const value = extra[key];
+    return typeof value === "string" || typeof value === "number" ? String(value) : "";
+  };
+  const inputMint = read("inputMint");
+  const outputMint = read("outputMint");
+  const amount = read("amount");
+  const taker = read("taker") || read("userPublicKey");
+  const slippage = Number(read("slippageBps") || "50");
+  if (!inputMint || !outputMint || !/^[0-9]+$/.test(amount)) return null;
+  return { inputMint, outputMint, amount, taker, slippageBps: Number.isFinite(slippage) && slippage > 0 ? slippage : 50 };
+}
+
+/**
+ * Unsigned swap the jup.ag page hands back to the wallet. The vault is the
+ * fee payer and the only signer. The wallet then wraps these instructions.
+ */
+export function compileQuotedSwap(args: {
+  vault: Uint8Array;
+  blockhash: Uint8Array;
+  instructions: JupiterInstruction[];
+  lookups?: AddressLookup[];
+}): Uint8Array {
+  const vaultKey = b58encode(args.vault);
+  return compileV0({
+    payer: args.vault,
+    blockhash: args.blockhash,
+    lookups: args.lookups,
+    instructions: args.instructions.map((ix) => ({
+      programId: b58decode(ix.programId),
+      data: fromB64(ix.data),
+      keys: ix.accounts.map((account) => ({
+        pubkey: b58decode(account.pubkey),
+        isSigner: account.isSigner && account.pubkey === vaultKey,
+        isWritable: account.isWritable,
+      })),
+    })),
+  });
+}
+
+/** Lamports a quote's compute-budget instructions will charge, and the rent its setup transfers name. */
+export function quotedCosts(instructions: JupiterInstruction[]): { prioritizationFeeLamports: number; rentFeeLamports: number } {
+  let price = 0n;
+  let limit = 0n;
+  let rent = 0;
+  for (const ix of instructions) {
+    const data = fromB64(ix.data || "");
+    if (ix.programId === COMPUTE_BUDGET_PROGRAM && data[0] === 2 && data.length >= 5) {
+      limit = BigInt(new DataView(data.buffer, data.byteOffset + 1, 4).getUint32(0, true));
+    }
+    if (ix.programId === COMPUTE_BUDGET_PROGRAM && data[0] === 3 && data.length >= 9) {
+      price = new DataView(data.buffer, data.byteOffset + 1, 8).getBigUint64(0, true);
+    }
+    if (ix.programId === SYSTEM_PROGRAM && data.length >= 12 && data[0] === 2) {
+      rent += Number(new DataView(data.buffer, data.byteOffset + 4, 8).getBigUint64(0, true));
+    }
+  }
+  const priority = price > 0n && limit > 0n ? Number(price * limit / 1_000_000n) : 0;
+  return { prioritizationFeeLamports: priority, rentFeeLamports: rent };
+}
+
+/** otherAmount / inAmount, the minimum price the quote still honors. */
+export function guaranteedPrice(outAmount: string, inAmount: string): string {
+  if (!/^[0-9]+$/.test(outAmount) || !/^[0-9]+$/.test(inAmount) || inAmount === "0") return "0";
+  const scale = 1_000_000_000_000n;
+  const ratio = (BigInt(outAmount) * scale) / BigInt(inAmount);
+  const whole = ratio / scale;
+  const frac = (ratio % scale).toString().padStart(12, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole.toString();
+}
+
+export interface JupiterOrderQuote {
+  inAmount: string;
+  outAmount: string;
+  otherAmountThreshold?: string;
+  priceImpactPct?: string | number;
+  routePlan?: unknown[];
+  swapMode?: string;
+  platformFee?: { amount?: string; feeBps?: number } | null;
+  swapUsdValue?: number;
+  timeTaken?: number;
+}
+
+/**
+ * The jup.ag `/order` body. The page rejects a response that omits these
+ * fields. Values come from the lite quote, the swap instructions, and the
+ * blockhash used to build `transaction`.
+ */
+export function jupiterOrderResponse(args: {
+  inputMint: string;
+  outputMint: string;
+  taker: string;
+  slippageBps: number;
+  quote: JupiterOrderQuote;
+  transaction: string;
+  transactionVersion: 0 | 1;
+  lastValidBlockHeight: string;
+  inUsdValue: number;
+  outUsdValue: number;
+  signatureFeeLamports: number;
+  prioritizationFeeLamports: number;
+  rentFeeLamports: number;
+  requestId: string;
+}): Record<string, unknown> {
+  const threshold = args.quote.otherAmountThreshold ?? args.quote.outAmount;
+  const impactRaw = Number(args.quote.priceImpactPct ?? 0);
+  const priceImpact = Number.isFinite(impactRaw) ? impactRaw * 100 : 0;
+  const feeBps = args.quote.platformFee?.feeBps ?? 0;
+  const swapUsd = typeof args.quote.swapUsdValue === "number" && Number.isFinite(args.quote.swapUsdValue) ? args.quote.swapUsdValue : args.inUsdValue;
+  const taken = Number(args.quote.timeTaken ?? 0);
+  const totalTime = Number.isFinite(taken) && taken > 0 ? Math.max(1, Math.round(taken < 10 ? taken * 1000 : taken)) : 1;
+  return {
+    mode: "manual",
+    inputMint: args.inputMint,
+    outputMint: args.outputMint,
+    inAmount: args.quote.inAmount,
+    outAmount: args.quote.outAmount,
+    inUsdValue: args.inUsdValue,
+    outUsdValue: args.outUsdValue,
+    swapUsdValue: swapUsd,
+    priceImpact,
+    priceImpactPct: String(args.quote.priceImpactPct ?? "0"),
+    otherAmountThreshold: threshold,
+    swapMode: args.quote.swapMode ?? "ExactIn",
+    slippageBps: args.slippageBps,
+    routePlan: args.quote.routePlan ?? [],
+    feeMint: args.inputMint,
+    feeBps,
+    platformFee: { feeBps, feeMint: args.inputMint },
+    jitOptimized: false,
+    signatureFeeLamports: args.signatureFeeLamports,
+    signatureFeePayer: args.taker,
+    prioritizationFeeLamports: args.prioritizationFeeLamports,
+    prioritizationFeePayer: args.prioritizationFeeLamports > 0 ? args.taker : null,
+    rentFeeLamports: args.rentFeeLamports,
+    rentFeePayer: args.rentFeeLamports > 0 ? args.taker : null,
+    swapType: "aggregator",
+    router: "metis",
+    transactionVersion: args.transactionVersion,
+    transaction: args.transaction,
+    lastValidBlockHeight: args.lastValidBlockHeight,
+    gasless: false,
+    requestId: args.requestId,
+    totalTime,
+    taker: args.taker,
+    guaranteedPrice: false,
+  };
+}
+
+/** Every instruction Jupiter returned, including setup and cleanup. */
+export function quotedSwapInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return [
+    ...(body.computeBudgetInstructions ?? []),
+    ...(body.setupInstructions ?? []),
+    body.swapInstruction,
+    ...(body.otherInstructions ?? []),
+    body.cleanupInstruction ?? undefined,
+    body.tokenLedgerInstruction ?? undefined,
+  ].filter((ix): ix is JupiterInstruction => !!ix);
 }
 
 /** Simulation text for a route whose programs exceed the loaded-accounts cap. */

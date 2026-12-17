@@ -22,7 +22,7 @@ export const EXPIRY_MARGIN_SLOTS = 150n;
 export const INIT_DOMAIN = "aetherbase-vault-init-v1";
 export const STAGE_DOMAIN = "aetherbase-vault-stage-v1";
 export const MAX_CPI_IX = 8;
-export const MAX_CPI_ACCOUNTS = 32;
+export const MAX_CPI_ACCOUNTS = 64;
 /** Rent used by the program: (128 + account size) * 6960 lamports. */
 export const LAMPORTS_PER_BYTE = 6960;
 export function rentExempt(bytes: number): number {
@@ -107,6 +107,25 @@ export function findProgramAddress(seeds: Uint8Array[], programId: Uint8Array): 
 }
 
 /** PDA seeds: "vault" || ed25519 identity || bump. The identity never changes when keys rotate. */
+/** System-owned purse. Seeds: "purse" || vault address || bump. Spendable SOL lives here. */
+export function findPursePda(vault: Uint8Array, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
+  if (vault.length !== 32) throw new Error("vault address must be 32 bytes");
+  return findProgramAddress([text("purse"), vault], programId);
+}
+
+/** Rent-exempt minimum of a zero-data system account. The purse keeps this. */
+export const PURSE_RENT = (128 + 0) * 6960;
+
+/**
+ * SOL the user can send. The data account keeps its rent. Once the purse
+ * exists it keeps its own rent too, so a withdrawal cannot close it.
+ */
+export function spendableVaultSol(vaultLamports: bigint, purseLamports: bigint, vaultRent = BigInt(VAULT_RENT), purseRent = BigInt(PURSE_RENT)): bigint {
+  const vaultFree = vaultLamports > vaultRent ? vaultLamports - vaultRent : 0n;
+  const purseFree = purseLamports > purseRent ? purseLamports - purseRent : 0n;
+  return vaultFree + purseFree;
+}
+
 export function findVaultPda(identity: Uint8Array, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
   if (identity.length !== 32) throw new Error("vault identity must be 32 bytes");
   return findProgramAddress([text("vault"), identity], programId);
@@ -223,7 +242,7 @@ export function cpiAction(ixs: CpiIx[], order: Uint8Array[]): Uint8Array {
   };
   const parts: Uint8Array[] = [u8(2), u8(ixs.length)];
   for (const ix of ixs) {
-    if (ix.accounts.length < 1 || ix.accounts.length > MAX_CPI_ACCOUNTS) throw new Error("each inner instruction can use at most 32 accounts");
+    if (ix.accounts.length < 1 || ix.accounts.length > MAX_CPI_ACCOUNTS) throw new Error(`each inner instruction can use at most ${MAX_CPI_ACCOUNTS} accounts`);
     if (ix.data.length > 65535) throw new Error("an inner instruction is too large");
     parts.push(u8(indexOf(ix.program)), u8(ix.accounts.length));
     for (const account of ix.accounts) {

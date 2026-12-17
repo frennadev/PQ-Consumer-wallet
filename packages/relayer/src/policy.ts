@@ -23,6 +23,8 @@ export const MAX_PRIORITY_LAMPORTS = 1_000_000n;
 export const MAX_LOADED_ACCOUNTS_DATA = 8 * 1024 * 1024;
 /** Same rent formula as the program: (128 + size) * 6960. */
 export const VAULT_RENT = (128 + VAULT_LEN) * 6960;
+/** Rent-exempt minimum of the zero-data purse. The relayer may fund it once. */
+export const PURSE_RENT = (128 + 0) * 6960;
 /** An init may ask the relayer for the rent, with a little room if the cluster's rent moves. Not a fee. */
 /** Covers a Falcon vault and the larger ML-DSA vault, with the same headroom. */
 export const MAX_INIT_LAMPORTS = MLDSA_RENT * 2;
@@ -123,7 +125,28 @@ function noteCompute(data: Uint8Array, budget: { limit: number; price: bigint })
     budget.price = view.getBigUint64(1, true);
     return;
   }
+  if (data[0] === 4 && data.length === 5) {
+    const limit = view.getUint32(1, true);
+    if (limit > MAX_LOADED_ACCOUNTS_DATA) throw new RelayRefuse("loaded accounts data size is too high");
+    return;
+  }
   throw new RelayRefuse("compute budget instruction is not allowed");
+}
+
+function purseAddress(vault: PublicKey, programId: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync([Buffer.from("purse"), vault.toBuffer()], programId)[0];
+}
+
+/** One system transfer of the purse rent, from the relayer to that vault's purse. */
+function isPurseSeed(ix: Ix, feePayer: PublicKey, vault: PublicKey, programId: PublicKey): boolean {
+  if (ix.data.length < 12 || !ix.keys[0]?.equals(feePayer) || !ix.keys[1]) return false;
+  const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
+  if (view.getUint32(0, true) !== 2) return false;
+  // The purse's rent comes from the rent sysvar. This constant is only the most
+  // the relayer will fund, not the amount the chain requires.
+  const amount = view.getBigUint64(4, true);
+  if (amount === 0n || amount > BigInt(PURSE_RENT)) return false;
+  return ix.keys[1].equals(purseAddress(vault, programId));
 }
 
 /** Owner of one account, base58. Used to check a leftover sweep pays a vault. */
@@ -379,14 +402,20 @@ function inspectOpeningSwap(parsed: ReturnType<typeof parseV1>, feePayer: Public
     if (ix.programId.equals(programId)) {
       const kind = vaultActionKind(ix.data);
       if (kind === 0) {
-        if (rent) throw new RelayRefuse("a swap may withdraw SOL once");
         const offset = actionOffset(ix.data, ix.data.length > MLDSA_SPEND_ACTION ? 2 : 1);
         if (ix.data.length < offset + 1 + 32 + 8) throw new RelayRefuse("a swap may only withdraw rent");
-        const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
         const amount = new DataView(ix.data.buffer, ix.data.byteOffset + offset + 33, 8).getBigUint64(0, true);
-        if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the rent withdraw must pay the swap signer");
-        if (amount <= 0n || amount > MAX_ATA_RENT_LAMPORTS) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
-        rent += 1;
+        // A zero transfer whose fourth account is the purse only moves the vault's
+        // extra SOL onto the purse. It does not pay the signing key.
+        if (amount === 0n && ix.keys[0] && ix.keys[3]?.equals(purseAddress(ix.keys[0], programId))) {
+          // one such sweep is enough; a second is just another zero transfer
+        } else {
+          if (rent) throw new RelayRefuse("a swap may withdraw SOL once");
+          const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
+          if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the rent withdraw must pay the swap signer");
+          if (amount <= 0n || amount > MAX_ATA_RENT_LAMPORTS) throw new RelayRefuse("the rent withdrawn for a new token account is too high");
+          rent += 1;
+        }
       } else if (kind === 2) {
         if (swaps) throw new RelayRefuse("a swap may run one route");
         swaps += 1;
@@ -430,11 +459,16 @@ function inspectSplitSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKe
         throw new RelayRefuse("a swap may only withdraw SOL or a token");
       }
       if (kind === 0) {
-        if (solWithdraws) throw new RelayRefuse("a swap may withdraw SOL once");
         if (ix.data.length < offset + 1 + 32 + 8) throw new RelayRefuse("a swap may only withdraw SOL or a token");
-        const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
-        if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the withdraw must pay the swap signer");
-        solWithdraws += 1;
+        const amount = new DataView(ix.data.buffer, ix.data.byteOffset + offset + 33, 8).getBigUint64(0, true);
+        if (amount === 0n && ix.keys[0] && ix.keys[3]?.equals(purseAddress(ix.keys[0], programId))) {
+          // The sweep. The real withdraw is the other SOL instruction.
+        } else {
+          if (solWithdraws) throw new RelayRefuse("a swap may withdraw SOL once");
+          const dest = new PublicKey(ix.data.subarray(offset + 1, offset + 33));
+          if (!dest.equals(user) || !ix.keys[1]?.equals(user)) throw new RelayRefuse("the withdraw must pay the swap signer");
+          solWithdraws += 1;
+        }
       } else {
         if (tokenWithdraws) throw new RelayRefuse("a swap may withdraw a token once");
         tokenWithdraws += 1;
@@ -461,11 +495,25 @@ async function applyInstructions(
   if (!ixs.length) throw new RelayRefuse("empty transaction");
   const out: Inspected = { vaults: [], inits: [], initLamports: 0 };
   const budget = { limit: 0, price: 0n };
+  let vaultKey: PublicKey | null = null;
+  for (const ix of ixs) {
+    if (ix.programId.equals(programId) && ix.data[0] === 1 && ix.keys[0]) {
+      if (vaultKey && !vaultKey.equals(ix.keys[0])) throw new RelayRefuse("a transaction must use one vault");
+      vaultKey = ix.keys[0];
+    }
+  }
+  let seeds = 0;
   for (const ix of ixs) {
     const id = ix.programId.toBase58();
     if (id === COMPUTE) {
       // v1 ignores ComputeBudget instructions. The message config is the budget.
       if (!v1) noteCompute(ix.data, budget);
+      continue;
+    }
+    if (id === SYSTEM_PROGRAM_ID) {
+      if (!vaultKey || !isPurseSeed(ix, feePayer, vaultKey, programId)) throw new RelayRefuse("only the vault program is sponsored");
+      if (seeds) throw new RelayRefuse("the purse can be opened once");
+      seeds += 1;
       continue;
     }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");

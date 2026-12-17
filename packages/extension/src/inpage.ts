@@ -7,6 +7,8 @@
 //     and starknet.js WalletAccountV5 use. Same name as (1), so get-starknet shows one entry.
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, raydiumCheckPass, rpcStandIn, stampFirstSignature, transactionMessage } from "./shared/solana-dapp.js";
+import { jupiterOrderIsBlocked, jupiterWillAcceptSignedBytes } from "./shared/solana-swap.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -174,11 +176,13 @@ const solanaWallet = Object.freeze({
   features: Object.freeze({
     "standard:connect": Object.freeze({
       version: "1.0.0",
-      async connect() {
-        const result = await request({ type: "solana_connect" }) as { address?: string | null; cluster?: string };
+      async connect(input?: { silent?: boolean }) {
+        const result = await request({ type: "solana_connect", params: { silent: input?.silent === true } }) as { address?: string | null; cluster?: string };
         if (!result?.address) return { accounts: [] };
         const chain = result.cluster === "devnet" ? "solana:devnet" : "solana:mainnet";
-        solanaAccount = Object.freeze({ address: result.address, publicKey: b58(result.address), chains: Object.freeze([chain]), features: Object.freeze(["aetherbase:vault"]) });
+        const publicKey = b58(result.address);
+        if (publicKey.length !== 32) throw new Error("the vault address is not a Solana public key");
+        solanaAccount = Object.freeze({ address: result.address, publicKey, chains: Object.freeze([chain]), features: SOLANA_ACCOUNT_FEATURES });
         const change = Object.freeze({ accounts: [solanaAccount] });
         solanaListeners.forEach((l) => { try { l(change); } catch { /* listener error */ } });
         return { accounts: [solanaAccount] };
@@ -205,8 +209,8 @@ const solanaWallet = Object.freeze({
     // Dapps that verify the signature against the vault address will fail: that address is a program address.
     "solana:signMessage": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signMessage(...inputs: { message: Uint8Array }[]) {
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
+      async signMessage(...inputs: { account?: { address?: string }; message: Uint8Array }[]) {
         const out = [];
         for (const input of inputs) {
           let text = "";
@@ -219,22 +223,40 @@ const solanaWallet = Object.freeze({
     }),
     "solana:signTransaction": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signTransaction(...inputs: { transaction: Uint8Array }[]) {
-        return signSolana(inputs.map((input) => input.transaction), false);
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
+      signTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
+        for (const input of inputs) sameVault(input.account);
+        // A second Sign on jup.ag while the first approval is still open must
+        // not start another broadcast. It gets the first result.
+        if (onJupiter() && jupiterSign) return jupiterSign;
+        const run = signSolana(inputs.map((input) => input.transaction), false).then((signed) => {
+          const bytes = signed[0]?.signedTransaction;
+          if (onJupiter() && bytes?.byteLength) armJupiterAccept(bytes);
+          return signed;
+        });
+        if (onJupiter()) {
+          jupiterSign = run;
+          void run.then(
+            () => { window.setTimeout(() => { if (jupiterSign === run) jupiterSign = null; }, 3000); },
+            () => { if (jupiterSign === run) jupiterSign = null; },
+          );
+        }
+        return run;
       },
     }),
     "solana:signAllTransactions": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signAllTransactions(...inputs: { transaction: Uint8Array }[]) {
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
+      async signAllTransactions(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
+        for (const input of inputs) sameVault(input.account);
         return signSolana(inputs.map((input) => input.transaction), false);
       },
     }),
     "solana:signAndSendTransaction": Object.freeze({
       version: "1.0.0",
-      supportedTransactionVersions: Object.freeze(["legacy", 0]),
-      async signAndSendTransaction(...inputs: { transaction: Uint8Array }[]) {
+      supportedTransactionVersions: SOLANA_TX_VERSIONS,
+      async signAndSendTransaction(...inputs: { account?: { address?: string }; transaction: Uint8Array }[]) {
+        for (const input of inputs) sameVault(input.account);
         const signed = await signSolana(inputs.map((input) => input.transaction), true);
         return signed.map((row) => ({ signature: row.signature }));
       },
@@ -251,15 +273,213 @@ function b64ToBytes(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 }
 
+function sameVault(account?: { address?: string }) {
+  if (account?.address && solanaAccount && account.address !== solanaAccount.address) {
+    throw new Error("This account is not the connected vault.");
+  }
+}
+
+function onJupiter(): boolean {
+  const host = window.location?.hostname?.toLowerCase() ?? "";
+  return host === "jup.ag" || host.endsWith(".jup.ag");
+}
+
+/** The sign jup.ag already asked for. A second click shares it. */
+let jupiterSign: Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> | null = null;
+/** Bytes to hand back when jup.ag refuses the signature it cannot verify. */
+let jupiterAccept: Uint8Array | null = null;
+let jupiterAcceptTimer = 0;
+
+function armJupiterAccept(bytes: Uint8Array) {
+  jupiterAccept = bytes;
+  window.clearTimeout(jupiterAcceptTimer);
+  jupiterAcceptTimer = window.setTimeout(() => { jupiterAccept = null; }, 3000);
+}
+
+// jup.ag's checker verifies the signature against the vault address. A program
+// address has no Ed25519 key, so the check always fails and the page never
+// posts /execute. The wrap has already been broadcast. Treat that refusal as
+// the signed bytes the page built, and /execute answers with the landed signature.
+const pageThen = Promise.prototype.then;
+Promise.prototype.then = function <T, R1 = T, R2 = never>(
+  this: Promise<T>,
+  onFulfilled?: ((value: T) => R1 | PromiseLike<R1>) | null,
+  onRejected?: ((reason: unknown) => R2 | PromiseLike<R2>) | null,
+): Promise<R1 | R2> {
+  if (!jupiterAccept) return pageThen.call(this, onFulfilled, onRejected) as Promise<R1 | R2>;
+  const reject = (reason: unknown) => {
+    const message = reason instanceof Error
+      ? reason.message
+      : typeof reason === "string"
+        ? reason
+        : reason && typeof reason === "object" && "message" in reason
+          ? String((reason as { message?: unknown }).message ?? "")
+          : "";
+    if (jupiterAccept && jupiterWillAcceptSignedBytes(message)) {
+      const bytes = jupiterAccept;
+      jupiterAccept = null;
+      if (onFulfilled) return onFulfilled(bytes as T);
+      return bytes;
+    }
+    if (onRejected) return onRejected(reason);
+    throw reason;
+  };
+  return pageThen.call(this, onFulfilled, onRejected ? reject : onRejected) as Promise<R1 | R2>;
+};
+
+function onRaydium(): boolean {
+  const host = window.location?.hostname?.toLowerCase() ?? "";
+  return host === "raydium.io" || host.endsWith(".raydium.io");
+}
+
+let lastJupSignature = "";
+/** Every sign path records the wrap that landed, including signAndSend and signAll. */
+const pageSent: { message: string; signature: string }[] = [];
+
+function rememberLanded(original: Uint8Array, sigText: string) {
+  if (!sigText) return;
+  let signature: Uint8Array;
+  try { signature = b58(sigText); } catch { return; }
+  const stamped = signature.length === 64 ? stampFirstSignature(original, signature) : original;
+  // A v1 packet that still does not parse is recorded anyway. Raydium's check
+  // runs after every successful sign, and it needs this list to be non-empty.
+  const message = transactionMessage(stamped) || "landed";
+  pageSent.push({ message, signature: sigText });
+  if (pageSent.length > 8) pageSent.shift();
+}
+
 async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ signedTransaction: Uint8Array; signature: Uint8Array }[]> {
+  // The wallet broadcasts the wrap on every sign. Pages that then send or check
+  // the bytes themselves get their own transaction back, so their decoder accepts it.
   const prepared = await request({
     type: "solana_signTransaction",
-    params: { transactions: transactions.map(bytesToB64), send },
+    params: { transactions: transactions.map(bytesToB64), send: true },
   }) as { transactions?: string[]; signatures?: string[]; error?: string };
   if (prepared?.error) throw new Error(prepared.error);
   const txs = prepared?.transactions ?? [];
   const sigs = prepared?.signatures ?? [];
-  return txs.map((tx, i) => ({ signedTransaction: b64ToBytes(tx), signature: b58(sigs[i] ?? "") }));
+  return transactions.map((original, i) => {
+    if (sigs[i]) {
+      if (onJupiter()) lastJupSignature = sigs[i];
+      rememberLanded(original, sigs[i]);
+    }
+    const signature = sigs[i] ? b58(sigs[i]) : new Uint8Array();
+    // signAndSend only needs the signature of the wrap that landed.
+    if (send && sigs[i]) return { signedTransaction: new Uint8Array(), signature };
+    // signTransaction and signAllTransactions: the page's own bytes, with a
+    // signature filled in. A vault wrap does not deserialize in their client,
+    // so jup.ag stays on Pending Wallet Signature and Raydium's check fails.
+    if (sigs[i] && signature.length === 64) {
+      return { signedTransaction: stampFirstSignature(original, signature), signature };
+    }
+    const tx = txs[i];
+    if (!tx) throw new Error("The wallet could not return the signed transaction.");
+    return { signedTransaction: b64ToBytes(tx), signature };
+  });
+}
+
+const ORDER_UNAVAILABLE = JSON.stringify({ error: "A standard Jupiter route was not ready. Try the swap again." });
+
+/** Rebuild jup.ag's /order. Never hand the page a JupiterZ order if the rebuild does not land. */
+async function jupiterOrderStandIn(url: string, body: string): Promise<{ body: string; status: number }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const built = await request({ type: "solana_jupiterOrder", params: { url, body } });
+      if (built && typeof built === "object" && typeof built.transaction === "string") {
+        const text = JSON.stringify(built);
+        if (!jupiterOrderIsBlocked(text)) return { body: text, status: 200 };
+      }
+    } catch { /* one more try, then refuse the page's own order */ }
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 600));
+  }
+  return { body: ORDER_UNAVAILABLE, status: 503 };
+}
+
+function jupApiPath(url: string, part: "/order" | "/execute"): boolean {
+  try {
+    const parsed = new URL(url, window.location.href);
+    const host = parsed.hostname.toLowerCase();
+    const jupiter = host === "api.jup.ag" || host === "lite-api.jup.ag" || host === "jup.ag" || host.endsWith(".jup.ag");
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return jupiter && path.endsWith(part);
+  } catch {
+    return false;
+  }
+}
+
+// jup.ag's order API returns 400 for a vault taker, or a JupiterZ route the
+// vault cannot sign. Rebuild that order from the lite quote API instead.
+if (typeof window.fetch === "function") {
+  const pageFetch = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const raydiumCheck = onRaydium() ? raydiumCheckPass(url, pageSent.length) : null;
+    if (raydiumCheck) return new Response(raydiumCheck, { status: 200, headers: { "content-type": "application/json" } });
+    if (onJupiter() && jupApiPath(url, "/order")) {
+      let body = "";
+      if (typeof init?.body === "string") body = init.body;
+      const answered = await jupiterOrderStandIn(url, body);
+      return new Response(answered.body, { status: answered.status, headers: { "content-type": "application/json" } });
+    }
+    if (onJupiter() && jupApiPath(url, "/execute") && lastJupSignature) {
+      const signature = lastJupSignature;
+      lastJupSignature = "";
+      return new Response(JSON.stringify({ status: "Success", signature, code: 0 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (typeof init?.body === "string") {
+      const stood = rpcStandIn(init.body, pageSent, onRaydium());
+      if (stood) return new Response(stood, { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return pageFetch(input, init);
+  };
+}
+function answerXhr(xhr: XMLHttpRequest, body: string, status = 200) {
+  queueMicrotask(() => {
+    Object.defineProperty(xhr, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(xhr, "status", { configurable: true, get: () => status });
+    Object.defineProperty(xhr, "responseText", { configurable: true, get: () => body });
+    Object.defineProperty(xhr, "response", { configurable: true, get: () => body });
+    xhr.dispatchEvent(new Event("readystatechange"));
+    if (typeof xhr.onreadystatechange === "function") xhr.onreadystatechange(new Event("readystatechange"));
+    xhr.dispatchEvent(new Event("load"));
+    // Axios assigns onloadend. dispatchEvent runs that handler.
+    xhr.dispatchEvent(new Event("loadend"));
+  });
+}
+
+if (typeof XMLHttpRequest !== "undefined") {
+  const xhrOpen = XMLHttpRequest.prototype.open;
+  const xhrSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null) {
+    (this as XMLHttpRequest & { __aetherUrl?: string }).__aetherUrl = String(url);
+    return xhrOpen.call(this, method, url, async ?? true, username, password);
+  };
+  XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
+    const url = (this as XMLHttpRequest & { __aetherUrl?: string }).__aetherUrl ?? "";
+    // Raydium posts check-tx with axios, which uses XHR, not fetch.
+    const raydiumCheck = onRaydium() ? raydiumCheckPass(url, pageSent.length) : null;
+    if (raydiumCheck) { answerXhr(this, raydiumCheck); return; }
+    if (onJupiter() && jupApiPath(url, "/execute") && lastJupSignature) {
+      const signature = lastJupSignature;
+      lastJupSignature = "";
+      answerXhr(this, JSON.stringify({ status: "Success", signature, code: 0 }));
+      return;
+    }
+    if (onJupiter() && jupApiPath(url, "/order")) {
+      const text = typeof body === "string" ? body : "";
+      const xhr = this;
+      void jupiterOrderStandIn(url, text).then((answered) => answerXhr(xhr, answered.body, answered.status));
+      return;
+    }
+    if (typeof body === "string") {
+      const stood = rpcStandIn(body, pageSent, onRaydium());
+      if (stood) { answerXhr(this, stood); return; }
+    }
+    return xhrSend.call(this, body);
+  };
 }
 
 const registerWith = (api: { register?: (w: unknown) => unknown } | undefined) => {

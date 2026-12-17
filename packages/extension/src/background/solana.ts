@@ -4,8 +4,8 @@
 // the relayer URL is empty.
 import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-vault/kit";
 import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mldsa.js";
-import { readDappTransaction, type DappPlan } from "../shared/solana-dapp.js";
-import { flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
+import { payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan } from "../shared/solana-dapp.js";
+import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE, type ImportAsset } from "../shared/solana-import.js";
 import { batchProtect, compileProtectTransaction, type ProtectToken } from "../shared/solana-protect.js";
@@ -18,14 +18,15 @@ import {
 } from "../shared/solana-net.js";
 import {
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
-  cpiAction, describeAction, expiryFor, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, splTransferAction,
+  PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction,
   spendMessageV2, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, spendableLamports, submitWithFreshSignature, swapActivityText,
+  ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, submitWithFreshSignature, swapActivityText,
 } from "../shared/solana-ux.js";
+import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterQuotePath, loadedAccountsMessage, rentExemptLamports, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -48,10 +49,23 @@ async function cluster(): Promise<SolanaCluster> {
 
 async function rpcUrl(): Promise<string> {
   const c = await cluster();
-  const configured = configuredSolanaRpc();
-  // The configured URL is a mainnet full node (Helius or similar). Devnet keeps its public URL.
-  if (c === "mainnet-beta" && configured) return configured;
+  if (c === "mainnet-beta") {
+    const configured = configuredSolanaRpc();
+    if (configured) return configured;
+    // A test build that only sets the relayer still has a full node behind /v1/rpc.
+    const saved = (await store.getSettings()).relayerUrl?.replace(/\/$/, "") ?? "";
+    const relayer = saved || configuredRelayerUrl();
+    if (relayer) return `${relayer}/v1/rpc`;
+  }
   return SOLANA_CLUSTERS[c].rpc;
+}
+
+/** getTokenAccountsByOwner needs a full node. The public RPC and a missing build URL do not. */
+async function listsEveryToken(): Promise<boolean> {
+  if ((await cluster()) !== "mainnet-beta") return false;
+  if (configuredSolanaRpc()) return true;
+  const saved = (await store.getSettings()).relayerUrl?.replace(/\/$/, "") ?? "";
+  return !!(saved || configuredRelayerUrl());
 }
 
 /**
@@ -102,17 +116,52 @@ async function compileSigned(args: {
 }
 
 let rpcSeq = 1;
+
+function rateLimited(status: number, message: string): boolean {
+  return status === 429 || /too many requests/i.test(message);
+}
+
+function timedOut(error: unknown): boolean {
+  const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name) : "";
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+/** One read. A 429 waits and tries twice more so a form does not fail on a short burst. */
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   const url = await rpcUrl();
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
-    cache: "no-store",
-  });
-  const body = await res.json() as { result?: T; error?: { message?: string } };
-  if (body.error) throw new Error(body.error.message || "RPC error");
-  return body.result as T;
+  let wait = 700;
+  let last = "RPC error";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      if (timedOut(error)) throw new Error("Solana took too long to answer. Try again.");
+      throw error;
+    }
+    let body: { result?: T; error?: { message?: string } } = {};
+    try { body = await res.json() as { result?: T; error?: { message?: string } }; }
+    catch { body = {}; }
+    const message = body.error?.message || "";
+    if (rateLimited(res.status, message)) {
+      last = message || "too many requests";
+      if (attempt < 2) {
+        await sleep(wait);
+        wait *= 2;
+        continue;
+      }
+      throw new Error(last);
+    }
+    if (body.error || !res.ok) throw new Error(message || "RPC error");
+    return body.result as T;
+  }
+  throw new Error(last);
 }
 
 async function pair(identityIndex: number, signingIndex: number) {
@@ -178,7 +227,7 @@ async function usdcBalance(owner: Uint8Array, usdcMint: string): Promise<SolanaT
 
 /** Full token list when a getTokenAccountsByOwner RPC is configured. Otherwise USDC only. */
 async function tokenBalances(owner: Uint8Array, usdcMint: string): Promise<SolanaToken[]> {
-  if ((await cluster()) !== "mainnet-beta" || !configuredSolanaRpc()) return usdcBalance(owner, usdcMint);
+  if (!(await listsEveryToken())) return usdcBalance(owner, usdcMint);
   const tokens: SolanaToken[] = [];
   for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
     const page = await rpc<{ value: { account: { data: { parsed?: { info?: { mint?: string; tokenAmount?: { amount?: string; decimals?: number } } } } } }[] }>(
@@ -225,8 +274,14 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
     }
     if (info.value) {
       base.exists = true;
-      base.sol = String(info.value.lamports);
+      const purse = findPursePda(id.pda.address).address;
+      const purseLamports = await lamportsOf(purse).catch(() => 0n);
+      const vaultLamports = BigInt(info.value.lamports);
       const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+      const sys = await rentSysvarBytes().catch(() => null);
+      const vaultRent = sys ? rentExemptLamports(sys, raw.length) : BigInt(VAULT_RENT);
+      const purseRent = sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);
+      base.sol = String(spendableVaultSol(vaultLamports, purseLamports, vaultRent, purseRent));
       if (raw.length >= VAULT_LEN) base.nonce = readNonce(raw).toString();
     }
     try {
@@ -352,18 +407,56 @@ async function signingSecret(identityIndex: number, signingIndex: number): Promi
   return secret;
 }
 
-function solSpendTx(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, blockhash: Uint8Array, data: Uint8Array): Uint8Array {
+function solSpendTx(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, purse: Uint8Array, blockhash: Uint8Array, data: Uint8Array, seedPurse: boolean, fromPurse = true, seedLamports = BigInt(PURSE_RENT)): Uint8Array {
+  const system = b58decode(SYSTEM_PROGRAM);
+  const program = b58decode(SOLANA_PROGRAM_ID);
   const writable = [vault];
-  if (!sameBytes(dest, feePayer) && !sameBytes(dest, vault)) writable.push(dest);
+  if (fromPurse) writable.push(purse);
+  if (!sameBytes(dest, feePayer) && !writable.some((have) => sameBytes(have, dest))) writable.push(dest);
+  const seed = new Uint8Array(12);
+  new DataView(seed.buffer).setUint32(0, 2, true);
+  new DataView(seed.buffer).setBigUint64(4, seedLamports, true);
+  const instructions = fromPurse && seedPurse ? [{ program: system, accounts: [feePayer, purse], data: seed }] : [];
+  instructions.push({ program, accounts: fromPurse ? [vault, dest, system, purse] : [vault, dest, system], data });
+  const readonly = [system, program].filter((key) => !writable.some((have) => sameBytes(have, key)) && !sameBytes(key, feePayer));
   return compileV1({
     signers: [feePayer],
-    writableUnsigned: writable,
-    readonlyUnsigned: [b58decode(SYSTEM_PROGRAM), b58decode(SOLANA_PROGRAM_ID)],
+    writableUnsigned: writable.filter((key) => !sameBytes(key, feePayer)),
+    readonlyUnsigned: readonly,
     blockhash,
-    instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, dest, b58decode(SYSTEM_PROGRAM)], data }],
+    instructions,
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
     heapSize: heapFor(data),
+  });
+}
+
+function solSpendMany(feePayer: Uint8Array, vault: Uint8Array, dest: Uint8Array, purse: Uint8Array, blockhash: Uint8Array, datas: Uint8Array[], fromPurse: boolean[], seedPurse: boolean, seedLamports = BigInt(PURSE_RENT)): Uint8Array {
+  const system = b58decode(SYSTEM_PROGRAM);
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const writable = [vault, purse];
+  if (!sameBytes(dest, feePayer) && !writable.some((have) => sameBytes(have, dest))) writable.push(dest);
+  const seed = new Uint8Array(12);
+  new DataView(seed.buffer).setUint32(0, 2, true);
+  new DataView(seed.buffer).setBigUint64(4, seedLamports, true);
+  const instructions = seedPurse ? [{ program: system, accounts: [feePayer, purse], data: seed }] : [];
+  datas.forEach((data, i) => {
+    instructions.push({
+      program,
+      accounts: fromPurse[i] ? [vault, dest, system, purse] : [vault, dest, system],
+      data,
+    });
+  });
+  const readonly = [system, program].filter((key) => !writable.some((have) => sameBytes(have, key)) && !sameBytes(key, feePayer));
+  return compileV1({
+    signers: [feePayer],
+    writableUnsigned: writable.filter((key) => !sameBytes(key, feePayer)),
+    readonlyUnsigned: readonly,
+    blockhash,
+    instructions,
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    heapSize: heapFor(datas[0]),
   });
 }
 
@@ -428,12 +521,13 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   let openAta = false;
   let ataRent = 0n;
   let compile: (feePayer: Uint8Array, blockhash: Uint8Array, data: Uint8Array, vault: Uint8Array) => Uint8Array;
+  let solPlan: { parts: { amount: bigint; fromPurse: boolean }[]; seedPurse: boolean; purse: Uint8Array; seedLamports: bigint } | null = null;
   if (sendingSol) {
     const lamports = parseDecimal(sol, 9);
     if (lamports == null) throw new Error(sol.trim() ? "Use at most 9 decimal places." : "enter an amount");
     if (lamports <= 0n) throw new Error("enter an amount");
     const balance = BigInt(overview.sol || "0");
-    if (lamports > spendableLamports(balance)) throw new Error("Not enough SOL. Max leaves a reserve in the vault for rent.");
+    if (lamports > balance) throw new Error("Not enough SOL.");
     if (check.kind === "empty" && lamports < ACCOUNT_RENT_LAMPORTS) {
       throw new Error("This amount is too small to create a new account. Send at least 0.00033 SOL, or pick an address that already exists.");
     }
@@ -441,7 +535,34 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     amountText = `${formatToken(lamports, 9, 9)} SOL`;
     afterText = `${formatToken(balance - lamports, 9, 9)} SOL`;
     symbol = "SOL";
-    compile = (feePayer, blockhash, data, vault) => solSpendTx(feePayer, vault, dest, blockhash, data);
+    const purse = findPursePda(b58decode(overview.address)).address;
+    const [purseLamports, vaultInfo, sys] = await Promise.all([
+      lamportsOf(purse).catch(() => 0n),
+      rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [overview.address, { encoding: "base64" }]).catch(() => ({ value: null })),
+      rentSysvarBytes().catch(() => null),
+    ]);
+    const purseRent = sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);
+    const vaultDataLen = vaultInfo.value?.data?.[0] ? atob(vaultInfo.value.data[0]).length : VAULT_LEN;
+    const vaultRent = sys ? rentExemptLamports(sys, vaultDataLen) : BigInt(VAULT_RENT);
+    const vaultLamports = await lamportsOf(b58decode(overview.address)).catch(() => 0n);
+    const purseFree = purseLamports > purseRent ? purseLamports - purseRent : 0n;
+    const vaultFree = vaultLamports > vaultRent ? vaultLamports - vaultRent : 0n;
+    const pursePart = purseFree >= lamports ? lamports : purseFree;
+    const vaultPart = lamports - pursePart;
+    if (vaultPart > vaultFree) throw new Error("Not enough SOL.");
+    solPlan = {
+      purse,
+      seedLamports: purseRent,
+      seedPurse: pursePart > 0n && await purseNeedsSeed(purse),
+      parts: [
+        ...(vaultPart > 0n ? [{ amount: vaultPart, fromPurse: false }] : []),
+        ...(pursePart > 0n ? [{ amount: pursePart, fromPurse: true }] : []),
+      ],
+    };
+    action = solTransferAction(dest, lamports);
+    compile = (feePayer, blockhash, data, vaultKey) => solSpendTx(
+      feePayer, vaultKey, dest, purse, blockhash, data, solPlan?.seedPurse ?? false, solPlan?.parts.length === 1 && solPlan.parts[0].fromPurse, purseRent,
+    );
   } else {
     const token = overview.tokens.find((row) => row.mint === mint);
     if (!token) throw new Error("This vault does not hold that token.");
@@ -471,18 +592,27 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   const payer = await signingIdentity(rec.identityIndex, rec.signingIndex);
   const info = await relayerInfo();
   const rentAction = openAta ? solTransferAction(payer, ataRent) : null;
+  const solIxs = solPlan
+    ? solPlan.parts.map((part, i) => ({ nonce: nonce + BigInt(i), action: solTransferAction(dest, part.amount) }))
+    : null;
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
-    ixs: rentAction ? [{ nonce, action: rentAction }, { nonce: nonce + 1n, action }] : [{ nonce, action }],
+    ixs: solIxs ?? (rentAction ? [{ nonce, action: rentAction }, { nonce: nonce + 1n, action }] : [{ nonce, action }]),
     signUser: openAta,
-    compile: ({ feePayer, user, blockhash, datas }) => openAta
-      ? compileOpeningSend({
-        feePayer, user, vault, blockhash, rentData: datas[0], transferData: datas[1],
-        source: associatedTokenAddress(vault, b58decode(mint), b58decode(check.tokenProgram!)),
-        destAta: associatedTokenAddress(dest, b58decode(mint), b58decode(check.tokenProgram!)),
-        owner: dest, mint: b58decode(mint), tokenProgram: b58decode(check.tokenProgram!),
-      })
-      : compile(feePayer, blockhash, datas[0], vault),
+    compile: ({ feePayer, user, blockhash, datas }) => {
+      if (openAta) {
+        return compileOpeningSend({
+          feePayer, user, vault, blockhash, rentData: datas[0], transferData: datas[1],
+          source: associatedTokenAddress(vault, b58decode(mint), b58decode(check.tokenProgram!)),
+          destAta: associatedTokenAddress(dest, b58decode(mint), b58decode(check.tokenProgram!)),
+          owner: dest, mint: b58decode(mint), tokenProgram: b58decode(check.tokenProgram!),
+        });
+      }
+      if (solPlan && solPlan.parts.length > 1) {
+        return solSpendMany(feePayer, vault, dest, solPlan.purse, blockhash, datas, solPlan.parts.map((part) => part.fromPurse), solPlan.seedPurse, solPlan.seedLamports);
+      }
+      return compile(feePayer, blockhash, datas[0], vault);
+    },
   });
   const reviewed = await simulateBuilt(build);
   const lines = describeAction(action).filter((line) => line.label !== "From");
@@ -518,11 +648,18 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
 }
 
 async function relay(url: string, bytes: Uint8Array, broadcast: boolean): Promise<{ signature?: string; transaction?: string; error?: string; ok: boolean }> {
-  const res = await fetch(`${url}/v1/relay`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transaction: bytesToBase64(bytes), broadcast }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${url}/v1/relay`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ transaction: bytesToBase64(bytes), broadcast }),
+      signal: AbortSignal.timeout(25_000),
+    });
+  } catch (error) {
+    if (timedOut(error)) throw new Error("The relayer took too long. Try again.");
+    throw error;
+  }
   const body = await res.json() as { signature?: string; transaction?: string; error?: string };
   return { ...body, ok: res.ok };
 }
@@ -648,6 +785,7 @@ async function clusterRpc<T>(method: string, params: unknown[]): Promise<T> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
   });
   const body = await res.json() as { result?: T; error?: { message?: string } };
   if (body.error) throw new Error(body.error.message || "RPC error");
@@ -796,9 +934,12 @@ interface JupiterQuoteBody {
   inputMint: string;
   outputMint: string;
   otherAmountThreshold?: string;
-  priceImpactPct?: string;
+  priceImpactPct?: string | number;
   routePlan?: { swapInfo?: { label?: string } }[];
-  platformFee?: { amount?: string; feeBps?: number };
+  platformFee?: { amount?: string; feeBps?: number } | null;
+  swapUsdValue?: number;
+  swapMode?: string;
+  timeTaken?: number;
 }
 
 interface MintAccountInfo {
@@ -882,6 +1023,90 @@ export async function jupiterQuote(inputMint: string, outputMint: string, amount
   };
 }
 
+/**
+ * A jup.ag order, rebuilt from the public lite quote and swap-instructions
+ * APIs. The vault is `userPublicKey`. RFQ and JupiterZ are excluded. The
+ * returned transaction is unsigned; the wallet wraps it on the sign request.
+ */
+export async function jupiterLiteOrder(rawUrl: string, accountId: string, index: number, bodyText = ""): Promise<Record<string, unknown> | null> {
+  const query = jupiterOrderQuery(rawUrl, bodyText);
+  if (!query) return null;
+  const rec = await vaultRecord(accountId, index);
+  // The taker is the vault address. A full overview lists every token account
+  // and is what was using up the relayer's read budget before this quote ran.
+  const id = await identity(rec.identityIndex);
+  id.ed.secretKey.fill(0);
+  const taker = b58encode(id.pda.address);
+  if (!taker) return null;
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  if (!meta.jupiter) return null;
+  const path = jupiterQuotePath(query.inputMint, query.outputMint, query.amount, null, null, query.slippageBps, undefined, 64, false);
+  const quote = await fetchJupiterQuote(`${meta.jupiter}${path}`);
+  const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      quoteResponse: quote,
+      userPublicKey: taker,
+      wrapAndUnwrapSol: true,
+      dynamicComputeUnitLimit: false,
+    }),
+  });
+  if (!ixRes.ok) return null;
+  const route = await ixRes.json() as JupiterSwapInstructions;
+  const instructions = quotedSwapInstructions(route);
+  const ids = instructions.map((ix) => ix.programId);
+  if (rfqRouteMessage(ids)) return null;
+  const lookups = [];
+  for (const key of route.addressLookupTableAddresses ?? []) {
+    lookups.push({ key: b58decode(key), addresses: await lookupTableAddresses(b58decode(key)) });
+  }
+  const blockhash = await rpc<{ value: { blockhash: string; lastValidBlockHeight: number } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const tx = compileQuotedSwap({
+    vault: b58decode(taker),
+    blockhash: b58decode(blockhash.value.blockhash),
+    instructions,
+    lookups,
+  });
+  const costs = quotedCosts(instructions);
+  const prices = await solanaPrices([query.inputMint, query.outputMint]).catch(() => ({} as Record<string, number>));
+  const decimals = await Promise.all([mintDecimalsOf(query.inputMint), mintDecimalsOf(query.outputMint)]);
+  const inUsd = usdOf(quote.inAmount, decimals[0], prices[query.inputMint]);
+  const outUsd = usdOf(quote.outAmount, decimals[1], prices[query.outputMint]);
+  const swapUsd = typeof quote.swapUsdValue === "number" ? quote.swapUsdValue : inUsd;
+  return jupiterOrderResponse({
+    inputMint: query.inputMint,
+    outputMint: query.outputMint,
+    taker,
+    slippageBps: query.slippageBps,
+    quote,
+    transaction: bytesToBase64(tx),
+    transactionVersion: tx[0] === 0x81 ? 1 : 0,
+    lastValidBlockHeight: String(blockhash.value.lastValidBlockHeight),
+    inUsdValue: inUsd || swapUsd,
+    outUsdValue: outUsd || swapUsd,
+    signatureFeeLamports: 5_000,
+    prioritizationFeeLamports: costs.prioritizationFeeLamports,
+    rentFeeLamports: costs.rentFeeLamports,
+    requestId: crypto.randomUUID(),
+  });
+}
+
+async function mintDecimalsOf(mint: string): Promise<number> {
+  if (mint === WSOL) return 9;
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  if (mint === meta.usdc || mint === USDT_MINT) return 6;
+  const info = await rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [mint, { encoding: "base64" }]).catch(() => ({ value: null }));
+  const raw = info.value?.data?.[0] ? Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0)) : new Uint8Array();
+  return raw.length > 44 ? raw[44] : 0;
+}
+
+function usdOf(raw: string, decimals: number, price: number | undefined): number {
+  if (!price || !/^[0-9]+$/.test(raw) || decimals < 0 || decimals > 18) return 0;
+  const usd = Number(raw) / 10 ** decimals * price;
+  return Number.isFinite(usd) ? usd : 0;
+}
+
 function feeMadeRouteUnusable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /8 instructions|32 accounts|1232-byte|another account to sign|no swap instruction|did not return a route|bad swap action/.test(message);
@@ -897,11 +1122,14 @@ async function accountSnapshot(address: string): Promise<{ exists: boolean; lamp
   return { exists: true, lamports: BigInt(info.value.lamports), amount };
 }
 
-async function tokenAccountRent(): Promise<bigint> {
+async function rentSysvarBytes(): Promise<Uint8Array> {
   const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [RENT_SYSVAR, { encoding: "base64" }]);
-  if (!info.value) throw new Error("could not read rent");
-  const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
-  return rentExemptLamports(raw, TOKEN_ACCOUNT_SIZE);
+  if (!info.value?.data?.[0]) throw new Error("could not read rent");
+  return Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+}
+
+async function tokenAccountRent(): Promise<bigint> {
+  return rentExemptLamports(await rentSysvarBytes(), TOKEN_ACCOUNT_SIZE);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1005,7 +1233,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
   const rec = await vaultRecord(accountId, index);
   const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
-  if (lamports > spendableLamports(BigInt(overview.sol || "0"))) throw new Error("Not enough SOL. Max leaves a reserve in the vault for rent.");
+  if (lamports > BigInt(overview.sol || "0")) throw new Error("Not enough SOL. Max leaves the vault account its rent.");
   const compile = async (quote: Awaited<ReturnType<typeof jupiterQuote>>) => {
     const { aetherFee, ...quoteResponse } = quote;
     const keys = await pair(rec.identityIndex, rec.signingIndex);
@@ -1054,15 +1282,19 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
       const closeUserAta = userRow.amount === 0n && (userRow.exists || mentioned);
       const nonce = BigInt(overview.nonce);
       const action = solTransferAction(user, plan.withdraw);
+      const pools = await solPools(overview.address);
+      const needSweep = pools.purseFree < plan.withdraw && pools.vaultFree > 0n;
       const info = await relayerInfo();
       const build = () => compileSigned({
         vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq: "falcon",
-        ixs: [{ nonce, action }],
+        ixs: needSweep ? [{ nonce, action: solTransferAction(vault, 0n) }, { nonce: nonce + 1n, action }] : [{ nonce, action }],
         signUser: true,
         compile: ({ feePayer, user: signer, blockhash, datas }) => compileSplitSwap({
-          feePayer, user: signer, vault, blockhash, withdrawData: datas[0], outputMint, inner,
+          feePayer, user: signer, vault, blockhash, withdrawData: datas[datas.length - 1], outputMint, inner,
           closeUserAta,
           sweepLamports: info ? signerRow.lamports : 0n,
+          purse: pools.purse,
+          sweepData: needSweep ? datas[0] : undefined,
         }),
       });
       const impact = Number(quote.priceImpactPct);
@@ -1185,19 +1417,29 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   }
   const ataRent = missing.length ? await tokenAccountRent() : 0n;
   const rentTotal = ataRent * BigInt(missing.length);
-  if (missing.length && BigInt(overview.sol || "0") < rentTotal + BigInt(VAULT_RENT)) {
-    throw new Error(`Opening the output token account needs ${formatToken(rentTotal, 9, 9)} SOL in the vault for rent.`);
+  if (missing.length && BigInt(overview.sol || "0") < rentTotal) {
+    throw new Error(`Opening the output token account needs ${formatToken(rentTotal, 9, 9)} SOL. It is paid from the purse.`);
   }
   const rentAction = missing.length ? solTransferAction(payer, rentTotal) : null;
+  const pools = missing.length ? await solPools(overview.address) : null;
+  const needSweep = !!pools && pools.purseFree < rentTotal && pools.vaultFree > 0n;
+  const sweepAction = needSweep ? solTransferAction(vault, 0n) : null;
+  let nextNonce = nonce;
+  const swapIxs: { nonce: bigint; action: Uint8Array }[] = [];
+  if (sweepAction) { swapIxs.push({ nonce: nextNonce, action: sweepAction }); nextNonce += 1n; }
+  if (rentAction) { swapIxs.push({ nonce: nextNonce, action: rentAction }); nextNonce += 1n; }
+  swapIxs.push({ nonce: nextNonce, action });
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
-    ixs: rentAction ? [{ nonce, action: rentAction }, { nonce: nonce + 1n, action }] : [{ nonce, action }],
+    ixs: swapIxs,
     signUser: missing.length > 0,
     compile: ({ feePayer, user, blockhash, datas }) => {
       try {
         return compileVaultSwap({
           feePayer, vault, blockhash, spendData: datas[datas.length - 1], inner: routeInner, lookups: [],
-          user, rentData: datas.length > 1 ? datas[0] : undefined, opens: missing,
+          user, rentData: rentAction ? datas[sweepAction ? 1 : 0] : undefined, opens: missing,
+          purse: missing.length ? pools!.purse : undefined,
+          sweepData: sweepAction ? datas[0] : undefined,
         });
       } catch (e) {
         const text = e instanceof Error ? e.message : String(e);
@@ -1295,7 +1537,7 @@ interface CloseToken { address: Uint8Array; program: Uint8Array; amount: bigint 
 async function tokenAccountsForClose(owner: Uint8Array): Promise<CloseToken[]> {
   const c = await cluster();
   const meta = SOLANA_CLUSTERS[c];
-  if (c === "mainnet-beta" && configuredSolanaRpc()) {
+  if (await listsEveryToken()) {
     const out: CloseToken[] = [];
     for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
       const page = await rpc<{ value: { pubkey: string; account: { data: { parsed?: { info?: { tokenAmount?: { amount?: string } } } } } }[] }>(
@@ -1444,7 +1686,6 @@ export async function prepareSolanaKey(
     const rentPayer = readRentPayer(raw);
     const held = BigInt(infoAccount.value.lamports);
     if (held > BigInt(VAULT_RENT)) throw new Error("withdraw the SOL above rent before closing the vault");
-    if (held < BigInt(VAULT_RENT)) throw new Error("the vault is below rent");
     const tokenAccounts = await tokenAccountsForClose(vault);
     if (tokenAccounts.some((row) => row.amount > 0n)) throw new Error("withdraw every token before closing the vault");
     const nonce = BigInt(overview.nonce);
@@ -1677,15 +1918,95 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
   return { signatures };
 }
 
+function cpiBalanceLines(plan: DappPlan): { label: string; value: string }[] {
+  if (plan.kind !== "cpi") return [];
+  const lines: { label: string; value: string }[] = [];
+  for (const ix of plan.instructions) {
+    const id = b58encode(ix.program);
+    if (id === SYSTEM_PROGRAM && ix.data.length >= 12) {
+      const lamports = new DataView(ix.data.buffer, ix.data.byteOffset + 4, 8).getBigUint64(0, true);
+      lines.push({ label: "SOL move", value: `${formatToken(lamports, 9, 9)} SOL` });
+    }
+    if ((id === TOKEN_PROGRAM || id === TOKEN_2022_PROGRAM) && (ix.data[0] === 3 || ix.data[0] === 12) && ix.data.length >= 9) {
+      const amount = new DataView(ix.data.buffer, ix.data.byteOffset + 1, 8).getBigUint64(0, true);
+      lines.push({ label: "Token move", value: amount.toString() });
+    }
+  }
+  if (!lines.length) lines.push({ label: "Balance changes", value: "Not listed as a plain transfer. Check the programs and the simulation." });
+  return lines;
+}
+
+/** Rent of an empty system account, from the rent sysvar. */
+async function emptyAccountRent(): Promise<bigint> {
+  const sys = await rentSysvarBytes().catch(() => null);
+  return sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);
+}
+
+async function purseNeedsSeed(purse: Uint8Array): Promise<boolean> {
+  const info = await rpc<{ value: { lamports?: number; data?: [string, string] } | null }>("getAccountInfo", [b58encode(purse), { encoding: "base64" }]);
+  if (!info.value) return true;
+  const len = info.value.data?.[0] ? atob(info.value.data[0]).length : 0;
+  if (len !== 0) throw new Error("The vault purse is not a system account.");
+  return BigInt(info.value.lamports ?? 0) < await emptyAccountRent();
+}
+
+/** SOL above each account's rent. A Max send can leave the purse at its floor while the data account still holds the rest. */
+async function solPools(vaultAddress: string): Promise<{ vaultFree: bigint; purseFree: bigint; purse: Uint8Array; purseRent: bigint }> {
+  const vault = b58decode(vaultAddress);
+  const purse = findPursePda(vault).address;
+  const [purseLamports, vaultLamports, vaultInfo, purseRent] = await Promise.all([
+    lamportsOf(purse).catch(() => 0n),
+    lamportsOf(vault).catch(() => 0n),
+    rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [vaultAddress, { encoding: "base64" }]).catch(() => ({ value: null })),
+    emptyAccountRent(),
+  ]);
+  const sys = await rentSysvarBytes().catch(() => null);
+  const vaultLen = vaultInfo.value?.data?.[0] ? atob(vaultInfo.value.data[0]).length : VAULT_LEN;
+  const vaultRent = sys ? rentExemptLamports(sys, vaultLen) : BigInt(VAULT_RENT);
+  return {
+    vaultFree: vaultLamports > vaultRent ? vaultLamports - vaultRent : 0n,
+    purseFree: purseLamports > purseRent ? purseLamports - purseRent : 0n,
+    purse,
+    purseRent,
+  };
+}
+
+async function lookupTableAddresses(key: Uint8Array): Promise<Uint8Array[]> {
+  const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(key), { encoding: "base64" }]);
+  if (!info.value?.data?.[0]) throw new Error("An address lookup table could not be loaded.");
+  const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+  return lookupAddresses(raw);
+}
+
 export async function prepareDappTransactions(accountId: string, index: number, transactions: string[]): Promise<SolanaPreview & { holdId: string; blocked?: string }> {
   const rec = await vaultRecord(accountId, index);
   const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.address) throw new Error(overview.error || "the vault address is not available");
   const vault = b58decode(overview.address);
-  const plans: DappPlan[] = [];
+  const plans: { plan: DappPlan; lookups: AddressLookup[] }[] = [];
   for (const tx of transactions) {
     const bytes = Uint8Array.from(atob(tx), (c) => c.charCodeAt(0));
-    const read = readDappTransaction(bytes, vault);
+    let read = readDappTransaction(bytes, vault);
+    let lookups: AddressLookup[] = [];
+    if (!read.ok && read.lookupKeys?.length) {
+      try {
+        const tables = [];
+        lookups = [];
+        for (const key of read.lookupKeys) {
+          const addresses = await lookupTableAddresses(key);
+          tables.push(addresses);
+          lookups.push({ key, addresses });
+        }
+        read = readDappTransaction(bytes, vault, tables);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "An address lookup table could not be loaded.";
+        return {
+          cluster: overview.clusterLabel, address: overview.address, nonce: overview.nonce,
+          lines: [{ label: "Cannot wrap", value: message }],
+          signatures: [], feePayer: "", simulation: message, holdId: "", blocked: message,
+        };
+      }
+    }
     if (!read.ok) {
       return {
         cluster: overview.clusterLabel, address: overview.address, nonce: overview.nonce,
@@ -1693,14 +2014,31 @@ export async function prepareDappTransactions(accountId: string, index: number, 
         signatures: [], feePayer: "", simulation: read.message, holdId: "", blocked: read.message,
       };
     }
-    plans.push(read.plan);
+    plans.push({ plan: read.plan, lookups });
+  }
+  const rfqIds = plans.flatMap((item) => item.plan.kind === "cpi"
+    ? item.plan.instructions.map((ix) => b58encode(ix.program))
+    : []);
+  const rfq = rfqRouteMessage(rfqIds);
+  if (rfq) {
+    return {
+      cluster: overview.clusterLabel, address: overview.address, nonce: overview.nonce,
+      lines: [{ label: "JupiterZ", value: rfq }],
+      signatures: [], feePayer: "", simulation: rfq, holdId: "", blocked: rfq,
+    };
   }
   const info = await relayerInfo();
   const pq = schemeOf(rec.scheme);
   const flags = [];
   let nonce = BigInt(overview.nonce);
   const jobs: { bytes: Uint8Array; build: () => Promise<Uint8Array> }[] = [];
-  for (const plan of plans) {
+  for (const item of plans) {
+    const purse = findPursePda(vault).address;
+    const opened = item.plan.kind === "cpi" ? routeAtaOpens(item.plan.instructions, vault) : [];
+    const plan = item.plan.kind === "cpi"
+      ? { kind: "cpi" as const, instructions: payWithPurse([...opened, ...item.plan.instructions], vault, purse) }
+      : item.plan;
+    const usesPurse = plan.kind === "sol" || (plan.kind === "cpi" && plan.instructions.some((ix) => ix.accounts.some((account) => sameBytes(account.key, purse))));
     let action: Uint8Array;
     if (plan.kind === "sol") action = solTransferAction(plan.dest, plan.lamports);
     else if (plan.kind === "spl") action = splTransferAction(plan.program, plan.source, plan.dest, plan.amount);
@@ -1709,27 +2047,41 @@ export async function prepareDappTransactions(accountId: string, index: number, 
         programId: b58encode(ix.program),
         data: bytesToBase64(ix.data),
         accounts: ix.accounts.map((account) => ({ pubkey: b58encode(account.key), isSigner: account.signer, isWritable: account.writable })),
-      })));
+      })), usesPurse ? purse : undefined);
     }
+    const pools = usesPurse && plan.kind === "cpi" ? await solPools(overview.address) : null;
+    const needSweep = !!pools && pools.vaultFree > 0n;
+    const seedLamports = usesPurse ? await emptyAccountRent() : BigInt(PURSE_RENT);
     const ixNonce = nonce;
-    const build = () => compileSigned({
+    nonce += needSweep ? 2n : 1n;
+    const tableLookups = item.lookups;
+    const build = async () => {
+      const seedPurse = usesPurse && await purseNeedsSeed(purse);
+      return compileSigned({
       vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
-      ixs: [{ nonce: ixNonce, action }],
+      ixs: needSweep
+        ? [{ nonce: ixNonce, action: solTransferAction(vault, 0n) }, { nonce: ixNonce + 1n, action }]
+        : [{ nonce: ixNonce, action }],
       signUser: false,
       compile: ({ feePayer, blockhash, datas }) => {
-        if (plan.kind === "sol") return solSpendTx(feePayer, vault, plan.dest, blockhash, datas[0]);
+        if (plan.kind === "sol") return solSpendTx(feePayer, vault, plan.dest, purse, blockhash, datas[0], seedPurse, true, seedLamports);
         if (plan.kind === "spl") return splSpendTx(feePayer, vault, plan.source, plan.dest, plan.program, blockhash, datas[0]);
-        return compileVaultSwap({
-          feePayer, vault, blockhash, spendData: datas[0],
+        if (plan.kind !== "cpi") throw new Error("this transaction cannot be wrapped");
+        return compileDappWrap({
+          feePayer, vault, purse: usesPurse ? purse : undefined, blockhash, spendData: datas[datas.length - 1],
           inner: plan.instructions.map((ix) => ({
             programId: b58encode(ix.program),
             data: bytesToBase64(ix.data),
             accounts: ix.accounts.map((account) => ({ pubkey: b58encode(account.key), isSigner: account.signer, isWritable: account.writable })),
           })),
-          lookups: [],
+          lookups: tableLookups,
+          seedPurse,
+          seedLamports: Number(seedLamports),
+          sweepData: needSweep ? datas[0] : undefined,
         });
       },
     });
+    };
     let bytes: Uint8Array;
     try { bytes = await build(); }
     catch (e) {
@@ -1746,9 +2098,8 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     jobs.push({ bytes, build });
     const programs = plan.kind === "cpi" ? plan.instructions.map((ix) => ({ program: b58encode(ix.program), data: ix.data, accounts: ix.accounts.map((a) => b58encode(a.key)) })) : [];
     flags.push(...flagsForInstructions(programs));
-    nonce += 1n;
   }
-  const first = plans[0];
+  const first = plans[0]?.plan;
   const deltas: TokenDelta[] = first?.kind === "sol"
     ? [{ mint: "SOL", symbol: "SOL", decimals: 9, delta: -first.lamports }]
     : first?.kind === "spl"
@@ -1772,6 +2123,7 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     { label: "Action", value: first?.kind === "sol" ? "Send SOL from the vault" : first?.kind === "spl" ? "Send a token from the vault" : "Run a program from the vault" },
     ...risk.map((flag) => ({ label: flag.level === "danger" ? "Risk" : "Check", value: flag.text })),
     { label: "Programs", value: first?.kind === "cpi" ? first.instructions.map((ix) => programName(b58encode(ix.program))).join(", ") : "Vault" },
+    ...(first?.kind === "cpi" ? cpiBalanceLines(first) : []),
     { label: "Network fee", value: "Paid by the relayer" },
   ];
   const preview: SolanaPreview = {
@@ -1783,10 +2135,14 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
+  const blocked = dappHardBlock(risk);
+  if (blocked || !info || !jobs.length) {
+    return { ...preview, simulation: blocked || preview.simulation || "This transaction cannot be wrapped through the vault.", holdId: "", blocked: blocked || "This transaction cannot be wrapped through the vault." };
+  }
   const reviewed = await simulateBuilt(jobs[0].build);
   jobs[0].bytes = reviewed.bytes;
   preview.simulation = simulationLine(reviewed.err);
-  if (reviewed.err || !info) return { ...preview, holdId: "" };
+  if (reviewed.err) preview.lines = [...preview.lines, { label: "Simulation", value: simulationLine(reviewed.err) }];
   const holdId = crypto.randomUUID();
   held.set(holdId, { bytes: reviewed.bytes, build: jobs[0].build, preview, book: { accountId, kind: "send", symbol: "dapp", amount: `${plans.length} request${plans.length === 1 ? "" : "s"}` } });
   for (const extra of jobs.slice(1)) {
@@ -1799,25 +2155,50 @@ export async function prepareDappTransactions(accountId: string, index: number, 
 }
 
 export async function sendHeldAll(holdId: string): Promise<string[]> {
-  const first = held.get(holdId) as { next?: string[] } | undefined;
-  const ids = [holdId, ...(first?.next ?? [])];
-  const signatures: string[] = [];
-  for (const id of ids) signatures.push(await sendHeld(id));
-  return signatures;
+  const signed = await signHeldChain(holdId, true);
+  return signed.signatures;
 }
 
-export async function signHeld(holdId: string): Promise<{ transaction: string; signature: string }> {
+/** Every transaction in one dApp request, in nonce order. A batch is broadcast in that order. */
+export async function signHeldChain(holdId: string, broadcast = false): Promise<{ transactions: string[]; signatures: string[] }> {
+  const first = held.get(holdId) as { next?: string[] } | undefined;
+  const ids = [holdId, ...(first?.next ?? [])];
+  const transactions: string[] = [];
+  const signatures: string[] = [];
+  for (const id of ids) {
+    const signed = await signHeld(id, broadcast || ids.length > 1);
+    transactions.push(signed.transaction);
+    signatures.push(signed.signature);
+    if (ids.length > 1) await waitForSignature(signed.signature);
+  }
+  return { transactions, signatures };
+}
+
+async function waitForSignature(signature: string): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    const found = await rpc<unknown>("getTransaction", [signature, { commitment: "confirmed", maxSupportedTransactionVersion: 1 }]).catch(() => null);
+    if (found) return;
+    await sleep(400);
+  }
+}
+
+export async function signHeld(holdId: string, broadcast = false): Promise<{ transaction: string; signature: string }> {
   const item = held.get(holdId);
   if (!item?.build) throw new Error("review this again");
   const info = await relayerInfo();
   if (!info) throw new Error("no relayer");
   try {
     const signed = await submitWithFreshSignature(item.build, async (bytes) => {
-      const body = await relay(info.url, bytes, false);
-      if (!body.ok || !body.transaction || !body.signature) throw new Error(body.error || "the relayer refused to sign");
+      // Broadcast only when this request asked to send. A sign request returns
+      // the wrapped bytes so the page confirms the signature that will land.
+      const body = await relay(info.url, bytes, broadcast);
+      if (!body.ok || !body.signature || !body.transaction) throw new Error(body.error || "the relayer refused to sign");
       return { transaction: body.transaction, signature: body.signature };
     });
     held.delete(holdId);
+    if (item.book) {
+      await rememberSolanaActivity({ ...item.book, signature: signed.signature, at: Date.now(), status: "pending" }).catch(() => {});
+    }
     return signed;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1852,6 +2233,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
   const wrapped = mint === WSOL;
   if (!wrapped && found.amount !== 0n) throw new Error("Send the tokens before closing the account. The rent comes back only when it is empty.");
   const vault = b58decode(overview.address);
+  const purse = findPursePda(vault).address;
   const ata = b58decode(found.address);
   const program = b58decode(found.program);
   const action = cpiAction([{
@@ -1859,27 +2241,39 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     data: Uint8Array.of(9),
     accounts: [
       { key: ata, signer: false, writable: true },
-      { key: vault, signer: false, writable: true },
+      { key: purse, signer: false, writable: true },
       { key: vault, signer: true, writable: false },
     ],
-  }], [vault, ata, program]);
+  }], [vault, ata, purse, program]);
   const nonce = BigInt(overview.nonce);
   const pq = schemeOf(rec.scheme);
   const info = await relayerInfo();
+  const seedPurse = await purseNeedsSeed(purse);
+  const seedLamports = await emptyAccountRent();
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
     ixs: [{ nonce, action }],
     signUser: false,
-    compile: ({ feePayer, blockhash, datas }) => compileV1({
-      signers: [feePayer],
-      writableUnsigned: [vault, ata],
-      readonlyUnsigned: [program, b58decode(SOLANA_PROGRAM_ID)],
-      blockhash,
-      instructions: [{ program: b58decode(SOLANA_PROGRAM_ID), accounts: [vault, ata, program], data: datas[0] }],
-      computeUnitLimit: V1_COMPUTE_UNITS,
-      loadedAccountsDataSizeLimit: V1_LOADED_DATA,
-      heapSize: heapFor(datas[0]),
-    }),
+    compile: ({ feePayer, blockhash, datas }) => {
+      const system = b58decode(SYSTEM_PROGRAM);
+      const vaultProgram = b58decode(SOLANA_PROGRAM_ID);
+      const seed = new Uint8Array(12);
+      new DataView(seed.buffer).setUint32(0, 2, true);
+      new DataView(seed.buffer).setBigUint64(4, seedLamports, true);
+      const instructions = seedPurse ? [{ program: system, accounts: [feePayer, purse], data: seed }] : [];
+      instructions.push({ program: vaultProgram, accounts: [vault, ata, purse, program], data: datas[0] });
+      return compileV1({
+        signers: [feePayer],
+        writableUnsigned: [vault, ata, purse].filter((key) => !sameBytes(key, feePayer)),
+        readonlyUnsigned: [program, vaultProgram, system].filter((key) => !sameBytes(key, feePayer)),
+        blockhash,
+        instructions,
+        computeUnitLimit: V1_COMPUTE_UNITS,
+        // Token-2022 is about 1.38 MB. The 512 KiB default cannot load it.
+        loadedAccountsDataSizeLimit: found.program === TOKEN_2022_PROGRAM ? SWAP_LOADED_DATA : V1_LOADED_DATA,
+        heapSize: heapFor(datas[0]),
+      });
+    },
   });
   const rentText = `${formatToken(found.lamports, 9, 9)} SOL`;
   const meta = SOLANA_CLUSTERS[await cluster()];
@@ -1895,7 +2289,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
       ]
       : [
         { label: "Action", value: "Close an empty token account" },
-        { label: "Token account rent", value: `${rentText} returns to the vault` },
+        { label: "Token account rent", value: `${rentText} returns to your balance` },
         { label: "Network fee", value: "Paid by the relayer" },
       ],
     signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
@@ -1905,33 +2299,77 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
   return finishHold(preview, build, info, { accountId, kind: "send", symbol: "token", amount: `close ${rentText}` });
 }
 
-export async function vaultHistory(accountId: string, index: number): Promise<{ signature: string; slot: number; time: number | null; status: string; title: string; detail: string }[]> {
-  const rec = await vaultRecord(accountId, index);
-  const overview = await solanaOverview(rec.identityIndex, accountId);
-  if (!overview.address) return [];
+type HistoryRow = { signature: string; slot: number; time: number | null; status: string; title: string; detail: string };
+
+/** One home view used to read twelve full transactions, then do it again on the next visit. */
+const historyPages = new Map<string, { at: number; rows: HistoryRow[] }>();
+const historyTx = new Map<string, HistoryRow>();
+const HISTORY_PAGE_MS = 30_000;
+const HISTORY_DETAIL = 3;
+
+function historyPlaceholder(item: { signature: string; slot: number; err: boolean }): HistoryRow {
+  return {
+    signature: item.signature, slot: item.slot, time: null,
+    status: item.err ? "failed" : "confirmed",
+    title: "Confirmed on Solana", detail: "Open Solscan for the amount",
+  };
+}
+
+export async function vaultHistory(accountId: string, index: number): Promise<HistoryRow[]> {
+  let address = "";
+  try {
+    const rec = await vaultRecord(accountId, index);
+    const id = await identity(rec.identityIndex);
+    id.ed.secretKey.fill(0);
+    address = b58encode(id.pda.address);
+  } catch {
+    return [];
+  }
+  if (!address) return [];
+  const cached = historyPages.get(address);
+  if (cached && Date.now() - cached.at < HISTORY_PAGE_MS) return cached.rows;
   let list: { signature: string; slot: number; err: boolean }[] = [];
   try {
-    const page = await rpc<{ signature: string; slot: number; err: unknown }[]>("getSignaturesForAddress", [overview.address, { limit: 20 }]);
+    const page = await rpc<{ signature: string; slot: number; err: unknown }[]>("getSignaturesForAddress", [address, { limit: 8 }]);
     list = parseSignatureList(page);
   } catch {
-    const url = SOLANA_CLUSTERS[await cluster()].rpc;
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignaturesForAddress", params: [overview.address, { limit: 20 }] }) });
-    const body = await res.json() as { result?: unknown };
-    list = parseSignatureList(body.result);
-  }
-  const rows = [];
-  for (const item of list.slice(0, 12)) {
     try {
-      const tx = await chainTransaction(item.signature);
-      const symbols: Record<string, string> = { [WSOL]: "Wrapped SOL" };
-      for (const token of overview.tokens) symbols[token.mint] = token.symbol;
-      const parsed = tx ? parseChainTransaction(item.signature, tx, overview.address, symbols) : null;
-      if (parsed && parsed.title !== "Vault transaction") rows.push(parsed);
-      else rows.push({ signature: item.signature, slot: item.slot, time: parsed?.time ?? null, status: item.err ? "failed" : "confirmed", title: parsed?.title && parsed.title !== "Vault transaction" ? parsed.title : "Confirmed on Solana", detail: parsed?.detail && parsed.detail !== "On-chain" ? parsed.detail : "Open Solscan for the amount" });
+      const url = SOLANA_CLUSTERS[await cluster()].rpc;
+      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignaturesForAddress", params: [address, { limit: 8 }] }) });
+      const body = await res.json() as { result?: unknown };
+      list = parseSignatureList(body.result);
     } catch {
-      rows.push({ signature: item.signature, slot: item.slot, time: null, status: item.err ? "failed" : "confirmed", title: "Confirmed on Solana", detail: "Open Solscan for the amount" });
+      return cached?.rows ?? [];
     }
   }
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  const symbols: Record<string, string> = { [WSOL]: "Wrapped SOL", [meta.usdc]: "USDC", [USDT_MINT]: "USDT" };
+  const rows: HistoryRow[] = [];
+  let fetched = 0;
+  for (const item of list.slice(0, 8)) {
+    const known = historyTx.get(item.signature);
+    if (known) { rows.push(known); continue; }
+    if (fetched >= HISTORY_DETAIL) { rows.push(historyPlaceholder(item)); continue; }
+    fetched += 1;
+    try {
+      const tx = await chainTransaction(item.signature);
+      const parsed = tx ? parseChainTransaction(item.signature, tx, address, symbols) : null;
+      const row: HistoryRow = parsed && parsed.title !== "Vault transaction"
+        ? parsed
+        : {
+          signature: item.signature, slot: item.slot, time: parsed?.time ?? null,
+          status: item.err ? "failed" : "confirmed",
+          title: parsed?.title && parsed.title !== "Vault transaction" ? parsed.title : "Confirmed on Solana",
+          detail: parsed?.detail && parsed.detail !== "On-chain" ? parsed.detail : "Open Solscan for the amount",
+        };
+      if (historyTx.size > 80) historyTx.clear();
+      historyTx.set(item.signature, row);
+      rows.push(row);
+    } catch {
+      rows.push(historyPlaceholder(item));
+    }
+  }
+  historyPages.set(address, { at: Date.now(), rows });
   return rows;
 }
 

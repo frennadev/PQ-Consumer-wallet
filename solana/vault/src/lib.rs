@@ -159,7 +159,7 @@ const TOKEN_2022: Address = Address::new_from_array([
 #[allow(dead_code)]
 const HEADER: usize = 1 + 8 + 8 + 64 + FALCON_512_SIGNATURE_LEN;
 const MAX_CPI_IX: usize = 8;
-const MAX_CPI_ACCOUNTS: usize = 32;
+const MAX_CPI_ACCOUNTS: usize = 64;
 
 pub fn pq_scheme_supported(scheme: u8) -> bool {
     match scheme {
@@ -173,6 +173,26 @@ pub fn pq_sig_len(scheme: u8) -> Option<usize> {
         SCHEME_FALCON_512 => Some(FALCON_512_SIGNATURE_LEN),
         SCHEME_ML_DSA_44 => Some(MLDSA_SIG_LEN),
         _ => None,
+    }
+}
+
+/// Spendable SOL. System-owned and empty, so a System transfer can debit it.
+/// Seeds: "purse" || vault address || bump. The program signs for it.
+pub fn find_purse_pda(program_id: &[u8; 32], vault: &[u8; 32]) -> Option<([u8; 32], u8)> {
+    let mut bump = 255u8;
+    loop {
+        let bump_seed = [bump];
+        let hash = hashv(&[
+            b"purse",
+            vault,
+            &bump_seed,
+            program_id,
+            b"ProgramDerivedAddress",
+        ]);
+        if !Address::new_from_array(hash).is_on_curve() {
+            return Some((hash, bump));
+        }
+        bump = bump.checked_sub(1)?;
     }
 }
 
@@ -230,6 +250,7 @@ pub fn spend_digest_v2(
 
 /// One inner instruction, as the signer committed it: program, then each
 /// account pubkey with its flags, then the instruction data.
+#[inline(never)]
 pub fn ix_binding(program: &[u8; 32], keys: &[([u8; 32], u8)], data: &[u8]) -> [u8; 32] {
     let n_acc = [keys.len() as u8];
     let len = (data.len() as u16).to_le_bytes();
@@ -237,7 +258,7 @@ pub fn ix_binding(program: &[u8; 32], keys: &[([u8; 32], u8)], data: &[u8]) -> [
     for (i, (_, flag)) in keys.iter().enumerate() {
         flags[i] = *flag;
     }
-    let mut bufs: [&[u8]; 70] = [&[]; 70];
+    let mut bufs: [&[u8]; 136] = [&[]; 136];
     let mut n = 0;
     bufs[n] = program;
     n += 1;
@@ -551,7 +572,7 @@ fn close_vault(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if auth.action != [8] {
         return Err(ProgramError::InvalidInstructionData);
     }
-    if accounts.len() < 2 || (accounts.len() - 2) % 2 != 0 {
+    if accounts.len() < 2 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     let (rent_payer, space) = {
@@ -572,9 +593,31 @@ fn close_vault(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if accounts[0].lamports() != min {
         return Err(ProgramError::Custom(E_RENT));
     }
-    let pairs = (accounts.len() - 2) / 2;
+    let (purse_key, purse_bump) = find_purse_pda(accounts[0].owner().as_array(), accounts[0].address().as_array())
+        .ok_or(ProgramError::Custom(E_PDA))?;
+    let pair_at = if accounts.len() >= 3 && accounts[2].address().as_array() == &purse_key { 3 } else { 2 };
+    if (accounts.len() - pair_at) % 2 != 0 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    if pair_at == 3 {
+        let body = accounts[2].try_borrow()?;
+        if !body.is_empty() || !accounts[2].owned_by(&SYSTEM) {
+            return Err(ProgramError::Custom(E_CPI));
+        }
+        drop(body);
+        let reserve = Rent::get()?.try_minimum_balance(0).map_err(|_| ProgramError::InvalidArgument)?;
+        let held = accounts[2].lamports();
+        if held > reserve {
+            return Err(ProgramError::Custom(E_RENT));
+        }
+        if held > 0 {
+            let vault_key = *accounts[0].address().as_array();
+            system_transfer(&accounts[2], &accounts[1], held, &auth.id, auth.bump, &vault_key, purse_bump)?;
+        }
+    }
+    let pairs = (accounts.len() - pair_at) / 2;
     for i in 0..pairs {
-        close_empty_token(accounts, auth, 2 + i * 2)?;
+        close_empty_token(accounts, auth, pair_at + i * 2)?;
     }
     let refund = accounts[0].lamports();
     let next = accounts[1].lamports().checked_add(refund).ok_or(ProgramError::ArithmeticOverflow)?;
@@ -626,26 +669,55 @@ fn transfer_sol(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     }
     let dest_key: [u8; 32] = auth.action[1..33].try_into().unwrap();
     let lamports = u64::from_le_bytes(auth.action[33..41].try_into().unwrap());
-    let [vault, dest, system, ..] = accounts else {
+    if accounts.len() < 3 {
         return Err(ProgramError::NotEnoughAccountKeys);
-    };
-    if dest.address().as_array() != &dest_key || system.address() != &SYSTEM || !dest.is_writable() {
+    }
+    if accounts[1].address().as_array() != &dest_key || accounts[2].address() != &SYSTEM || !accounts[1].is_writable() {
         return Err(ProgramError::InvalidInstructionData);
     }
-    // The vault is owned by this program, so the System program will not debit it.
-    // Debiting an account we own, and crediting any other account, is allowed.
-    let from_bal = vault.lamports();
+    let before = snapshot(&accounts[0])?;
+    // The purse is optional. A fourth account is the purse only when it is that PDA.
+    // Older clients pass the fee payer there, and that send still debits the data account.
+    if accounts.len() >= 4 {
+        if let Some((purse_key, purse_bump)) =
+            find_purse_pda(accounts[0].owner().as_array(), accounts[0].address().as_array())
+        {
+            if accounts[3].address().as_array() == &purse_key {
+                let vault_key = *accounts[0].address().as_array();
+                // A System transfer after a direct lamport edit does not balance, so
+                // the payment runs first. A zero amount is only the sweep: SOL above
+                // the data account's rent moves onto the purse, and nothing is sent.
+                // The rent floor comes from the rent sysvar.
+                if lamports == 0 {
+                    let (head, tail) = accounts.split_at_mut(3);
+                    sweep_excess(&mut head[0], &mut tail[0])?;
+                    return ensure_unchanged(&head[0], &before);
+                }
+                let reserve = Rent::get()?.try_minimum_balance(0).map_err(|_| ProgramError::InvalidArgument)?;
+                let have = accounts[3].lamports();
+                let left = have.checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
+                if left < reserve {
+                    return Err(ProgramError::Custom(E_RENT));
+                }
+                system_transfer(&accounts[3], &accounts[1], lamports, &auth.id, auth.bump, &vault_key, purse_bump)?;
+                let (left_acc, right_acc) = accounts.split_at_mut(3);
+                sweep_excess(&mut left_acc[0], &mut right_acc[0])?;
+                return ensure_unchanged(&left_acc[0], &before);
+            }
+        }
+    }
+    // Older clients debit the data account directly. That still cannot be a System transfer.
+    let from_bal = accounts[0].lamports();
     let next = from_bal.checked_sub(lamports).ok_or(ProgramError::InsufficientFunds)?;
-    let space = vault.try_borrow()?.len();
+    let space = accounts[0].try_borrow()?.len();
     let min = Rent::get()?.try_minimum_balance(space).map_err(|_| ProgramError::InvalidArgument)?;
     if next < min {
         return Err(ProgramError::Custom(E_RENT));
     }
-    let before = snapshot(vault)?;
-    let dest_next = dest.lamports().checked_add(lamports).ok_or(ProgramError::ArithmeticOverflow)?;
-    vault.set_lamports(next);
-    dest.set_lamports(dest_next);
-    ensure_unchanged(vault, &before)
+    let dest_next = accounts[1].lamports().checked_add(lamports).ok_or(ProgramError::ArithmeticOverflow)?;
+    accounts[0].set_lamports(next);
+    accounts[1].set_lamports(dest_next);
+    ensure_unchanged(&accounts[0], &before)
 }
 
 fn transfer_spl(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
@@ -720,10 +792,14 @@ fn transfer_cpi(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     if rest.len() != 32 {
         return Err(ProgramError::Custom(E_BIND));
     }
+    // After the inner calls, so a sweep cannot make the runtime reject the CPI.
+    sweep_if_present(accounts)?;
     ensure_unchanged(&accounts[0], &before)
 }
 
 /// One inner instruction. `invoke` is false for the commitment pass.
+/// Up to 32 accounts stay on the stack. A wider instruction uses the heap so
+/// the 64-account CPI buffer is not a stack frame.
 fn one_cpi(
     rest: &mut &[u8],
     accounts: &mut [AccountView],
@@ -732,8 +808,6 @@ fn one_cpi(
     owner: &[u8; 32],
     invoke: bool,
 ) -> Result<[u8; 32], ProgramError> {
-    // Indexes are positions in this instruction's account list, not raw keys.
-    // A Jupiter route's pool accounts then live in an address lookup table.
     let program_index = take(rest, 1)?[0] as usize;
     let program_account = accounts.get(program_index).ok_or(ProgramError::NotEnoughAccountKeys)?;
     let program = Address::new_from_array(*program_account.address().as_array());
@@ -744,10 +818,153 @@ fn one_cpi(
     if n_acc == 0 || n_acc > MAX_CPI_ACCOUNTS {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let mut metas: [MaybeUninit<InstructionAccount>; MAX_CPI_ACCOUNTS] =
-        [const { MaybeUninit::uninit() }; MAX_CPI_ACCOUNTS];
-    let mut idxs = [0usize; MAX_CPI_ACCOUNTS];
-    let mut flag_bytes = [0u8; MAX_CPI_ACCOUNTS];
+    let (purse_key, purse_bump) = find_purse_pda(owner, vault_key).ok_or(ProgramError::Custom(E_PDA))?;
+    if n_acc <= 32 {
+        cpi_small(rest, accounts, auth, vault_key, &purse_key, purse_bump, program, n_acc, invoke)
+    } else {
+        cpi_wide(rest, accounts, auth, vault_key, &purse_key, purse_bump, program, n_acc, invoke)
+    }
+}
+
+#[inline(never)]
+fn cpi_small(
+    rest: &mut &[u8],
+    accounts: &mut [AccountView],
+    auth: &Auth,
+    vault_key: &[u8; 32],
+    purse_key: &[u8; 32],
+    purse_bump: u8,
+    program: Address,
+    n_acc: usize,
+    invoke: bool,
+) -> Result<[u8; 32], ProgramError> {
+    const N: usize = 32;
+    let mut metas: [MaybeUninit<InstructionAccount>; N] = [const { MaybeUninit::uninit() }; N];
+    let mut idxs = [0usize; N];
+    let mut flag_bytes = [0u8; N];
+    let vault_writable = read_cpi_slots(rest, accounts, vault_key, purse_key, n_acc, &mut idxs, &mut flag_bytes, &mut metas)?;
+    let len = u16::from_le_bytes(take(rest, 2)?.try_into().unwrap()) as usize;
+    let ix_data = take(rest, len)?;
+    check_system_cpi(&program, ix_data, accounts, &idxs[..n_acc], vault_key, purse_key, vault_writable)?;
+    let hash = hash_accounts(program.as_array(), accounts, &idxs[..n_acc], &flag_bytes[..n_acc], ix_data);
+    if invoke {
+        // SAFETY: the first n_acc slots were written.
+        let metas = unsafe { core::slice::from_raw_parts(metas.as_ptr() as *const InstructionAccount, n_acc) };
+        let mut refs: [&AccountView; N] = [&accounts[0]; N];
+        for i in 0..n_acc {
+            refs[i] = &accounts[idxs[i]];
+        }
+        let ix = InstructionView { program_id: &program, data: ix_data, accounts: metas };
+        with_spenders(&auth.id, auth.bump, vault_key, purse_bump, |signers| {
+            invoke_signed_with_bounds::<N, &AccountView>(&ix, &refs[..n_acc], signers)
+        })?;
+    }
+    Ok(hash)
+}
+
+/// Wider than 32 accounts. The account lists live in the heap so this frame
+/// does not also hold the 64-account CPI buffer.
+#[inline(never)]
+fn cpi_wide(
+    rest: &mut &[u8],
+    accounts: &mut [AccountView],
+    auth: &Auth,
+    vault_key: &[u8; 32],
+    purse_key: &[u8; 32],
+    purse_bump: u8,
+    program: Address,
+    n_acc: usize,
+    invoke: bool,
+) -> Result<[u8; 32], ProgramError> {
+    let idxs = heap_array::<usize, 64>();
+    let flag_bytes = heap_array::<u8, 64>();
+    let metas = heap_array::<MaybeUninit<InstructionAccount>, 64>();
+    let mut vault_writable = false;
+    for i in 0..n_acc {
+        let idx = take(rest, 1)?[0] as usize;
+        let flags = take(rest, 1)?[0];
+        let acc = accounts.get(idx).ok_or(ProgramError::NotEnoughAccountKeys)?;
+        let key = *acc.address().as_array();
+        let is_signer = flags & 1 == 1;
+        let is_writable = flags & 2 == 2;
+        if is_signer && key != *vault_key && key != *purse_key && !acc.is_signer() {
+            return Err(ProgramError::MissingRequiredSignature);
+        }
+        if key == *vault_key && is_writable {
+            vault_writable = true;
+        }
+        idxs[i].write(idx);
+        flag_bytes[i].write(flags);
+        // The heap slot outlives this borrow: it is used only before the next
+        // wide CPI, and the accounts stay alive through the invoke below.
+        let meta = InstructionAccount::new(acc.address(), is_writable, is_signer);
+        metas[i].write(unsafe { core::mem::transmute(meta) });
+    }
+    let idxs = unsafe { core::slice::from_raw_parts(idxs.as_ptr() as *const usize, n_acc) };
+    let flag_bytes = unsafe { core::slice::from_raw_parts(flag_bytes.as_ptr() as *const u8, n_acc) };
+    let len = u16::from_le_bytes(take(rest, 2)?.try_into().unwrap()) as usize;
+    let ix_data = take(rest, len)?;
+    check_system_cpi(&program, ix_data, accounts, idxs, vault_key, purse_key, vault_writable)?;
+    let hash = hash_accounts(program.as_array(), accounts, idxs, flag_bytes, ix_data);
+    if invoke {
+        let refs = heap_array::<MaybeUninit<&AccountView>, 64>();
+        for i in 0..n_acc {
+            let view: &AccountView = &accounts[idxs[i]];
+            refs[i].write(unsafe { core::mem::transmute(view) });
+        }
+        let metas = unsafe { core::slice::from_raw_parts(metas.as_ptr() as *const InstructionAccount, n_acc) };
+        let refs = unsafe { core::slice::from_raw_parts(refs.as_ptr() as *const &AccountView, n_acc) };
+        let ix = InstructionView { program_id: &program, data: ix_data, accounts: metas };
+        with_spenders(&auth.id, auth.bump, vault_key, purse_bump, |signers| invoke64(&ix, refs, signers))?;
+    }
+    Ok(hash)
+}
+
+/// The 64-account syscall buffer is about 3.5 KB, so it is the only large
+/// object in this frame.
+#[inline(never)]
+fn invoke64(ix: &InstructionView, refs: &[&AccountView], signers: &[Signer]) -> ProgramResult {
+    invoke_signed_with_bounds::<64, &AccountView>(ix, refs, signers)
+}
+
+#[cfg(target_os = "solana")]
+fn heap_array<T, const N: usize>() -> &'static mut [MaybeUninit<T>; N] {
+    unsafe {
+        // The runtime zeros the heap. The first word is the bump, so a
+        // re-entered call does not reuse a buffer that is still live.
+        let bump = pinocchio::entrypoint::HEAP_START_ADDRESS as *mut usize;
+        let mut off = *bump;
+        if off == 0 {
+            off = core::mem::size_of::<usize>();
+        }
+        let align = core::mem::align_of::<[MaybeUninit<T>; N]>();
+        let size = core::mem::size_of::<[MaybeUninit<T>; N]>();
+        let start = (off + align - 1) & !(align - 1);
+        *bump = start + size;
+        allocate_unchecked(start)
+    }
+}
+
+#[cfg(not(target_os = "solana"))]
+fn heap_array<T, const N: usize>() -> &'static mut [MaybeUninit<T>; N] {
+    let mut items = Vec::with_capacity(N);
+    for _ in 0..N {
+        items.push(MaybeUninit::uninit());
+    }
+    let boxed: Box<[MaybeUninit<T>; N]> = items.into_boxed_slice().try_into().ok().unwrap();
+    Box::leak(boxed)
+}
+
+fn read_cpi_slots<'a>(
+    rest: &mut &[u8],
+    accounts: &'a [AccountView],
+    vault_key: &[u8; 32],
+    purse_key: &[u8; 32],
+    n_acc: usize,
+    idxs: &mut [usize],
+    flag_bytes: &mut [u8],
+    metas: &mut [MaybeUninit<InstructionAccount<'a>>],
+) -> Result<bool, ProgramError> {
     let mut vault_writable = false;
     for i in 0..n_acc {
         let idx = take(rest, 1)?[0] as usize;
@@ -757,7 +974,7 @@ fn one_cpi(
         let key = *acc.address().as_array();
         let is_signer = flags & 1 == 1;
         let is_writable = flags & 2 == 2;
-        if is_signer && key != *vault_key && !acc.is_signer() {
+        if is_signer && key != *vault_key && key != *purse_key && !acc.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
         if key == *vault_key && is_writable {
@@ -766,34 +983,55 @@ fn one_cpi(
         metas[i].write(InstructionAccount::new(acc.address(), is_writable, is_signer));
         idxs[i] = idx;
     }
-    // SAFETY: the first n_acc slots were written in the loop above.
-    let metas = unsafe { core::slice::from_raw_parts(metas.as_ptr() as *const InstructionAccount, n_acc) };
-    let len = u16::from_le_bytes(take(rest, 2)?.try_into().unwrap()) as usize;
-    let ix_data = take(rest, len)?;
-    if program == SYSTEM {
-        // Assign / allocate would let a signed CPI hand the vault to another program.
-        let not_transfer = ix_data.len() < 4 || u32::from_le_bytes(ix_data[..4].try_into().unwrap()) != 2;
-        let vault_not_source = vault_writable && metas[0].address.as_array() != vault_key;
-        if not_transfer || vault_not_source {
-            return Err(ProgramError::Custom(E_CPI));
-        }
+    Ok(vault_writable)
+}
+
+fn check_system_cpi(
+    program: &Address,
+    ix_data: &[u8],
+    accounts: &[AccountView],
+    idxs: &[usize],
+    vault_key: &[u8; 32],
+    purse_key: &[u8; 32],
+    vault_writable: bool,
+) -> ProgramResult {
+    if *program != SYSTEM {
+        return Ok(());
     }
-    let mut bound = [([0u8; 32], 0u8); MAX_CPI_ACCOUNTS];
-    for i in 0..n_acc {
-        bound[i] = (*accounts[idxs[i]].address().as_array(), flag_bytes[i]);
+    // Assign or allocate would hand an account to another program. A transfer
+    // or create may be funded only by the purse: the vault account has data.
+    let op = if ix_data.len() < 4 { u32::MAX } else { u32::from_le_bytes(ix_data[..4].try_into().unwrap()) };
+    let source = *accounts.get(idxs[0]).ok_or(ProgramError::NotEnoughAccountKeys)?.address().as_array();
+    let funded_by_purse = source == *purse_key && (op == 0 || op == 2);
+    if source == *vault_key || vault_writable || !funded_by_purse {
+        Err(ProgramError::Custom(E_CPI))
+    } else {
+        Ok(())
     }
-    let hash = ix_binding(program.as_array(), &bound[..n_acc], ix_data);
-    if invoke {
-        let ix = InstructionView { program_id: &program, data: ix_data, accounts: &metas[..n_acc] };
-        let mut refs: [&AccountView; MAX_CPI_ACCOUNTS] = [&accounts[0]; MAX_CPI_ACCOUNTS];
-        for i in 0..n_acc {
-            refs[i] = &accounts[idxs[i]];
-        }
-        with_signer(&auth.id, auth.bump, |signers| {
-            invoke_signed_with_bounds::<MAX_CPI_ACCOUNTS, &AccountView>(&ix, &refs[..n_acc], signers)
-        })?;
+}
+
+/// Same bytes as [`ix_binding`], without a second copy of every pubkey.
+#[inline(never)]
+fn hash_accounts(program: &[u8; 32], accounts: &[AccountView], idxs: &[usize], flags: &[u8], data: &[u8]) -> [u8; 32] {
+    let n_acc = [idxs.len() as u8];
+    let len = (data.len() as u16).to_le_bytes();
+    let mut bufs: [&[u8]; 136] = [&[]; 136];
+    let mut n = 0;
+    bufs[n] = program;
+    n += 1;
+    bufs[n] = &n_acc;
+    n += 1;
+    for i in 0..idxs.len() {
+        bufs[n] = accounts[idxs[i]].address().as_array();
+        n += 1;
+        bufs[n] = &flags[i..i + 1];
+        n += 1;
     }
-    Ok(hash)
+    bufs[n] = &len;
+    n += 1;
+    bufs[n] = data;
+    n += 1;
+    hashv(&bufs[..n])
 }
 
 fn verify_pq_key(scheme: u8, body: &[u8], backup: bool, sig: &[u8], message: &[u8]) -> ProgramResult {
@@ -986,6 +1224,87 @@ fn verify_ed25519(pubkey: &[u8; 32], sig: &[u8; 64], message: &[u8]) -> ProgramR
     brine_ed25519::verify_strict(&address, sig, &[message]).map_err(|_| ProgramError::Custom(E_ED25519))
 }
 
+/// Move lamports above rent from the data account onto the purse.
+fn sweep_excess(vault: &mut AccountView, purse: &mut AccountView) -> ProgramResult {
+    let body = purse.try_borrow()?;
+    if !body.is_empty() || !purse.owned_by(&SYSTEM) {
+        return Err(ProgramError::Custom(E_CPI));
+    }
+    drop(body);
+    let space = vault.try_borrow()?.len();
+    let min = Rent::get()?.try_minimum_balance(space).map_err(|_| ProgramError::InvalidArgument)?;
+    let have = vault.lamports();
+    if have < min {
+        return Err(ProgramError::Custom(E_RENT));
+    }
+    let excess = have - min;
+    if excess == 0 {
+        return Ok(());
+    }
+    let next = purse.lamports().checked_add(excess).ok_or(ProgramError::ArithmeticOverflow)?;
+    vault.set_lamports(min);
+    purse.set_lamports(next);
+    Ok(())
+}
+
+fn sweep_if_present(accounts: &mut [AccountView]) -> ProgramResult {
+    if accounts.is_empty() {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let (purse_key, _) = find_purse_pda(accounts[0].owner().as_array(), accounts[0].address().as_array())
+        .ok_or(ProgramError::Custom(E_PDA))?;
+    let mut found = 0usize;
+    for (i, account) in accounts.iter().enumerate().skip(1) {
+        if account.address().as_array() == &purse_key {
+            found = i;
+            break;
+        }
+    }
+    if found == 0 {
+        return Ok(());
+    }
+    let (head, tail) = accounts.split_at_mut(found);
+    sweep_excess(&mut head[0], &mut tail[0])
+}
+
+fn system_transfer(
+    from: &AccountView,
+    to: &AccountView,
+    lamports: u64,
+    id: &[u8; 32],
+    vault_bump: u8,
+    vault_key: &[u8; 32],
+    purse_bump: u8,
+) -> ProgramResult {
+    with_spenders(id, vault_bump, vault_key, purse_bump, |signers| {
+        pinocchio_system::instructions::Transfer { from, to, lamports }.invoke_signed(signers)
+    })
+}
+
+/// Vault signer plus the purse signer. Unused seeds are ignored by the runtime.
+fn with_spenders(
+    id: &[u8; 32],
+    vault_bump: u8,
+    vault_key: &[u8; 32],
+    purse_bump: u8,
+    f: impl FnOnce(&[Signer]) -> ProgramResult,
+) -> ProgramResult {
+    let vault_bump_seed = [vault_bump];
+    let purse_bump_seed = [purse_bump];
+    let vault_seeds = [
+        Seed::from(b"vault".as_slice()),
+        Seed::from(id.as_slice()),
+        Seed::from(vault_bump_seed.as_slice()),
+    ];
+    let purse_seeds = [
+        Seed::from(b"purse".as_slice()),
+        Seed::from(vault_key.as_slice()),
+        Seed::from(purse_bump_seed.as_slice()),
+    ];
+    let signers = [Signer::from(&vault_seeds), Signer::from(&purse_seeds)];
+    f(&signers)
+}
+
 /// Builds the vault PDA signer and calls `f` before the bump byte is dropped.
 fn with_signer(id: &[u8; 32], bump: u8, f: impl FnOnce(&[Signer]) -> ProgramResult) -> ProgramResult {
     let bump_seed = [bump];
@@ -1055,6 +1374,9 @@ mod host_tests {
         let (pda, bump) = find_vault_pda(&ID_BYTES, &id).unwrap();
         // Shared with the extension. Bump 255 is off-curve for this program id.
         assert_eq!(bump, 255);
+        let (purse, _purse_bump) = find_purse_pda(&ID_BYTES, &pda).unwrap();
+        assert!(!Address::new_from_array(purse).is_on_curve());
+        assert_ne!(purse, pda);
         assert_eq!(
             pda,
             [

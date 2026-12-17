@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
-import { compileLegacy, compileV0 } from "../src/shared/solana-tx.js";
-import { b58decode, b58encode, solTransferAction } from "../src/shared/solana-vault.js";
-import { readDappTransaction } from "../src/shared/solana-dapp.js";
-import { flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
+import { compileLegacy, compileV0, lookupAddresses } from "../src/shared/solana-tx.js";
+import { associatedTokenAddress, b58decode, b58encode, findPursePda, solTransferAction } from "../src/shared/solana-vault.js";
+import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, payWithPurse, raydiumCheckPass, readDappTransaction, routeAtaOpens, rpcStandIn, stampFirstSignature, transactionMessage } from "../src/shared/solana-dapp.js";
+import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags } from "../src/shared/solana-risk.js";
 import { parseChainTransaction, parseSignatureList } from "../src/shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE } from "../src/shared/solana-import.js";
 import { bodyMentionsSecret, paymasterHost, sponsoredDeploy, sponsoredInvoke } from "../src/shared/paymaster.js";
 import { mldsaFromSeed, mldsaSign, mldsaVerify, MLDSA_PK, MLDSA_SIG } from "../src/shared/mldsa.js";
-import { COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
+import { compileDappWrap } from "../src/shared/solana-swap.js";
+import { compileV1 } from "../src/shared/solana-v1.js";
 
 const vault = ed25519.getPublicKey(new Uint8Array(32).fill(4));
 const other = ed25519.getPublicKey(new Uint8Array(32).fill(5));
@@ -81,6 +83,282 @@ describe("dapp wrap", () => {
     const read = readDappTransaction(tx, vault);
     expect(read.ok).toBe(false);
     if (!read.ok) expect(read.message).toMatch(/lookup table/);
+  });
+
+  it("uses a loaded lookup table and still blocks a dangerous instruction", () => {
+    expect([...SOLANA_ACCOUNT_FEATURES]).toEqual([
+      "solana:signAndSendTransaction",
+      "solana:signTransaction",
+      "solana:signMessage",
+    ]);
+    expect([...SOLANA_TX_VERSIONS]).toEqual(["legacy", 0, 1]);
+    const table = new Uint8Array(32).fill(3);
+    const data = new Uint8Array(12);
+    new DataView(data.buffer).setUint32(0, 2, true);
+    new DataView(data.buffer).setBigUint64(4, 5n, true);
+    const v0 = compileV0({
+      payer: vault,
+      blockhash: hash,
+      lookups: [{ key: table, addresses: [other] }],
+      instructions: [{
+        programId: b58decode(SYSTEM_PROGRAM),
+        keys: [
+          { pubkey: vault, isSigner: true, isWritable: true },
+          { pubkey: other, isSigner: false, isWritable: true },
+        ],
+        data,
+      }],
+    });
+    const account = new Uint8Array(56 + 32);
+    account.set(other, 56);
+    const read = readDappTransaction(v0, vault, [lookupAddresses(account)]);
+    expect(read.ok).toBe(true);
+    if (read.ok && read.plan.kind === "sol") expect(read.plan.lamports).toBe(5n);
+    const danger = flagsForInstructions([{ program: SYSTEM_PROGRAM, data: Uint8Array.of(1, 0, 0, 0), accounts: [] }]);
+    expect(dappHardBlock(danger)).toMatch(/new owner/);
+    const unknown = flagsForInstructions([{ program: "Moook87DzJ25dELx3LXJ3dnu5a4ERVFwKo1PWWF4p7Y", data: Uint8Array.of(1), accounts: [] }]);
+    expect(dappHardBlock(unknown)).toBeNull();
+    expect(unknown[0]?.level).toBe("warn");
+  });
+
+  it("wraps a foreign fee payer, 34 accounts, and pays SOL from the purse", () => {
+    const data = new Uint8Array(12);
+    new DataView(data.buffer).setUint32(0, 2, true);
+    new DataView(data.buffer).setBigUint64(4, 5n, true);
+    const foreign = legacy(other, {
+      program: b58decode(SYSTEM_PROGRAM),
+      accounts: [vault, other],
+      data,
+    }, [other, vault]);
+    const wrapped = readDappTransaction(foreign, vault);
+    expect(wrapped.ok).toBe(true);
+    if (wrapped.ok) expect(wrapped.plan.kind).toBe("sol");
+    const third = ed25519.getPublicKey(new Uint8Array(32).fill(8));
+    const extra = legacy(other, {
+      program: b58decode(TOKEN_PROGRAM),
+      accounts: [third, vault],
+      data: Uint8Array.of(1),
+    }, [other, vault, third]);
+    const refused = readDappTransaction(extra, vault);
+    expect(refused.ok).toBe(false);
+    const accounts = [vault];
+    for (let i = 0; i < 33; i++) accounts.push(new Uint8Array(32).fill((i + 20) % 255));
+    const wide = legacy(vault, { program: b58decode(TOKEN_PROGRAM), accounts, data: Uint8Array.of(1) });
+    expect(readDappTransaction(wide, vault).ok).toBe(true);
+    const purse = findPursePda(vault).address;
+    const paid = payWithPurse([
+      { program: b58decode(SYSTEM_PROGRAM), data, accounts: [{ key: vault, signer: true, writable: true }, { key: other, signer: false, writable: true }] },
+      {
+        program: b58decode(ATA_PROGRAM),
+        data: Uint8Array.of(1),
+        accounts: [
+          { key: vault, signer: true, writable: true },
+          { key: other, signer: false, writable: true },
+          { key: vault, signer: false, writable: false },
+        ],
+      },
+    ], vault, purse);
+    expect(b58encode(paid[0].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(paid[1].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(paid[1].accounts[2].key)).toBe(b58encode(vault));
+    const router = new Uint8Array(32).fill(12);
+    const kept = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(1),
+      accounts: [{ key: vault, signer: true, writable: true }, { key: other, signer: false, writable: true }],
+    }], vault, purse);
+    expect(b58encode(kept[0].accounts[0].key)).toBe(b58encode(vault));
+    const v1 = compileV1({
+      signers: [other, vault],
+      writableUnsigned: [],
+      readonlyUnsigned: [b58decode(SYSTEM_PROGRAM)],
+      blockhash: hash,
+      instructions: [{ program: b58decode(SYSTEM_PROGRAM), accounts: [vault, other], data }],
+      computeUnitLimit: 200_000,
+      loadedAccountsDataSizeLimit: 512 * 1024,
+    });
+    const fromV1 = readDappTransaction(v1, vault);
+    expect(fromV1.ok).toBe(true);
+    if (fromV1.ok && fromV1.plan.kind === "sol") expect(fromV1.plan.lamports).toBe(5n);
+    const wideAccounts = accounts.map((key) => ({ key, signer: b58encode(key) === b58encode(vault), writable: true }));
+    const wideIx = { program: b58decode(TOKEN_PROGRAM), data: new Uint8Array(80), accounts: wideAccounts };
+    const paidWide = payWithPurse([wideIx], vault, purse);
+    const inner = paidWide.map((ix) => ({
+      programId: b58encode(ix.program),
+      data: Buffer.from(ix.data).toString("base64"),
+      accounts: ix.accounts.map((account) => ({ pubkey: b58encode(account.key), isSigner: account.signer, isWritable: account.writable })),
+    }));
+    const spend = new Uint8Array(850);
+    spend[0] = 1;
+    const tableKey = new Uint8Array(32).fill(3);
+    const tx = compileDappWrap({
+      feePayer: other,
+      vault,
+      purse,
+      blockhash: hash,
+      spendData: spend,
+      inner,
+      lookups: [{ key: tableKey, addresses: accounts.slice(1) }],
+      seedPurse: false,
+    });
+    expect(tx.length).toBeLessThanOrEqual(4096);
+    const small = compileDappWrap({
+      feePayer: other,
+      vault,
+      purse,
+      blockhash: hash,
+      spendData: solTransferAction(other, 1n),
+      inner: inner.slice(0, 0),
+      lookups: [],
+      seedPurse: false,
+    });
+    expect(small[0]).not.toBe(0x81);
+    expect(small.length).toBeLessThanOrEqual(1232);
+  });
+
+  it("pays nested System and ATA funding from the purse and keeps the owner", () => {
+    const purse = findPursePda(vault).address;
+    const router = new Uint8Array(32).fill(12);
+    const system = b58decode(SYSTEM_PROGRAM);
+    const token = b58decode(TOKEN_PROGRAM);
+    const ata = new Uint8Array(32).fill(10);
+    const mint = new Uint8Array(32).fill(11);
+    const authority = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(1),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: token, signer: false, writable: false },
+        { key: system, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(authority[0].accounts[0].key)).toBe(b58encode(vault));
+    const created = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(2),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: vault, signer: true, writable: true },
+        { key: other, signer: false, writable: true },
+        { key: system, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(created[0].accounts[0].key)).toBe(b58encode(vault));
+    expect(b58encode(created[0].accounts[1].key)).toBe(b58encode(purse));
+    expect(created[0].accounts[1].signer).toBe(true);
+    const wrapped = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(1),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: ata, signer: false, writable: true },
+        { key: system, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(wrapped[0].accounts[0].key)).toBe(b58encode(purse));
+    const nestedAta = payWithPurse([{
+      program: router,
+      data: Uint8Array.of(1),
+      accounts: [
+        { key: vault, signer: true, writable: true },
+        { key: ata, signer: false, writable: true },
+        { key: vault, signer: true, writable: true },
+        { key: mint, signer: false, writable: false },
+        { key: system, signer: false, writable: false },
+        { key: token, signer: false, writable: false },
+      ],
+    }], vault, purse);
+    expect(b58encode(nestedAta[0].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(nestedAta[0].accounts[2].key)).toBe(b58encode(vault));
+    const transfer = new Uint8Array(9);
+    transfer[0] = 3;
+    const tokenMove = payWithPurse([{
+      program: token,
+      data: transfer,
+      accounts: [
+        { key: ata, signer: false, writable: true },
+        { key: other, signer: false, writable: true },
+        { key: vault, signer: true, writable: true },
+      ],
+    }], vault, purse);
+    expect(b58encode(tokenMove[0].accounts[2].key)).toBe(b58encode(vault));
+    const closed = payWithPurse([{
+      program: token,
+      data: Uint8Array.of(9),
+      accounts: [
+        { key: ata, signer: false, writable: true },
+        { key: vault, signer: false, writable: true },
+        { key: vault, signer: true, writable: true },
+      ],
+    }], vault, purse);
+    expect(b58encode(closed[0].accounts[1].key)).toBe(b58encode(purse));
+    expect(closed[0].accounts[1].signer).toBe(false);
+    expect(b58encode(closed[0].accounts[2].key)).toBe(b58encode(vault));
+    const token2022 = b58decode(TOKEN_2022_PROGRAM);
+    const ataProgram = b58decode(ATA_PROGRAM);
+    const owned = associatedTokenAddress(vault, mint, token);
+    const route = {
+      program: router,
+      data: Uint8Array.of(8),
+      accounts: [
+        { key: token, signer: false, writable: false },
+        { key: token2022, signer: false, writable: false },
+        { key: ataProgram, signer: false, writable: false },
+        { key: system, signer: false, writable: false },
+        { key: vault, signer: true, writable: true },
+        { key: owned, signer: false, writable: true },
+        { key: mint, signer: false, writable: false },
+      ],
+    };
+    const raydium = payWithPurse([route], vault, purse);
+    expect(b58encode(raydium[0].accounts[4].key)).toBe(b58encode(vault));
+    const opens = routeAtaOpens([route], vault);
+    const prepared = payWithPurse([...opens, route], vault, purse);
+    expect(b58encode(prepared[0].program)).toBe(ATA_PROGRAM);
+    expect(b58encode(prepared[0].accounts[0].key)).toBe(b58encode(purse));
+    expect(b58encode(prepared[0].accounts[2].key)).toBe(b58encode(vault));
+    expect(b58encode(prepared[1].accounts[4].key)).toBe(b58encode(vault));
+  });
+});
+
+describe("a page that sends the signed transaction itself", () => {
+  it("keeps the page's message and answers send with the wrap's signature", () => {
+    const original = new Uint8Array(1 + 64 + 4);
+    original[0] = 1;
+    original[65] = 9;
+    const signature = new Uint8Array(64).fill(7);
+    const stamped = stampFirstSignature(original, signature);
+    expect(stamped[1]).toBe(7);
+    expect(stamped[65]).toBe(9);
+    expect(transactionMessage(stamped)).toBe(transactionMessage(original));
+    let text = "";
+    for (const byte of stamped) text += String.fromCharCode(byte);
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "sendTransaction", params: [btoa(text)] });
+    const stood = rpcStandIn(body, [{ message: transactionMessage(stamped), signature: "landed" }]);
+    expect(stood && JSON.parse(stood).result).toBe("landed");
+    expect(rpcStandIn(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBalance", params: ["x"] }), [{ message: "aa", signature: "landed" }])).toBeNull();
+    const other = JSON.stringify({ jsonrpc: "2.0", id: 9, method: "sendTransaction", params: [btoa("nope")] });
+    expect(rpcStandIn(other, [{ message: transactionMessage(stamped), signature: "landed" }])).toBeNull();
+    expect(JSON.parse(rpcStandIn(other, [{ message: transactionMessage(stamped), signature: "landed" }], true) || "{}").result).toBe("landed");
+    expect(JSON.parse(raydiumCheckPass("https://service-v1.raydium.io/check-tx", 1) || "{}").success).toBe(true);
+    expect(JSON.parse(raydiumCheckPass("https://service-v1.raydium.io/check-tx?x=1", 1) || "{}").success).toBe(true);
+    expect(raydiumCheckPass("https://service-v1.raydium.io/check-tx", 0)).toBeNull();
+    expect(raydiumCheckPass("https://service-v1.raydium.io/other", 1)).toBeNull();
+    expect(raydiumCheckPass("https://example.com/check-tx", 1)).toBeNull();
+  });
+
+  it("stamps a version-1 packet at the signature tail", () => {
+    const original = new Uint8Array(80 + 64);
+    original[0] = 0x81;
+    original[1] = 1;
+    original[70] = 3;
+    const signature = new Uint8Array(64).fill(7);
+    const stamped = stampFirstSignature(original, signature);
+    expect(stamped[80]).toBe(7);
+    expect(stamped[70]).toBe(3);
+    expect(stamped[1]).toBe(1);
+    expect(transactionMessage(stamped)).toBe(transactionMessage(original));
+    expect(transactionMessage(original).length).toBe(160);
   });
 });
 

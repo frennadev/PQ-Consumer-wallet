@@ -293,7 +293,7 @@ export function createServer(opts: RelayerOptions) {
           return;
         }
         const signature = opts.send ? await opts.send(signed) : await sendRpc(opts.rpcUrl, signed);
-        json(res, 200, { signature });
+        json(res, 200, { signature, transaction: Buffer.from(signed).toString("base64") });
         return;
       }
       json(res, 404, { error: "not found" });
