@@ -10,6 +10,11 @@ export class RateLimits {
   private relayIpHits = new Map<string, number[]>();
   private initIpHits = new Map<string, number[]>();
   private initSpends: { t: number; lamports: number }[] = [];
+  private protectVaultHits = new Map<string, number[]>();
+  private protectIpHits = new Map<string, number[]>();
+  private protectVaultSpends = new Map<string, { t: number; lamports: number }[]>();
+  private protectIpSpends = new Map<string, { t: number; lamports: number }[]>();
+  private protectSpends: { t: number; lamports: number }[] = [];
 
   constructor(
     private perVaultPerMinute = 6,
@@ -20,6 +25,13 @@ export class RateLimits {
     private relayPerIpPerMinute = 20,
     private initsPerIpPerHour = 3,
     private initLamportsPerHour = 1_000_000_000,
+    /** Protect transactions for one vault. Separate from the per-minute relay cap. */
+    private protectPerVaultPerHour = 12,
+    /** Rent and fees a protect move may ask this relayer to spend for one vault. */
+    private protectLamportsPerVaultPerDay = 500_000_000,
+    private protectLamportsPerIpPerHour = 200_000_000,
+    private protectLamportsPerHour = 1_000_000_000,
+    private protectPerIpPerHour = 30,
   ) {}
 
   /**
@@ -70,6 +82,53 @@ export class RateLimits {
     this.globalHits.push(t);
     for (const [v, list] of vaultLists) { list.push(t); this.vaultHits.set(v, list); }
     for (const [id, list] of initLists) { list.push(t); this.initHits.set(id, list); }
+  }
+
+  /**
+   * A protect move. Counted before it is recorded. `lamports` is the budget for the
+   * network fee plus new token accounts, not a charge to the wallet.
+   */
+  hitProtect(ip: string, vault: string, lamports: number) {
+    if (!vault) throw new RelayRefuse("nothing for the vault to do");
+    if (!Number.isFinite(lamports) || lamports < 0) throw new RelayRefuse("bad protect");
+    const t = this.now();
+    const hour = 3_600_000;
+    const day = 86_400_000;
+    const vaultHits = this.protectVaultHits.get(vault) ?? [];
+    this.keep(vaultHits, t, hour);
+    if (vaultHits.length >= this.protectPerVaultPerHour) throw new RelayRefuse("too many protect requests for this vault");
+    const ipHits = this.protectIpHits.get(ip) ?? [];
+    this.keep(ipHits, t, hour);
+    if (ipHits.length >= this.protectPerIpPerHour) throw new RelayRefuse("too many protect requests from this address");
+    const charge = (rows: { t: number; lamports: number }[], window: number) => {
+      const live = rows.filter((row) => row.t > t - window);
+      return { live, spent: live.reduce((sum, row) => sum + row.lamports, 0) };
+    };
+    const vaultSpend = charge(this.protectVaultSpends.get(vault) ?? [], day);
+    if (vaultSpend.spent + lamports > this.protectLamportsPerVaultPerDay) throw new RelayRefuse("protect budget for this vault is spent");
+    const ipSpend = charge(this.protectIpSpends.get(ip) ?? [], hour);
+    if (ipSpend.spent + lamports > this.protectLamportsPerIpPerHour) throw new RelayRefuse("protect budget for this address is spent");
+    const global = charge(this.protectSpends, hour);
+    if (global.spent + lamports > this.protectLamportsPerHour) throw new RelayRefuse("protect budget is spent");
+    vaultHits.push(t);
+    this.protectVaultHits.set(vault, vaultHits);
+    ipHits.push(t);
+    this.protectIpHits.set(ip, ipHits);
+    vaultSpend.live.push({ t, lamports });
+    this.protectVaultSpends.set(vault, vaultSpend.live);
+    ipSpend.live.push({ t, lamports });
+    this.protectIpSpends.set(ip, ipSpend.live);
+    global.live.push({ t, lamports });
+    this.protectSpends = global.live;
+  }
+
+  /**
+   * Record a relay. A protect move is capped on its own budget first, then on the
+   * shared relay limits. If the protect budget is spent, the shared counters stay put.
+   */
+  admit(ip: string, seen: { vaults: string[]; inits: string[]; initLamports: number; protect?: { rentLamports: number } }) {
+    if (seen.protect) this.hitProtect(ip, seen.vaults[0] ?? "", seen.protect.rentLamports);
+    this.hitRelay(ip, seen.vaults, seen.inits, seen.initLamports);
   }
 
   /** One JSON-RPC call counts once. A batch counts as its length. Separate from relay quotas. */

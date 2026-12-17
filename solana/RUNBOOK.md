@@ -203,6 +203,11 @@ This build's sends, swaps, and dApp requests all use v2. They do not succeed on 
 | `RELAY_INITS_PER_IP_PER_HOUR` | 3 | new vaults from one address |
 | `RELAY_INIT_LAMPORTS_PER_HOUR` | 1000000000 | rent the relayer will lock in an hour (1 SOL) |
 | `RELAY_RPC_PER_IP_PER_MINUTE` | 60 | `/v1/rpc` calls from one address |
+| `RELAY_PROTECT_PER_VAULT_PER_HOUR` | 12 | protect transactions for one vault |
+| `RELAY_PROTECT_PER_IP_PER_HOUR` | 30 | protect transactions from one address |
+| `RELAY_PROTECT_LAMPORTS_PER_VAULT_PER_DAY` | 500000000 | fee plus token-account rent a protect move may spend for one vault in a day (0.5 SOL) |
+| `RELAY_PROTECT_LAMPORTS_PER_IP_PER_HOUR` | 200000000 | the same budget from one address in an hour (0.2 SOL) |
+| `RELAY_PROTECT_LAMPORTS_PER_HOUR` | 1000000000 | the same budget for the whole process in an hour (1 SOL) |
 
 The relayer also proxies `getSlot` and `getGenesisHash`, which the wallet needs to build a v2 message. Redeploy the relayer with the program upgrade. A wallet that can sign v2 still cannot land a spend if the relayer is the old one and the RPC proxy rejects those two methods. The wallet can also talk to a full node directly when `PQ_SOLANA_RPC` is unset and a configured URL is present.
 
@@ -243,6 +248,8 @@ Secrets are `sync: false` and are entered in the Render dashboard, not in git:
 `/health` returns 200 even when those are missing, so the first deploy can finish before the secrets are saved. `/v1/relay` returns 503 until both the key and the RPC URL are set.
 
 The process pays the network fee and, for a new vault, the rent. It does not charge the user, and it has no treasury. The only charge in the product is the 0.8% Jupiter platform fee on Solana swaps. Sends, staking, dapp calls, and vault actions stay free.
+
+A protect move (imported Phantom or Solflare key into an existing vault) also asks the relayer to pay the network fee and, when the vault has no token account yet, that account's rent. The vault program does not need a new instruction for this: the imported key signs an ordinary transfer, and the relayer is only the fee payer. Redeploy the relayer so it recognizes that transaction. The caps in the table above bound how much rent one wallet, one address, or the process can spend. They are not a charge.
 
 ### Hosting the relayer on Render
 

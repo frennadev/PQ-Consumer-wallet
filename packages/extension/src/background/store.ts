@@ -55,6 +55,16 @@ interface LocalShape {
   solanaRecents?: SolanaRecent[];
   /** Mints the user added. Shown even at a zero balance. */
   solanaCustomMints?: Record<string, { mint: string; symbol: string; decimals: number; program: string }[]>;
+  /** Imported wallets the user chose not to protect yet. Public addresses only. */
+  protectReminders?: ProtectReminder[];
+}
+
+export interface ProtectReminder {
+  accountId: string;
+  /** Imported address. Not a secret. */
+  from: string;
+  vault: string;
+  at: number;
 }
 
 export interface SolanaVaultRecord {
@@ -265,6 +275,23 @@ export async function getVault(): Promise<VaultBlob | undefined> {
   if (JSON.stringify(back) !== JSON.stringify(legacy)) throw new Error("could not move the vault to IndexedDB");
   await chrome.storage.local.remove("vault");
   return back;
+}
+
+export async function protectReminder(accountId: string): Promise<ProtectReminder | null> {
+  if (!accountId) return null;
+  const rows = (await getLocal("protectReminders")) ?? [];
+  return rows.find((row) => row.accountId === accountId) ?? null;
+}
+
+export async function setProtectReminder(row: ProtectReminder): Promise<void> {
+  const rows = ((await getLocal("protectReminders")) ?? []).filter((item) => item.accountId !== row.accountId);
+  rows.push({ accountId: row.accountId, from: row.from, vault: row.vault, at: row.at });
+  await setLocal("protectReminders", rows.slice(-20));
+}
+
+export async function clearProtectReminder(accountId: string): Promise<void> {
+  const rows = ((await getLocal("protectReminders")) ?? []).filter((item) => item.accountId !== accountId);
+  await setLocal("protectReminders", rows);
 }
 
 export const setVault = (v: VaultBlob) => idb<void>("readwrite", (s) => s.put(v, "vault"));

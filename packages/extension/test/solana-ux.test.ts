@@ -316,4 +316,21 @@ describe("solana send and quote decisions", () => {
     expect(popup).toContain("TokenPage");
     expect(background).toContain('return "USDT"');
   });
+
+  it("prepares a close from the token page and shows a failure there", () => {
+    const ui = readFileSync(resolve(__dirname, "../src/ui/multichain.tsx"), "utf8");
+    const routing = readFileSync(resolve(__dirname, "../src/background/index.ts"), "utf8");
+    const home = ui.slice(ui.indexOf("export function SolanaHome"));
+    const previewAt = home.indexOf("if (preview)");
+    const heldAt = home.indexOf("if (held && overview)");
+    const held = home.slice(heldAt, home.indexOf("const showSol"));
+    expect(previewAt).toBeGreaterThan(-1);
+    expect(previewAt).toBeLessThan(heldAt);
+    expect(held).toContain('await rpc<SolanaPreview & { holdId: string }>("solanaCloseToken"');
+    expect(held).toContain("setPreview(row)");
+    expect(held).toContain("setCloseErr(");
+    expect(held).toContain("notice={closeErr}");
+    expect(ui.slice(ui.indexOf("export function TokenPage"), ui.indexOf("export function useSolanaAddresses"))).toContain("<Err msg={notice ?? null} />");
+    expect(routing).toContain("solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken");
+  });
 });
