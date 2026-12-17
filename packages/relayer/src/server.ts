@@ -6,6 +6,7 @@ import { inspect, VAULT_PROGRAM_ID, RelayRefuse, type OpenTokenAccount } from ".
 import { RateLimits } from "./limits.js";
 import { signV1Untouched } from "./v1.js";
 import { createExposureCache, readExposure, rpcSources, type ExposureReport } from "./exposure.js";
+import type { HolderProof, HolderService } from "./holder.js";
 
 export interface RelayerOptions {
   cluster: string;
@@ -26,6 +27,8 @@ export interface RelayerOptions {
   exposureNow?: () => number;
   /** SNIP-29 paymaster. The key is never written to a response or a log. */
   paymaster?: { url: string; apiKey: string; forward?: (url: string, body: string, apiKey: string) => Promise<string> } | null;
+  /** Tier check. Production always sets this. Tests that omit it keep the previous sponsor rules. */
+  holder?: HolderService | null;
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown, extra?: Record<string, string>) {
@@ -60,6 +63,8 @@ export const RPC_METHODS = new Set([
 ]);
 export const RPC_BATCH_LIMIT = 8;
 export const RPC_BODY_LIMIT = 32 * 1024;
+/** A 4,096-byte v1 transaction is 5,464 characters of base64. A holder proof for 32 accounts sits on top. */
+export const RELAY_BODY_LIMIT = 48 * 1024;
 const EXTENSION_ORIGIN = "chrome-extension://fpdpncdcckpddippjlpgdiefoojmfchf";
 const PREVIEW_ORIGINS = new Set([
   "https://pq-vault-preview.onrender.com",
@@ -285,10 +290,27 @@ export function createServer(opts: RelayerOptions) {
         res.end(raw);
         return;
       }
-      if (req.method === "POST" && url === "/v1/relay") {
-        if (!opts.feePayer || !opts.rpcUrl) return json(res, 503, { error: "relayer is not configured" });
-        // A 4,096-byte v1 transaction is 5,464 characters of base64, plus the JSON wrapper.
-        const payload = JSON.parse(await readBody(req, 8192)) as { transaction?: string; broadcast?: boolean };
+      if ((req.method === "POST" || req.method === "OPTIONS") && (url === "/v1/holder" || url === "/v1/relay")) {
+        const cors = corsHeaders(req);
+        const origin = originOf(req);
+        if (origin && !originAllowed(origin)) {
+          json(res, 403, { error: "origin is not allowed" }, cors ?? undefined);
+          return;
+        }
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, cors ?? { vary: "Origin" });
+          res.end();
+          return;
+        }
+        if (url === "/v1/holder") {
+          if (!opts.holder) return json(res, 503, { error: "relayer is not configured" }, cors ?? undefined);
+          const payload = JSON.parse(await readBody(req, RELAY_BODY_LIMIT, "request is too large")) as { proof?: unknown };
+          const view = await opts.holder.status(readProof(payload.proof));
+          json(res, 200, view, cors ?? undefined);
+          return;
+        }
+        if (!opts.feePayer || !opts.rpcUrl) return json(res, 503, { error: "relayer is not configured" }, cors ?? undefined);
+        const payload = JSON.parse(await readBody(req, RELAY_BODY_LIMIT, "request is too large")) as { transaction?: string; broadcast?: boolean; holder?: unknown };
         if (!payload.transaction) throw new RelayRefuse("missing transaction");
         const bytes = Buffer.from(payload.transaction, "base64");
         const rpcUrl = opts.rpcUrl;
@@ -302,14 +324,17 @@ export function createServer(opts: RelayerOptions) {
           (key) => loadAccountData(rpcUrl, key),
         );
         opts.limits.admit(clientAddress(req), seen);
+        if (opts.holder) {
+          await opts.holder.admit({ proof: readProof(payload.holder), vaults: seen.vaults, bytes: Uint8Array.from(bytes) });
+        }
         const txBytes = Uint8Array.from(bytes);
         const signed = signUntouched(txBytes, opts.feePayer);
         if (payload.broadcast === false) {
-          json(res, 200, { signature: feePayerSignature(signed), transaction: Buffer.from(signed).toString("base64") });
+          json(res, 200, { signature: feePayerSignature(signed), transaction: Buffer.from(signed).toString("base64") }, cors ?? undefined);
           return;
         }
         const signature = opts.send ? await opts.send(signed) : await sendRpc(opts.rpcUrl, signed);
-        json(res, 200, { signature, transaction: Buffer.from(signed).toString("base64") });
+        json(res, 200, { signature, transaction: Buffer.from(signed).toString("base64") }, cors ?? undefined);
         return;
       }
       if (url === "/exposure" || url?.startsWith("/exposure/")) {
@@ -320,7 +345,7 @@ export function createServer(opts: RelayerOptions) {
     } catch (e) {
       const message = e instanceof RelayRefuse || e instanceof SyntaxError ? (e instanceof Error ? e.message : "bad request") : "relay failed";
       if (!(e instanceof RelayRefuse) && !(e instanceof SyntaxError)) console.error("relay failed");
-      json(res, 400, { error: message });
+      json(res, 400, { error: message }, corsHeaders(req) ?? undefined);
     }
   });
 }
@@ -397,6 +422,26 @@ async function loadExposure(
   const pending = read(address).finally(() => { inflight.delete(address); });
   inflight.set(address, pending);
   return pending;
+}
+
+function readProof(raw: unknown): HolderProof | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as { expires?: unknown; accounts?: unknown };
+  if (!Array.isArray(row.accounts)) return null;
+  const accounts: HolderProof["accounts"] = [];
+  for (const item of row.accounts) {
+    if (!item || typeof item !== "object") return null;
+    const account = item as { address?: unknown; signature?: unknown; identity?: unknown };
+    if (typeof account.address !== "string" || typeof account.signature !== "string") return null;
+    accounts.push({
+      address: account.address,
+      signature: account.signature,
+      ...(typeof account.identity === "string" && account.identity ? { identity: account.identity } : {}),
+    });
+  }
+  const expires = typeof row.expires === "number" ? row.expires : Number(row.expires);
+  if (!Number.isInteger(expires)) return null;
+  return { expires, accounts };
 }
 
 /** Adds the fee-payer signature and does not change the message. */

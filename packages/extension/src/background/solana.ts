@@ -13,7 +13,7 @@ import * as store from "./store.js";
 import type { SolanaVaultRecord } from "./store.js";
 import { keysFor, isUnlocked, sessionSeed } from "./wallet.js";
 import {
-  DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
+  DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
   configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
@@ -26,7 +26,8 @@ import {
 } from "../shared/solana-ux.js";
 import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeLine, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { HOLDER_COPY, cachedHolderProof, clearHolderCache, fetchHolderStatus, holderSwapFeeBps, type HolderView } from "./holder.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -647,13 +648,22 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   return { ...preview, holdId };
 }
 
+async function relayPayload(bytes: Uint8Array, broadcast?: boolean): Promise<string> {
+  const holder = await cachedHolderProof(liveImportedSecret()).catch(() => null);
+  return JSON.stringify({
+    transaction: bytesToBase64(bytes),
+    ...(broadcast === undefined ? {} : { broadcast }),
+    ...(holder ? { holder } : {}),
+  });
+}
+
 async function relay(url: string, bytes: Uint8Array, broadcast: boolean): Promise<{ signature?: string; transaction?: string; error?: string; ok: boolean }> {
   let res: Response;
   try {
     res = await fetch(`${url}/v1/relay`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ transaction: bytesToBase64(bytes), broadcast }),
+      body: await relayPayload(bytes, broadcast),
       signal: AbortSignal.timeout(25_000),
     });
   } catch (error) {
@@ -662,6 +672,23 @@ async function relay(url: string, bytes: Uint8Array, broadcast: boolean): Promis
   }
   const body = await res.json() as { signature?: string; transaction?: string; error?: string };
   return { ...body, ok: res.ok };
+}
+
+export async function holderStatus(): Promise<HolderView | { error: string }> {
+  try {
+    const proof = await cachedHolderProof(liveImportedSecret());
+    return await fetchHolderStatus(proof);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message.includes("expired")) {
+      clearHolderCache();
+      try {
+        const proof = await cachedHolderProof(liveImportedSecret());
+        return await fetchHolderStatus(proof);
+      } catch { /* the card says the balance could not be checked */ }
+    }
+    return { error: HOLDER_COPY.unavailable };
+  }
 }
 
 export async function sendHeld(holdId: string): Promise<string> {
@@ -988,34 +1015,31 @@ export async function jupiterQuote(inputMint: string, outputMint: string, amount
   const c = await cluster();
   const base = SOLANA_CLUSTERS[c].jupiter;
   if (!base) throw new Error("Jupiter quotes run on Solana mainnet");
-  const feeWallet = chargeFee ? configuredSwapFeeWallet() : "";
-  const picked = feeWallet ? feeMintForSwap(inputMint, outputMint) : null;
+  const tier = chargeFee ? await holderSwapFeeBps(liveImportedSecret()) : null;
+  const feeWallet = tier && tier.bps > 0 ? configuredSwapFeeWallet() : "";
+  const picked = tier ? feeMintForSwap(inputMint, outputMint) : null;
   const looked = picked && feeWallet ? await feeAccountState(feeWallet, picked.mint) : null;
   const charge = picked && looked && feeWallet
     ? feeCharge({ inputMint, outputMint, feeWallet, tokenProgram: looked.tokenProgram, ataExists: looked.ataExists })
     : null;
-  const display = charge ? feeMintDisplay(charge.mint, looked?.decimals) : null;
-  const useFee = !!(charge && display);
+  const display = picked ? feeMintDisplay(picked.mint, looked?.decimals) : null;
+  const ataMissing = !!looked && !looked.ataExists;
+  const quoteBps = !tier ? null : tier.bps === 0 || ataMissing ? 0 : charge && display ? tier.bps : null;
   const slip = slippageBpsOf(slippageBps);
-  const path = jupiterQuotePath(inputMint, outputMint, amount, useFee ? SWAP_FEE_BPS : null, useFee ? charge?.instructionVersion : null, slip);
-  let quote: JupiterQuoteBody;
-  try {
-    quote = await fetchJupiterQuote(`${base}${path}`);
-  } catch (error) {
-    if (!useFee) throw error;
-    quote = await fetchJupiterQuote(`${base}${jupiterQuotePath(inputMint, outputMint, amount, null, null, slip)}`);
-    return { ...quote, aetherFee: null };
-  }
-  if (!useFee || !charge || !display || !picked) return { ...quote, aetherFee: null };
+  const path = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, quoteBps && quoteBps > 0 ? charge?.instructionVersion : null, slip);
+  const quote = await fetchJupiterQuote(`${base}${path}`);
+  const holderTier = tier?.tierShort;
+  if (quoteBps == null || !picked || !display) return { ...quote, aetherFee: null, holderTier };
   const basis = picked.side === "input" ? quote.inAmount : quote.outAmount;
   const reported = picked.side === "output" ? quote.platformFee?.amount : undefined;
   return {
     ...quote,
+    holderTier,
     aetherFee: {
-      bps: SWAP_FEE_BPS,
-      amount: swapFeeRaw(basis, reported, SWAP_FEE_BPS, picked.side),
+      bps: quoteBps,
+      amount: quoteBps === 0 ? "0" : swapFeeRaw(basis, reported, quoteBps, picked.side),
       mint: picked.mint,
-      account: charge.account,
+      account: quoteBps > 0 ? charge?.account ?? "" : "",
       symbol: display.symbol,
       decimals: display.decimals,
       side: picked.side,
@@ -1040,17 +1064,27 @@ export async function jupiterLiteOrder(rawUrl: string, accountId: string, index:
   if (!taker) return null;
   const meta = SOLANA_CLUSTERS[await cluster()];
   if (!meta.jupiter) return null;
-  const path = jupiterQuotePath(query.inputMint, query.outputMint, query.amount, null, null, query.slippageBps, undefined, 64, false);
+  const tier = await holderSwapFeeBps(liveImportedSecret());
+  const feeWallet = tier.bps > 0 ? configuredSwapFeeWallet() : "";
+  const picked = feeMintForSwap(query.inputMint, query.outputMint);
+  const looked = feeWallet ? await feeAccountState(feeWallet, picked.mint) : null;
+  const charge = looked && feeWallet
+    ? feeCharge({ inputMint: query.inputMint, outputMint: query.outputMint, feeWallet, tokenProgram: looked.tokenProgram, ataExists: looked.ataExists })
+    : null;
+  const quoteBps = tier.bps === 0 || (looked && !looked.ataExists) ? 0 : charge ? tier.bps : null;
+  const path = jupiterQuotePath(query.inputMint, query.outputMint, query.amount, quoteBps, quoteBps && quoteBps > 0 ? charge?.instructionVersion : null, query.slippageBps, undefined, 64, false);
   const quote = await fetchJupiterQuote(`${meta.jupiter}${path}`);
+  const ixBody: Record<string, unknown> = {
+    quoteResponse: quote,
+    userPublicKey: taker,
+    wrapAndUnwrapSol: true,
+    dynamicComputeUnitLimit: false,
+  };
+  if (charge && quoteBps && quoteBps > 0) ixBody.feeAccount = charge.account;
   const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      quoteResponse: quote,
-      userPublicKey: taker,
-      wrapAndUnwrapSol: true,
-      dynamicComputeUnitLimit: false,
-    }),
+    body: JSON.stringify(ixBody),
   });
   if (!ixRes.ok) return null;
   const route = await ixRes.json() as JupiterSwapInstructions;
@@ -1105,11 +1139,6 @@ function usdOf(raw: string, decimals: number, price: number | undefined): number
   if (!price || !/^[0-9]+$/.test(raw) || decimals < 0 || decimals > 18) return 0;
   const usd = Number(raw) / 10 ** decimals * price;
   return Number.isFinite(usd) ? usd : 0;
-}
-
-function feeMadeRouteUnusable(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /8 instructions|32 accounts|1232-byte|another account to sign|no swap instruction|did not return a route|bad swap action/.test(message);
 }
 
 const RENT_SYSVAR = "SysvarRent111111111111111111111111111111111";
@@ -1202,7 +1231,7 @@ async function sweepSigner(index: number, accountId: string): Promise<{ swept: b
       const res = await fetch(`${info.url}/v1/relay`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ transaction: bytesToBase64(bytes) }),
+        body: await relayPayload(bytes),
       });
       if (!res.ok) return { swept: false };
       for (let i = 0; i < 10; i++) {
@@ -1249,7 +1278,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
         dynamicComputeUnitLimit: false,
         skipUserAccountsRpcCalls: true,
       };
-      if (aetherFee) ixBody.feeAccount = aetherFee.account;
+      if (aetherFee?.account) ixBody.feeAccount = aetherFee.account;
       const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1306,7 +1335,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
         { symbol: "SOL", amount: lamports.toString(), decimals: 9, mint: WSOL },
         { symbol: outSymbol, amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: outDecimals, mint: outputMintText },
         inner.length,
-        aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol } : undefined,
+        aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol, bps: aetherFee.bps } : undefined,
         tokenRent,
       );
       const receive = lines.find((line) => line.label === "You receive");
@@ -1325,6 +1354,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
         nonce: overview.nonce,
         lines: [
           ...lines,
+          ...(quote.holderTier ? [{ label: HOLDER_COPY.yourTier, value: quote.holderTier }] : []),
           { label: "Price impact", value: formatImpact(impact) },
           { label: "Venue", value: venue },
           { label: "Network fee", value: "Paid by the relayer" },
@@ -1352,12 +1382,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
     ? stripQuoteClock(given)
     : null;
   const quote = offered ?? await jupiterQuote(WSOL, outputMintText, lamports.toString(), true, slip);
-  try {
-    return await compile(quote);
-  } catch (error) {
-    if (!quote.aetherFee || !feeMadeRouteUnusable(error)) throw error;
-    return compile(await jupiterQuote(WSOL, outputMintText, lamports.toString(), false, slip));
-  }
+  return compile(quote);
 }
 
 /** Token to any mint, including Token-2022. Jupiter runs as vault CPI because the tokens already sit in the vault. */
@@ -1384,7 +1409,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
     dynamicComputeUnitLimit: false,
     skipUserAccountsRpcCalls: true,
   };
-  if (aetherFee) ixBody.feeAccount = aetherFee.account;
+  if (aetherFee?.account) ixBody.feeAccount = aetherFee.account;
   const ixRes = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1459,6 +1484,8 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
     lines: [
       { label: "You pay", value: `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol}` },
       { label: "You receive", value: `${outText} ${out.symbol}` },
+      ...(aetherFee ? [aetherFeeLine(aetherFee.amount, aetherFee.decimals, aetherFee.symbol, aetherFee.bps)] : []),
+      ...(quote.holderTier ? [{ label: HOLDER_COPY.yourTier, value: quote.holderTier }] : []),
       ...(missing.length ? [{ label: "Token account rent", value: `${formatToken(rentTotal, 9, 9)} SOL from the vault, to open the output account` }] : []),
       ...(outputMint === WSOL ? [{ label: "Unwrap", value: "Wrapped SOL is closed into the vault as native SOL" }] : []),
       { label: "Venue", value: routeLabel(quote.routePlan) },
@@ -1782,6 +1809,11 @@ export async function rememberSolanaKey(
 }
 
 let importedKey: { secret: Uint8Array; at: number } | null = null;
+
+function liveImportedSecret(): Uint8Array | null {
+  if (!importedKey || Date.now() - importedKey.at > 10 * 60 * 1000) return null;
+  return importedKey.secret;
+}
 /** Mints already submitted in this protect session. A stale RPC read must not send them twice. */
 let protectMovedMints = new Set<string>();
 let protectMovedSol = false;
@@ -1907,7 +1939,7 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
       const res = await fetch(`${info.url}/v1/relay`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ transaction: bytesToBase64(bytes) }),
+        body: await relayPayload(bytes),
       });
       const body = await res.json() as { signature?: string; error?: string };
       if (!res.ok || !body.signature) throw new Error(body.error || "the relayer refused the sweep");
@@ -2584,7 +2616,7 @@ async function relayProtect(url: string, bytes: Uint8Array): Promise<string> {
   const res = await fetch(`${url}/v1/relay`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transaction: bytesToBase64(bytes) }),
+    body: await relayPayload(bytes),
   });
   const body = await res.json() as { signature?: string; error?: string };
   if (!res.ok || !body.signature) throw new Error(body.error || "the relayer refused the transfer");

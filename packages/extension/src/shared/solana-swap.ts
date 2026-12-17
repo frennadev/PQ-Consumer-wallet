@@ -1,6 +1,7 @@
 // A swap withdraws SOL to the signing key, then Jupiter swaps from that key.
 // The system program refuses to debit the vault: the vault account carries data.
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
+import { feeLineLabel } from "../../../relayer/src/tiers.js";
 import { PURSE_RENT, associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { DEFAULT_SLIPPAGE_BPS, slippageBpsOf } from "./solana-ux.js";
 import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
@@ -616,13 +617,13 @@ export function feeMintDisplay(mint: string, decimals?: number): { symbol: strin
 }
 
 /**
- * Quote URL. `feeBps` is omitted when no fee account will be passed, so Jupiter
- * charges nothing. `instructionVersion=V2` is added only with a fee, and only
- * for a Token-2022 fee mint.
+ * Quote URL. `feeBps` null omits the platform fee. `0` sends platformFeeBps=0
+ * for a tier that pays nothing. `instructionVersion=V2` is added only when a
+ * fee is charged, and only for a Token-2022 fee mint.
  */
 export function jupiterQuotePath(inputMint: string, outputMint: string, amount: string, feeBps: number | null, instructionVersion?: "V2" | null, slippageBps = DEFAULT_SLIPPAGE_BPS, excludeDexes: string[] = ROUTE_EXCLUDED_DEXES, maxAccounts = 32, directOnly = true): string {
-  const fee = feeBps && feeBps > 0 ? `&platformFeeBps=${feeBps}` : "";
-  const version = fee && instructionVersion === "V2" ? "&instructionVersion=V2" : "";
+  const fee = feeBps != null && feeBps >= 0 ? `&platformFeeBps=${feeBps}` : "";
+  const version = feeBps != null && feeBps > 0 && instructionVersion === "V2" ? "&instructionVersion=V2" : "";
   const slip = slippageBpsOf(slippageBps);
   const excluded = excludeDexes.filter(Boolean);
   const without = excluded.length ? `&excludeDexes=${encodeURIComponent(excluded.join(","))}` : "";
@@ -905,15 +906,15 @@ export function swapFeeRaw(amount: string, reported?: string, bps = SWAP_FEE_BPS
   return (n * BigInt(bps) / den).toString();
 }
 
-export function aetherFeeLine(amountRaw: string, decimals: number, symbol: string): { label: string; value: string } {
-  return { label: "Aetherbase fee 0.8%", value: `${formatAmount(amountRaw, decimals)} ${symbol}` };
+export function aetherFeeLine(amountRaw: string, decimals: number, symbol: string, bps = SWAP_FEE_BPS): { label: string; value: string } {
+  return { label: feeLineLabel(bps), value: `${formatAmount(amountRaw, decimals)} ${symbol}` };
 }
 
 export function swapPreviewLines(
   pay: SwapLeg,
   receive: SwapLeg,
   instructions: number,
-  fee?: { amount: string; decimals: number; symbol: string },
+  fee?: { amount: string; decimals: number; symbol: string; bps?: number },
   tokenAccountRent?: bigint,
 ): { label: string; value: string }[] {
   const paySymbol = pay.mint === WSOL ? "SOL" : pay.symbol;
@@ -925,7 +926,7 @@ export function swapPreviewLines(
   if (tokenAccountRent && tokenAccountRent > 0n) {
     lines.splice(1, 0, { label: "Token account rent", value: `${formatAmount(tokenAccountRent.toString(), 9)} SOL` });
   }
-  if (fee) lines.push(aetherFeeLine(fee.amount, fee.decimals, fee.symbol));
+  if (fee) lines.push(aetherFeeLine(fee.amount, fee.decimals, fee.symbol, fee.bps));
   lines.push({ label: "Route", value: `${instructions} Jupiter instruction${instructions === 1 ? "" : "s"}` });
   return lines;
 }

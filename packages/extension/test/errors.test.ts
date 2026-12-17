@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { friendlyError } from "../src/shared/errors.js";
+import { quotaMessage } from "../../relayer/src/tiers.js";
 
 // Shortened copy of the real mainnet error (the calldata list is thousands of characters).
 const REAL = `RPC: starknet_addInvokeTransaction with params { "invoke_transaction": { "type": "INVOKE", "sender_address": "0x717bb53016d25bd2b449659e0185b5fc3444196758db3ddcaa3cd40f667324d", "calldata": [ "0x2" ], "tip": "0xbaa58e341" } } 55: Account validation failed: "Resources bounds ({ l1_gas: { max_amount: 0, max_price_per_unit: 48855512936746 }, l2_gas: { max_amount: 206328480, max_price_per_unit: 25264859947 }, l1_data_gas: { max_amount: 4848, max_price_per_unit: 54696798175 } }) exceed balance (9961593674462715952).".`;
@@ -33,6 +34,9 @@ describe("friendly error messages", () => {
     const own = "Not enough STRK for this transaction's fee limit: the network requires a balance of at least 5.5600 STRK (you have 0.1000).";
     expect(friendlyError(own)).toEqual({ text: own, details: null });
     expect(friendlyError("Enter a valid Starknet address.")).toEqual({ text: "Enter a valid Starknet address.", details: null });
+    const quota = quotaMessage(20, 1_000_000_000n * 1_000_000n);
+    expect(friendlyError(quota)).toEqual({ text: quota, details: null });
+    expect(quota).not.toMatch(/too many requests|rate limit|\b429\b/i);
   });
 
   it.each([

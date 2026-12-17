@@ -1,6 +1,6 @@
 // What the relayer is willing to sign. It is the fee payer and nothing else.
-// TODO(owner): whether this relayer charges, and how a charge would be collected,
-// is undecided (Dec 14, 2026). Do not add a fee, a treasury account, or a payout.
+// The swap fee is Jupiter's platform fee. Holder tiers change that fee in
+// holder.ts. Do not add a payout account to a vault instruction.
 import { createHash, createPublicKey, verify as verifyEd25519 } from "node:crypto";
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { parseV1 } from "./v1.js";

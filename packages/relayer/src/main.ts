@@ -1,10 +1,11 @@
 // Starts the relayer. Secrets come from the environment and are never printed.
-// TODO(owner): who pays for the SOL this process spends, beyond "we run it", is
-// settled (we do). Whether a user is charged is still open. This process does not charge.
-import { Keypair } from "@solana/web3.js";
+// This process pays the network fee. The swap fee is Jupiter's platform fee,
+// and the holder tier decides how many basis points that fee is.
+import { Keypair, PublicKey } from "@solana/web3.js";
 import { createServer, listen } from "./server.js";
 import { RateLimits } from "./limits.js";
 import { VAULT_PROGRAM_ID } from "./policy.js";
+import { HolderService } from "./holder.js";
 
 function keypairFromEnv(): Keypair | null {
   const raw = process.env.RELAYER_FEE_PAYER?.trim();
@@ -49,6 +50,11 @@ const server = createServer({
   feePayer: rpcUrl ? feePayer : null,
   rpcUrl,
   paymaster: paymasterKey ? { url: paymasterUrl, apiKey: paymasterKey } : null,
+  holder: new HolderService({
+    rpcUrl,
+    programId: new PublicKey(programId),
+    feeWallet: process.env.AETHER_SWAP_FEE_WALLET,
+  }),
   limits: new RateLimits(
     Number(process.env.RELAY_PER_VAULT_PER_MINUTE || 6),
     Number(process.env.RELAY_GLOBAL_PER_MINUTE || 60),

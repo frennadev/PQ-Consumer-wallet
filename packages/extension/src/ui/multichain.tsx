@@ -9,6 +9,7 @@ import { shortAddr } from "../shared/format.js";
 import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
 import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
+import { AETHER_MINT, HOLDER_COPY, formatRaw } from "../../../relayer/src/tiers.js";
 import {
   DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
@@ -76,7 +77,17 @@ interface Quote {
   otherAmountThreshold?: string;
   priceImpactPct?: string;
   routePlan?: { swapInfo?: { label?: string } }[];
-  aetherFee?: { amount: string; mint: string; decimals: number; symbol: string } | null;
+  holderTier?: string;
+  aetherFee?: { amount: string; mint: string; decimals: number; symbol: string; bps?: number } | null;
+}
+
+interface HolderCard {
+  balance: string;
+  tierShort: string;
+  statusLine: string;
+  nextLine: string;
+  remainingLine: string | null;
+  error?: string;
 }
 
 function solscan(cluster: string, sig: string): string {
@@ -538,6 +549,8 @@ export function SolanaHome({
   const closeImport = () => { setImporting(false); onImportClosed?.(); };
   const [chainRows, setChainRows] = useState<{ signature: string; title: string; detail: string; status: string }[]>([]);
   const [tokenSwap, setTokenSwap] = useState(false);
+  const [aetherSwap, setAetherSwap] = useState(false);
+  const [holder, setHolder] = useState<HolderCard | { error: string } | null>(null);
   const addresses = useSolanaAddresses(state.accounts, tray);
   const index = selected?.keyIndex ?? 0;
   useEffect(() => {
@@ -559,6 +572,12 @@ export function SolanaHome({
     }
     return () => { live = false; };
   }, [index, selected?.id, state.settings.solanaCluster, refresh]);
+  useEffect(() => {
+    if (view === "starknet") return;
+    let live = true;
+    rpc<HolderCard>("holderStatus").then((row) => { if (live) setHolder(row); }).catch(() => { if (live) setHolder({ error: HOLDER_COPY.unavailable }); });
+    return () => { live = false; };
+  }, [view, refresh]);
   useEffect(() => {
     const id = selected?.id;
     const waiting = activity.filter((row) => row.status === "pending").map((row) => row.signature);
@@ -598,6 +617,9 @@ export function SolanaHome({
   }
   if (tokenSwap) {
     return <SolanaSwap index={index} accountId={selected?.id ?? ""} onBack={() => setTokenSwap(false)} onRefresh={onRefresh} />;
+  }
+  if (aetherSwap) {
+    return <SolanaSwap index={index} accountId={selected?.id ?? ""} initialReceive={AETHER_MINT} onBack={() => setAetherSwap(false)} onRefresh={onRefresh} />;
   }
   if (receiving && overview?.address) {
     return <SolanaReceive address={overview.address} label={selected?.label ?? "Vault"} cluster={cluster} onBack={() => setReceiving(false)} />;
@@ -791,6 +813,19 @@ export function SolanaHome({
             <span class="tile__text"><span class="tile__label">Receive</span></span>
           </button>
         </nav>
+      )}
+      {showSol && overview && (
+        <section class="holder-card" aria-label={HOLDER_COPY.symbol}>
+          <div class="holder-card__top">
+            <b class="holder-card__balance">{holder && "balance" in holder && /^[0-9]+$/.test(holder.balance) ? `${formatRaw(BigInt(holder.balance))} ${HOLDER_COPY.symbol}` : HOLDER_COPY.symbol}</b>
+            {holder && "tierShort" in holder && <span class="holder-card__tier">{holder.tierShort}</span>}
+          </div>
+          {holder && "error" in holder && holder.error && <p>{holder.error}</p>}
+          {holder && "statusLine" in holder && <p>{holder.statusLine}</p>}
+          {holder && "nextLine" in holder && <p>{holder.nextLine}</p>}
+          {holder && "remainingLine" in holder && holder.remainingLine && <p>{holder.remainingLine}</p>}
+          <Btn onClick={() => setAetherSwap(true)}>{HOLDER_COPY.swapInto}</Btn>
+        </section>
       )}
       {rows > 0 && (
         <ul class="assets" aria-label="Assets">
@@ -1167,7 +1202,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
   );
 }
 
-export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void }) {
+export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPay, initialReceive }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void; initialPay?: string; initialReceive?: string }) {
   const [amount, setAmount] = useState("");
   const [slip, setSlip] = useState(DEFAULT_SLIPPAGE_BPS);
   const [quote, setQuote] = useState<(Quote & { at: number }) | null>(null);
@@ -1178,8 +1213,8 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const [now, setNow] = useState(Date.now());
   const gen = useRef(0);
   const usdc = SOLANA_CLUSTERS["mainnet-beta"].usdc;
-  const [pay, setPay] = useState("SOL");
-  const [receive, setReceive] = useState(usdc);
+  const [pay, setPay] = useState(initialPay || "SOL");
+  const [receive, setReceive] = useState(initialReceive || usdc);
   const [custom, setCustom] = useState("");
   const [added, setAdded] = useState<MintChoice[]>([]);
   useEffect(() => {
@@ -1247,7 +1282,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
   const left = quote ? Math.max(0, Math.ceil((QUOTE_TTL_MS - (now - quote.at)) / 1000)) : 0;
   const impact = Number(quote?.priceImpactPct);
   const level = priceImpactLevel(impact);
-  const fee = quote?.aetherFee ? aetherFeeLine(quote.aetherFee.amount, quote.aetherFee.decimals, quote.aetherFee.symbol) : null;
+  const fee = quote?.aetherFee ? aetherFeeLine(quote.aetherFee.amount, quote.aetherFee.decimals, quote.aetherFee.symbol, quote.aetherFee.bps) : null;
   const copy = quote ? swapQuoteCopy({
     paySymbol: payToken.symbol,
     payDecimals: payToken.decimals,
@@ -1307,6 +1342,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh }: { index
             <div class="preview__row"><span>You pay</span><b class="with-logo"><TokenLogo t={{ symbol: payToken.symbol }} size={16} />{copy.pay}</b></div>
             <div class="preview__row sol-quote__receive"><span>You receive</span><b class="with-logo"><TokenLogo t={{ symbol: receiveToken.symbol }} size={16} />{copy.receive}</b></div>
             {copy.minimum && <div class="preview__row"><span>Minimum received</span><b class="with-logo"><TokenLogo t={{ symbol: receiveToken.symbol }} size={16} />{copy.minimum}</b></div>}
+            {quote.holderTier && <div class="preview__row"><span>{HOLDER_COPY.yourTier}</span><b>{quote.holderTier}</b></div>}
             <div class="preview__row"><span>Price impact</span><b>{formatImpact(impact)}</b></div>
             <div class="preview__row"><span>Venue</span><b>{routeLabel(quote.routePlan)}</b></div>
             {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}

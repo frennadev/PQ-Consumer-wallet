@@ -205,6 +205,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return chain ? { chain } : null;
   },
   jupiterQuote: ({ inputMint, outputMint, amount, slippageBps }) => solana.jupiterQuote(String(inputMint ?? ""), String(outputMint ?? ""), String(amount ?? ""), true, Number(slippageBps) || 50),
+  holderStatus: () => solana.holderStatus(),
   solanaInspect: ({ address, mint }) => solana.inspectSolanaAddress(String(address ?? ""), String(mint ?? "")),
   solanaResolve: ({ name }) => solana.resolveSolDomain(String(name ?? "")),
   solanaPrices: ({ mints }) => solana.solanaPrices(Array.isArray(mints) ? mints.map(String) : []),

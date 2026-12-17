@@ -142,7 +142,8 @@ services:
         value: noindex, nofollow
 
   # Fee-paying relayer for the Solana vault. It signs as the fee payer only.
-  # This service does not charge. The 0.8% swap fee is Jupiter's platform fee in the wallet.
+  # Network fees are sponsored. The swap fee is Jupiter's platform fee, and the
+  # holder tier in packages/relayer/src/tiers.ts sets the basis points.
   # starter stays awake. The free plan sleeps after 15 minutes, which drops the
   # in-memory rate limits and makes the first request after idle wait for a boot.
   - type: web
@@ -174,4 +175,8 @@ services:
       # Fee-payer secret key: a base58 64-byte secret, or a JSON byte array.
       # Set in the dashboard. Never commit the value. Never print it.
       - key: RELAYER_FEE_PAYER
+        sync: false
+      # Public address that receives the Jupiter platform fee. The code default
+      # is the same key. Set this only to point the fee at a different wallet.
+      - key: AETHER_SWAP_FEE_WALLET
         sync: false
