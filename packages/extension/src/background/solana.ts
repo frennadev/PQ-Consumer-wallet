@@ -116,17 +116,40 @@ async function compileSigned(args: {
 }
 
 let rpcSeq = 1;
+
+function rateLimited(status: number, message: string): boolean {
+  return status === 429 || /too many requests/i.test(message);
+}
+
+/** One read. A 429 waits and tries twice more so a form does not fail on a short burst. */
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   const url = await rpcUrl();
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
-    cache: "no-store",
-  });
-  const body = await res.json() as { result?: T; error?: { message?: string } };
-  if (body.error) throw new Error(body.error.message || "RPC error");
-  return body.result as T;
+  let wait = 700;
+  let last = "RPC error";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
+      cache: "no-store",
+    });
+    let body: { result?: T; error?: { message?: string } } = {};
+    try { body = await res.json() as { result?: T; error?: { message?: string } }; }
+    catch { body = {}; }
+    const message = body.error?.message || "";
+    if (rateLimited(res.status, message)) {
+      last = message || "too many requests";
+      if (attempt < 2) {
+        await sleep(wait);
+        wait *= 2;
+        continue;
+      }
+      throw new Error(last);
+    }
+    if (body.error || !res.ok) throw new Error(message || "RPC error");
+    return body.result as T;
+  }
+  throw new Error(last);
 }
 
 async function pair(identityIndex: number, signingIndex: number) {
@@ -989,8 +1012,12 @@ export async function jupiterLiteOrder(rawUrl: string, accountId: string, index:
   const query = jupiterOrderQuery(rawUrl, bodyText);
   if (!query) return null;
   const rec = await vaultRecord(accountId, index);
-  const overview = await solanaOverview(rec.identityIndex, accountId);
-  if (!overview.address) return null;
+  // The taker is the vault address. A full overview lists every token account
+  // and is what was using up the relayer's read budget before this quote ran.
+  const id = await identity(rec.identityIndex);
+  id.ed.secretKey.fill(0);
+  const taker = b58encode(id.pda.address);
+  if (!taker) return null;
   const meta = SOLANA_CLUSTERS[await cluster()];
   if (!meta.jupiter) return null;
   const path = jupiterQuotePath(query.inputMint, query.outputMint, query.amount, null, null, query.slippageBps, undefined, 64, false);
@@ -1000,7 +1027,7 @@ export async function jupiterLiteOrder(rawUrl: string, accountId: string, index:
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       quoteResponse: quote,
-      userPublicKey: overview.address,
+      userPublicKey: taker,
       wrapAndUnwrapSol: true,
       dynamicComputeUnitLimit: false,
     }),
@@ -1016,7 +1043,7 @@ export async function jupiterLiteOrder(rawUrl: string, accountId: string, index:
   }
   const blockhash = await rpc<{ value: { blockhash: string; lastValidBlockHeight: number } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const tx = compileQuotedSwap({
-    vault: b58decode(overview.address),
+    vault: b58decode(taker),
     blockhash: b58decode(blockhash.value.blockhash),
     instructions,
     lookups,
@@ -1030,7 +1057,7 @@ export async function jupiterLiteOrder(rawUrl: string, accountId: string, index:
   return jupiterOrderResponse({
     inputMint: query.inputMint,
     outputMint: query.outputMint,
-    taker: overview.address,
+    taker,
     slippageBps: query.slippageBps,
     quote,
     transaction: bytesToBase64(tx),
@@ -1046,6 +1073,9 @@ export async function jupiterLiteOrder(rawUrl: string, accountId: string, index:
 }
 
 async function mintDecimalsOf(mint: string): Promise<number> {
+  if (mint === WSOL) return 9;
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  if (mint === meta.usdc || mint === USDT_MINT) return 6;
   const info = await rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [mint, { encoding: "base64" }]).catch(() => ({ value: null }));
   const raw = info.value?.data?.[0] ? Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0)) : new Uint8Array();
   return raw.length > 44 ? raw[44] : 0;
@@ -2249,33 +2279,77 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
   return finishHold(preview, build, info, { accountId, kind: "send", symbol: "token", amount: `close ${rentText}` });
 }
 
-export async function vaultHistory(accountId: string, index: number): Promise<{ signature: string; slot: number; time: number | null; status: string; title: string; detail: string }[]> {
-  const rec = await vaultRecord(accountId, index);
-  const overview = await solanaOverview(rec.identityIndex, accountId);
-  if (!overview.address) return [];
+type HistoryRow = { signature: string; slot: number; time: number | null; status: string; title: string; detail: string };
+
+/** One home view used to read twelve full transactions, then do it again on the next visit. */
+const historyPages = new Map<string, { at: number; rows: HistoryRow[] }>();
+const historyTx = new Map<string, HistoryRow>();
+const HISTORY_PAGE_MS = 30_000;
+const HISTORY_DETAIL = 3;
+
+function historyPlaceholder(item: { signature: string; slot: number; err: boolean }): HistoryRow {
+  return {
+    signature: item.signature, slot: item.slot, time: null,
+    status: item.err ? "failed" : "confirmed",
+    title: "Confirmed on Solana", detail: "Open Solscan for the amount",
+  };
+}
+
+export async function vaultHistory(accountId: string, index: number): Promise<HistoryRow[]> {
+  let address = "";
+  try {
+    const rec = await vaultRecord(accountId, index);
+    const id = await identity(rec.identityIndex);
+    id.ed.secretKey.fill(0);
+    address = b58encode(id.pda.address);
+  } catch {
+    return [];
+  }
+  if (!address) return [];
+  const cached = historyPages.get(address);
+  if (cached && Date.now() - cached.at < HISTORY_PAGE_MS) return cached.rows;
   let list: { signature: string; slot: number; err: boolean }[] = [];
   try {
-    const page = await rpc<{ signature: string; slot: number; err: unknown }[]>("getSignaturesForAddress", [overview.address, { limit: 20 }]);
+    const page = await rpc<{ signature: string; slot: number; err: unknown }[]>("getSignaturesForAddress", [address, { limit: 8 }]);
     list = parseSignatureList(page);
   } catch {
-    const url = SOLANA_CLUSTERS[await cluster()].rpc;
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignaturesForAddress", params: [overview.address, { limit: 20 }] }) });
-    const body = await res.json() as { result?: unknown };
-    list = parseSignatureList(body.result);
-  }
-  const rows = [];
-  for (const item of list.slice(0, 12)) {
     try {
-      const tx = await chainTransaction(item.signature);
-      const symbols: Record<string, string> = { [WSOL]: "Wrapped SOL" };
-      for (const token of overview.tokens) symbols[token.mint] = token.symbol;
-      const parsed = tx ? parseChainTransaction(item.signature, tx, overview.address, symbols) : null;
-      if (parsed && parsed.title !== "Vault transaction") rows.push(parsed);
-      else rows.push({ signature: item.signature, slot: item.slot, time: parsed?.time ?? null, status: item.err ? "failed" : "confirmed", title: parsed?.title && parsed.title !== "Vault transaction" ? parsed.title : "Confirmed on Solana", detail: parsed?.detail && parsed.detail !== "On-chain" ? parsed.detail : "Open Solscan for the amount" });
+      const url = SOLANA_CLUSTERS[await cluster()].rpc;
+      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignaturesForAddress", params: [address, { limit: 8 }] }) });
+      const body = await res.json() as { result?: unknown };
+      list = parseSignatureList(body.result);
     } catch {
-      rows.push({ signature: item.signature, slot: item.slot, time: null, status: item.err ? "failed" : "confirmed", title: "Confirmed on Solana", detail: "Open Solscan for the amount" });
+      return cached?.rows ?? [];
     }
   }
+  const meta = SOLANA_CLUSTERS[await cluster()];
+  const symbols: Record<string, string> = { [WSOL]: "Wrapped SOL", [meta.usdc]: "USDC", [USDT_MINT]: "USDT" };
+  const rows: HistoryRow[] = [];
+  let fetched = 0;
+  for (const item of list.slice(0, 8)) {
+    const known = historyTx.get(item.signature);
+    if (known) { rows.push(known); continue; }
+    if (fetched >= HISTORY_DETAIL) { rows.push(historyPlaceholder(item)); continue; }
+    fetched += 1;
+    try {
+      const tx = await chainTransaction(item.signature);
+      const parsed = tx ? parseChainTransaction(item.signature, tx, address, symbols) : null;
+      const row: HistoryRow = parsed && parsed.title !== "Vault transaction"
+        ? parsed
+        : {
+          signature: item.signature, slot: item.slot, time: parsed?.time ?? null,
+          status: item.err ? "failed" : "confirmed",
+          title: parsed?.title && parsed.title !== "Vault transaction" ? parsed.title : "Confirmed on Solana",
+          detail: parsed?.detail && parsed.detail !== "On-chain" ? parsed.detail : "Open Solscan for the amount",
+        };
+      if (historyTx.size > 80) historyTx.clear();
+      historyTx.set(item.signature, row);
+      rows.push(row);
+    } catch {
+      rows.push(historyPlaceholder(item));
+    }
+  }
+  historyPages.set(address, { at: Date.now(), rows });
   return rows;
 }
 

@@ -341,8 +341,24 @@ describe("a page that sends the signed transaction itself", () => {
     expect(rpcStandIn(other, [{ message: transactionMessage(stamped), signature: "landed" }])).toBeNull();
     expect(JSON.parse(rpcStandIn(other, [{ message: transactionMessage(stamped), signature: "landed" }], true) || "{}").result).toBe("landed");
     expect(JSON.parse(raydiumCheckPass("https://service-v1.raydium.io/check-tx", 1) || "{}").success).toBe(true);
+    expect(JSON.parse(raydiumCheckPass("https://service-v1.raydium.io/check-tx?x=1", 1) || "{}").success).toBe(true);
     expect(raydiumCheckPass("https://service-v1.raydium.io/check-tx", 0)).toBeNull();
     expect(raydiumCheckPass("https://service-v1.raydium.io/other", 1)).toBeNull();
+    expect(raydiumCheckPass("https://example.com/check-tx", 1)).toBeNull();
+  });
+
+  it("stamps a version-1 packet at the signature tail", () => {
+    const original = new Uint8Array(80 + 64);
+    original[0] = 0x81;
+    original[1] = 1;
+    original[70] = 3;
+    const signature = new Uint8Array(64).fill(7);
+    const stamped = stampFirstSignature(original, signature);
+    expect(stamped[80]).toBe(7);
+    expect(stamped[70]).toBe(3);
+    expect(stamped[1]).toBe(1);
+    expect(transactionMessage(stamped)).toBe(transactionMessage(original));
+    expect(transactionMessage(original).length).toBe(160);
   });
 });
 

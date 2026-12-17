@@ -648,6 +648,12 @@ export function rfqRouteMessage(ids: string[]): string | null {
   return null;
 }
 
+/** An Ultra `/order` body the vault must not sign. The page should never receive one. */
+export function jupiterOrderIsBlocked(body: string): boolean {
+  if (body.includes(JUPITERZ_PROGRAM) || body.includes(JUPITER_RFQ_PROGRAM)) return true;
+  return /"router"\s*:\s*"jupiterz"/i.test(body);
+}
+
 export interface JupiterOrderQuery {
   inputMint: string;
   outputMint: string;

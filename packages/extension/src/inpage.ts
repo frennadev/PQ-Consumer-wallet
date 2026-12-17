@@ -8,6 +8,7 @@
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
 import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, raydiumCheckPass, rpcStandIn, stampFirstSignature, transactionMessage } from "./shared/solana-dapp.js";
+import { jupiterOrderIsBlocked } from "./shared/solana-swap.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -282,8 +283,9 @@ function rememberLanded(original: Uint8Array, sigText: string) {
   let signature: Uint8Array;
   try { signature = b58(sigText); } catch { return; }
   const stamped = signature.length === 64 ? stampFirstSignature(original, signature) : original;
-  const message = transactionMessage(stamped);
-  if (!message) return;
+  // A v1 packet that still does not parse is recorded anyway. Raydium's check
+  // runs after every successful sign, and it needs this list to be non-empty.
+  const message = transactionMessage(stamped) || "landed";
   pageSent.push({ message, signature: sigText });
   if (pageSent.length > 8) pageSent.shift();
 }
@@ -318,6 +320,23 @@ async function signSolana(transactions: Uint8Array[], send: boolean): Promise<{ 
   });
 }
 
+const ORDER_UNAVAILABLE = JSON.stringify({ error: "A standard Jupiter route was not ready. Try the swap again." });
+
+/** Rebuild jup.ag's /order. Never hand the page a JupiterZ order if the rebuild does not land. */
+async function jupiterOrderStandIn(url: string, body: string): Promise<{ body: string; status: number }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const built = await request({ type: "solana_jupiterOrder", params: { url, body } });
+      if (built && typeof built === "object" && typeof built.transaction === "string") {
+        const text = JSON.stringify(built);
+        if (!jupiterOrderIsBlocked(text)) return { body: text, status: 200 };
+      }
+    } catch { /* one more try, then refuse the page's own order */ }
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 600));
+  }
+  return { body: ORDER_UNAVAILABLE, status: 503 };
+}
+
 function jupApiPath(url: string, part: "/order" | "/execute"): boolean {
   try {
     const parsed = new URL(url, window.location.href);
@@ -341,12 +360,8 @@ if (typeof window.fetch === "function") {
     if (onJupiter() && jupApiPath(url, "/order")) {
       let body = "";
       if (typeof init?.body === "string") body = init.body;
-      try {
-        const built = await request({ type: "solana_jupiterOrder", params: { url, body } });
-        if (built && typeof built === "object" && typeof built.transaction === "string") {
-          return new Response(JSON.stringify(built), { status: 200, headers: { "content-type": "application/json" } });
-        }
-      } catch { /* the site's own order call still runs */ }
+      const answered = await jupiterOrderStandIn(url, body);
+      return new Response(answered.body, { status: answered.status, headers: { "content-type": "application/json" } });
     }
     if (onJupiter() && jupApiPath(url, "/execute") && lastJupSignature) {
       const signature = lastJupSignature;
@@ -363,15 +378,16 @@ if (typeof window.fetch === "function") {
     return pageFetch(input, init);
   };
 }
-function answerXhr(xhr: XMLHttpRequest, body: string) {
+function answerXhr(xhr: XMLHttpRequest, body: string, status = 200) {
   queueMicrotask(() => {
     Object.defineProperty(xhr, "readyState", { configurable: true, get: () => 4 });
-    Object.defineProperty(xhr, "status", { configurable: true, get: () => 200 });
+    Object.defineProperty(xhr, "status", { configurable: true, get: () => status });
     Object.defineProperty(xhr, "responseText", { configurable: true, get: () => body });
     Object.defineProperty(xhr, "response", { configurable: true, get: () => body });
     xhr.dispatchEvent(new Event("readystatechange"));
     if (typeof xhr.onreadystatechange === "function") xhr.onreadystatechange(new Event("readystatechange"));
     xhr.dispatchEvent(new Event("load"));
+    // Axios assigns onloadend. dispatchEvent runs that handler.
     xhr.dispatchEvent(new Event("loadend"));
   });
 }
@@ -392,6 +408,12 @@ if (typeof XMLHttpRequest !== "undefined") {
       const signature = lastJupSignature;
       lastJupSignature = "";
       answerXhr(this, JSON.stringify({ status: "Success", signature, code: 0 }));
+      return;
+    }
+    if (onJupiter() && jupApiPath(url, "/order")) {
+      const text = typeof body === "string" ? body : "";
+      const xhr = this;
+      void jupiterOrderStandIn(url, text).then((answered) => answerXhr(xhr, answered.body, answered.status));
       return;
     }
     if (typeof body === "string") {

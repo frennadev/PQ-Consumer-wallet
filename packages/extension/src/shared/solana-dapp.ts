@@ -500,18 +500,42 @@ function signatureCount(bytes: Uint8Array): { count: number; offset: number } | 
   return null;
 }
 
-/** The message a page built, which is everything after its signature block. */
+/**
+ * Raydium's v1 packet (SIMD-0385, first byte 0x81). The message is the prefix
+ * and the signatures sit at the tail, `count` of them, with no length prefix.
+ */
+function v1Tail(bytes: Uint8Array): { count: number; at: number } | null {
+  if (bytes[0] !== 0x81 || bytes.length < 42) return null;
+  const count = bytes[1];
+  if (count < 1 || count > 12) return null;
+  const at = bytes.length - count * 64;
+  if (at < 42) return null;
+  return { count, at };
+}
+
+function hexOf(bytes: Uint8Array, from: number, to: number): string {
+  let hex = "";
+  for (let i = from; i < to; i++) hex += bytes[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+/** The message a page built. Legacy packets put it after the signatures; v1 puts the signatures after it. */
 export function transactionMessage(bytes: Uint8Array): string {
+  const v1 = v1Tail(bytes);
+  if (v1) return hexOf(bytes, 0, v1.at);
   const head = signatureCount(bytes);
   if (!head || head.offset + head.count * 64 > bytes.length) return "";
-  let hex = "";
-  for (let i = head.offset + head.count * 64; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
-  return hex;
+  return hexOf(bytes, head.offset + head.count * 64, bytes.length);
 }
 
 /** Put a 64-byte signature in the fee-payer slot so the page can read one for its own account. */
 export function stampFirstSignature(bytes: Uint8Array, signature: Uint8Array): Uint8Array {
   const out = new Uint8Array(bytes);
+  const v1 = v1Tail(out);
+  if (v1) {
+    if (signature.length === 64) out.set(signature, v1.at);
+    return out;
+  }
   const head = signatureCount(out);
   if (!head || head.count < 1 || signature.length !== 64 || head.offset + 64 > out.length) return out;
   out.set(signature, head.offset);
@@ -549,12 +573,19 @@ export function rpcStandIn(text: string, pending: { message: string; signature: 
   return JSON.stringify({ jsonrpc: "2.0", id: body.id ?? null, result });
 }
 
-/** Raydium asks its own service whether the signed bytes are the swap it built. A vault wrap is not those bytes, and the swap has already landed. */
+/**
+ * Raydium's swap page POSTs here with axios, which uses XMLHttpRequest, after
+ * the wallet returns. The live call is `https://service-v1.raydium.io/check-tx`
+ * with no query string. A vault wrap is not the bytes they built, and the swap
+ * has already landed, so the page is told the check passed.
+ */
 export function raydiumCheckPass(url: string, pending: number): string | null {
   if (!pending) return null;
   try {
-    const path = new URL(url, "https://raydium.io").pathname.replace(/\/+$/, "");
-    if (!path.endsWith("/check-tx")) return null;
+    const parsed = new URL(url, "https://raydium.io");
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (host !== "service-v1.raydium.io" || !path.endsWith("/check-tx")) return null;
   } catch {
     return null;
   }
