@@ -5,10 +5,11 @@
   "workspaces": [
     "packages/kit",
     "packages/extension",
-    "packages/relayer"
+    "packages/relayer",
+    "packages/checker"
   ],
   "scripts": {
-    "test": "npm test -w packages/kit && npm test -w packages/extension && npm test -w packages/relayer",
+    "test": "npm test -w packages/kit && npm test -w packages/extension && npm test -w packages/relayer && npm test -w packages/checker",
     "build": "npm run build -w packages/extension",
     "typecheck": "tsc -p packages/kit && tsc -p packages/extension --noEmit",
     "test:contracts": "cd contracts && scarb build && snforge test",

@@ -5,6 +5,7 @@ import { Connection, Keypair, PublicKey, Transaction as LegacyTx, VersionedTrans
 import { inspect, VAULT_PROGRAM_ID, RelayRefuse, type OpenTokenAccount } from "./policy.js";
 import { RateLimits } from "./limits.js";
 import { signV1Untouched } from "./v1.js";
+import { createExposureCache, readExposure, rpcSources, type ExposureReport } from "./exposure.js";
 
 export interface RelayerOptions {
   cluster: string;
@@ -16,6 +17,13 @@ export interface RelayerOptions {
   send?: (bytes: Uint8Array) => Promise<string>;
   /** Test double for POST /v1/rpc. Production forwards to rpcUrl and never returns that URL. */
   rpcForward?: (body: string) => Promise<string>;
+  /**
+   * Test double for GET /exposure/:address. Production reads through rpcUrl,
+   * never returns that URL, and does not sign or spend the fee payer.
+   */
+  exposureRead?: (address: string) => Promise<ExposureReport>;
+  /** Clock for the exposure cache. Tests move it to expire an entry. */
+  exposureNow?: () => number;
   /** SNIP-29 paymaster. The key is never written to a response or a log. */
   paymaster?: { url: string; apiKey: string; forward?: (url: string, body: string, apiKey: string) => Promise<string> } | null;
 }
@@ -182,8 +190,16 @@ async function loadOwner(rpcUrl: string, key: PublicKey): Promise<string | null>
   }
 }
 
+const EXPOSURE_CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, OPTIONS",
+  "access-control-max-age": "600",
+};
+
 export function createServer(opts: RelayerOptions) {
   const program = new PublicKey(opts.programId);
+  const exposureCache = createExposureCache(60_000, opts.exposureNow);
+  const exposureInflight = new Map<string, Promise<ExposureReport>>();
   return http.createServer(async (req, res) => {
     try {
       const url = req.url?.split("?")[0];
@@ -296,6 +312,10 @@ export function createServer(opts: RelayerOptions) {
         json(res, 200, { signature, transaction: Buffer.from(signed).toString("base64") });
         return;
       }
+      if (url === "/exposure" || url?.startsWith("/exposure/")) {
+        await handleExposure(req, res, opts, exposureCache, exposureInflight);
+        return;
+      }
       json(res, 404, { error: "not found" });
     } catch (e) {
       const message = e instanceof RelayRefuse || e instanceof SyntaxError ? (e instanceof Error ? e.message : "bad request") : "relay failed";
@@ -303,6 +323,80 @@ export function createServer(opts: RelayerOptions) {
       json(res, 400, { error: message });
     }
   });
+}
+
+/**
+ * Public read of one address. Cache and rate limit live here.
+ * This path never calls send, never signs, and never reads the fee payer.
+ */
+async function handleExposure(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  opts: RelayerOptions,
+  cache: ReturnType<typeof createExposureCache>,
+  inflight: Map<string, Promise<ExposureReport>>,
+) {
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, EXPOSURE_CORS);
+    res.end();
+    return;
+  }
+  if (req.method !== "GET") {
+    json(res, 405, { error: "method is not allowed" }, EXPOSURE_CORS);
+    return;
+  }
+  const path = req.url?.split("?")[0] ?? "";
+  if (path === "/exposure") {
+    json(res, 400, { error: "missing address" }, EXPOSURE_CORS);
+    return;
+  }
+  const match = path.match(/^\/exposure\/([^/]+)$/);
+  if (!match) {
+    json(res, 404, { error: "not found" }, EXPOSURE_CORS);
+    return;
+  }
+  let raw = match[1];
+  try { raw = decodeURIComponent(raw).trim(); }
+  catch {
+    json(res, 400, { error: "that is not a Solana address" }, EXPOSURE_CORS);
+    return;
+  }
+  try {
+    opts.limits.hitExposure(clientAddress(req));
+    const read = opts.exposureRead ?? (opts.rpcUrl ? (address: string) => readExposure(address, rpcSources(opts.rpcUrl as string), opts.programId) : null);
+    if (!read) {
+      json(res, 503, { error: "relayer is not configured" }, EXPOSURE_CORS);
+      return;
+    }
+    const cached = cache.get(raw);
+    const report = cached ?? await loadExposure(raw, read, inflight);
+    if (!cached) cache.set(report.address, report);
+    json(res, 200, report, { ...EXPOSURE_CORS, "cache-control": "public, max-age=60" });
+  } catch (e) {
+    const refused = e instanceof RelayRefuse ? e.message : "";
+    if (refused === "too many requests") {
+      json(res, 429, { error: "too many requests" }, EXPOSURE_CORS);
+      return;
+    }
+    if (refused === "that is not a Solana address" || refused === "missing address") {
+      json(res, 400, { error: refused }, EXPOSURE_CORS);
+      return;
+    }
+    if (!(e instanceof RelayRefuse)) console.error("exposure read failed");
+    json(res, 502, { error: "could not read this address" }, EXPOSURE_CORS);
+  }
+}
+
+async function loadExposure(
+  address: string,
+  read: (address: string) => Promise<ExposureReport>,
+  inflight: Map<string, Promise<ExposureReport>>,
+): Promise<ExposureReport> {
+  const existing = inflight.get(address);
+  if (existing) return existing;
+  const pending = read(address).finally(() => { inflight.delete(address); });
+  inflight.set(address, pending);
+  return pending;
 }
 
 /** Adds the fee-payer signature and does not change the message. */
