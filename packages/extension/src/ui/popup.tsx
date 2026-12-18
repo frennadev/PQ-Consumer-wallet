@@ -36,7 +36,7 @@ function App() {
   // Auto-lock while a screen was open: Unlock goes over it, and the screen (with what was typed)
   // stays mounted underneath until the password is back.
   const [relocked, setRelocked] = useState(false);
-  const [chainView, setChainView] = useState<ChainView>("solana");
+  const [chainView, setChainView] = useState<ChainView>("all");
   // #protect is how the website's exposure checker opens this page: Solana, on the move-a-wallet screen.
   const [openProtect, setOpenProtect] = useState(location.hash === PROTECT_HASH);
   const [solTick, setSolTick] = useState(0);
@@ -164,9 +164,9 @@ function App() {
     case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "sol-swap": return <SolanaSwap index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
-    default: return chainView === "starknet"
+    default: return !selected
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={<StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} />} />;
   }
   }
 }
@@ -340,6 +340,65 @@ function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
 }
 
 // ---------------------------------------------------------------- home
+
+/** Starknet account work that stays on the homepage: deploy, upgrade, and a failed balance read. */
+function StarknetAccountPanel({ state, selected, go, reload }: { state: PublicState; selected: AccountView; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void> }) {
+  const [migration, setMigration] = useState<MigrationProgress | null>(null);
+  useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, [selected.id]);
+  return (
+    <>
+      <SiteBar connections={state.connections} />
+      {selected.emergency && (
+        <section class="alert-card" role="alert">
+          <b>{selected.emergency}</b>
+          <Btn kind="danger" onClick={() => go("migrate")}>Register my keys now</Btn>
+        </section>
+      )}
+      {selected.verifierRevoked && (
+        <section class="warn stack">
+          <b>{selected.verifierRevoked}</b>
+          <Btn kind="ghost" onClick={() => go("settings")}>See options</Btn>
+        </section>
+      )}
+      {selected.balancesError && (
+        <section class="notice notice--warn small offline" role="status">
+          <Icon name="alert" size={14} />
+          <span class="offline__body">
+            <span>{selected.balances ? `Couldn't reach Starknet. Showing the last balances this wallet read; they may be out of date.` : "Couldn't reach Starknet, so balances and account checks are not shown yet."}</span>
+            <span class="offline__actions"><button type="button" class="link-btn" onClick={() => reload()}>Retry</button><ErrDetails raw={selected.balancesError} /></span>
+          </span>
+        </section>
+      )}
+      {selected.problems?.map((p, i) => { const t = problemText(p); return <div key={i} class="warn small">{t.text}{t.details && <ErrDetails raw={t.details} />}</div>; })}
+      {migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length - 1) && (
+        <div class="warn small">
+          Last upgrade stopped at “{MIGRATION_STEPS[Math.min(migration.step, MIGRATION_STEPS.length - 1)]}”{migration.error ? `: ${friendlyError(migration.error).text}` : "."}
+          {migration.error && friendlyError(migration.error).details && <ErrDetails raw={migration.error} />}
+          {migration.txHash && <> <a href={EXPLORER_TX + migration.txHash} target="_blank" rel="noreferrer">View tx</a>.</>}
+        </div>
+      )}
+      {selected.status === "undeployed" && (
+        <section class="next">
+          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p>Fund it and deploy it. Then use it right away; the quantum upgrade is optional.</p></div></div>
+          <Activate account={selected} onDone={() => reload()} />
+        </section>
+      )}
+      {selected.cannotSign && !selected.emergency && <div class="warn small" role="status">{selected.cannotSign}</div>}
+      {selected.status === "classical" && !selected.emergency && (
+        <section class="next next--optional" aria-label="Optional upgrade">
+          <div class="next__head"><span class="next__icon"><LightBars lights="pending" /></span><div><strong>Protect this account against quantum computers <span class="badge next__tag">Optional</span></strong><p>Add a Falcon-512 signature next to ECDSA. Same address, same funds. You can keep using the account as it is.</p></div></div>
+          <Btn kind="ghost" onClick={() => go("migrate")}>Upgrade to hybrid</Btn>
+        </section>
+      )}
+      {selected.status === "hybrid" && !selected.verified && !selected.emergency && (
+        <section class="next">
+          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. To prove both keys sign, send a tiny test transfer to yourself: 1 fri of STRK plus the network fee. You review it first.</p></div></div>
+          <TestTransfer key={selected.id} account={selected} onDone={() => reload()} />
+        </section>
+      )}
+    </>
+  );
+}
 
 function Home({ state, selected, go, reload, onView }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void>; onView: (v: ChainView) => void }) {
   const { rows: others, cached: othersCached } = useOtherTokens(selected);

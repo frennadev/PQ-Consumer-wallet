@@ -1,11 +1,17 @@
 // Solana home, the chain switcher, and the transaction preview. Starknet's own
 // home stays in popup.tsx. Colours and the logo are the existing ones.
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AddressQr, Brand, Btn, Copy, Err, ErrDetails, Header, More, Skeleton, Sky, SkyDot, TokenLogo, TokenMark } from "./components.js";
+import { AddressQr, Brand, Btn, Copy, Err, ErrDetails, Header, More, Skeleton, Sky, SkyDot, StatusChip, TokenLogo, TokenMark, fmtUsd } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
-import { shortAddr } from "../shared/format.js";
+import { formatUnits, shortAddr } from "../shared/format.js";
+import { padAddress } from "../shared/input.js";
+import { isZeroRaw, totalCaption, type ChainPhase, type PortfolioAsset } from "../shared/portfolio.js";
+import { PortfolioHero } from "./portfolio-view.js";
+import { useHomePortfolio } from "./use-portfolio.js";
+import { RecentActivity } from "./activity.js";
 import { SOLANA_CLUSTERS, WSOL, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
 import { EdgenetHome, SolanaNetToggle } from "./edgenet.js";
 import { nothingToMove } from "../shared/solana-protect.js";
@@ -14,8 +20,7 @@ import { AETHER_MINT, HOLDER_COPY, formatRaw } from "../../../relayer/src/tiers.
 import {
   DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
-import { CORE_TOKENS } from "../shared/tokens.js";
-import { EXPLORER_CONTRACT, EXPLORER_TX, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
+import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 
 export type ChainView = "all" | "solana" | "starknet";
 
@@ -110,17 +115,47 @@ function TokenArt({ symbols, size }: { symbols: string[]; size: number }) {
   );
 }
 
-function AssetLine({ symbol, note, amount, chain, onOpen }: { symbol: string; note: string; amount: string; chain?: IconName; onOpen?: () => void }) {
+function AssetLine({ symbol, note, amount, usd, chain, chainLabel, onOpen }: { symbol: string; note: string; amount: string; usd?: string | null; chain?: IconName; chainLabel?: string; onOpen?: () => void }) {
   return (
     <li>
       <button type="button" class="asset asset--btn" disabled={!onOpen} onClick={onOpen}>
         <span class="asset__mark">
-          {symbol === "STRK" ? <TokenMark token="STRK" symbol="STRK" size={36} /> : <TokenLogo t={{ symbol }} size={36} />}
+          {symbol === "STRK" || symbol === "ETH" ? <TokenMark token={symbol} symbol={symbol} size={36} /> : <TokenLogo t={{ symbol }} size={36} />}
           {chain && <span class="asset__chain"><Icon name={chain} size={10} /></span>}
         </span>
-        <span class="asset__name"><span>{symbol}</span><small>{note}</small></span>
-        <span class="asset__value"><b class="num">{amount}</b></span>
+        <span class="asset__name">
+          <span class="asset__title"><span class="asset__sym">{symbol}</span>{chainLabel && <span class="badge badge--tiny chain-badge">{chainLabel}</span>}</span>
+          <small>{note}</small>
+        </span>
+        <span class="asset__value"><b class="num">{amount}</b>{usd && <small class="num">{usd}</small>}</span>
       </button>
+    </li>
+  );
+}
+
+function holdingText(asset: PortfolioAsset): string {
+  if (asset.chain === "solana" && asset.symbol === "SOL") return solText(asset.raw);
+  if (asset.chain === "solana") return isZeroRaw(asset.raw) ? "0" : tokenText(asset.raw, asset.decimals);
+  try { return formatUnits(asset.raw, asset.decimals, asset.symbol === "ETH" ? 6 : 4); } catch { return "—"; }
+}
+
+function assetNote(asset: PortfolioAsset, clusterLabel: string, testnet: boolean): string {
+  if (asset.chain === "solana" && asset.symbol === "SOL") return testnet ? `${clusterLabel} · testnet` : "Solana";
+  if (asset.chain === "solana") {
+    if (asset.address === WSOL) return isZeroRaw(asset.raw) ? "Empty · close to unwrap" : "Close to unwrap into SOL";
+    if (isZeroRaw(asset.raw)) return "Empty · close to reclaim rent";
+    return shortAddr(asset.address);
+  }
+  if (asset.symbol === "STRK") return "Pays network fees";
+  if (asset.symbol === "ETH") return "Ether on Starknet";
+  return asset.note && asset.note !== asset.symbol ? asset.note : "Starknet";
+}
+
+function PendingRow({ label, kind }: { label: string; kind: "loading" | "error" }) {
+  return (
+    <li class="asset">
+      <span class="asset__name"><span>{label}</span><small>{kind === "loading" ? "Reading balances" : "Couldn't be reached"}</small></span>
+      {kind === "loading" ? <span class="spinner spinner--xs" aria-label="Loading" /> : <Icon name="alert" size={14} />}
     </li>
   );
 }
@@ -512,6 +547,9 @@ export function SolanaHome(props: {
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
   onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
+  onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens") => void;
+  /** Starknet account status: deploy, upgrade, and the test transfer. The balance above it stays combined. */
+  accountPanel?: ComponentChildren;
   reload: (b?: boolean) => Promise<void>;
   refresh?: number;
   onRefresh?: () => void;
@@ -519,21 +557,23 @@ export function SolanaHome(props: {
   onImportClosed?: () => void;
 }) {
   if (props.state.settings.solanaCluster === "edgenet") {
-    return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} />;
+    return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
   }
   return <SolanaVaultHome {...props} />;
 }
 
 function SolanaVaultHome({
-  state, selected, view, onView, go, onStarknet, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
+  state, selected, view, onView, go, onStarknet, onStarknetScreen, accountPanel, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
 }: {
   state: PublicState;
   selected: AccountView | null;
   view: ChainView;
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
-  /** Starknet send, swap, or receive, used when the open token is STRK. */
+  /** Starknet send, swap, or receive, used when the open token is on Starknet. */
   onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
+  onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens") => void;
+  accountPanel?: ComponentChildren;
   reload: (b?: boolean) => Promise<void>;
   /** Bumped on popup open, unlock, and after a relay, so a stale overview is fetched again. */
   refresh?: number;
@@ -550,7 +590,7 @@ function SolanaVaultHome({
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [tray, setTray] = useState(false);
-  const [held, setHeld] = useState<{ symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string; native?: boolean } | null>(null);
+  const [held, setHeld] = useState<{ id?: string; symbol: string; chain: "solana" | "starknet"; address: string; addressLabel: string; raw: string; decimals: number; balance: string; native?: boolean } | null>(null);
   const [closeErr, setCloseErr] = useState<string | null>(null);
   const [sendMint, setSendMint] = useState<string | null>(null);
   const [importing, setImporting] = useState(startImport);
@@ -614,8 +654,6 @@ function SolanaVaultHome({
     return () => { live = false; clearInterval(timer); };
   }, [activity, selected?.id]);
 
-  const strk = selected?.balances?.STRK;
-  const strkText = strk ? (Number(strk) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "0";
   const cluster = overview?.clusterLabel ?? "Mainnet";
   const create = async () => {
     setCreating(true);
@@ -632,6 +670,17 @@ function SolanaVaultHome({
     rpc<{ from: string; vault: string } | null>("solanaProtectReminder", { accountId: id }).then((row) => { if (live) setReminder(row); }).catch(() => {});
     return () => { live = false; };
   }, [selected?.id, refresh, importing]);
+  const solanaNetwork = state.settings.solanaCluster === "devnet" ? "testnet" : "mainnet";
+  const solanaPhase: ChainPhase = overview?.unreadable ? "error" : overview ? "ready" : err ? "error" : "loading";
+  const portfolio = useHomePortfolio({
+    account: selected,
+    solanaNetwork,
+    solanaPhase,
+    lamports: overview?.sol ?? "0",
+    tokens: overview?.tokens ?? [],
+    refresh,
+    filter: view,
+  });
   if (sendMint !== null) {
     return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
   }
@@ -714,7 +763,7 @@ function SolanaVaultHome({
         notice={closeErr}
         onBack={() => { setCloseErr(null); setHeld(null); }}
         onSend={() => {
-          if (held.chain === "starknet") onStarknet?.("send", held.symbol);
+          if (held.chain === "starknet") onStarknet?.("send", held.id ?? held.symbol);
           else setSendMint(held.symbol === "SOL" ? "SOL" : held.address);
         }}
         onSwap={swap ? () => { if (held.chain === "starknet") onStarknet?.("swap", held.symbol); else setTokenSwap(true); } : undefined}
@@ -733,10 +782,22 @@ function SolanaVaultHome({
     );
   }
   const showSol = view !== "starknet";
-  const showStrk = view === "all";
-  const loadingBalance = !overview && !err;
-  const solAmount = overview?.exists ? solText(overview.sol) : overview?.error || overview?.unreadable ? "—" : overview ? solText(overview.sol) : "";
-  const rows = (showSol ? 1 + (overview?.tokens.length ?? 0) : 0) + (showStrk && selected ? 1 : 0);
+  const solAmount = overview ? (overview.error || overview.unreadable ? "—" : solText(overview.sol)) : "";
+  const openHolding = (asset: PortfolioAsset) => {
+    if (asset.chain === "solana" && (!overview || overview.unreadable)) return;
+    setHeld({
+      id: asset.chain === "starknet" ? (asset.native ? asset.symbol : asset.address) : asset.symbol,
+      symbol: asset.symbol,
+      chain: asset.chain,
+      address: asset.address,
+      addressLabel: asset.chain === "solana" ? "Mint" : "Contract",
+      raw: asset.raw,
+      decimals: asset.decimals,
+      balance: holdingText(asset),
+      native: asset.native,
+    });
+  };
+  const addr = view === "starknet" && selected ? padAddress(selected.address) : overview?.address;
   return (
     <main class="home solana-home">
       <header class="topbar">
@@ -753,7 +814,6 @@ function SolanaVaultHome({
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
-      <ChainSwitcher view={view} onChange={onView} />
       <SolanaNetToggle cluster={state.settings.solanaCluster} onPick={async (next) => {
         await rpc("setSettings", { settings: { solanaCluster: next } });
         await reload();
@@ -789,40 +849,34 @@ function SolanaVaultHome({
           </div>
         </div>
       )}
-      <Sky seed={overview?.address || "solana"} lights="two">
-        <span class="sky__chain">
-          <b>{view === "all" ? "All networks" : view === "solana" ? "Solana" : "Starknet"}</b>
-          <span class="sky__chain-note">{view === "solana" ? `${cluster} · primary` : cluster}</span>
-        </span>
-        <div class="sky__balance">
-          <b class="num">{loadingBalance ? <Skeleton w="5ch" /> : solAmount}</b>
-          <span>SOL</span>
-        </div>
-        {view === "all" && (
-          <div class="sky__split">
-            <span class="sky__split-item"><Icon name="chainSolana" size={12} /><b>{solAmount}</b><span>SOL</span></span>
-            <span class="sky__split-item"><Icon name="chainStarknet" size={12} /><b>{strkText}</b><span>STRK</span></span>
-          </div>
-        )}
-        {overview?.address && (
+      <PortfolioHero
+        seed={overview?.address || selected?.address || "solana"}
+        totals={portfolio.totals}
+        filter={view}
+        onFilter={onView}
+        status={selected ? <StatusChip a={selected} /> : null}
+        caption={totalCaption(portfolio.totals)}
+        testnetHero={solanaNetwork === "testnet" ? { amount: solAmount || "—", unit: "SOL", label: `${cluster} · testnet` } : null}
+        address={addr ? (
           <span class="sky__addr">
-            <code>{shortAddr(overview.address)}</code>
-            <Copy text={overview.address} bare />
+            {view === "starknet" ? <a href={EXPLORER_CONTRACT + addr} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(addr)}</code></a> : <code>{shortAddr(addr)}</code>}
+            <Copy text={addr} bare />
           </span>
-        )}
-      </Sky>
-      {overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
-      {overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>}
-      {overview && !overview.exists && !overview.error && !overview.unreadable && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
-      {reminder && (
+        ) : null}
+      />
+      {accountPanel}
+      {showSol && overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
+      {showSol && overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>}
+      {showSol && overview && !overview.exists && !overview.error && !overview.unreadable && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
+      {showSol && reminder && (
         <section class="stack" aria-label="Unprotected wallet">
           <p class="notice"><Icon name="alert" size={16} /><span>An imported wallet{reminder.from ? <> (<code>{shortAddr(reminder.from)}</code>)</> : null} is still an ordinary Ed25519 key.</span></p>
           <Btn onClick={() => setImporting(true)}>Protect with post-quantum</Btn>
           <Btn kind="ghost" onClick={async () => { await rpc("solanaProtectDismiss", { accountId: selected?.id ?? "" }); setReminder(null); }}>Dismiss</Btn>
         </section>
       )}
-      {overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
-      {overview && (
+      {showSol && overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
+      {showSol && overview && (
         <nav class="tiles" aria-label="Actions">
           <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
             <span class="tile__icon"><Icon name="send" size={20} /></span>
@@ -838,6 +892,38 @@ function SolanaVaultHome({
           </button>
         </nav>
       )}
+      {view === "starknet" && selected && (
+        <nav class="tiles" aria-label="Starknet actions">
+          {selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign && (
+            <button type="button" class="tile tile--primary" onClick={() => onStarknetScreen?.("send")}>
+              <span class="tile__icon"><Icon name="send" size={20} /></span>
+              <span class="tile__text"><span class="tile__label">Send</span></span>
+            </button>
+          )}
+          {selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign && (
+            <button type="button" class="tile" onClick={() => onStarknetScreen?.("swap")}>
+              <span class="tile__icon"><Icon name="swap" size={20} /></span>
+              <span class="tile__text"><span class="tile__label">Swap</span></span>
+            </button>
+          )}
+          {IS_MAINNET && selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign && (
+            <button type="button" class="tile" onClick={() => onStarknetScreen?.("stake")}>
+              <span class="tile__icon"><Icon name="stake" size={20} /></span>
+              <span class="tile__text"><span class="tile__label">Stake</span></span>
+            </button>
+          )}
+          <button type="button" class="tile" onClick={() => onStarknetScreen?.("receive")}>
+            <span class="tile__icon"><Icon name="receive" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Receive</span></span>
+          </button>
+          {selected.status !== "undeployed" && (
+            <button type="button" class="tile" onClick={() => onStarknetScreen?.("history")}>
+              <span class="tile__icon"><Icon name="history" size={20} /></span>
+              <span class="tile__text"><span class="tile__label">History</span></span>
+            </button>
+          )}
+        </nav>
+      )}
       {showSol && overview && (
         <section class="holder-card" aria-label={HOLDER_COPY.symbol}>
           <div class="holder-card__top">
@@ -851,21 +937,28 @@ function SolanaVaultHome({
           <Btn onClick={() => setAetherSwap(true)}>{HOLDER_COPY.swapInto}</Btn>
         </section>
       )}
-      {rows > 0 && (
-        <ul class="assets" aria-label="Assets">
-          {showSol && <AssetLine symbol="SOL" note="Solana" amount={solAmount} chain="chainSolana" onOpen={overview ? () => setHeld({ symbol: "SOL", chain: "solana", address: WSOL, addressLabel: "Mint", raw: overview.sol, decimals: 9, balance: solAmount, native: true }) : undefined} />}
-          {showSol && overview?.tokens.map((t) => {
-            const empty = BigInt(t.amount || "0") === 0n;
-            const wrapped = t.mint === WSOL;
-            const shown = empty ? "0" : tokenText(t.amount, t.decimals);
-            const note = wrapped ? (empty ? "Empty · close to unwrap" : "Close to unwrap into SOL") : empty ? "Empty · close to reclaim rent" : shortAddr(t.mint);
-            return (
-              <AssetLine key={t.mint} symbol={t.symbol} note={note} amount={shown} chain="chainSolana" onOpen={() => setHeld({ symbol: t.symbol, chain: "solana", address: t.mint, addressLabel: "Mint", raw: t.amount, decimals: t.decimals, balance: shown })} />
-            );
-          })}
-          {showStrk && selected && <AssetLine symbol="STRK" note="Starknet" amount={strkText} chain="chainStarknet" onOpen={() => setHeld({ symbol: "STRK", chain: "starknet", address: CORE_TOKENS.STRK, addressLabel: "Contract", raw: strk ?? "0", decimals: 18, balance: strkText })} />}
-        </ul>
-      )}
+      <ul class="assets" aria-label="Assets">
+        {(view !== "starknet" && portfolio.totals.solana.phase === "loading") && <PendingRow label="Solana" kind="loading" />}
+        {(view !== "starknet" && portfolio.totals.solana.phase === "error") && <PendingRow label="Solana" kind="error" />}
+        {(view !== "solana" && portfolio.totals.starknet.phase === "loading") && <PendingRow label="Starknet" kind="loading" />}
+        {(view !== "solana" && portfolio.totals.starknet.phase === "error") && <PendingRow label="Starknet" kind="error" />}
+        {portfolio.assets.map((asset) => (
+          <AssetLine
+            key={asset.id}
+            symbol={asset.symbol}
+            note={assetNote(asset, cluster, solanaNetwork === "testnet")}
+            amount={holdingText(asset)}
+            usd={asset.usd != null && asset.usd > 0 ? fmtUsd(asset.usd) : null}
+            chain={asset.chain === "solana" ? "chainSolana" : "chainStarknet"}
+            chainLabel={asset.chain === "solana" ? "Solana" : "Starknet"}
+            onOpen={() => openHolding(asset)}
+          />
+        ))}
+        {view !== "solana" && selected && selected.status !== "undeployed" && (
+          <li class="assets__foot"><button type="button" class="assets__manage" onClick={() => onStarknetScreen?.("tokens")}>Manage tokens<Icon name="chevron" size={14} /></button></li>
+        )}
+      </ul>
+      {view === "starknet" && selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => onStarknetScreen?.("history")} />}
       {showSol && overview && (
         <section aria-label="Recent activity">
           <span class="label">Recent</span>
