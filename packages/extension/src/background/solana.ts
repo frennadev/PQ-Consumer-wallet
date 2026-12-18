@@ -4,8 +4,9 @@
 // the relayer URL is empty.
 import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-vault/kit";
 import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mldsa.js";
-import { payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan } from "../shared/solana-dapp.js";
+import { parseDappTransaction, payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan, type ParsedTx } from "../shared/solana-dapp.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
+import { decodeInnerInstructions, previewToJson, previewTransactions, readMintDecimals, readTokenAccount, simulationParams, unavailablePreview, watchedAccounts, type MintMeta, type PreviewAccount, type SignPreviewJson, type TxSimulation } from "../shared/solana-preview.js";
 import { parseChainTransaction, parseSignatureList } from "../shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE, type ImportAsset } from "../shared/solana-import.js";
 import { batchProtect, compileProtectTransaction, type ProtectToken } from "../shared/solana-protect.js";
@@ -2761,4 +2762,205 @@ export async function protectReminder(accountId: string) {
 export async function dismissProtect(accountId: string) {
   await store.clearProtectReminder(accountId);
   return true;
+}
+
+const PREVIEW_MS = 8_000;
+
+interface RpcAccountRow {
+  lamports?: number | string;
+  owner?: string;
+  data?: [string, string] | string | null;
+}
+
+interface SimAccountValue {
+  err?: unknown;
+  unitsConsumed?: number;
+  accounts?: (RpcAccountRow | null)[] | null;
+  innerInstructions?: { instructions?: { programIdIndex?: number; accounts?: number[]; data?: string }[] }[] | null;
+}
+
+function lamportsOfRow(value: number | string | undefined): bigint {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return BigInt(Math.trunc(value));
+  if (typeof value === "string" && /^\d+$/.test(value)) return BigInt(value);
+  return 0n;
+}
+
+function b64ToBytes(text: string): Uint8Array | null {
+  try {
+    const bin = atob(text);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function bytesFromAccount(data: RpcAccountRow["data"]): Uint8Array | null {
+  const text = Array.isArray(data) ? data[0] : typeof data === "string" ? data : "";
+  if (!text) return null;
+  return b64ToBytes(text);
+}
+
+function toPreviewAccount(row: RpcAccountRow | null | undefined): PreviewAccount | null {
+  if (!row) return null;
+  return { lamports: lamportsOfRow(row.lamports), program: row.owner || "", data: bytesFromAccount(row.data) };
+}
+
+/** One attempt. A timeout or a transport error is a failed preview, not a retry loop. */
+async function previewRpc<T>(method: string, params: unknown[], signal: AbortSignal): Promise<T> {
+  const url = await rpcUrl();
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cache-control": "no-cache", pragma: "no-cache" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
+      cache: "no-store",
+      signal,
+    });
+  } catch (error) {
+    if (timedOut(error)) throw new Error("timeout");
+    throw error;
+  }
+  let body: { result?: T; error?: { message?: string } } = {};
+  try { body = await res.json() as { result?: T; error?: { message?: string } }; }
+  catch { throw new Error("RPC error"); }
+  if (!res.ok || body.error || body.result === undefined) throw new Error(body.error?.message || "RPC error");
+  return body.result;
+}
+
+async function fetchPreviewAccounts(addresses: string[], signal: AbortSignal): Promise<Record<string, PreviewAccount | null>> {
+  const out: Record<string, PreviewAccount | null> = {};
+  const unique = addresses.filter(Boolean);
+  for (let i = 0; i < unique.length; i += 100) {
+    const chunk = unique.slice(i, i + 100);
+    const res = await previewRpc<{ value?: (RpcAccountRow | null)[] }>("getMultipleAccounts", [chunk, { encoding: "base64" }], signal);
+    const rows = res.value ?? [];
+    if (rows.length < chunk.length) throw new Error("RPC error");
+    chunk.forEach((address, index) => { out[address] = toPreviewAccount(rows[index]); });
+  }
+  return out;
+}
+
+async function parsePreviewTx(bytes: Uint8Array, signal: AbortSignal): Promise<ParsedTx | null> {
+  let read = parseDappTransaction(bytes);
+  if (!read.ok && read.lookupKeys?.length) {
+    const tables: Uint8Array[][] = [];
+    for (const key of read.lookupKeys) {
+      const info = await previewRpc<{ value: { data?: [string, string] | null } | null }>("getAccountInfo", [b58encode(key), { encoding: "base64" }], signal);
+      const raw = bytesFromAccount(info.value?.data ?? null);
+      if (!raw) return null;
+      tables.push(lookupAddresses(raw));
+    }
+    read = parseDappTransaction(bytes, tables);
+  }
+  return read.ok ? read.tx : null;
+}
+
+async function runSimulation(transaction: string, addresses: string[], signal: AbortSignal, inner: boolean): Promise<SimAccountValue> {
+  const result = await previewRpc<{ value?: SimAccountValue }>("simulateTransaction", simulationParams(transaction, addresses, inner), signal);
+  if (!result?.value) throw new Error("RPC error");
+  return result.value;
+}
+
+function simulationResult(parsed: ParsedTx, watch: string[], value: SimAccountValue): TxSimulation {
+  const inner = decodeInnerInstructions(parsed.keys, value.innerInstructions ?? []);
+  if (!value.err && (!value.accounts || value.accounts.length < watch.length)) return { unavailable: true, inner };
+  const post: Record<string, PreviewAccount | null> = {};
+  if (value.accounts) watch.forEach((address, index) => { post[address] = toPreviewAccount(value.accounts?.[index]); });
+  return {
+    err: value.err ?? null,
+    unitsConsumed: typeof value.unitsConsumed === "number" ? value.unitsConsumed : undefined,
+    post: value.accounts ? post : undefined,
+    inner,
+  };
+}
+
+async function simulatePreviewTx(transaction: string, parsed: ParsedTx, watch: string[], signal: AbortSignal): Promise<TxSimulation> {
+  try {
+    return simulationResult(parsed, watch, await runSimulation(transaction, watch, signal, true));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (!/innerInstructions|invalid param/i.test(message)) return { unavailable: true };
+    try {
+      return simulationResult(parsed, watch, await runSimulation(transaction, watch, signal, false));
+    } catch {
+      return { unavailable: true };
+    }
+  }
+}
+
+/**
+ * Simulate the dApp transactions before the user signs. Legacy and v0, including
+ * a signAll batch. A failed or slow RPC still returns the static warnings.
+ */
+export async function previewSolanaSign(owner: string, transactions: string[]): Promise<SignPreviewJson> {
+  const signal = AbortSignal.timeout(PREVIEW_MS);
+  const parsed: ParsedTx[] = [];
+  const encoded: string[] = [];
+  let transport = false;
+  for (const tx of transactions) {
+    if (transport) break;
+    const bytes = b64ToBytes(tx);
+    if (!bytes) continue;
+    try {
+      const row = await parsePreviewTx(bytes, signal);
+      if (!row) continue;
+      parsed.push(row);
+      encoded.push(tx);
+    } catch {
+      transport = true;
+    }
+  }
+  if (!parsed.length) return unavailablePreview();
+
+  let pre: Record<string, PreviewAccount | null> = {};
+  if (!transport) {
+    try {
+      const keys = new Set<string>();
+      if (owner) keys.add(owner);
+      for (const tx of parsed) for (const key of tx.keys) keys.add(b58encode(key));
+      pre = await fetchPreviewAccounts([...keys], signal);
+    } catch {
+      transport = true;
+    }
+  }
+
+  const mints: Record<string, MintMeta> = {};
+  if (!transport) {
+    try {
+      const needed = new Set<string>();
+      for (const account of Object.values(pre)) {
+        if (!account) continue;
+        const token = readTokenAccount(account.program, account.data);
+        if (!token) continue;
+        needed.add(b58encode(token.mint));
+      }
+      const missing = [...needed].filter((mint) => !pre[mint]);
+      if (missing.length) {
+        const extra = await fetchPreviewAccounts(missing, signal);
+        for (const [mint, account] of Object.entries(extra)) {
+          const decimals = readMintDecimals(account?.data ?? null);
+          if (decimals !== null) mints[mint] = { ...(mints[mint] ?? {}), decimals };
+        }
+      }
+      for (const [address, account] of Object.entries(pre)) {
+        if (!needed.has(address)) continue;
+        const decimals = readMintDecimals(account?.data ?? null);
+        if (decimals !== null) mints[address] = { ...(mints[address] ?? {}), decimals };
+      }
+    } catch {
+      // A missing mint list still leaves the truncated address and any known symbol.
+    }
+  }
+
+  const watch = watchedAccounts(owner, parsed, pre);
+  const simulations: TxSimulation[] = [];
+  if (transport) {
+    for (let i = 0; i < parsed.length; i++) simulations.push({ unavailable: true });
+  } else {
+    for (let i = 0; i < parsed.length; i++) simulations.push(await simulatePreviewTx(encoded[i], parsed[i], watch, signal));
+  }
+  return previewToJson(previewTransactions({ owner, transactions: parsed, pre, simulations, mints }));
 }

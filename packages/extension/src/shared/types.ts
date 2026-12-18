@@ -144,7 +144,7 @@ export type ApprovalRequest =
   | { id: string; origin: string; kind: "signTypedData"; typedData: unknown; accountId: string }
   | { id: string; origin: string; kind: "solanaConnect"; accountId: string; vault?: string }
   | { id: string; origin: string; kind: "solanaMessage"; accountId: string; keyIndex: number; message: string; vault?: string }
-  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string; holdId?: string; send?: boolean; vault?: string; lines?: { label: string; value: string }[] };
+  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string; holdId?: string; send?: boolean; vault?: string; lines?: { label: string; value: string }[]; transactions?: string[] };
 
 export const MIGRATION_STEPS = ["Check the account", "Send upgrade + migrate", "Read keys back from chain", "Hybrid test transfer"] as const;
 
