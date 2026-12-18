@@ -12,6 +12,7 @@ import { IS_MAINNET } from "../shared/types.js";
 import { findTokens } from "./discover.js";
 import * as staking from "./staking-chain.js";
 import * as solana from "./solana.js";
+import * as edgenet from "./edgenet.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -212,6 +213,12 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaActivity: ({ accountId }) => solana.listSolanaActivity(String(accountId ?? "")),
   solanaRecents: ({ accountId }) => solana.listSolanaRecents(String(accountId ?? "")),
   solanaStatus: ({ signature }) => solana.signatureStatus(String(signature ?? "")),
+  edgenetOverview: ({ index }) => edgenet.edgenetOverview(Number(index) || 0),
+  edgenetAirdrop: ({ index }) => edgenet.edgenetAirdrop(Number(index) || 0),
+  edgenetHistory: ({ index }) => edgenet.edgenetHistory(Number(index) || 0),
+  edgenetPrepare: ({ index, to, sol }) => edgenet.edgenetPrepare(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
+  edgenetSend: ({ holdId }) => edgenet.edgenetSend(String(holdId ?? "")),
+  edgenetDrop: ({ holdId }) => { edgenet.edgenetDrop(String(holdId ?? "")); return true; },
   solanaHistory: ({ accountId, index }) => solana.vaultHistory(String(accountId ?? ""), Number(index) || 0),
   solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken(Number(index) || 0, String(accountId ?? ""), String(mint ?? "")),
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
