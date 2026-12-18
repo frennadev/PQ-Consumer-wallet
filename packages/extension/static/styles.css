@@ -1054,6 +1054,7 @@ button.asset--pick:focus-visible { outline: 2px solid var(--focus); outline-offs
 .chain-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; margin: 0 0 8px; border-radius: 12px; background: var(--raised); }
 .chain-switch button { min-height: 32px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
 .chain-switch button[aria-pressed="true"] { background: var(--surface); color: var(--text); }
+.chain-switch.net-switch { grid-template-columns: 1fr 1fr; margin-top: 8px; }
 .preview { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 16px; }
 .preview__cluster { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .preview__row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }

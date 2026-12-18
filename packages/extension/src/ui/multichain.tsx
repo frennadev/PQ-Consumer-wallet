@@ -36,6 +36,34 @@ const CHAINS: [ChainView, string, IconName][] = [
   ["starknet", "Starknet", "chainStarknet"],
 ];
 
+/** Mainnet stays the default. Edgenet is the ML-DSA-44 test cluster. Devnet is unchanged and stays in Settings. */
+export function SolanaNetworkToggle({ cluster, reload }: { cluster: SolanaCluster | undefined; reload: (b?: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const choose = async (next: "mainnet-beta" | "edgenet") => {
+    if (busy || next === cluster) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await rpc("setSettings", { settings: { solanaCluster: next } });
+      await reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <div class="chain-switch net-switch" role="group" aria-label="Solana network">
+        <button type="button" aria-pressed={cluster === "mainnet-beta"} disabled={busy} onClick={() => { void choose("mainnet-beta"); }}>Mainnet</button>
+        <button type="button" aria-pressed={cluster === "edgenet"} disabled={busy} onClick={() => { void choose("edgenet"); }}>Edgenet</button>
+      </div>
+      {err && <Err msg={err} />}
+    </div>
+  );
+}
+
 export function ChainSwitcher({ view, onChange }: { view: ChainView; onChange: (v: ChainView) => void }) {
   return (
     <div class="chain-switch" role="tablist" aria-label="Network">
@@ -734,6 +762,7 @@ export function SolanaHome({
         </div>
       </header>
       <ChainSwitcher view={view} onChange={onView} />
+      <SolanaNetworkToggle cluster={state.settings.solanaCluster} reload={reload} />
       {tray && selected && (
         <div class="tray" onClick={() => setTray(false)}>
           <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Accounts" onClick={(e) => e.stopPropagation()}>
@@ -1385,5 +1414,6 @@ function SolanaReceive({ address, label, cluster, onBack }: { address: string; l
 }
 
 export function clusterLabel(cluster: SolanaCluster | undefined): string {
-  return SOLANA_CLUSTERS[cluster === "devnet" ? "devnet" : "mainnet-beta"].label;
+  if (cluster === "devnet" || cluster === "edgenet") return SOLANA_CLUSTERS[cluster].label;
+  return SOLANA_CLUSTERS["mainnet-beta"].label;
 }

@@ -12,6 +12,7 @@ import { IS_MAINNET } from "../shared/types.js";
 import { findTokens } from "./discover.js";
 import * as staking from "./staking-chain.js";
 import * as solana from "./solana.js";
+import * as edgenet from "./edgenet.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -191,6 +192,13 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   },
   disconnect: ({ origin }) => dapp.disconnect(origin),
   solanaOverview: ({ index, accountId }) => solana.solanaOverview(Number(index) || 0, String(accountId ?? "")),
+  edgenetAccount: ({ index, accountId }) => edgenet.account(String(accountId ?? ""), Number(index) || 0),
+  edgenetAirdrop: ({ index, accountId }) => edgenet.airdrop(String(accountId ?? ""), Number(index) || 0),
+  edgenetPrepare: ({ index, accountId, to, sol }) => edgenet.prepare(String(accountId ?? ""), Number(index) || 0, String(to ?? ""), String(sol ?? "")),
+  edgenetSend: ({ holdId }) => edgenet.send(String(holdId ?? "")),
+  edgenetDrop: ({ holdId }) => { edgenet.drop(String(holdId ?? "")); return true; },
+  edgenetHistory: ({ index, accountId }) => edgenet.history(String(accountId ?? ""), Number(index) || 0),
+  edgenetStatus: ({ signature }) => edgenet.status(String(signature ?? "")),
   solanaPrepare: ({ index, to, sol, accountId, mint }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? ""), String(mint ?? "")),
   solanaCreate: ({ index, accountId, scheme }) => solana.createVault(Number(index) || 0, String(accountId ?? ""), scheme === "mldsa" ? "mldsa" : "falcon"),
   solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),

@@ -25,8 +25,8 @@ export interface Settings {
   rpcUrls: string[];
   /** Which chain the wallet opens on. Solana is the default. */
   activeChain?: "solana" | "starknet";
-  /** Solana cluster. Mainnet is the default. Devnet is for testing. */
-  solanaCluster?: "mainnet-beta" | "devnet";
+  /** Solana cluster. Mainnet is the default. Devnet and Edgenet are for testing. */
+  solanaCluster?: "mainnet-beta" | "devnet" | "edgenet";
   /** Fee-paying relayer. Empty until one is deployed. https, or http on localhost. */
   relayerUrl?: string;
 }

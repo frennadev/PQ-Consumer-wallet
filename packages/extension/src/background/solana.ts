@@ -50,6 +50,7 @@ async function cluster(): Promise<SolanaCluster> {
 
 async function rpcUrl(): Promise<string> {
   const c = await cluster();
+  if (c === "edgenet") return SOLANA_CLUSTERS.edgenet.rpc;
   if (c === "mainnet-beta") {
     const configured = configuredSolanaRpc();
     if (configured) return configured;
@@ -258,6 +259,7 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
     address: "", exists: false, sol: "0", nonce: "0", tokens: [],
   };
   if (!(await isUnlocked())) return { ...base, error: "locked" };
+  if (c === "edgenet") return { ...base, error: "Edgenet uses an ML-DSA-44 address. The vault stays on Mainnet." };
   try {
     const rec = await vaultRecord(accountId, index);
     const id = await identity(rec.identityIndex);
@@ -328,6 +330,9 @@ interface Held {
 const held = new Map<string, Held>();
 
 async function relayerInfo(): Promise<{ url: string; feePayer: string } | null> {
+  if ((await cluster()) === "edgenet") {
+    throw new Error("Switch to Solana Mainnet to use the vault. An Edgenet transfer pays its own test SOL fee.");
+  }
   const saved = (await store.getSettings()).relayerUrl?.replace(/\/$/, "") ?? "";
   const url = saved || configuredRelayerUrl();
   if (!url) return null;
@@ -1207,6 +1212,7 @@ export function recoverSignerLeftover(index = 0, accountId = ""): Promise<{ swep
 async function sweepSigner(index: number, accountId: string): Promise<{ swept: boolean }> {
   try {
     if (!(await isUnlocked())) return { swept: false };
+    if ((await cluster()) === "edgenet") return { swept: false };
     const rec = await vaultRecord(accountId, index);
     const overview = await solanaOverview(rec.identityIndex, accountId);
     if (!overview.exists) return { swept: false };

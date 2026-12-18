@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils";
 import { SOLANA_SPEND } from "../src/shared/signing-policy.js";
-import { SOLANA_PROGRAM_ID, DEFAULT_SOLANA_CLUSTER, solanaClusterOf } from "../src/shared/solana-net.js";
+import { SOLANA_PROGRAM_ID, DEFAULT_SOLANA_CLUSTER, edgenetExplorerTx, formatLamports, solanaClusterOf } from "../src/shared/solana-net.js";
 import { associatedTokenAddress, b58decode, b58encode, cpiAction, cpiBinding, expiryFor, findVaultPda, isVaultDomain, ixBinding, SIGN_DOMAIN, SIGN_DOMAIN_V2, solTransferAction, spendMessage, spendMessageV2 } from "../src/shared/solana-vault.js";
 
 describe("Solana vault codec", () => {
@@ -78,6 +78,12 @@ describe("Solana vault codec", () => {
     expect(DEFAULT_SOLANA_CLUSTER).toBe("mainnet-beta");
     expect(solanaClusterOf(undefined)).toBe("mainnet-beta");
     expect(solanaClusterOf("devnet")).toBe("devnet");
+    expect(solanaClusterOf("edgenet")).toBe("edgenet");
+    expect(solanaClusterOf("other")).toBe("mainnet-beta");
     expect(SOLANA_PROGRAM_ID).toBe("FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK");
+    expect(edgenetExplorerTx("66a1d858a2d023dd64f71dfe62b4895b746c940f1cc98399a6d0fd3be065b8bb"))
+      .toBe("https://explorer.solana.com/tx/66a1d858a2d023dd64f71dfe62b4895b746c940f1cc98399a6d0fd3be065b8bb?cluster=custom&customUrl=https%3A%2F%2Fedgenet.solana.com");
+    expect(formatLamports(1_000_000_000n)).toBe("1");
+    expect(formatLamports(5_000n)).toBe("0.000005");
   });
 });
