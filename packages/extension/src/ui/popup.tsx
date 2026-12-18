@@ -1254,10 +1254,10 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
   const [connections, setConnections] = useState(state.connections);
   const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" || state.settings.solanaCluster === "edgenet" ? state.settings.solanaCluster : "mainnet-beta");
+  const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" || state.settings.solanaCluster === "edgenet" || state.settings.solanaCluster === "vector" ? state.settings.solanaCluster : "mainnet-beta");
   const [relayerUrl, setRelayerUrl] = useState(state.settings.relayerUrl ?? "");
   const toggle = (k: string) => { setErr(null); setOpen(open === k ? null : k); };
-  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet" | "edgenet"; relayerUrl?: string }, note: string) => {
+  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector"; relayerUrl?: string }, note: string) => {
     try { await rpc("setSettings", { settings }); setErr(null); setMsg(note); return true; } catch (e) { setErr(errMsg(e)); return false; }
   };
   const lockChoices = LOCK_CHOICES.includes(autoLock) ? LOCK_CHOICES : [...LOCK_CHOICES, autoLock].sort((x, y) => x - y);
@@ -1353,19 +1353,20 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
       <section class="set-section">
         <h2>Network</h2>
         <div class="set-list">
-          <SetRow icon="plug" title="Solana" sub={solanaCluster === "edgenet" ? "Edgenet · Testnet" : solanaCluster === "devnet" ? "Devnet · for testing" : "Mainnet"} open={open === "solana"} onClick={() => toggle("solana")} />
+          <SetRow icon="plug" title="Solana" sub={solanaCluster === "vector" ? "Prototype · Devnet (Verifiers in audit)" : solanaCluster === "edgenet" ? "Edgenet · Testnet" : solanaCluster === "devnet" ? "Devnet · for testing" : "Mainnet"} open={open === "solana"} onClick={() => toggle("solana")} />
           {open === "solana" && (
             <div class="set-panel">
               <label class="label" for="set-solana">Cluster</label>
               <select id="set-solana" class="set-select" value={solanaCluster} onChange={async (e) => {
                 const raw = (e.target as HTMLSelectElement).value;
-                const next = raw === "devnet" || raw === "edgenet" ? raw : "mainnet-beta";
-                const note = next === "edgenet" ? "Solana set to Edgenet." : next === "devnet" ? "Solana set to Devnet." : "Solana set to Mainnet.";
+                const next = raw === "devnet" || raw === "edgenet" || raw === "vector" ? raw : "mainnet-beta";
+                const note = next === "vector" ? "Solana set to the Vector prototype on Devnet." : next === "edgenet" ? "Solana set to Edgenet." : next === "devnet" ? "Solana set to Devnet." : "Solana set to Mainnet.";
                 if (await save({ solanaCluster: next }, note)) setSolanaCluster(next);
               }}>
                 <option value="mainnet-beta">Mainnet</option>
                 <option value="edgenet">Edgenet · Testnet</option>
                 <option value="devnet">Devnet</option>
+                <option value="vector">Vector · Prototype (Devnet)</option>
               </select>
               <label class="label" for="set-relayer">Relayer</label>
               <input id="set-relayer" class="field" spellcheck={false} placeholder={configuredRelayerUrl() || "https://…"} value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />

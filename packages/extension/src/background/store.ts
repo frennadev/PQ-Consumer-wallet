@@ -140,7 +140,7 @@ export async function saveSettings(patch: Partial<Settings>): Promise<Settings> 
   const s = { ...(await getSettings()), ...patch };
   s.autoLockMinutes = Math.min(240, Math.max(1, Number(s.autoLockMinutes) || 15));
   s.activeChain = s.activeChain === "starknet" ? "starknet" : "solana";
-  s.solanaCluster = s.solanaCluster === "devnet" || s.solanaCluster === "edgenet" ? s.solanaCluster : "mainnet-beta";
+  s.solanaCluster = s.solanaCluster === "devnet" || s.solanaCluster === "edgenet" || s.solanaCluster === "vector" ? s.solanaCluster : "mainnet-beta";
   s.relayerUrl = cleanRelayerUrl(s.relayerUrl);
   s.rpcUrls = normalizeRpcUrls(s.rpcUrls);
   if (!s.rpcUrls.length) throw new Error("Add at least one RPC URL that starts with https://");

@@ -27,6 +27,26 @@ export function mldsaFromSeed(seed: Uint8Array, index: number): { publicKey: Uin
   }
 }
 
+/**
+ * Deterministic ML-DSA-44 key for the Vector prototype. A different HKDF label
+ * from the vault key, so this prototype never signs with the Falcon vault's key.
+ * Caller wipes `secretKey`.
+ */
+export function vectorMldsaFromSeed(seed: Uint8Array, index: number): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  if (seed.length < 16) throw new Error("missing wallet seed");
+  if (!Number.isInteger(index) || index < 0 || index >= 2 ** 31) throw new Error("bad account index");
+  const ikm = hkdf(sha256, seed, new TextEncoder().encode("aetherbase-vector-mldsa44-v1"), new TextEncoder().encode(`vector:${index}`), 32);
+  try {
+    const keys = ml_dsa44.keygen(ikm);
+    if (keys.publicKey.length !== MLDSA_PK || keys.secretKey.length !== ml_dsa44.lengths.secretKey) {
+      throw new Error("ML-DSA-44 key is the wrong size");
+    }
+    return { publicKey: keys.publicKey, secretKey: keys.secretKey };
+  } finally {
+    ikm.fill(0);
+  }
+}
+
 /** Deterministic signature (no extra entropy), so a review can be repeated. */
 export function mldsaSign(message: Uint8Array, secretKey: Uint8Array): Uint8Array {
   const sig = ml_dsa44.sign(message, secretKey, { extraEntropy: false });

@@ -79,6 +79,7 @@ describe("Solana vault codec", () => {
     expect(solanaClusterOf(undefined)).toBe("mainnet-beta");
     expect(solanaClusterOf("devnet")).toBe("devnet");
     expect(solanaClusterOf("edgenet")).toBe("edgenet");
+    expect(solanaClusterOf("vector")).toBe("vector");
     expect(solanaClusterOf("nope")).toBe("mainnet-beta");
     expect(SOLANA_PROGRAM_ID).toBe("FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK");
   });
