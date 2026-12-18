@@ -6,7 +6,8 @@ import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
 import { shortAddr } from "../shared/format.js";
-import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
+import { SOLANA_CLUSTERS, WSOL, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
+import { EdgenetHome, SolanaNetToggle } from "./edgenet.js";
 import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import { AETHER_MINT, HOLDER_COPY, formatRaw } from "../../../relayer/src/tiers.js";
@@ -504,7 +505,26 @@ function ImportSol({ index, accountId, cluster, onBack }: { index: number; accou
   );
 }
 
-export function SolanaHome({
+export function SolanaHome(props: {
+  state: PublicState;
+  selected: AccountView | null;
+  view: ChainView;
+  onView: (v: ChainView) => void;
+  go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
+  onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
+  reload: (b?: boolean) => Promise<void>;
+  refresh?: number;
+  onRefresh?: () => void;
+  startImport?: boolean;
+  onImportClosed?: () => void;
+}) {
+  if (props.state.settings.solanaCluster === "edgenet") {
+    return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} />;
+  }
+  return <SolanaVaultHome {...props} />;
+}
+
+function SolanaVaultHome({
   state, selected, view, onView, go, onStarknet, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
 }: {
   state: PublicState;
@@ -734,6 +754,10 @@ export function SolanaHome({
         </div>
       </header>
       <ChainSwitcher view={view} onChange={onView} />
+      <SolanaNetToggle cluster={state.settings.solanaCluster} onPick={async (next) => {
+        await rpc("setSettings", { settings: { solanaCluster: next } });
+        await reload();
+      }} />
       {tray && selected && (
         <div class="tray" onClick={() => setTray(false)}>
           <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Accounts" onClick={(e) => e.stopPropagation()}>
@@ -1385,5 +1409,5 @@ function SolanaReceive({ address, label, cluster, onBack }: { address: string; l
 }
 
 export function clusterLabel(cluster: SolanaCluster | undefined): string {
-  return SOLANA_CLUSTERS[cluster === "devnet" ? "devnet" : "mainnet-beta"].label;
+  return SOLANA_CLUSTERS[solanaClusterOf(cluster)].label;
 }

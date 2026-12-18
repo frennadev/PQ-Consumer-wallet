@@ -83,6 +83,7 @@ async function compileSigned(args: {
   signUser: boolean;
   compile: (ctx: { feePayer: Uint8Array; user: Uint8Array; blockhash: Uint8Array; datas: Uint8Array[] }) => Uint8Array;
 }): Promise<Uint8Array> {
+  if ((await cluster()) === "edgenet") throw new Error("Switch to Solana Mainnet to use the vault.");
   const [genesis, block, info] = await Promise.all([
     rpc<string>("getGenesisHash", []),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]),
@@ -820,7 +821,9 @@ async function clusterRpc<T>(method: string, params: unknown[]): Promise<T> {
 }
 
 export async function signatureStatus(signature: string): Promise<{ status: "pending" | "confirmed" | "failed" }> {
-  if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) throw new Error("that is not a signature");
+  const base58 = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature);
+  const edgenetId = /^[0-9a-fA-F]{64}$/.test(signature);
+  if (!base58 && !edgenetId) throw new Error("that is not a signature");
   const res = await clusterRpc<{ value: ({ err: unknown; confirmationStatus?: string } | null)[] }>("getSignatureStatuses", [signature ? [signature] : [], { searchTransactionHistory: true }]);
   const row = res.value?.[0];
   if (!row) return { status: "pending" };
@@ -1206,6 +1209,7 @@ export function recoverSignerLeftover(index = 0, accountId = ""): Promise<{ swep
 
 async function sweepSigner(index: number, accountId: string): Promise<{ swept: boolean }> {
   try {
+    if ((await cluster()) === "edgenet") return { swept: false };
     if (!(await isUnlocked())) return { swept: false };
     const rec = await vaultRecord(accountId, index);
     const overview = await solanaOverview(rec.identityIndex, accountId);
