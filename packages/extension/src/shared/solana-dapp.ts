@@ -33,6 +33,8 @@ export interface ParsedTx {
   feePayer: Uint8Array;
   signers: Uint8Array[];
   instructions: ParsedIx[];
+  /** Full account list, static keys then lookup-table loads, in message order. */
+  keys: Uint8Array[];
   lookupTables: number;
 }
 
@@ -136,7 +138,7 @@ function parseV1Dapp(bytes: Uint8Array): { ok: true; tx: ParsedTx } | { ok: fals
     if (o + numRequired * 64 !== bytes.length) return { ok: false, message: V1 };
     return {
       ok: true,
-      tx: { version: "v0", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, lookupTables: 0 },
+      tx: { version: "v0", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, keys, lookupTables: 0 },
     };
   } catch {
     return { ok: false, message: V1 };
@@ -270,7 +272,7 @@ export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][])
     if (lookups.length && !tables) return { ok: false, message: ALT, lookupKeys: lookups.map((row) => row.key) };
     return {
       ok: true,
-      tx: { version: versioned ? "v0" : "legacy", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, lookupTables: lookups.length },
+      tx: { version: versioned ? "v0" : "legacy", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, keys: full, lookupTables: lookups.length },
     };
   } catch (e) {
     return { ok: false, message: e instanceof Error && e.message.startsWith("This transaction") ? e.message : UNREADABLE };

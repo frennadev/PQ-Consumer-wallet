@@ -11,6 +11,7 @@ import { friendlyError } from "../shared/errors.js";
 import { shortString } from "starknet";
 import { NETWORK_LABEL, distinctProviders } from "../shared/network.js";
 import { callsNeedCare } from "../shared/calls.js";
+import { NO_BALANCE_CHANGES, unavailablePreview, type SignPreviewJson } from "../shared/solana-preview.js";
 
 const id = location.hash.slice(1);
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -22,6 +23,9 @@ function App() {
   const [err, setErr] = useState<string | null>(null);
   const [pw, setPw] = useState("");
   const [vaultLookup, setVaultLookup] = useState("");
+  const [signPreview, setSignPreview] = useState<SignPreviewJson | null>(null);
+  const [signReady, setSignReady] = useState(false);
+  const [signAck, setSignAck] = useState(false);
 
   const load = async () => {
     const s = await rpc<PublicState>("state", { balances: false });
@@ -46,6 +50,18 @@ function App() {
   }, []);
   // Keep the service worker, and this request waiting in it, alive while the window is open.
   useEffect(() => { const t = setInterval(() => { rpc("ping").catch(() => {}); }, 20_000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    if (!state?.unlocked || req?.kind !== "solanaTx") return;
+    let live = true;
+    setSignPreview(null);
+    setSignReady(false);
+    setSignAck(false);
+    rpc<SignPreviewJson>("solanaTxPreview", { id: req.id })
+      .then((row) => { if (live) setSignPreview(row); })
+      .catch(() => { if (live) setSignPreview(unavailablePreview()); })
+      .finally(() => { if (live) setSignReady(true); });
+    return () => { live = false; };
+  }, [req, state?.unlocked]);
   useEffect(() => {
     if (!state?.unlocked || !req) return;
     if (req.kind !== "solanaConnect" && req.kind !== "solanaMessage" && req.kind !== "solanaTx") return;
@@ -192,13 +208,28 @@ function App() {
       )}
       {req.kind === "solanaTx" && (
         <section class="stack">
+          <SolanaSignCard preview={signPreview} loading={!signReady} />
           <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? "Both signatures. The relayer pays the fee." : friendlyError(req.note).text}</span></div>
-          {req.lines?.length ? req.lines.map((line) => (
-            <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
-          )) : req.holdId && <pre class="typed">{req.note}</pre>}
+          {req.lines?.length ? (
+            <More summary="Wallet details">
+              {req.lines.map((line) => (
+                <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
+              ))}
+            </More>
+          ) : req.holdId && <pre class="typed">{req.note}</pre>}
+          {signPreview?.needsAck && (
+            <label class="care-check">
+              <input type="checkbox" checked={signAck} onChange={(e) => setSignAck((e.target as HTMLInputElement).checked)} />
+              <span>I have read this warning and still want to approve.</span>
+            </label>
+          )}
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
-            {req.holdId && <Btn onClick={() => approve()}>{req.send === false ? "Sign" : "Sign and send"}</Btn>}
+            {req.holdId && (
+              <Btn kind={signPreview?.needsAck ? "danger" : "primary"} disabled={!signReady || (!!signPreview?.needsAck && !signAck)} onClick={() => approve()}>
+                {req.send === false ? "Sign" : "Sign and send"}
+              </Btn>
+            )}
           </div>
         </section>
       )}
@@ -360,6 +391,50 @@ function TypedTypes({ data }: { data: any }) {
           <Fragment key={t}><dt><code>{t}</code></dt><dd>{Array.isArray(types[t]) ? types[t].map((f: any, i: number) => <div key={i}><code>{String(f?.name)}: {String(f?.type)}{f?.contains ? ` (${f.contains})` : ""}</code></div>) : <code>{JSON.stringify(types[t])}</code>}</dd></Fragment>
         ))}
       </dl>
+    </section>
+  );
+}
+
+/** Balance changes and warnings for a Solana transaction, while simulation is still running or after it returns. */
+function SolanaSignCard({ preview, loading }: { preview: SignPreviewJson | null; loading: boolean }) {
+  if (loading || !preview) {
+    return (
+      <section class="sign-preview" aria-busy="true" aria-label="Simulating transaction">
+        <div class="sign-card">
+          <div class="sign-skel">
+            <span class="sign-skel__status"><span class="spinner" /> Simulating</span>
+            <Skeleton w="100%" />
+            <Skeleton w="72%" />
+          </div>
+        </div>
+      </section>
+    );
+  }
+  const quiet = preview.status === "ok" && preview.changes.length === 0;
+  return (
+    <section class="sign-preview" aria-label="Transaction preview">
+      {preview.warnings.map((warning) => (
+        <div key={`${warning.code}:${warning.text}`} class={`sign-banner sign-banner--${warning.level === "danger" ? "danger" : "warn"}`} role={warning.level === "danger" ? "alert" : "status"}>
+          <Icon name="alert" size={16} />
+          <span>{warning.text}</span>
+        </div>
+      ))}
+      <div class="sign-card">
+        {preview.changes.map((change) => (
+          <div class={`sign-row sign-row--${change.direction}`} key={`${change.mint}:${change.direction}`}>
+            <span>{change.direction === "out" ? "You send" : "You receive"}</span>
+            <b class="num">{change.direction === "out" ? "−" : "+"}{change.text}</b>
+          </div>
+        ))}
+        {quiet && <p class="sign-empty">{NO_BALANCE_CHANGES}</p>}
+        {preview.feeText && (
+          <div class="sign-fee">
+            <span>Estimated network fee</span>
+            <b class="num">{preview.feeText}</b>
+          </div>
+        )}
+        {preview.feeNote && <p class="sign-fee-note">{preview.feeNote}</p>}
+      </div>
     </section>
   );
 }

@@ -233,6 +233,11 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaProtectReminder: ({ accountId }) => solana.protectReminder(String(accountId ?? "")),
   solanaProtectDismiss: ({ accountId }) => solana.dismissProtect(String(accountId ?? "")),
   solanaPrepareDapp: ({ accountId, index, transactions }) => solana.prepareDappTransactions(String(accountId ?? ""), Number(index) || 0, Array.isArray(transactions) ? transactions.map(String) : []),
+  solanaTxPreview: ({ id }) => {
+    const req = dapp.getApproval(String(id ?? ""));
+    if (!req || req.kind !== "solanaTx") throw new Error("no such request");
+    return solana.previewSolanaSign(req.vault || "", req.transactions ?? []);
+  },
   solanaSignHeld: ({ holdId }) => solana.signHeld(String(holdId ?? "")),
 
   // approval window
