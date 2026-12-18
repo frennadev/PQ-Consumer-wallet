@@ -58,12 +58,12 @@ const STARS: [number, number, number][] = [[30, 22, 0.9], [92, 48, 0.6], [168, 1
 let skyUid = 0;
 
 /** A patch of polar night sky. Its ribbons say how the account signs; children sit on top. */
-export function Sky({ seed, lights, fresh, size = "full", children }: { seed: string; lights: Lights; fresh?: boolean; size?: "full" | "short"; children?: ComponentChildren }) {
+export function Sky({ seed, lights, fresh, size = "full", layout, children }: { seed: string; lights: Lights; fresh?: boolean; size?: "full" | "short"; layout?: "portfolio"; children?: ComponentChildren }) {
   const id = useMemo(() => `sky${++skyUid}`, []);
   const [a, b] = nightOf(seed);
   const second = lights === "two" || lights === "pending" || lights === "broken";
   return (
-    <div class={`sky sky--${lights} sky--${size}${fresh ? " sky--fresh" : ""}`} style={{ "--night-a": a, "--night-b": b }}>
+    <div class={`sky sky--${lights} sky--${size}${layout === "portfolio" ? " sky--portfolio" : ""}${fresh ? " sky--fresh" : ""}`} style={{ "--night-a": a, "--night-b": b }}>
       <svg class="sky__art" viewBox="0 0 356 212" preserveAspectRatio="none" aria-hidden="true" focusable="false">
         <defs>
           <linearGradient id={`${id}a`} x1="0" x2="1">

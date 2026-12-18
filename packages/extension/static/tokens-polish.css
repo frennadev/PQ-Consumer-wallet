@@ -221,3 +221,23 @@ input.input--mono { overflow-x: auto; }
 @media (prefers-reduced-motion: reduce) {
   .toast, .toast.is-leaving { animation-duration: 1ms !important; }
 }
+
+/* Homepage total: the sky grows with the chain pills instead of clipping them. */
+.sky.sky--portfolio { height: auto; }
+.sky.sky--portfolio .sky__body { height: auto; min-height: 156px; gap: 6px; }
+.sky.sky--portfolio .sky__balance { margin-top: 2px; }
+.sky.sky--portfolio .sky__balance b { font-size: 36px; }
+.sky__caption { margin: 0; max-width: 100%; font-size: 12px; line-height: 1.35; font-weight: 600; color: #c9d3f5; }
+.balance-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; width: 100%; margin-top: 2px; }
+.balance-pills button { min-width: 0; min-height: 38px; padding: 4px 6px 5px; border: 0; border-radius: 10px; background: rgb(8 12 32 / 0.45); color: #dbe3ff; font: inherit; cursor: pointer; }
+.balance-pills button[aria-selected="true"] { background: rgb(8 12 32 / 0.82); color: #fff; }
+.balance-pills button:focus-visible { outline: 2px solid #c4b3ff; outline-offset: -2px; }
+.balance-pills__label { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; font-size: 12px; font-weight: 700; }
+.balance-pills__label .ico { width: 13px; height: 13px; }
+.balance-pills small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; color: #a9b5e0; text-align: center; }
+.testnet-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; min-width: 0; margin: 2px 0 0; padding: 4px 8px; border-radius: 999px; background: rgb(8 12 32 / 0.55); color: #dbe3ff; font-size: 12px; font-weight: 700; }
+.testnet-strip b { font-variant-numeric: tabular-nums; }
+.testnet-strip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: #a9b5e0; }
+.asset__name > .asset__title { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; overflow: hidden; }
+.asset__sym { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chain-badge { flex: none; }
