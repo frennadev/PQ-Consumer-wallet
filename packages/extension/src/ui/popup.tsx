@@ -18,8 +18,7 @@ import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
 import { Receive, Send, TestTransfer } from "./send.js";
 import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TokenPage, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
-import { EdgenetHome } from "./edgenet.js";
-import { configuredRelayerUrl, solanaClusterOf } from "../shared/solana-net.js";
+import { configuredRelayerUrl } from "../shared/solana-net.js";
 import { PROTECT_HASH } from "../shared/site.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 
@@ -167,9 +166,7 @@ function App() {
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
     default: return chainView === "starknet"
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : state.settings.solanaCluster === "edgenet"
-        ? <EdgenetHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} reload={reload} refresh={solTick} onRefresh={bumpSol} />
-        : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} />;
   }
   }
 }
@@ -1198,7 +1195,7 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
   const [connections, setConnections] = useState(state.connections);
   const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [solanaCluster, setSolanaCluster] = useState(solanaClusterOf(state.settings.solanaCluster));
+  const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" || state.settings.solanaCluster === "edgenet" ? state.settings.solanaCluster : "mainnet-beta");
   const [relayerUrl, setRelayerUrl] = useState(state.settings.relayerUrl ?? "");
   const toggle = (k: string) => { setErr(null); setOpen(open === k ? null : k); };
   const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet" | "edgenet"; relayerUrl?: string }, note: string) => {
@@ -1302,12 +1299,13 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
             <div class="set-panel">
               <label class="label" for="set-solana">Cluster</label>
               <select id="set-solana" class="set-select" value={solanaCluster} onChange={async (e) => {
-                const next = solanaClusterOf((e.target as HTMLSelectElement).value);
+                const raw = (e.target as HTMLSelectElement).value;
+                const next = raw === "devnet" || raw === "edgenet" ? raw : "mainnet-beta";
                 const note = next === "edgenet" ? "Solana set to Edgenet." : next === "devnet" ? "Solana set to Devnet." : "Solana set to Mainnet.";
                 if (await save({ solanaCluster: next }, note)) setSolanaCluster(next);
               }}>
                 <option value="mainnet-beta">Mainnet</option>
-                <option value="edgenet">Edgenet · ML-DSA-44 testnet</option>
+                <option value="edgenet">Edgenet · Testnet</option>
                 <option value="devnet">Devnet</option>
               </select>
               <label class="label" for="set-relayer">Relayer</label>

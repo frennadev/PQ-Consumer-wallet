@@ -35,39 +35,13 @@ export const SOLANA_CLUSTERS: Record<SolanaCluster, {
     usdc: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
   },
   edgenet: {
-    label: "Edgenet · Testnet",
+    label: "Edgenet",
     rpc: "https://edgenet.solana.com",
-    explorer: "https://explorer.solana.com",
+    explorer: "https://explorer.solana.com/?cluster=custom&customUrl=https%3A%2F%2Fedgenet.solana.com",
     jupiter: null,
-    usdc: "",
+    usdc: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
   },
 };
-
-export const EDGENET_RPC = SOLANA_CLUSTERS.edgenet.rpc;
-
-function edgenetExplorer(path: string): string {
-  return `https://explorer.solana.com/${path}?cluster=custom&customUrl=${encodeURIComponent(EDGENET_RPC)}`;
-}
-
-/** Explorer link for one Edgenet transaction. `txid` is the 64-character hex id. */
-export function edgenetExplorerTx(txid: string): string {
-  return edgenetExplorer(`tx/${txid}`);
-}
-
-/** Explorer link for an Edgenet address. */
-export function edgenetExplorerAddress(address: string): string {
-  return edgenetExplorer(`address/${address}`);
-}
-
-/** SOL from lamports, trimming trailing zeros. */
-export function formatLamports(lamports: bigint): string {
-  const neg = lamports < 0n;
-  const value = neg ? -lamports : lamports;
-  const whole = value / 1_000_000_000n;
-  const frac = (value % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
-  const text = frac ? `${whole.toString()}.${frac}` : whole.toString();
-  return neg ? `-${text}` : text;
-}
 
 export const DEFAULT_SOLANA_CLUSTER: SolanaCluster = "mainnet-beta";
 export const DEFAULT_CHAIN: ChainName = "solana";

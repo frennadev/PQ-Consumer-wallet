@@ -6,7 +6,8 @@ import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
 import { shortAddr } from "../shared/format.js";
-import { SOLANA_CLUSTERS, WSOL, type SolanaCluster } from "../shared/solana-net.js";
+import { SOLANA_CLUSTERS, WSOL, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
+import { EdgenetHome, SolanaNetToggle } from "./edgenet.js";
 import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import { AETHER_MINT, HOLDER_COPY, formatRaw } from "../../../relayer/src/tiers.js";
@@ -35,34 +36,6 @@ const CHAINS: [ChainView, string, IconName][] = [
   ["solana", "Solana", "chainSolana"],
   ["starknet", "Starknet", "chainStarknet"],
 ];
-
-/** Mainnet stays the default. Edgenet is the ML-DSA-44 test cluster. Devnet is unchanged and stays in Settings. */
-export function SolanaNetworkToggle({ cluster, reload }: { cluster: SolanaCluster | undefined; reload: (b?: boolean) => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const choose = async (next: "mainnet-beta" | "edgenet") => {
-    if (busy || next === cluster) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      await rpc("setSettings", { settings: { solanaCluster: next } });
-      await reload();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div>
-      <div class="chain-switch net-switch" role="group" aria-label="Solana network">
-        <button type="button" aria-pressed={cluster === "mainnet-beta"} disabled={busy} onClick={() => { void choose("mainnet-beta"); }}>Mainnet</button>
-        <button type="button" aria-pressed={cluster === "edgenet"} disabled={busy} onClick={() => { void choose("edgenet"); }}>Edgenet</button>
-      </div>
-      {err && <Err msg={err} />}
-    </div>
-  );
-}
 
 export function ChainSwitcher({ view, onChange }: { view: ChainView; onChange: (v: ChainView) => void }) {
   return (
@@ -532,7 +505,26 @@ function ImportSol({ index, accountId, cluster, onBack }: { index: number; accou
   );
 }
 
-export function SolanaHome({
+export function SolanaHome(props: {
+  state: PublicState;
+  selected: AccountView | null;
+  view: ChainView;
+  onView: (v: ChainView) => void;
+  go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
+  onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
+  reload: (b?: boolean) => Promise<void>;
+  refresh?: number;
+  onRefresh?: () => void;
+  startImport?: boolean;
+  onImportClosed?: () => void;
+}) {
+  if (props.state.settings.solanaCluster === "edgenet") {
+    return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} />;
+  }
+  return <SolanaVaultHome {...props} />;
+}
+
+function SolanaVaultHome({
   state, selected, view, onView, go, onStarknet, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
 }: {
   state: PublicState;
@@ -762,7 +754,10 @@ export function SolanaHome({
         </div>
       </header>
       <ChainSwitcher view={view} onChange={onView} />
-      <SolanaNetworkToggle cluster={state.settings.solanaCluster} reload={reload} />
+      <SolanaNetToggle cluster={state.settings.solanaCluster} onPick={async (next) => {
+        await rpc("setSettings", { settings: { solanaCluster: next } });
+        await reload();
+      }} />
       {tray && selected && (
         <div class="tray" onClick={() => setTray(false)}>
           <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Accounts" onClick={(e) => e.stopPropagation()}>
@@ -1414,6 +1409,5 @@ function SolanaReceive({ address, label, cluster, onBack }: { address: string; l
 }
 
 export function clusterLabel(cluster: SolanaCluster | undefined): string {
-  if (cluster === "devnet" || cluster === "edgenet") return SOLANA_CLUSTERS[cluster].label;
-  return SOLANA_CLUSTERS["mainnet-beta"].label;
+  return SOLANA_CLUSTERS[solanaClusterOf(cluster)].label;
 }
