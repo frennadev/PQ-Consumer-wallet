@@ -14,6 +14,7 @@ import * as staking from "./staking-chain.js";
 import * as solana from "./solana.js";
 import * as edgenet from "./edgenet.js";
 import * as vector from "./vector.js";
+import * as activity from "./activity.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -227,6 +228,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   vectorTransfer: ({ index, to, sol }) => vector.vectorTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
   vectorMigrate: ({ index }) => vector.vectorMigrate(Number(index) || 0),
   solanaHistory: ({ accountId, index }) => solana.vaultHistory(String(accountId ?? ""), Number(index) || 0),
+  activityFeed: ({ accountId, index, filter }) => activity.activityFeed(String(accountId ?? ""), Number(index) || 0, filter === "solana" || filter === "starknet" ? filter : "all"),
   solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken(Number(index) || 0, String(accountId ?? ""), String(mint ?? "")),
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
   solanaChart: ({ mint }) => solana.tokenChart(String(mint ?? "")),

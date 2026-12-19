@@ -4,6 +4,7 @@
 // only, cleared on browser restart, trusted contexts only (the unlocked words).
 import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } from "../shared/types.js";
 import type { SolanaActivity, SolanaRecent } from "../shared/solana-ux.js";
+import type { LocalWalletActivity } from "../shared/activity-store.js";
 import { DEFAULT_SETTINGS, OLD_MAINNET_DEFAULTS } from "../shared/types.js";
 import { normalizeRpcUrls, reviewRpcLines } from "../shared/rpc-urls.js";
 import type { VaultBlob } from "./vault.js";
@@ -51,6 +52,8 @@ interface LocalShape {
   solanaVaults?: Record<string, SolanaVaultRecord>;
   /** Solana sends and swaps this wallet submitted. Newest last, capped by the writer. */
   solanaActivity?: SolanaActivity[];
+  /** Protects, Edgenet v2 transfers, and Vector migrations/transfers this wallet submitted. */
+  walletActivity?: LocalWalletActivity[];
   /** Solana addresses this wallet has sent to, per account. */
   solanaRecents?: SolanaRecent[];
   /** Mints the user added. Shown even at a zero balance. */
