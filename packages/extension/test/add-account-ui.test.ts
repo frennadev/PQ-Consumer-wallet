@@ -1,6 +1,7 @@
 // The Add account screen is what the account switcher opens. These hooks are the create-account
 // flow and the import form that was already there. The browser e2e suite clicks the empty-home
-// wording ("Create a new vault account"), so that string has to stay too.
+// wording ("Create a new vault account") and the onboarding wording ("Create wallet"), so
+// those strings have to stay too.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -48,7 +49,8 @@ describe("Add account screen", () => {
     expect(home).toContain("Create a new vault account");
     expect(home).toContain('rpc("createAccount")');
     expect(home).toContain('rpc<unknown[]>("discover")');
-    expect(onboard).toContain("Create a new vault account");
+    expect(onboard).toContain("Create wallet");
+    expect(onboard).toContain("Import wallet");
     expect(onboard).not.toContain("Find more accounts");
     expect(sourceOf("AccountTray")).toContain("Add account");
     expect(sourceOf("AccountSettings")).toContain('rpc("rename"');

@@ -1,4 +1,7 @@
-/* Brand type, bundled into fonts.css with the font files next to it: nothing loads from the network. */
+/* Brand type, bundled into fonts.css with the font files next to it: nothing loads from the network.
+   Mona Sans (width + weight axes) for headings and amounts, as on aetherbase's site; Manrope for
+   reading; IBM Plex Mono for addresses, recovery words and small labels. */
+@import "@fontsource-variable/mona-sans/wdth.css";
 @import "@fontsource-variable/manrope/wght.css";
 @import "@fontsource/ibm-plex-mono/latin-400.css";
 @import "@fontsource/ibm-plex-mono/latin-500.css";

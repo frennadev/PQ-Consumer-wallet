@@ -1,6 +1,6 @@
 // Hero for the homepage: one Total Balance, with All / Solana / Starknet underneath.
 import type { ComponentChildren } from "preact";
-import { Skeleton, Sky, fmtUsd } from "./components.js";
+import { Skeleton, Sky, fmtUsd, type Lights } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { chainPillDetail, portfolioWaiting, type PillDetail, type PortfolioFilter, type PortfolioTotals } from "../shared/portfolio.js";
 
@@ -31,9 +31,11 @@ function headSize(text: string): string {
 }
 
 export function PortfolioHero({
-  seed, totals, filter, onFilter, status, caption, address, testnetHero,
+  seed, totals, filter, onFilter, status, caption, address, testnetHero, lights = "two",
 }: {
   seed: string;
+  /** Which signature discs the panel lights: the protection of what this view shows. */
+  lights?: Lights;
   totals: PortfolioTotals;
   filter: PortfolioFilter;
   onFilter: (filter: PortfolioFilter) => void;
@@ -48,10 +50,10 @@ export function PortfolioHero({
   const waiting = !testnetOnly && portfolioWaiting(totals);
   const text = totals.totalUsd == null ? "" : fmtUsd(totals.totalUsd);
   return (
-    <Sky seed={seed} lights="two" layout="portfolio">
+    <Sky seed={seed} lights={lights} layout="portfolio">
       {status}
       <span class="sky__chain">
-        <b>{testnetOnly ? "Testnet balance" : "Total Balance"}</b>
+        <b>{testnetOnly ? "Testnet balance" : "Total balance"}</b>
         {testnetOnly && <span class="badge badge--warn">{testnetHero?.label}</span>}
       </span>
       <div class="sky__balance" aria-live="polite">

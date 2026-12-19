@@ -139,7 +139,7 @@ async function setup() {
   rmSync(profile, { recursive: true, force: true });
   const { ctx, popup } = await launch(profile);
   try {
-    await click(popup, "Create a new vault account");
+    await click(popup, "Create wallet");
     const words = (await popup.locator("ol.words li").evaluateAll((lis) => lis.map((li) => li.childNodes[li.childNodes.length - 1].textContent.trim()))).join(" ");
     check("UI shows 24 recovery words", words.split(" ").length === 24 && kit.isValidMnemonic(words));
     await popup.getByLabel("I wrote these words down").check();
@@ -582,7 +582,7 @@ async function restore() {
   rmSync(profile, { recursive: true, force: true });
   const { ctx, popup } = await launch(profile);
   try {
-    await click(popup, "I have recovery words");
+    await click(popup, "Import wallet");
     await popup.getByLabel("Recovery words").fill(s.words);
     await click(popup, "Continue");
     const pws = popup.locator('input[type="password"]');

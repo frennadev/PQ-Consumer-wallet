@@ -45,6 +45,7 @@ const server = createServer(async (req, res) => {
   if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css" }); return res.end(readFileSync(resolve(here, "../static/styles.css"))); }
   if (path === "/tokens-polish.css") { res.writeHead(200, { "content-type": "text/css" }); return res.end(readFileSync(resolve(here, "../static/tokens-polish.css"))); }
   if (/^\/(brand|tokens)\/[\w.-]+\.png$/.test(path)) { res.writeHead(200, { "content-type": "image/png" }); return res.end(readFileSync(resolve(here, "../static" + path))); }
+  if (/^\/art\/[\w.-]+\.webp$/.test(path)) { res.writeHead(200, { "content-type": "image/webp" }); return res.end(readFileSync(resolve(here, "../static" + path))); }
   const r = await fetch(`http://127.0.0.1:${esPort}${path}`);
   res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/octet-stream" });
   res.end(Buffer.from(await r.arrayBuffer()));

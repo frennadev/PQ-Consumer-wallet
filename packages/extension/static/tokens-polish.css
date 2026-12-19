@@ -1,4 +1,4 @@
-/* AetherBase polish pass: drop-in additions and overrides.
+/* AetherBase polish pass: drop-in additions and overrides (now in the Glass lattice palette).
    Load AFTER static/styles.css (popup.html and approve.html), or append to the end of styles.css.
    POLISH ONLY: no new colours. Every colour below is an existing variable from styles.css
    (or an alpha / color-mix step of one). Existing variable names keep their meaning.
@@ -30,15 +30,13 @@
   /* chain chips: neutral, from the vault greys; chains are told apart by glyph + label */
   --chain-chip-bg: var(--raised);
   --chain-chip-fg: var(--muted);
-  --chain-chip-on-sky-bg: rgb(8 12 32 / 0.62);  /* same glass as .chip */
-  --chain-chip-on-sky-fg: #dbe3ff;              /* same frost as .chip */
+  --chain-chip-on-sky-bg: var(--raised);
+  --chain-chip-on-sky-fg: var(--soft);
 
   /* motion additions */
   --duration-sheet: 320ms;   /* matches the existing .tray__sheet sheet-up */
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
 }
-/* Night screens keep the same derived layers. */
-/* main.night re-declares --surface/--raised, so the color-mix above resolves to night values. */
 
 /* ---------- 2. Numbers ---------- */
 .num, .sky__balance b, .asset__value, .preview__row b, .summary__amount, .effect__amount b, .tx__amount {
@@ -96,7 +94,8 @@
 .chain-chip .ico { width: 12px; height: 12px; }
 .chain-chip--sky { background: var(--chain-chip-on-sky-bg); color: var(--chain-chip-on-sky-fg); }
 .sky__chain { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.sky__chain-note { font-size: var(--fs-small); font-weight: 600; color: #c9d3f5; } /* sky-text */
+.sky__chain-note { font-size: var(--fs-small); font-weight: 600; color: var(--soft); }
+.sky__chain b { font-family: var(--font-mono); font-size: 11.5px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--subtle); }
 
 /* ---------- 4. Solana home ---------- */
 /* Tiles: use the same .tile__icon / .tile__text markup as the Starknet home. */
@@ -117,10 +116,10 @@
 
 /* Per-chain split under the All balance (only values the backend already returns). */
 .sky__split { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
-.sky__split-item { display: inline-flex; align-items: center; gap: var(--sp-1h); height: 26px; padding: 0 10px 0 8px; border-radius: var(--r-pill); background: rgb(8 12 32 / 0.62); color: #dbe3ff; font-size: var(--fs-small); font-weight: 700; }
+.sky__split-item { display: inline-flex; align-items: center; gap: var(--sp-1h); height: 26px; padding: 0 10px 0 8px; border-radius: var(--r-sm); background: var(--raised); color: var(--soft); font-size: var(--fs-small); font-weight: 700; }
 .sky__split-item .ico { width: 12px; height: 12px; }
 .sky__split-item b { font-weight: 700; font-variant-numeric: tabular-nums; }
-.sky__split-item span { color: #a9b5e0; font-weight: 600; }
+.sky__split-item span { color: var(--muted); font-weight: 600; }
 
 /* Inline status line (vault not on chain) as a quiet notice instead of loose muted text. */
 .solana-home > p.muted.small { margin: 0; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface); line-height: 1.45; }
@@ -222,22 +221,32 @@ input.input--mono { overflow-x: auto; }
   .toast, .toast.is-leaving { animation-duration: 1ms !important; }
 }
 
-/* Homepage total: the sky grows with the chain pills instead of clipping them. */
+/* Homepage total: the panel grows with the breakdown strip instead of clipping it. */
 .sky.sky--portfolio { height: auto; }
-.sky.sky--portfolio .sky__body { height: auto; min-height: 156px; gap: 6px; }
+.sky.sky--portfolio .sky__body { height: auto; min-height: 168px; gap: 8px; padding-bottom: 0; }
 .sky.sky--portfolio .sky__balance { margin-top: 2px; }
-.sky.sky--portfolio .sky__balance b { font-size: 36px; }
-.sky__caption { margin: 0; max-width: 100%; font-size: 12px; line-height: 1.35; font-weight: 600; color: #c9d3f5; }
-.balance-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; width: 100%; margin-top: 2px; }
-.balance-pills button { min-width: 0; min-height: 38px; padding: 4px 6px 5px; border: 0; border-radius: 10px; background: rgb(8 12 32 / 0.45); color: #dbe3ff; font: inherit; cursor: pointer; }
-.balance-pills button[aria-selected="true"] { background: rgb(8 12 32 / 0.82); color: #fff; }
-.balance-pills button:focus-visible { outline: 2px solid #c4b3ff; outline-offset: -2px; }
-.balance-pills__label { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; font-size: 12px; font-weight: 700; }
-.balance-pills__label .ico { width: 13px; height: 13px; }
-.balance-pills small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; color: #a9b5e0; text-align: center; }
-.testnet-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; min-width: 0; margin: 2px 0 0; padding: 4px 8px; border-radius: 999px; background: rgb(8 12 32 / 0.55); color: #dbe3ff; font-size: 12px; font-weight: 700; }
+.sky.sky--portfolio .sky__balance b { font-size: 40px; }
+.sky.sky--portfolio .sky__balance b.is-sm { font-size: 33px; }
+.sky.sky--portfolio .sky__balance b.is-xs { font-size: 27px; }
+.sky__caption { margin: 0; max-width: 100%; font-size: 12px; line-height: 1.4; font-weight: 600; color: var(--muted); }
+/* Where the money is, as the site's spec strip: label over value, hairlines between. It filters the list. */
+.balance-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: calc(100% + 36px); margin: 6px -18px 0; border-top: 1px solid var(--line); }
+.balance-pills button { position: relative; min-width: 0; min-height: 52px; padding: 8px 12px 9px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; text-align: left; cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
+.balance-pills button + button { box-shadow: inset 1px 0 0 var(--line); }
+.balance-pills button::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--violet); opacity: 0; transform: scaleX(0.4); transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-ui) var(--ease-out); }
+.balance-pills button[aria-selected="true"] { color: var(--text); }
+.balance-pills button[aria-selected="true"]::after { opacity: 1; transform: none; }
+@media (hover: hover) { .balance-pills button:hover { background: rgb(242 243 245 / 0.03); color: var(--text); } }
+.balance-pills button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.balance-pills__label { display: flex; align-items: center; gap: 5px; min-width: 0; font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
+.balance-pills__label .ico { width: 12px; height: 12px; }
+.balance-pills small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; color: inherit; }
+/* The activity screen reuses the strip as filter tabs on its own card. */
+.activity-pills { width: 100%; margin: 0; border: 0; border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--line); background: var(--surface); overflow: hidden; }
+.activity-pills button { min-height: 42px; background: transparent; }
+.testnet-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; min-width: 0; margin: 2px 0 0; padding: 4px 8px; border-radius: var(--r-sm); background: var(--raised); color: var(--soft); font-size: 12px; font-weight: 700; }
 .testnet-strip b { font-variant-numeric: tabular-nums; }
-.testnet-strip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: #a9b5e0; }
+.testnet-strip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--muted); }
 .asset__name > .asset__title { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; overflow: hidden; }
 .asset__sym { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chain-badge { flex: none; }

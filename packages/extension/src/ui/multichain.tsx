@@ -2,7 +2,8 @@
 // home stays in popup.tsx. Colours and the logo are the existing ones.
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AddressQr, Brand, Btn, Copy, Err, ErrDetails, Header, More, Skeleton, Sky, SkyDot, StatusChip, TokenLogo, TokenMark, fmtUsd } from "./components.js";
+import { Lattice, SigChips } from "./lattice.js";
+import { AddressQr, Brand, Btn, Copy, DiscPair, Err, ErrDetails, GlassArt, Header, LightBars, More, Skeleton, Sky, SkyDot, StatusChip, TokenLogo, TokenMark, fmtUsd, lightsOf, type Lights } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
 import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
@@ -12,9 +13,8 @@ import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type Portfol
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
-import { PopupTabs } from "./activity-feed.js";
 import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
-import { EdgenetHome, SolanaNetToggle } from "./edgenet.js";
+import { EdgenetHome } from "./edgenet.js";
 import { VectorHome } from "./vector.js";
 import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
@@ -704,7 +704,7 @@ function SolanaVaultHome({
     return (
       <TxPreview
         preview={preview}
-        confirmLabel="Sign with Ed25519"
+        confirmLabel="Create vault"
         onBack={() => setPreview(null)}
         onDone={() => { setPreview(null); if (importing) setVaultSent(true); onRefresh?.(); }}
         onRefresh={onRefresh}
@@ -805,6 +805,12 @@ function SolanaVaultHome({
     });
   };
   const addr = view === "starknet" && selected ? padAddress(selected.address) : overview?.address;
+  const vaultMissing = showSol && !!overview && !overview.exists && !overview.error && !overview.unreadable;
+  const vaultReady = !!overview?.exists;
+  const heroLights: Lights = view === "starknet" ? (selected ? lightsOf(selected) : "none") : vaultReady ? "two" : "none";
+  const vaultChip = overview && !overview.unreadable ? (
+    <span class={`chip chip--${vaultReady ? "two" : "none"}`} title={vaultReady ? "Ed25519 + Falcon-512 vault" : "No vault yet"}><LightBars lights={vaultReady ? "two" : "none"} />{vaultReady ? "Quantum-safe" : "Not protected"}</span>
+  ) : null;
   return (
     <main class="home solana-home">
       <header class="topbar">
@@ -821,11 +827,6 @@ function SolanaVaultHome({
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
-      {onActivity && <PopupTabs tab="home" onHome={() => {}} onActivity={onActivity} />}
-      <SolanaNetToggle cluster={state.settings.solanaCluster} onPick={async (next) => {
-        await rpc("setSettings", { settings: { solanaCluster: next } });
-        await reload();
-      }} />
       {tray && selected && (
         <div class="tray" onClick={() => setTray(false)}>
           <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Accounts" onClick={(e) => e.stopPropagation()}>
@@ -862,47 +863,59 @@ function SolanaVaultHome({
         totals={portfolio.totals}
         filter={view}
         onFilter={onView}
-        status={selected ? <StatusChip a={selected} /> : null}
+        lights={heroLights}
+        status={view === "starknet" ? (selected ? <StatusChip a={selected} compact /> : null) : vaultChip}
         caption={totalCaption(portfolio.totals)}
         testnetHero={solanaNetwork === "testnet" ? { amount: solAmount || "—", unit: "SOL", label: `${cluster} · testnet` } : null}
-        address={addr ? (
+        address={addr && view === "starknet" ? (
           <span class="sky__addr">
-            {view === "starknet" ? <a href={EXPLORER_CONTRACT + addr} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(addr)}</code></a> : <code>{shortAddr(addr)}</code>}
+            <a href={EXPLORER_CONTRACT + addr} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(addr)}</code></a>
             <Copy text={addr} bare />
           </span>
         ) : null}
       />
-      {accountPanel}
-      {showSol && overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">This vault is not on chain yet. Creating it asks the relayer to pay the rent. Both keys are required before anything can leave it.</p>}
-      {showSol && overview && !overview.exists && !overview.error && !overview.unreadable && <p class="muted small">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>}
-      {showSol && overview && !overview.exists && !overview.error && !overview.unreadable && <Btn disabled={creating} onClick={create}>Create vault</Btn>}
-      {showSol && reminder && (
-        <section class="stack" aria-label="Unprotected wallet">
-          <p class="notice"><Icon name="alert" size={16} /><span>An imported wallet{reminder.from ? <> (<code>{shortAddr(reminder.from)}</code>)</> : null} is still an ordinary Ed25519 key.</span></p>
-          <Btn onClick={() => setImporting(true)}>Protect with post-quantum</Btn>
-          <Btn kind="ghost" onClick={async () => { await rpc("solanaProtectDismiss", { accountId: selected?.id ?? "" }); setReminder(null); }}>Dismiss</Btn>
-        </section>
-      )}
-      {showSol && overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
       {showSol && overview && (
         <nav class="tiles tiles--4" aria-label="Actions">
           <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
             <span class="tile__icon"><Icon name="send" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Send</span></span>
           </button>
-          <button type="button" class="tile" onClick={() => go("sol-swap")}>
-            <span class="tile__icon"><Icon name="swap" size={20} /></span>
-            <span class="tile__text"><span class="tile__label">Swap</span></span>
-          </button>
           <button type="button" class="tile" onClick={() => setReceiving(true)}>
             <span class="tile__icon"><Icon name="receive" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Receive</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => go("sol-swap")}>
+            <span class="tile__icon"><Icon name="swap" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Swap</span></span>
           </button>
           <button type="button" class="tile" onClick={() => onActivity?.()}>
             <span class="tile__icon"><Icon name="history" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Activity</span></span>
           </button>
         </nav>
+      )}
+      {vaultMissing && (
+        <section class="next setup" aria-label="Quantum protection">
+          <div class="setup__head">
+            <div>
+              <strong>Turn on quantum protection</strong>
+              <p>Your Solana money goes into a vault that needs both your keys to move. Set it up once; you see the cost before you confirm.</p>
+            </div>
+            <DiscPair lights="two" class="setup__art" />
+          </div>
+          <Btn disabled={creating} onClick={create}>Create vault</Btn>
+          <More summary="How does this work?">
+            <p class="small muted">Creating the vault asks the relayer to pay the rent. Both keys (Ed25519 and Falcon-512) are required before anything can leave it.</p>
+            <p class="small muted">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>
+          </More>
+        </section>
+      )}
+      {showSol && reminder && (
+        <section class="next" aria-label="Unprotected wallet">
+          <p class="notice"><Icon name="alert" size={16} /><span>An imported wallet{reminder.from ? <> (<code>{shortAddr(reminder.from)}</code>)</> : null} is still an ordinary key, not protected yet.</span></p>
+          <Btn onClick={() => setImporting(true)}>Protect with post-quantum</Btn>
+          <Btn kind="ghost" onClick={async () => { await rpc("solanaProtectDismiss", { accountId: selected?.id ?? "" }); setReminder(null); }}>Dismiss</Btn>
+        </section>
       )}
       {view === "starknet" && selected && (
         <nav class="tiles" aria-label="Starknet actions">
@@ -936,19 +949,8 @@ function SolanaVaultHome({
           )}
         </nav>
       )}
-      {showSol && overview && (
-        <section class="holder-card" aria-label={HOLDER_COPY.symbol}>
-          <div class="holder-card__top">
-            <b class="holder-card__balance">{holder && "balance" in holder && /^[0-9]+$/.test(holder.balance) ? `${formatRaw(BigInt(holder.balance))} ${HOLDER_COPY.symbol}` : HOLDER_COPY.symbol}</b>
-            {holder && "tierShort" in holder && <span class="holder-card__tier">{holder.tierShort}</span>}
-          </div>
-          {holder && "error" in holder && holder.error && <p>{holder.error}</p>}
-          {holder && "statusLine" in holder && <p>{holder.statusLine}</p>}
-          {holder && "nextLine" in holder && <p>{holder.nextLine}</p>}
-          {holder && "remainingLine" in holder && holder.remainingLine && <p>{holder.remainingLine}</p>}
-          <Btn onClick={() => setAetherSwap(true)}>{HOLDER_COPY.swapInto}</Btn>
-        </section>
-      )}
+      {view === "starknet" && accountPanel}
+      <h2 class="list-title">Your coins</h2>
       <ul class="assets" aria-label="Assets">
         {(view !== "starknet" && portfolio.totals.solana.phase === "loading") && <PendingRow label="Solana" kind="loading" />}
         {(view !== "starknet" && portfolio.totals.solana.phase === "error") && <PendingRow label="Solana" kind="error" />}
@@ -970,11 +972,31 @@ function SolanaVaultHome({
           <li class="assets__foot"><button type="button" class="assets__manage" onClick={() => onStarknetScreen?.("tokens")}>Manage tokens<Icon name="chevron" size={14} /></button></li>
         )}
       </ul>
+      {/* In the combined view the Starknet account card waits below the coins, so the first screen stays: balance, four actions, coins. */}
+      {view !== "starknet" && accountPanel}
+      {showSol && overview && (
+        <section class="holder-card" aria-label={HOLDER_COPY.symbol}>
+          <div class="holder-card__top">
+            <b class="holder-card__balance">{holder && "balance" in holder && /^[0-9]+$/.test(holder.balance) ? `${formatRaw(BigInt(holder.balance))} ${HOLDER_COPY.symbol}` : HOLDER_COPY.symbol}</b>
+            {holder && "tierShort" in holder && <span class="holder-card__tier">{holder.tierShort}</span>}
+          </div>
+          {holder && "error" in holder && holder.error && <p>{holder.error}</p>}
+          {holder && "statusLine" in holder && <p>{holder.statusLine}</p>}
+          {holder && "nextLine" in holder && <p>{holder.nextLine}</p>}
+          {holder && "remainingLine" in holder && holder.remainingLine && <p>{holder.remainingLine}</p>}
+          <Btn onClick={() => setAetherSwap(true)}>{HOLDER_COPY.swapInto}</Btn>
+        </section>
+      )}
       {view === "starknet" && selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => onActivity?.()} />}
       {showSol && overview && (
         <section aria-label="Recent activity">
-          <span class="label">Recent</span>
-          {activity.length === 0 && chainRows.length === 0 ? <p class="muted small">On-chain history for this vault shows up here, including transactions from outside this wallet.</p> : (
+          <h2 class="list-title">Recent activity</h2>
+          {activity.length === 0 && chainRows.length === 0 ? (
+            <div class="empty empty--inline">
+              <GlassArt name="empty" class="empty__art" />
+              <p>Nothing yet. Money you send, receive or swap shows up here.</p>
+            </div>
+          ) : (
             <ul class="assets">
               {activity.slice(0, 5).map((item) => {
                 const symbols = recentTokenSymbols(item.kind, item.amount, item.symbol);
@@ -1009,6 +1031,23 @@ function SolanaVaultHome({
           )}
         </section>
       )}
+      {showSol && overview && (
+        <section class="set-section" aria-label="More">
+          <h2>More</h2>
+          <div class="set-list">
+            <button type="button" class="set-row" onClick={() => setImporting(true)}>
+              <span class="set-row__icon"><Icon name="receive" /></span>
+              <span class="set-row__text"><strong>Move from Phantom or Solflare</strong><small>Bring a wallet you already have into your vault</small></span>
+              <span class="set-row__chev"><Icon name="chevronRight" size={16} /></span>
+            </button>
+            <button type="button" class="set-row" onClick={() => go("settings")}>
+              <span class="set-row__icon"><Icon name="settings" /></span>
+              <span class="set-row__text"><strong>Networks and settings</strong><small>Test networks, Vector, auto-lock, recovery words</small></span>
+              <span class="set-row__chev"><Icon name="chevronRight" size={16} /></span>
+            </button>
+          </div>
+        </section>
+      )}
       {overview?.error && overview.error !== "locked" && <div class="warn small">{friendlyError(overview.error).text}</div>}
       <Err msg={err} />
     </main>
@@ -1017,10 +1056,15 @@ function SolanaVaultHome({
 
 const HIDDEN_LINES = new Set(["Action", "Amount", "You pay", "To"]);
 
-export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmLabel = "Sign with Ed25519 + Falcon" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; onDone?: () => void; onRefresh?: () => void; confirmLabel?: string }) {
+/** Rows a beginner does not need to decide; still one tap away under Details. */
+const TECH_LINES = new Set(["Scheme", "Signatures", "Rent", "Nonce", "Program", "Accounts"]);
+
+export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmLabel = "Confirm" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; onDone?: () => void; onRefresh?: () => void; confirmLabel?: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [status, setStatus] = useState<"pending" | "confirmed" | "failed" | null>(null);
+  const [strike, setStrike] = useState(0);
+  const [signing, setSigning] = useState(false);
   const refreshRef = useRef(onRefresh);
   refreshRef.current = onRefresh;
   const amount = preview.lines.find((line) => line.label === "Amount" || line.label === "You pay");
@@ -1100,24 +1144,39 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
           {simKind === "bad" && simFriendly?.details && <ErrDetails raw={simFriendly.details} />}
         </span>
       </div>
+      <div class="sign-stage">
+        <Lattice class="lattice--sign" auto={false} hint={false} strike={strike}>
+          <SigChips first="Your key" second={preview.signatures.length > 1 ? "Quantum key" : null} />
+        </Lattice>
+      </div>
       <section class="preview">
         {to && <div class="preview__row"><span>To</span><b><code title={to.value}>{shortAddr(to.value)}</code></b></div>}
         <div class="preview__row"><span>From vault</span><b><code title={preview.address}>{shortAddr(preview.address)}</code></b></div>
-        <div class="preview__row"><span>Fee payer</span><b>{preview.feePayer}</b></div>
-        <div class="preview__row"><span>Nonce</span><b>{preview.nonce}</b></div>
-        {rest.map((line) => (
+        {rest.filter((line) => !TECH_LINES.has(line.label)).map((line) => (
           <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
         ))}
-        <div class="preview__sigs">
-          {preview.signatures.map((name) => <span key={name}>{name}</span>)}
-        </div>
       </section>
+      <More summary="Details">
+        <section class="preview">
+          <div class="preview__row"><span>Fee payer</span><b>{preview.feePayer}</b></div>
+          <div class="preview__row"><span>Nonce</span><b>{preview.nonce}</b></div>
+          {rest.filter((line) => TECH_LINES.has(line.label)).map((line) => (
+            <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
+          ))}
+          <div class="preview__sigs">
+            {preview.signatures.map((name) => <span key={name}>{name}</span>)}
+          </div>
+        </section>
+      </More>
       <Err msg={err} />
       <div class="preview-actions">
-        <Btn kind="ghost" onClick={reject}>Reject</Btn>
-        <Btn disabled={!preview.holdId} onClick={async () => {
-          try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-        }}>{confirmLabel}</Btn>
+        <Btn kind="ghost" onClick={reject} disabled={signing}>Reject</Btn>
+        <Btn disabled={!preview.holdId || signing} onClick={async () => {
+          setErr(null);
+          setSigning(true);
+          setStrike((n) => n + 1);
+          try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setSigning(false); }
+        }}>{signing ? "Signing…" : <>{confirmLabel}<small>{preview.signatures.length > 1 ? "Signed with both of your keys" : "Signed with your usual key"}</small></>}</Btn>
       </div>
     </main>
   );
@@ -1261,10 +1320,25 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
       setPasteHint("Paste with Ctrl+V");
     }
   };
+  // No vault yet: one step on screen, not a form that cannot be used.
+  if (missing) {
+    return (
+      <main>
+        <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
+        <div class="setup__head setup__head--center">
+          <DiscPair lights="none" class="empty__art" />
+          <h1 class="display">Turn on protection<em>first.</em></h1>
+          <p class="muted">Sending happens from your vault, and it is not set up yet. It takes one step, and you see the cost before you confirm.</p>
+        </div>
+        <Err msg={err} />
+        <Btn disabled={creating} onClick={create}>Create vault</Btn>
+      </main>
+    );
+  }
   return (
     <main>
       <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
-      <p class="muted small">Leaves the vault only when both Ed25519 and Falcon-512 sign. There is no Ed25519-only send.</p>
+      <p class="muted small">Your money leaves only when both of your keys sign, so a stolen everyday key alone cannot move it.</p>
       {missing && <p class="notice" role="status"><Icon name="info" size={16} /><span>This vault is not on chain yet. Create it first.</span></p>}
       {!overview ? (
         <div class="sol-picks" aria-hidden="true">
@@ -1427,69 +1501,118 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
     try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount, slippageBps: slip, quote, inputMint: pay === "SOL" ? "SOL" : pay, outputMint: receive })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
   };
+  const payable = (mint: string) => mint === "SOL" || !!overview?.tokens.some((row) => row.mint === mint);
+  const flipPay = receive === WSOL ? "SOL" : receive;
+  const canFlip = payable(flipPay);
+  const flip = () => {
+    if (!canFlip) return;
+    setReceive(pay === "SOL" ? WSOL : pay);
+    setPay(flipPay);
+    setAmount("");
+  };
+  const balanceText = overview ? formatToken(payBalance, payToken.decimals, payToken.decimals) : null;
+  const action = !raw || raw <= 0n ? "Enter an amount"
+    : short ? `Not enough ${payToken.symbol}`
+      : quoting && !quote ? "Getting the best price…"
+        : quote && !fresh ? "Price expired: refresh"
+          : "Review swap";
+  const ready = !!quote && fresh && !short && !quoting;
+  const addMint = async () => {
+    try {
+      const row = await rpc<MintChoice>("solanaAddMint", { accountId, mint: custom.trim() });
+      setAdded((have) => have.some((item) => item.mint === row.mint) ? have : [...have, { mint: row.mint, symbol: row.symbol, decimals: row.decimals }]);
+      setReceive(row.mint);
+      setCustom("");
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
   return (
     <main class="swap-screen">
       <Header title="Swap" onBack={onBack} />
       <div class="swap-scroll">
-        <div class="preview__row">
-          <label class="with-logo">Pay
-            <select class="set-select" value={pay} onChange={(e) => setPay((e.target as HTMLSelectElement).value)}>
-              <option value="SOL">SOL</option>
-              {overview?.tokens.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
-            </select>
-          </label>
-          <label class="with-logo">Receive
-            <select class="set-select" value={receive} onChange={(e) => setReceive((e.target as HTMLSelectElement).value)}>
-              {choices.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
-            </select>
-          </label>
+        <div class="swp">
+          <section class="swp__card">
+            <div class="swp__top">
+              <label class="swp__label" for="sol-swap">You pay</label>
+              <span class="swp__bal">
+                {balanceText != null ? <>Balance {balanceText}</> : <Skeleton w="6ch" />}
+                {overview && payBalance > 0n && <button type="button" class="swp__max" onClick={() => setAmount(formatToken(payBalance, payToken.decimals, payToken.decimals).replace(/,/g, ""))}>Max</button>}
+              </span>
+            </div>
+            <div class="swp__row">
+              <input id="sol-swap" class="swp__amount" inputMode="decimal" autoComplete="off" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
+              <label class="swp__token">
+                <TokenLogo t={{ symbol: payToken.symbol }} size={22} />
+                <span>{payToken.symbol}</span>
+                <Icon name="chevron" size={14} />
+                <select aria-label="Token to pay with" value={pay} onChange={(e) => setPay((e.target as HTMLSelectElement).value)}>
+                  <option value="SOL">SOL</option>
+                  {overview?.tokens.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
+                </select>
+              </label>
+            </div>
+          </section>
+          <button type="button" class="swp__flip" aria-label="Swap the two tokens" disabled={!canFlip} onClick={flip}><Icon name="swap" size={16} /></button>
+          <section class="swp__card swp__card--get">
+            <div class="swp__top"><span class="swp__label">You receive</span>{quoting && <span class="swp__bal">Updating…</span>}</div>
+            <div class="swp__row">
+              <output class={`swp__amount swp__amount--out${copy && !short ? "" : " is-empty"}`}>{quoting && !quote ? <Skeleton w="5ch" /> : quote && !short ? formatToken(BigInt(quote.outAmount), receiveToken.decimals, receiveToken.decimals) : "0"}</output>
+              <label class="swp__token">
+                <TokenLogo t={{ symbol: receiveToken.symbol }} size={22} />
+                <span>{receiveToken.symbol}</span>
+                <Icon name="chevron" size={14} />
+                <select aria-label="Token to receive" value={receive} onChange={(e) => setReceive((e.target as HTMLSelectElement).value)}>
+                  {choices.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
+                </select>
+              </label>
+            </div>
+          </section>
         </div>
-        <label class="label" for="custom-mint">Add a mint</label>
-        <div class="addr-line">
-          <input id="custom-mint" class="field input--mono" value={custom} placeholder="Mint address" onInput={(e) => setCustom((e.target as HTMLInputElement).value)} />
-          <button type="button" class="btn btn--ghost" onClick={async () => { try { const row = await rpc<MintChoice>("solanaAddMint", { accountId, mint: custom.trim() }); setAdded((have) => have.some((item) => item.mint === row.mint) ? have : [...have, { mint: row.mint, symbol: row.symbol, decimals: row.decimals }]); setReceive(row.mint); setCustom(""); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } }}>Add</button>
-        </div>
-        <div class="sol-amount">
-          <span class="label">{payToken.symbol} to {receiveToken.symbol}</span>
-          <input id="sol-swap" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-          {overview
-            ? <span class="muted small">{`Balance ${formatToken(pay === "SOL" ? BigInt(overview.sol || "0") : payBalance, payToken.decimals, payToken.decimals)} ${payToken.symbol}`}</span>
-            : <span class="muted small"><Skeleton w="6ch" /></span>}
-        </div>
-        <div class="slip-row" role="radiogroup" aria-label="Slippage">
-          {SLIPPAGE.map((row) => (
-            <label class="chip-opt" key={row.bps}>
-              <input type="radio" name="slippage" checked={slip === row.bps} onChange={() => setSlip(row.bps)} />
-              {row.label}
-            </label>
-          ))}
-        </div>
-        {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{pay === "SOL" ? "Not enough SOL. Max leaves a reserve in the vault for rent." : `Not enough ${payToken.symbol} for this swap.`}</span></p>}
+        {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{pay === "SOL" ? "Not enough SOL. Keep a little in the vault for network rent." : `Not enough ${payToken.symbol} for this swap.`}</span></p>}
         {badAmount && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{`Use at most ${payToken.decimals} decimal places.`}</span></p>}
         {quote && copy && !short && (
-          <section class="sol-quote">
-            <div class="preview__row"><span>You pay</span><b class="with-logo"><TokenLogo t={{ symbol: payToken.symbol }} size={16} />{copy.pay}</b></div>
-            <div class="preview__row sol-quote__receive"><span>You receive</span><b class="with-logo"><TokenLogo t={{ symbol: receiveToken.symbol }} size={16} />{copy.receive}</b></div>
-            {copy.minimum && <div class="preview__row"><span>Minimum received</span><b class="with-logo"><TokenLogo t={{ symbol: receiveToken.symbol }} size={16} />{copy.minimum}</b></div>}
-            {quote.holderTier && <div class="preview__row"><span>{HOLDER_COPY.yourTier}</span><b>{quote.holderTier}</b></div>}
-            <div class="preview__row"><span>Price impact</span><b>{formatImpact(impact)}</b></div>
-            <div class="preview__row"><span>Venue</span><b>{routeLabel(quote.routePlan)}</b></div>
-            {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
-            <p class="sol-rate">{`${copy.rate} · ${quoting ? "Refreshing quote…" : fresh ? `Expires in ${left}s` : "This quote expired. Refresh it."}`}</p>
+          <>
+            <div class="swp__rate">
+              <span>{quoting ? "Refreshing quote…" : fresh ? copy.rate : "This quote expired. Refresh it."}</span>
+              <button type="button" class="swp__refresh" aria-label="Refresh quote" title="Refresh quote" disabled={quoting} onClick={() => { if (raw && raw > 0n) void quoteNow(raw); }}>
+                <Icon name="rotate" size={13} /><span>{quoting ? "…" : fresh ? `${left}s` : "Refresh"}</span>
+              </button>
+            </div>
+            <section class="sol-quote swp__facts">
+              {copy.minimum && <div class="preview__row"><span>Minimum received</span><b class="with-logo"><TokenLogo t={{ symbol: receiveToken.symbol }} size={14} />{copy.minimum}</b></div>}
+              <div class="preview__row"><span>Price impact</span><b class={level === "high" || level === "severe" ? "swp__warn" : ""}>{formatImpact(impact)}</b></div>
+              {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
+              <div class="preview__row"><span>Venue</span><b>{routeLabel(quote.routePlan)}</b></div>
+              {quote.holderTier && <div class="preview__row"><span>{HOLDER_COPY.yourTier}</span><b>{quote.holderTier}</b></div>}
+            </section>
             {(level === "high" || level === "severe") && (
               <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>Price impact is {formatImpact(impact)}. The price moved a lot for this size. Swap less, or wait.</span></p>
             )}
-          </section>
+          </>
         )}
-        <More summary="Details">
-          <p class="muted small">Both Ed25519 and Falcon-512 sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
-        </More>
         <Err msg={err} />
         {err && <Btn kind="ghost" onClick={() => { if (raw && raw > 0n && !short) void quoteNow(raw); }}>Try again</Btn>}
+        <More summary="Advanced">
+          <div class="swp__adv">
+            <span class="swp__label">Max price slip</span>
+            <div class="segmented swp__slip" role="radiogroup" aria-label="Slippage">
+              {SLIPPAGE.map((row) => (
+                <label key={row.bps} class={slip === row.bps ? "is-on" : ""}>
+                  <input type="radio" name="slippage" checked={slip === row.bps} onChange={() => setSlip(row.bps)} />
+                  {row.label}
+                </label>
+              ))}
+            </div>
+            <label class="swp__label" for="custom-mint">Add a token by address</label>
+            <div class="addr-line">
+              <input id="custom-mint" class="field input--mono" value={custom} placeholder="Mint address" onInput={(e) => setCustom((e.target as HTMLInputElement).value)} />
+              <button type="button" class="btn btn--ghost" disabled={!custom.trim()} onClick={addMint}>Add</button>
+            </div>
+            <p class="muted small">Both of your keys (Ed25519 and Falcon-512) sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
+          </div>
+        </More>
       </div>
-      <div class="swap-dock">
-        <Btn kind="ghost" disabled={!raw || raw <= 0n || short || quoting} onClick={() => { if (raw && raw > 0n) void quoteNow(raw); }}>Refresh quote</Btn>
-        <Btn disabled={!quote || !fresh || short || quoting} onClick={reviewQuote}>Review</Btn>
+      <div class="swap-dock swap-dock--one">
+        <Btn disabled={!ready} onClick={reviewQuote}>{action}</Btn>
       </div>
     </main>
   );

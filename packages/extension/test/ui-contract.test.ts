@@ -11,7 +11,7 @@ const e2e = ["run.mjs", "emergency.mjs"].map((f) => readFileSync(resolve(__dirna
 
 const texts = [
   // buttons
-  "Create a new vault account", "Continue", "Check", "Create wallet", "Unlock", "Deploy account",
+  "Create a new vault account", "Import wallet", "Continue", "Check", "Create wallet", "Unlock", "Deploy account",
   "Upgrade to hybrid", "Review upgrade", "Upgrade now", "Done", "Send", "Next", "Review",
   "Sign with ECDSA + Falcon and send", "Upgrade first", "Send with ECDSA only", "Swap with ECDSA only",
   "Approve with ECDSA only", "Sign with ECDSA only", "Review rotation", "Rotate now", "Register my keys now",

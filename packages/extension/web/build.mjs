@@ -46,4 +46,5 @@ copyFileSync(resolve(here, "../static/styles.css"), resolve(out, "styles.css"));
 copyFileSync(resolve(here, "../static/tokens-polish.css"), resolve(out, "tokens-polish.css"));
 cpSync(resolve(here, "../static/brand"), resolve(out, "brand"), { recursive: true });
 cpSync(resolve(here, "../static/tokens"), resolve(out, "tokens"), { recursive: true });
+cpSync(resolve(here, "../static/art"), resolve(out, "art"), { recursive: true, filter: (src) => !src.endsWith(".webp.json") });
 console.log(`web preview (${network}) built in ${out}`);
