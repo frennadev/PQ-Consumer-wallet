@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  chainMainnetUsd, chainPillDetail, combinePortfolio, filterPortfolioAssets, isZeroRaw, portfolioWaiting, solanaHoldings, sortPortfolioAssets, starknetHoldings, tokenUsd, totalCaption, visibleAssets,
+  chainMainnetUsd, chainPillDetail, combinePortfolio, filterPortfolioAssets, holdingUsdLabel, isZeroRaw, portfolioWaiting, solanaHoldings, sortPortfolioAssets, starknetHoldings, tokenUsd, totalCaption, unpricedHoldingCount, visibleAssets,
   type ChainSnapshot, type PortfolioAsset,
 } from "../src/shared/portfolio.js";
+import { homepagePriceMints, priceMintBatches, SOLANA_PRICE_BATCH } from "../src/shared/solana-prices.js";
 
 const WSOL = "So11111111111111111111111111111111111111112";
 const STRK = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
@@ -276,5 +277,83 @@ describe("testnet and Edgenet stay out of the mainnet USD total", () => {
     expect(rows.map((row) => row.symbol)).toEqual(["STRK", "ETH", "MINE", "OK"]);
     expect(rows.find((row) => row.symbol === "MINE")?.usd).toBeNull();
     expect(rows.find((row) => row.symbol === "OK")?.usd).toBe(4);
+  });
+});
+
+describe("homepage prices beyond eight mints", () => {
+  const mintAt = (index: number) => {
+    const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const tag = `${alphabet[index % alphabet.length]}${alphabet[Math.floor(index / alphabet.length) % alphabet.length]}`;
+    return `TokenMint${tag}AAAAAAAAAAAAAAAAAAAAAAAAAAAAA`.slice(0, 44);
+  };
+
+  it("asks for every held mint and prices them into the unified total", () => {
+    const tokens = Array.from({ length: 12 }, (_, index) => ({
+      mint: mintAt(index),
+      symbol: `T${index}`,
+      amount: "1000000",
+      decimals: 6,
+    }));
+    const mints = homepagePriceMints(WSOL, tokens);
+    expect(mints).toHaveLength(13);
+    expect(mints[0]).toBe(WSOL);
+    expect(priceMintBatches(mints, SOLANA_PRICE_BATCH)).toHaveLength(1);
+
+    const many = Array.from({ length: 30 }, (_, index) => mintAt(index + 20));
+    const batches = priceMintBatches([WSOL, ...many]);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flat()).toHaveLength(31);
+    expect(batches.every((batch) => batch.length <= SOLANA_PRICE_BATCH)).toBe(true);
+
+    const prices: Record<string, number> = { [WSOL]: 100 };
+    for (const token of tokens) prices[token.mint] = 2;
+    const assets = solanaHoldings({
+      lamports: "1000000000",
+      tokens,
+      prices,
+      network: "mainnet",
+      wsol: WSOL,
+    });
+    expect(assets.filter((row) => row.usd != null)).toHaveLength(13);
+    const totals = combinePortfolio(
+      chain({ chain: "solana", assets }),
+      chain({
+        chain: "starknet",
+        assets: [asset({ id: "strk", chain: "starknet", symbol: "STRK", usd: 10, raw: "1", native: true })],
+      }),
+    );
+    // 1 SOL * $100 + 12 tokens * 1.0 * $2 + $10 STRK
+    expect(totals.solanaUsd).toBeCloseTo(124);
+    expect(totals.totalUsd).toBeCloseTo(134);
+    expect(unpricedHoldingCount(totals)).toBe(0);
+    expect(totalCaption(totals)).toBeNull();
+  });
+
+  it("keeps an unpriced holding visible and captions the total", () => {
+    const priced = mintAt(1);
+    const missing = mintAt(2);
+    const assets = solanaHoldings({
+      lamports: "1000000000",
+      tokens: [
+        { mint: priced, symbol: "YES", amount: "2000000", decimals: 6 },
+        { mint: missing, symbol: "NOPE", amount: "5000000", decimals: 6 },
+      ],
+      prices: { [WSOL]: 50, [priced]: 3 },
+      network: "mainnet",
+      wsol: WSOL,
+    });
+    const solana = chain({ chain: "solana", assets });
+    const starknet = chain({
+      chain: "starknet",
+      assets: [asset({ id: "strk", chain: "starknet", symbol: "STRK", usd: 5, raw: "1", native: true })],
+    });
+    const totals = combinePortfolio(solana, starknet);
+    expect(assets.find((row) => row.symbol === "NOPE")?.usd).toBeNull();
+    expect(holdingUsdLabel(assets.find((row) => row.symbol === "NOPE")!, solana)).toBe("Unpriced");
+    expect(visibleAssets(solana, starknet, "all").some((row) => row.symbol === "NOPE")).toBe(true);
+    expect(unpricedHoldingCount(totals)).toBe(1);
+    expect(totalCaption(totals)).toBe("Excludes 1 unpriced token");
+    expect(totals.solanaUsd).toBeCloseTo(56);
+    expect(totals.totalUsd).toBeCloseTo(61);
   });
 });

@@ -6,7 +6,7 @@ import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-
 import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mldsa.js";
 import { parseDappTransaction, payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan, type ParsedTx } from "../shared/solana-dapp.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
-import { decodeInnerInstructions, previewToJson, previewTransactions, readMintDecimals, readTokenAccount, simulationParams, unavailablePreview, watchedAccounts, type MintMeta, type PreviewAccount, type SignPreviewJson, type TxSimulation } from "../shared/solana-preview.js";
+import { decodeInnerInstructions, previewToJson, previewTransactions, purseForVault, readMintDecimals, readTokenAccount, simulationParams, unavailablePreview, watchedAccounts, type MintMeta, type PreviewAccount, type SignPreviewJson, type TxSimulation } from "../shared/solana-preview.js";
 import { parseChainTransaction, parseSignatureList } from "../shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE, type ImportAsset } from "../shared/solana-import.js";
 import { batchProtect, compileProtectTransaction, type ProtectToken } from "../shared/solana-protect.js";
@@ -29,6 +29,7 @@ import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
 import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeLine, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 import { HOLDER_COPY, cachedHolderProof, clearHolderCache, fetchHolderStatus, holderSwapFeeBps, type HolderView } from "./holder.js";
+import { priceMintBatches, readPriceBatch } from "../shared/solana-prices.js";
 
 export interface SolanaToken { mint: string; amount: string; decimals: number; symbol: string }
 export interface SolanaOverview {
@@ -795,16 +796,22 @@ export async function resolveSolDomain(name: string): Promise<{ address: string;
 
 /** SOL and token prices in dollars. A failed read hides the dollar line; it does not block a send. */
 export async function solanaPrices(mints: string[]): Promise<Record<string, number>> {
-  const ids = mints.filter((mint) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)).slice(0, 8);
-  if (!ids.length) return {};
-  const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent(ids.join(","))}`);
-  if (!res.ok) throw new Error("could not load prices");
-  const body = await res.json() as Record<string, { usdPrice?: number }>;
+  const batches = priceMintBatches(mints);
+  if (!batches.length) return {};
   const out: Record<string, number> = {};
-  for (const mint of ids) {
-    const price = body[mint]?.usdPrice;
-    if (typeof price === "number" && Number.isFinite(price) && price > 0) out[mint] = price;
+  let loaded = 0;
+  for (const ids of batches) {
+    try {
+      const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent(ids.join(","))}`);
+      if (!res.ok) throw new Error("could not load prices");
+      const body = await res.json() as Record<string, { usdPrice?: number }>;
+      Object.assign(out, readPriceBatch(ids, body));
+      loaded += 1;
+    } catch {
+      // A failed batch leaves those mints unpriced. Later batches still run.
+    }
   }
+  if (!loaded) throw new Error("could not load prices");
   return out;
 }
 
@@ -2430,14 +2437,16 @@ export async function solanaMarket(mints: string[]): Promise<Record<string, { us
   const out: Record<string, { usd: number; change24h: number | null }> = {};
   for (const [mint, usd] of Object.entries(prices)) out[mint] = { usd, change24h: null };
   try {
-    const ids = Object.keys(out).slice(0, 8);
+    const ids = Object.keys(out);
     if (!ids.length) return out;
-    const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent(ids.join(","))}`);
-    if (!res.ok) return out;
-    const body = await res.json() as Record<string, { usdPrice?: number; priceChange24h?: number }>;
-    for (const mint of ids) {
-      const change = body[mint]?.priceChange24h;
-      if (typeof change === "number" && Number.isFinite(change)) out[mint].change24h = change;
+    for (const batch of priceMintBatches(ids)) {
+      const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent(batch.join(","))}`);
+      if (!res.ok) continue;
+      const body = await res.json() as Record<string, { usdPrice?: number; priceChange24h?: number }>;
+      for (const mint of batch) {
+        const change = body[mint]?.priceChange24h;
+        if (typeof change === "number" && Number.isFinite(change) && out[mint]) out[mint].change24h = change;
+      }
     }
   } catch { /* the dollar line stays, without a 24h figure */ }
   return out;
@@ -2922,6 +2931,8 @@ export async function previewSolanaSign(owner: string, transactions: string[]): 
     try {
       const keys = new Set<string>();
       if (owner) keys.add(owner);
+      const purse = owner ? purseForVault(owner) : null;
+      if (purse) keys.add(purse);
       for (const tx of parsed) for (const key of tx.keys) keys.add(b58encode(key));
       pre = await fetchPreviewAccounts([...keys], signal);
     } catch {
@@ -2957,12 +2968,13 @@ export async function previewSolanaSign(owner: string, transactions: string[]): 
     }
   }
 
-  const watch = watchedAccounts(owner, parsed, pre);
+  const purse = owner ? purseForVault(owner) : null;
+  const watch = watchedAccounts(owner, parsed, pre, purse);
   const simulations: TxSimulation[] = [];
   if (transport) {
     for (let i = 0; i < parsed.length; i++) simulations.push({ unavailable: true });
   } else {
     for (let i = 0; i < parsed.length; i++) simulations.push(await simulatePreviewTx(encoded[i], parsed[i], watch, signal));
   }
-  return previewToJson(previewTransactions({ owner, transactions: parsed, pre, simulations, mints }));
+  return previewToJson(previewTransactions({ owner, transactions: parsed, pre, simulations, mints, purse }));
 }

@@ -18,13 +18,15 @@ import {
   type TxSimulation,
 } from "../src/shared/solana-preview.js";
 import { compileLegacy, compileV0 } from "../src/shared/solana-tx.js";
-import { b58decode, b58encode } from "../src/shared/solana-vault.js";
+import { b58decode, b58encode, findPursePda } from "../src/shared/solana-vault.js";
 
 const owner = ed25519.getPublicKey(new Uint8Array(32).fill(4));
 const other = ed25519.getPublicKey(new Uint8Array(32).fill(5));
 const hash = new Uint8Array(32).fill(9);
 const ownerId = b58encode(owner);
 const otherId = b58encode(other);
+const purse = findPursePda(owner).address;
+const purseId = b58encode(purse);
 const usdc = b58decode(SOLANA_CLUSTERS["mainnet-beta"].usdc);
 const MAX_U64 = (1n << 64n) - 1n;
 
@@ -255,6 +257,58 @@ describe("pre-sign balance changes", () => {
   });
 });
 
+describe("purse-funded SOL preview", () => {
+  it("watches the derived purse when that account is present", () => {
+    const tx = legacy([{ program: b58decode(SYSTEM_PROGRAM), accounts: [purse, other], data: solTransfer(1_000_000_000n) }]);
+    const pre = { [ownerId]: solAccount(1_000_000_000n), [purseId]: solAccount(2_000_000_000n) };
+    expect(watchedAccounts(ownerId, [tx], pre)).toContain(purseId);
+  });
+
+  it("nets an internal vault-to-purse sweep to zero and keeps the fee apart", () => {
+    const tx = legacy([{ program: b58decode(SYSTEM_PROGRAM), accounts: [owner, purse], data: solTransfer(1_000_000_000n) }]);
+    const pre = { [ownerId]: solAccount(2_000_000_000n), [purseId]: solAccount(500_000_000n) };
+    const preview = run([tx], pre, [{
+      [ownerId]: solAccount(2_000_000_000n - 1_000_000_000n - 5_000n),
+      [purseId]: solAccount(500_000_000n + 1_000_000_000n),
+    }]);
+    expect(preview.status).toBe("ok");
+    expect(preview.changes).toEqual([]);
+    expect(preview.feeText).toBe("0.000005 SOL");
+    expect(preview.feeNote).toContain("Shown apart from the SOL balance change.");
+    expect(preview.warnings.map((warning) => warning.code)).not.toContain("high-outflow");
+  });
+
+  it("shows an external purse spend as the exact SOL outflow", () => {
+    const tx = legacy([{ program: b58decode(SYSTEM_PROGRAM), accounts: [purse, other], data: solTransfer(1_000_000_000n) }], [owner]);
+    const pre = { [ownerId]: solAccount(1_000_000_000n), [purseId]: solAccount(2_500_000_000n) };
+    const preview = run([tx], pre, [{
+      [ownerId]: solAccount(1_000_000_000n - 5_000n),
+      [purseId]: solAccount(2_500_000_000n - 1_000_000_000n),
+    }]);
+    expect(preview.status).toBe("ok");
+    expect(preview.changes).toEqual([expect.objectContaining({ mint: "SOL", direction: "out", delta: -1_000_000_000n, text: "1 SOL" })]);
+    expect(preview.feeLamports).toBe(5_000n);
+    expect(preview.feeNote).toContain("Shown apart from the SOL balance change.");
+  });
+
+  it("judges a 90% drain against vault and purse SOL together", () => {
+    const send = (lamports: bigint) => legacy([{ program: b58decode(SYSTEM_PROGRAM), accounts: [purse, other], data: solTransfer(lamports) }]);
+    const pre = { [ownerId]: solAccount(100_000_000n), [purseId]: solAccount(900_000_000n) };
+    const drain = run([send(900_000_000n)], pre, [{
+      [ownerId]: solAccount(100_000_000n - 5_000n),
+      [purseId]: solAccount(0n),
+    }]);
+    expect(drain.changes).toEqual([expect.objectContaining({ direction: "out", delta: -900_000_000n, text: "0.9 SOL" })]);
+    expect(drain.warnings.some((warning) => warning.code === "high-outflow" && warning.text.includes("90% of your SOL"))).toBe(true);
+
+    const milder = run([send(800_000_000n)], pre, [{
+      [ownerId]: solAccount(100_000_000n - 5_000n),
+      [purseId]: solAccount(100_000_000n),
+    }]);
+    expect(milder.warnings.map((warning) => warning.code)).not.toContain("high-outflow");
+  });
+});
+
 describe("static risk warnings", () => {
   const source = ed25519.getPublicKey(new Uint8Array(32).fill(6));
   const sourceId = b58encode(source);
@@ -399,6 +453,7 @@ describe("simulation failures", () => {
     expect(preview.changes).toEqual([]);
     expect(preview.warnings.map((warning) => warning.code).sort()).toEqual(["delegate-approval", "simulation-unavailable"]);
     expect(preview.warnings.some((warning) => warning.text === SIM_UNAVAILABLE_TEXT)).toBe(true);
+    expect(SIM_UNAVAILABLE_TEXT).toBe("Simulation unavailable. Review carefully.");
     expect(preview.feeText).toBe("0.000005 SOL");
   });
 

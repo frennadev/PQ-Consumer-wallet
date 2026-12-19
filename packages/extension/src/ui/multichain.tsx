@@ -8,7 +8,7 @@ import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, shortAddr } from "../shared/format.js";
 import { padAddress } from "../shared/input.js";
-import { isZeroRaw, totalCaption, type ChainPhase, type PortfolioAsset } from "../shared/portfolio.js";
+import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type PortfolioAsset } from "../shared/portfolio.js";
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
@@ -952,7 +952,7 @@ function SolanaVaultHome({
             symbol={asset.symbol}
             note={assetNote(asset, cluster, solanaNetwork === "testnet")}
             amount={holdingText(asset)}
-            usd={asset.usd != null && asset.usd > 0 ? fmtUsd(asset.usd) : null}
+            usd={asset.usd != null && asset.usd > 0 ? fmtUsd(asset.usd) : asset.chain === "solana" ? holdingUsdLabel(asset, portfolio.totals.solana) : null}
             chain={asset.chain === "solana" ? "chainSolana" : "chainStarknet"}
             chainLabel={asset.chain === "solana" ? "Solana" : "Starknet"}
             onOpen={() => openHolding(asset)}
