@@ -165,16 +165,46 @@ export function totalCaption(totals: PortfolioTotals): string | null {
   const solanaDown = totals.solana.phase === "error";
   const starknetDown = totals.starknet.phase === "error";
   if (solanaDown && starknetDown) return "Solana and Starknet couldn't be reached.";
-  if (solanaDown && totals.starknetUsd != null) return "Solana couldn't be reached. Showing the Starknet balance.";
-  if (starknetDown && totals.solanaUsd != null) return "Starknet couldn't be reached. Showing the Solana balance.";
+  if (solanaDown && totals.starknetUsd != null) return withUnpriced("Solana couldn't be reached. Showing the Starknet balance.", totals);
+  if (starknetDown && totals.solanaUsd != null) return withUnpriced("Starknet couldn't be reached. Showing the Solana balance.", totals);
   if (solanaDown) return "Solana couldn't be reached.";
   if (starknetDown) return "Starknet couldn't be reached.";
-  if (totals.solana.prices === "unavailable" && totals.solana.network === "mainnet" && totals.solana.phase === "ready") return "Solana dollar prices are unavailable.";
-  if (totals.starknet.prices === "unavailable" && totals.starknet.network === "mainnet" && totals.starknet.phase === "ready") return "Starknet dollar prices are unavailable.";
-  if (totals.partial && totals.totalUsd != null) return "One network is still loading.";
-  if (solanaTest) return "Solana testnet is not included in this total.";
-  if (starknetTest) return "Starknet testnet is not included in this total.";
-  return null;
+  if (totals.solana.prices === "unavailable" && totals.solana.network === "mainnet" && totals.solana.phase === "ready") return withUnpriced("Solana dollar prices are unavailable.", totals);
+  if (totals.starknet.prices === "unavailable" && totals.starknet.network === "mainnet" && totals.starknet.phase === "ready") return withUnpriced("Starknet dollar prices are unavailable.", totals);
+  if (totals.partial && totals.totalUsd != null) return withUnpriced("One network is still loading.", totals);
+  if (solanaTest) return withUnpriced("Solana testnet is not included in this total.", totals);
+  if (starknetTest) return withUnpriced("Starknet testnet is not included in this total.", totals);
+  return unpricedCaption(unpricedHoldingCount(totals));
+}
+
+function withUnpriced(caption: string, totals: PortfolioTotals): string {
+  const extra = unpricedCaption(unpricedHoldingCount(totals));
+  return extra ? `${caption} ${extra}` : caption;
+}
+
+/** Non-zero mainnet Solana holdings whose dollar price never came back. Zero balances stay out. */
+export function unpricedHoldingCount(totals: PortfolioTotals): number {
+  const chain = totals.solana;
+  if (chain.network !== "mainnet" || chain.phase !== "ready" || chain.prices !== "ready") return 0;
+  let count = 0;
+  for (const asset of chain.assets) {
+    if (isZeroRaw(asset.raw) || asset.usd != null) continue;
+    count += 1;
+  }
+  return count;
+}
+
+export function unpricedCaption(count: number): string | null {
+  if (count <= 0) return null;
+  return count === 1 ? "Excludes 1 unpriced token" : `Excludes ${count} unpriced tokens`;
+}
+
+/** Dollar line for an asset row. Unpriced non-zero holdings stay labeled instead of blank. */
+export function holdingUsdLabel(asset: PortfolioAsset, chain: ChainSnapshot): string | null {
+  if (asset.usd != null && Number.isFinite(asset.usd) && asset.usd > 0) return null;
+  if (chain.network !== "mainnet" || chain.phase !== "ready" || chain.prices !== "ready") return null;
+  if (isZeroRaw(asset.raw) || asset.usd != null) return null;
+  return "Unpriced";
 }
 
 export interface SolanaHoldingInput {

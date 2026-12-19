@@ -3,7 +3,7 @@
 import { AETHER_DECIMALS, AETHER_MINT } from "../../../relayer/src/tiers.js";
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_CLUSTERS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { formatToken } from "./solana-ux.js";
-import { b58decode, b58encode } from "./solana-vault.js";
+import { b58decode, b58encode, findPursePda } from "./solana-vault.js";
 import type { ParsedAccount, ParsedIx, ParsedTx } from "./solana-dapp.js";
 
 const LAMPORTS_PER_SIGNATURE = 5_000n;
@@ -14,7 +14,7 @@ const USDC_MAINNET = SOLANA_CLUSTERS["mainnet-beta"].usdc;
 const USDC_DEVNET = SOLANA_CLUSTERS.devnet.usdc;
 const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 
-export const SIM_UNAVAILABLE_TEXT = "Simulation unavailable — review carefully";
+export const SIM_UNAVAILABLE_TEXT = "Simulation unavailable. Review carefully.";
 export const SIM_REVERT_TEXT = "Transaction is likely to fail";
 export const NO_BALANCE_CHANGES = "No balance changes";
 
@@ -299,8 +299,41 @@ function dedupeWarnings(warnings: PreviewWarning[]): PreviewWarning[] {
   });
 }
 
-/** The wallet, its token accounts, and associated accounts this transaction creates for it. */
-export function watchedAccounts(owner: string, transactions: ParsedTx[], pre: Record<string, PreviewAccount | null>): string[] {
+/** System-owned purse derived from the vault. Spendable SOL lives here. */
+export function purseForVault(owner: string): string | null {
+  try {
+    const vault = b58decode(owner);
+    if (vault.length !== 32) return null;
+    return b58encode(findPursePda(vault).address);
+  } catch {
+    return null;
+  }
+}
+
+function lamportsOf(account: PreviewAccount | null | undefined): bigint {
+  return account?.lamports ?? 0n;
+}
+
+/** Vault SOL plus the purse, when the purse is part of this preview. */
+export function combinedSolLamports(accounts: Record<string, PreviewAccount | null>, owner: string, purse?: string | null): bigint {
+  const vault = lamportsOf(accounts[owner]);
+  if (!purse || purse === owner) return vault;
+  return vault + lamportsOf(accounts[purse]);
+}
+
+function purseInvolved(purse: string, transactions: ParsedTx[], pre: Record<string, PreviewAccount | null>): boolean {
+  if (Object.prototype.hasOwnProperty.call(pre, purse) && pre[purse]) return true;
+  for (const tx of transactions) {
+    if (tx.keys.some((key) => b58encode(key) === purse)) return true;
+    for (const ix of tx.instructions) {
+      if (ix.accounts.some((account) => b58encode(account.key) === purse)) return true;
+    }
+  }
+  return false;
+}
+
+/** The wallet, its purse when present or named, its token accounts, and associated accounts this transaction creates for it. */
+export function watchedAccounts(owner: string, transactions: ParsedTx[], pre: Record<string, PreviewAccount | null>, purse?: string | null): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (address: string | null | undefined) => {
@@ -309,6 +342,8 @@ export function watchedAccounts(owner: string, transactions: ParsedTx[], pre: Re
     out.push(address);
   };
   add(owner);
+  const derived = purse === undefined ? purseForVault(owner) : purse;
+  if (derived && derived !== owner && purseInvolved(derived, transactions, pre)) add(derived);
   for (const tx of transactions) {
     for (const ix of tx.instructions) {
       if (b58encode(ix.program) !== ATA_PROGRAM || ix.accounts.length < 3) continue;
@@ -462,10 +497,14 @@ export function previewTransactions(args: {
   pre: Record<string, PreviewAccount | null>;
   simulations: TxSimulation[];
   mints?: Record<string, MintMeta>;
+  /** Derived purse. Omit to derive it from the vault address. */
+  purse?: string | null;
 }): SignPreview {
   const mints = args.mints ?? {};
   const owner = args.owner;
-  const watched = owner ? watchedAccounts(owner, args.transactions, args.pre) : [];
+  const purse = args.purse === undefined ? (owner ? purseForVault(owner) : null) : args.purse;
+  const watched = owner ? watchedAccounts(owner, args.transactions, args.pre, purse) : [];
+  const purseWatched = !!purse && watched.includes(purse);
   const instructions: ParsedIx[] = [];
   for (const tx of args.transactions) instructions.push(...tx.instructions);
   for (const sim of args.simulations) if (sim.inner?.length) instructions.push(...sim.inner);
@@ -499,10 +538,10 @@ export function previewTransactions(args: {
       incomplete = true;
       return;
     }
-    const userPays = b58encode(tx.feePayer) === owner;
-    const preLamports = args.pre[owner]?.lamports ?? 0n;
-    const postAccount = sim.post[owner];
-    const postLamports = postAccount?.lamports ?? 0n;
+    const feePayer = b58encode(tx.feePayer);
+    const userPays = feePayer === owner || (!!purseWatched && feePayer === purse);
+    const preLamports = combinedSolLamports(args.pre, owner, purseWatched ? purse : null);
+    const postLamports = combinedSolLamports(sim.post, owner, purseWatched ? purse : null);
     let solDelta = postLamports - preLamports;
     if (userPays) {
       solDelta += part.lamports;
@@ -510,7 +549,7 @@ export function previewTransactions(args: {
     }
     pushDelta(totals, "SOL", solDelta);
     for (const address of watched) {
-      if (address === owner) continue;
+      if (address === owner || address === purse) continue;
       const before = tokenPosition(args.pre[address], owner);
       const after = tokenPosition(sim.post[address], owner);
       const mint = after?.mint || before?.mint;
@@ -530,9 +569,9 @@ export function previewTransactions(args: {
   if (status === "ok") {
     const balances: Record<string, bigint> = {};
     if (owner) {
-      balances.SOL = args.pre[owner]?.lamports ?? 0n;
+      balances.SOL = combinedSolLamports(args.pre, owner, purseWatched ? purse : null);
       for (const address of watched) {
-        if (address === owner) continue;
+        if (address === owner || address === purse) continue;
         const position = tokenPosition(args.pre[address], owner);
         if (!position) continue;
         balances[position.mint] = (balances[position.mint] ?? 0n) + position.amount;

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { WSOL } from "../shared/solana-net.js";
+import { homepagePriceMints } from "../shared/solana-prices.js";
 import { IS_MAINNET, type AccountView, type TokenBalance } from "../shared/types.js";
 import {
   combinePortfolio, solanaHoldings, starknetHoldings, visibleAssets,
@@ -20,7 +21,7 @@ export function useHomePortfolio(opts: {
 }): { totals: PortfolioTotals; assets: PortfolioAsset[] } {
   const { account, solanaNetwork, solanaPhase, lamports, tokens, refresh, filter } = opts;
   const priceSolana = solanaNetwork === "mainnet" && solanaPhase === "ready";
-  const mintKey = [WSOL, ...tokens.filter((token) => token.decimals > 0 && token.mint !== "SOL").map((token) => token.mint)].slice(0, 8).join("|");
+  const mintKey = homepagePriceMints(WSOL, tokens).join("|");
   const [solPrices, setSolPrices] = useState<{ phase: PricePhase; prices: Record<string, number> | null }>({ phase: "loading", prices: null });
   useEffect(() => {
     if (!priceSolana) { setSolPrices({ phase: "unavailable", prices: null }); return; }
