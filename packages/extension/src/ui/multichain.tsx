@@ -12,6 +12,7 @@ import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type Portfol
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
+import { PopupTabs } from "./activity-feed.js";
 import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
 import { EdgenetHome, SolanaNetToggle } from "./edgenet.js";
 import { VectorHome } from "./vector.js";
@@ -547,6 +548,7 @@ export function SolanaHome(props: {
   view: ChainView;
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
+  onActivity?: () => void;
   onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
   onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens") => void;
   /** Starknet account status: deploy, upgrade, and the test transfer. The balance above it stays combined. */
@@ -558,22 +560,23 @@ export function SolanaHome(props: {
   onImportClosed?: () => void;
 }) {
   if (props.state.settings.solanaCluster === "edgenet") {
-    return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
+    return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} onActivity={props.onActivity} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
   }
   if (props.state.settings.solanaCluster === "vector") {
-    return <VectorHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
+    return <VectorHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} onActivity={props.onActivity} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
   }
   return <SolanaVaultHome {...props} />;
 }
 
 function SolanaVaultHome({
-  state, selected, view, onView, go, onStarknet, onStarknetScreen, accountPanel, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
+  state, selected, view, onView, go, onActivity, onStarknet, onStarknetScreen, accountPanel, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
 }: {
   state: PublicState;
   selected: AccountView | null;
   view: ChainView;
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
+  onActivity?: () => void;
   /** Starknet send, swap, or receive, used when the open token is on Starknet. */
   onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
   onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens") => void;
@@ -818,6 +821,7 @@ function SolanaVaultHome({
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
+      {onActivity && <PopupTabs tab="home" onHome={() => {}} onActivity={onActivity} />}
       <SolanaNetToggle cluster={state.settings.solanaCluster} onPick={async (next) => {
         await rpc("setSettings", { settings: { solanaCluster: next } });
         await reload();
@@ -881,7 +885,7 @@ function SolanaVaultHome({
       )}
       {showSol && overview && <Btn kind="ghost" onClick={() => setImporting(true)}>Move from Phantom or Solflare</Btn>}
       {showSol && overview && (
-        <nav class="tiles" aria-label="Actions">
+        <nav class="tiles tiles--4" aria-label="Actions">
           <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
             <span class="tile__icon"><Icon name="send" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Send</span></span>
@@ -893,6 +897,10 @@ function SolanaVaultHome({
           <button type="button" class="tile" onClick={() => setReceiving(true)}>
             <span class="tile__icon"><Icon name="receive" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Receive</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => onActivity?.()}>
+            <span class="tile__icon"><Icon name="history" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Activity</span></span>
           </button>
         </nav>
       )}
@@ -921,9 +929,9 @@ function SolanaVaultHome({
             <span class="tile__text"><span class="tile__label">Receive</span></span>
           </button>
           {selected.status !== "undeployed" && (
-            <button type="button" class="tile" onClick={() => onStarknetScreen?.("history")}>
+            <button type="button" class="tile" onClick={() => onActivity?.()}>
               <span class="tile__icon"><Icon name="history" size={20} /></span>
-              <span class="tile__text"><span class="tile__label">History</span></span>
+              <span class="tile__text"><span class="tile__label">Activity</span></span>
             </button>
           )}
         </nav>
@@ -962,7 +970,7 @@ function SolanaVaultHome({
           <li class="assets__foot"><button type="button" class="assets__manage" onClick={() => onStarknetScreen?.("tokens")}>Manage tokens<Icon name="chevron" size={14} /></button></li>
         )}
       </ul>
-      {view === "starknet" && selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => onStarknetScreen?.("history")} />}
+      {view === "starknet" && selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => onActivity?.()} />}
       {showSol && overview && (
         <section aria-label="Recent activity">
           <span class="label">Recent</span>

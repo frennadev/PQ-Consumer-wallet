@@ -16,6 +16,7 @@ import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
+import { ActivityScreen, PopupTabs } from "./activity-feed.js";
 import { Receive, Send, TestTransfer } from "./send.js";
 import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TokenPage, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
 import { configuredRelayerUrl } from "../shared/solana-net.js";
@@ -23,7 +24,7 @@ import { PROTECT_HASH } from "../shared/site.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" }
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" } | { name: "activity" }
   | { name: "sol-send" } | { name: "sol-swap" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -161,12 +162,13 @@ function App() {
     case "send": return selected ? <Send account={selected} token={screen.token} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
+    case "activity": return <ActivityScreen accountId={selected?.id ?? ""} index={selected?.keyIndex ?? 0} onBack={back} />;
     case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "sol-swap": return <SolanaSwap index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
     default: return !selected
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={<StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} />} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onActivity={() => go("activity")} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={<StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} />} />;
   }
   }
 }
@@ -466,6 +468,7 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
+      <PopupTabs tab="home" onHome={() => {}} onActivity={() => go("activity")} />
       <ChainSwitcher view="starknet" onChange={onView} />
       {tray && selected && (
         <AccountTray
@@ -591,7 +594,7 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
           <li class="assets__foot"><button type="button" class="assets__manage" onClick={() => go("tokens")}>Manage tokens<Icon name="chevron" size={14} /></button></li>
         </ul>
       )}
-      {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
+      {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("activity")} />}
     </main>
   );
 }
@@ -852,7 +855,7 @@ function Tiles({ account: a, go }: { account: AccountView; go: (n: Screen["name"
       if (IS_MAINNET) tiles.push(<Tile key="stake" icon="stake" label="Stake" onClick={() => go("stake")} />);
     }
     tiles.push(<Tile key="receive" icon="receive" label="Receive" onClick={() => go("receive")} />);
-    tiles.push(<Tile key="history" icon="history" label="History" onClick={() => go("history")} />);
+    tiles.push(<Tile key="activity" icon="history" label="Activity" onClick={() => go("activity")} />);
   }
   return <nav class={`tiles tiles--${tiles.length}`} aria-label="Actions">{tiles}</nav>;
 }

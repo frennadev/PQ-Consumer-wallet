@@ -12,6 +12,7 @@ import type { AccountView, PublicState } from "../shared/types.js";
 import type { ChainView } from "./multichain.js";
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
+import { PopupTabs } from "./activity-feed.js";
 
 function solText(lamports: string): string {
   const n = Number(lamports);
@@ -66,13 +67,14 @@ interface Sent {
 }
 
 export function EdgenetHome({
-  state, selected, view, onView, go, reload, refresh = 0, onRefresh, accountPanel,
+  state, selected, view, onView, go, onActivity, reload, refresh = 0, onRefresh, accountPanel,
 }: {
   state: PublicState;
   selected: AccountView | null;
   view: ChainView;
   onView: (v: ChainView) => void;
   go: (name: "settings" | "add") => void;
+  onActivity?: () => void;
   reload: (b?: boolean) => Promise<void>;
   refresh?: number;
   onRefresh?: () => void;
@@ -159,6 +161,7 @@ export function EdgenetHome({
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
+      {onActivity && <PopupTabs tab="home" onHome={() => {}} onActivity={onActivity} />}
       <SolanaNetToggle cluster="edgenet" onPick={(next) => { void switchNet(next); }} />
       <PortfolioHero
         seed={overview?.address || "edgenet"}
@@ -194,7 +197,7 @@ export function EdgenetHome({
           ))}
         </ul>
       )}
-      <nav class="tiles" aria-label="Actions">
+      <nav class="tiles tiles--4" aria-label="Actions">
         <button type="button" class="tile tile--primary" disabled={requesting || !overview} onClick={() => { void request(); }}>
           <span class="tile__icon">{requesting ? <span class="spinner spinner--xs" aria-hidden="true" /> : <Icon name="receive" size={20} />}</span>
           <span class="tile__text"><span class="tile__label">{requesting ? "Requesting…" : "Request 1 SOL"}</span></span>
@@ -206,6 +209,10 @@ export function EdgenetHome({
         <button type="button" class="tile" disabled={!overview} onClick={() => setReceiving(true)}>
           <span class="tile__icon"><Icon name="receive" size={20} /></span>
           <span class="tile__text"><span class="tile__label">Receive</span></span>
+        </button>
+        <button type="button" class="tile" onClick={() => onActivity?.()}>
+          <span class="tile__icon"><Icon name="history" size={20} /></span>
+          <span class="tile__text"><span class="tile__label">Activity</span></span>
         </button>
       </nav>
       {airdropNote && <p class="muted small" role="status">{airdropNote} {airdropHref && <a class="link" href={airdropHref} target="_blank" rel="noreferrer">View on Explorer</a>}</p>}

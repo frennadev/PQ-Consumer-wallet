@@ -280,6 +280,23 @@ export async function edgenetSend(holdId: string): Promise<{ id: string; bytes: 
       maxRetries: 3,
     }]);
     const id = typeof sent === "string" && sent.length >= 32 ? sent : localId;
+    const accountId = String((await (await import("./store.js")).getLocal("selectedId")) ?? "");
+    if (accountId) {
+      const { rememberWalletActivity } = await import("./activity.js");
+      await rememberWalletActivity({
+        id,
+        accountId,
+        chain: "solana",
+        cluster: "edgenet",
+        kind: "edgenet-send",
+        action: "Send",
+        summary: `${solText(item.lamports)} SOL`,
+        at: Date.now(),
+        status: "pending",
+        schemeHint: "mldsa",
+        signedByAccount: true,
+      }).catch(() => {});
+    }
     return { id, bytes: signed.length, size: formatTxBytes(signed.length), href: edgenetExplorerTx(id), scheme: SCHEME_LABEL };
   } finally {
     key.secretKey.fill(0);

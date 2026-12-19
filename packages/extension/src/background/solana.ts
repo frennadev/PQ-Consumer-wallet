@@ -842,8 +842,9 @@ export async function signatureStatus(signature: string): Promise<{ status: "pen
 }
 
 async function rememberSolanaActivity(item: SolanaActivity) {
+  const row = { ...item, cluster: item.cluster ?? await cluster() };
   const list = (await store.getLocal("solanaActivity")) ?? [];
-  const next = [...list.filter((row) => row.signature !== item.signature), item].slice(-20);
+  const next = [...list.filter((saved) => saved.signature !== row.signature), row].slice(-20);
   await store.setLocal("solanaActivity", next);
   if (item.kind !== "send" || !item.to) return;
   const recents = (await store.getLocal("solanaRecents")) ?? [];
@@ -1958,6 +1959,22 @@ export async function runImport(accountId: string, index: number): Promise<{ sig
       const body = await res.json() as { signature?: string; error?: string };
       if (!res.ok || !body.signature) throw new Error(body.error || "the relayer refused the sweep");
       signatures.push(body.signature);
+      if (accountId) {
+        const { rememberWalletActivity } = await import("./activity.js");
+        await rememberWalletActivity({
+          id: body.signature,
+          accountId,
+          chain: "solana",
+          cluster: await cluster(),
+          kind: "protect",
+          action: "Protect",
+          summary: "Moved funds into the vault",
+          at: Date.now(),
+          status: "pending",
+          schemeHint: "ed25519",
+          signedByAccount: true,
+        }).catch(() => {});
+      }
     }
   }
   wipeImportedKey();
@@ -2345,7 +2362,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
   return finishHold(preview, build, info, { accountId, kind: "send", symbol: "token", amount: `close ${rentText}` });
 }
 
-type HistoryRow = { signature: string; slot: number; time: number | null; status: string; title: string; detail: string };
+type HistoryRow = { signature: string; slot: number; time: number | null; status: string; title: string; detail: string; programs?: string[] };
 
 /** One home view used to read twelve full transactions, then do it again on the next visit. */
 const historyPages = new Map<string, { at: number; rows: HistoryRow[] }>();
@@ -2384,8 +2401,9 @@ export async function vaultHistory(accountId: string, index: number): Promise<Hi
       const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignaturesForAddress", params: [address, { limit: 8 }] }) });
       const body = await res.json() as { result?: unknown };
       list = parseSignatureList(body.result);
-    } catch {
-      return cached?.rows ?? [];
+    } catch (error) {
+      if (cached?.rows) return cached.rows;
+      throw error instanceof Error ? error : new Error("Could not reach Solana.");
     }
   }
   const meta = SOLANA_CLUSTERS[await cluster()];
@@ -2407,6 +2425,7 @@ export async function vaultHistory(accountId: string, index: number): Promise<Hi
           status: item.err ? "failed" : "confirmed",
           title: parsed?.title && parsed.title !== "Vault transaction" ? parsed.title : "Confirmed on Solana",
           detail: parsed?.detail && parsed.detail !== "On-chain" ? parsed.detail : "Open Solscan for the amount",
+          programs: parsed?.programs,
         };
       if (historyTx.size > 80) historyTx.clear();
       historyTx.set(item.signature, row);
@@ -2738,6 +2757,22 @@ export async function stepProtect(accountId: string, index: number): Promise<Pro
     const bytes = compile(sending, sendingSol);
     signImported(bytes, secret);
     const signature = await relayProtect(info.url, bytes);
+    if (accountId) {
+      const { rememberWalletActivity } = await import("./activity.js");
+      await rememberWalletActivity({
+        id: signature,
+        accountId,
+        chain: "solana",
+        cluster: await cluster(),
+        kind: "protect",
+        action: "Protect",
+        summary: "Moved funds into the vault",
+        at: Date.now(),
+        status: "pending",
+        schemeHint: "ed25519",
+        signedByAccount: true,
+      }).catch(() => {});
+    }
     for (const token of sending) protectMovedMints.add(b58encode(token.mint));
     if (sendingSol > 0n) protectMovedSol = true;
     const finished = batches.length === 1 && (batch.lamports === 0n || sendingSol > 0n);

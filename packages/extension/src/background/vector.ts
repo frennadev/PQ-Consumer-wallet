@@ -359,6 +359,23 @@ export async function vectorTransfer(index = 0, to: string, sol: string): Promis
       validUntil: (await slot()) + 150n,
     });
     const signature = await sendSigned(keys.ed25519.secretKey, built.instructions, read.verifier === "ML-DSA-44" ? "mldsa" : "ed25519");
+    const accountId = String((await (await import("./store.js")).getLocal("selectedId")) ?? "");
+    if (accountId) {
+      const { rememberWalletActivity } = await import("./activity.js");
+      await rememberWalletActivity({
+        id: signature,
+        accountId,
+        chain: "solana",
+        cluster: "vector",
+        kind: "vector-transfer",
+        action: "Send",
+        summary: `${sol} SOL`,
+        at: Date.now(),
+        status: "confirmed",
+        schemeHint: read.verifier === "ML-DSA-44" ? "mldsa" : "ed25519",
+        signedByAccount: true,
+      }).catch(() => {});
+    }
     return { signature, href: vectorExplorerTx(signature), verifier: read.verifier };
   });
 }
@@ -392,6 +409,23 @@ export async function vectorMigrate(index = 0): Promise<VectorMigrationReceipt> 
       throw new Error("Refusing to submit a migration that would change the address.");
     }
     const signature = await sendSigned(keys.ed25519.secretKey, built.instructions, "migrate");
+    const accountId = String((await (await import("./store.js")).getLocal("selectedId")) ?? "");
+    if (accountId) {
+      const { rememberWalletActivity } = await import("./activity.js");
+      await rememberWalletActivity({
+        id: signature,
+        accountId,
+        chain: "solana",
+        cluster: "vector",
+        kind: "vector-migrate",
+        action: "Vector Migrate",
+        summary: "Ed25519 to ML-DSA-44",
+        at: Date.now(),
+        status: "confirmed",
+        schemeHint: "ed25519",
+        signedByAccount: true,
+      }).catch(() => {});
+    }
     const [vectorAfter, systemAfter] = await accountsOf([vectorAddress, systemAddress]);
     const afterRead = vectorAfter?.data ? readVectorAccount(vectorAfter.data) : { verifier: "uninitialized" as const };
     if (afterRead.verifier !== "ML-DSA-44") {

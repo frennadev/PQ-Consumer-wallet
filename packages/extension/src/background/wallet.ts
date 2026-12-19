@@ -1958,7 +1958,7 @@ async function finishMigration(accountId: string, progress: MigrationProgress) {
   const problems = verifyStoredKeys(state, keys);
   if (!isPinnedAccountClass(state.classHash)) problems.push(`class ${state.classHash} is not pinned`);
   if (problems.length) throw new Error(`migration landed but verification failed: ${problems.join("; ")}`);
-  await store.updateAccount(accountId, { status: "hybrid", kind: "pq-hybrid", verified: false });
+  await store.updateAccount(accountId, { status: "hybrid", kind: "pq-hybrid", verified: false, upgradedAt: Date.now() });
   progress.step = 3;
   await setProgress(progress);
 }

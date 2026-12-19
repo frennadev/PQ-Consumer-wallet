@@ -12,6 +12,7 @@ import type { ChainView } from "./multichain.js";
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { VECTOR_PROTOTYPE_LABEL, vectorExplorerAddress } from "../shared/vector-mode.js";
+import { PopupTabs } from "./activity-feed.js";
 
 interface ProgramPresence { id: string; deployed: boolean }
 
@@ -62,13 +63,14 @@ function Fact({ label, value, href }: { label: string; value: string; href?: str
 }
 
 export function VectorHome({
-  state, selected, view, onView, go, reload, refresh = 0, onRefresh, accountPanel,
+  state, selected, view, onView, go, onActivity, reload, refresh = 0, onRefresh, accountPanel,
 }: {
   state: PublicState;
   selected: AccountView | null;
   view: ChainView;
   onView: (v: ChainView) => void;
   go: (name: "settings" | "add") => void;
+  onActivity?: () => void;
   reload: (b?: boolean) => Promise<void>;
   refresh?: number;
   onRefresh?: () => void;
@@ -140,6 +142,7 @@ export function VectorHome({
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
+      {onActivity && <PopupTabs tab="home" onHome={() => {}} onActivity={onActivity} />}
       <SolanaNetToggle cluster="vector" onPick={async (next) => { await rpc("setSettings", { settings: { solanaCluster: next } }); await reload(); }} />
       <p class="vector-kicker">{VECTOR_PROTOTYPE_LABEL}</p>
       {tray && selected && (
@@ -259,6 +262,7 @@ export function VectorHome({
         )}
       </section>
 
+      <Btn kind="ghost" onClick={() => onActivity?.()}>Activity</Btn>
       {note && <p class="ok-line" role="status">{note}</p>}
       {receipt && <p class="small"><a href={receipt.href} target="_blank" rel="noreferrer">View transaction on Solana Explorer</a></p>}
       <Err msg={err} />
