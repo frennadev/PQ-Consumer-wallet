@@ -31,6 +31,8 @@ export interface SolanaActivity {
   to?: string;
   at: number;
   status: "pending" | "confirmed" | "failed";
+  /** Cluster this send or swap was submitted on. Missing on records saved before Activity stored it. */
+  cluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector";
 }
 
 export interface SolanaRecent {

@@ -10,7 +10,12 @@ import {
   actionFromLocalSolana,
   actionFromStarknet,
   assembleActivityFeed,
+  clusterOfLocalSolana,
+  inspectSolanaTransaction,
+  isVectorMigrate,
   starknetNetworkOf,
+  starknetSchemeForNote,
+  upgradeTimeFromStarknetHistory,
   type ActivityFeedResult,
   type ActivityFilter,
   type ActivitySourceItem,
@@ -19,9 +24,9 @@ import type { LocalWalletActivity } from "../shared/activity-store.js";
 import { SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
 import { parseSignatureList } from "../shared/solana-history.js";
 import { IS_MAINNET } from "../shared/types.js";
-import { VECTOR_DEVNET_RPC, VECTOR_PROGRAM_ID } from "../shared/vector-mode.js";
-import type { HistoryItem } from "../shared/types.js";
+import { MLDSA44_VERIFIER_ID, VECTOR_DEVNET_RPC, VECTOR_PROGRAM_ID } from "../shared/vector-mode.js";
 import type { SolanaActivity } from "../shared/solana-ux.js";
+import type { HistoryItem } from "../shared/types.js";
 
 const LOCAL_CAP = 40;
 
@@ -35,7 +40,8 @@ async function listWalletActivity(accountId: string): Promise<LocalWalletActivit
   return ((await store.getLocal("walletActivity")) ?? []).filter((row) => row.accountId === accountId);
 }
 
-function localFromSolana(row: SolanaActivity, cluster: SolanaCluster): ActivitySourceItem {
+function localFromSolana(row: SolanaActivity, current: SolanaCluster): ActivitySourceItem {
+  const cluster = clusterOfLocalSolana(row.cluster, current);
   return {
     id: row.signature,
     chain: "solana",
@@ -86,20 +92,39 @@ function fromVaultHistory(row: { signature: string; time: number | null; status:
   };
 }
 
-function fromStarknet(item: HistoryItem, accountStatus: ActivitySourceItem["accountStatus"]): ActivitySourceItem {
+function fromStarknet(
+  item: HistoryItem,
+  accountStatus: ActivitySourceItem["accountStatus"],
+  upgradedAt: number | undefined,
+  noteScheme?: ActivitySourceItem["schemeHint"],
+): ActivitySourceItem {
   const signed = item.kind !== "receive";
-  return {
+  const time = item.time ? item.time * 1000 : null;
+  const action = actionFromStarknet(item.kind, item.label);
+  const summary = item.label || (item.symbol ? item.symbol : undefined);
+  const draft: ActivitySourceItem = {
     id: item.hash,
     chain: "starknet",
     starknetNetwork: starknetNetworkOf(IS_MAINNET),
-    time: item.time ? item.time * 1000 : null,
+    time,
     status: item.status,
-    action: actionFromStarknet(item.kind, item.label),
-    summary: item.label || (item.symbol ? item.symbol : undefined),
+    action,
+    summary,
     signedByAccount: signed,
     accountStatus,
-    schemeHint: accountStatus === "hybrid" && signed ? "starknet-pq" : accountStatus === "classical" ? "starknet-classical" : undefined,
+    upgradedAt,
   };
+  const recorded = noteScheme === "starknet-pq" || noteScheme === "starknet-classical" ? noteScheme : undefined;
+  const schemeHint = !signed
+    ? undefined
+    : recorded
+      ?? (starknetSchemeForNote(`${item.label ?? ""} ${action}`, accountStatus) === "starknet-classical"
+        || (upgradedAt != null && time != null && time < upgradedAt)
+        ? "starknet-classical"
+        : accountStatus === "hybrid" && upgradedAt != null && time != null && time >= upgradedAt
+          ? "starknet-pq"
+          : accountStatus === "classical" ? "starknet-classical" : undefined);
+  return { ...draft, schemeHint };
 }
 
 async function clusterRpc<T>(url: string, method: string, params: unknown[]): Promise<T> {
@@ -130,17 +155,12 @@ async function signaturesFor(url: string, address: string): Promise<{ signature:
   return listed.map((row) => ({ ...row, blockTime: times.get(row.signature) ?? null }));
 }
 
-async function programsOfTx(url: string, signature: string): Promise<string[]> {
+async function inspectTx(url: string, signature: string): Promise<{ programs: string[]; vectorIxs: number[] }> {
   try {
-    const tx = await clusterRpc<{
-      transaction?: { message?: { accountKeys?: unknown[]; instructions?: { programId?: string }[] } };
-    } | null>(url, "getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1 }]);
-    const keys = tx?.transaction?.message?.accountKeys ?? [];
-    const fromKeys = keys.map((key) => (typeof key === "string" ? key : key && typeof key === "object" && "pubkey" in key ? String((key as { pubkey?: unknown }).pubkey ?? "") : "")).filter(Boolean);
-    const fromIx = (tx?.transaction?.message?.instructions ?? []).map((ix) => ix.programId ?? "").filter(Boolean);
-    return [...new Set([...fromKeys, ...fromIx])];
+    const tx = await clusterRpc<Parameters<typeof inspectSolanaTransaction>[0]>(url, "getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1 }]);
+    return inspectSolanaTransaction(tx);
   } catch {
-    return [];
+    return { programs: [], vectorIxs: [] };
   }
 }
 
@@ -171,20 +191,28 @@ async function loadSolanaChain(accountId: string, index: number, cluster: Solana
       for (const item of list) {
         if (seen.has(item.signature)) continue;
         seen.add(item.signature);
-        const programs = await programsOfTx(url, item.signature);
-        const mldsa = programs.includes("MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA");
+        const inspected = await inspectTx(url, item.signature);
+        const programs = inspected.programs;
         const vectorIx = programs.includes(VECTOR_PROGRAM_ID);
-        out.push({
+        const row: ActivitySourceItem = {
           id: item.signature,
           chain: "solana",
           cluster: "vector",
           time: item.blockTime ?? null,
           status: item.err ? "failed" : "confirmed",
-          action: vectorIx && !mldsa && overview.verifier === "ML-DSA-44" ? "Vector Migrate" : "Send",
-          summary: overview.verifier === "ML-DSA-44" ? "Vector" : "Vector · Ed25519",
+          action: "Send",
+          summary: "Vector",
           programs,
+          vectorIxs: inspected.vectorIxs,
           signedByAccount: vectorIx,
-          schemeHint: mldsa ? "mldsa" : "ed25519",
+        };
+        const migrate = isVectorMigrate(row);
+        const mldsa = !migrate && programs.includes(MLDSA44_VERIFIER_ID);
+        out.push({
+          ...row,
+          action: migrate ? "Vector Migrate" : "Send",
+          summary: migrate ? "Ed25519 to ML-DSA-44" : mldsa ? "Vector" : "Vector · Ed25519",
+          schemeHint: migrate ? "ed25519" : mldsa ? "mldsa" : "ed25519",
         });
       }
     }
@@ -197,7 +225,16 @@ async function loadSolanaChain(accountId: string, index: number, cluster: Solana
 async function loadStarknetChain(accountId: string): Promise<ActivitySourceItem[]> {
   const acc = await wallet.getAccount(accountId);
   const page = await wallet.accountHistory(accountId, 25);
-  return page.items.map((item) => fromStarknet(item, acc.status));
+  const notes = ((await store.getLocal("txNotes")) ?? []).filter((note) => note.accountId === accountId);
+  const noteByHash = new Map(notes.map((note) => {
+    try { return [BigInt(note.hash).toString(16), note] as const; } catch { return [note.hash.toLowerCase(), note] as const; }
+  }));
+  const upgradedAt = acc.upgradedAt ?? upgradeTimeFromStarknetHistory(page.items);
+  return page.items.map((item) => {
+    let note;
+    try { note = noteByHash.get(BigInt(item.hash).toString(16)); } catch { note = noteByHash.get(item.hash.toLowerCase()); }
+    return fromStarknet(item, acc.status, upgradedAt, note?.schemeHint);
+  });
 }
 
 export async function activityFeed(accountId: string, index: number, filter: ActivityFilter = "all"): Promise<ActivityFeedResult & {
@@ -210,25 +247,38 @@ export async function activityFeed(accountId: string, index: number, filter: Act
   let solanaLocal: ActivitySourceItem[] = [];
   try {
     const recorded = await solana.listSolanaActivity(accountId);
-    solanaLocal = recorded.map((row) => localFromSolana(row, cluster === "edgenet" || cluster === "vector" ? "mainnet-beta" : cluster));
+    solanaLocal = recorded.map((row) => localFromSolana(row, cluster));
   } catch { /* local vault sends still load from walletActivity below */ }
 
   const notes = ((await store.getLocal("txNotes")) ?? []).filter((note) => note.accountId === accountId);
   let accountStatus: ActivitySourceItem["accountStatus"];
-  try { accountStatus = (await wallet.getAccount(accountId)).status; } catch { accountStatus = undefined; }
-  const starknetNotes: ActivitySourceItem[] = notes.map((note) => ({
-    id: note.hash,
-    chain: "starknet" as const,
-    starknetNetwork: starknetNetworkOf(IS_MAINNET),
-    time: note.at,
-    status: "pending" as const,
-    action: actionFromStarknet(note.kind ?? "call", note.label),
-    summary: note.label,
-    local: true,
-    signedByAccount: true,
-    accountStatus,
-    schemeHint: accountStatus === "hybrid" ? "starknet-pq" as const : accountStatus === "classical" ? "starknet-classical" as const : undefined,
-  }));
+  let upgradedAt: number | undefined;
+  try {
+    const acc = await wallet.getAccount(accountId);
+    accountStatus = acc.status;
+    upgradedAt = acc.upgradedAt;
+  } catch { accountStatus = undefined; }
+  const starknetNotes: ActivitySourceItem[] = notes.map((note) => {
+    const action = actionFromStarknet(note.kind ?? "call", note.label);
+    const schemeHint = note.schemeHint
+      ?? (upgradedAt != null && note.at < upgradedAt
+        ? "starknet-classical" as const
+        : starknetSchemeForNote(note.label, note.accountStatus ?? (upgradedAt != null ? accountStatus : undefined)));
+    return {
+      id: note.hash,
+      chain: "starknet" as const,
+      starknetNetwork: starknetNetworkOf(IS_MAINNET),
+      time: note.at,
+      status: "pending" as const,
+      action,
+      summary: note.label,
+      local: true,
+      signedByAccount: true,
+      accountStatus: note.accountStatus ?? accountStatus,
+      upgradedAt,
+      schemeHint,
+    };
+  });
 
   const local = [...solanaLocal, ...localRows.map(localFromWallet), ...starknetNotes];
 

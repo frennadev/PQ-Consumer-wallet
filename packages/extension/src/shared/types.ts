@@ -18,6 +18,8 @@ export interface StoredAccount {
   verified: boolean;
   /** Created by this wallet (plain OZ account, deployed then migrated). */
   createdHere?: boolean;
+  /** Unix milliseconds when this account became hybrid. Used so pre-upgrade history stays unbadged. */
+  upgradedAt?: number;
 }
 
 export interface Settings {
@@ -225,6 +227,9 @@ export interface TxNote {
   to?: string;
   /** Swap: the token bought. */
   inToken?: string;
+  /** Signing scheme at the moment this wallet sent the transaction. */
+  schemeHint?: "starknet-pq" | "starknet-classical";
+  accountStatus?: "undeployed" | "classical" | "hybrid";
 }
 
 /** A recipient this account sent to before (from the wallet's own notes). */

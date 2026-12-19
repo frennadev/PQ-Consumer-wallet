@@ -835,8 +835,9 @@ export async function signatureStatus(signature: string): Promise<{ status: "pen
 }
 
 async function rememberSolanaActivity(item: SolanaActivity) {
+  const row = { ...item, cluster: item.cluster ?? await cluster() };
   const list = (await store.getLocal("solanaActivity")) ?? [];
-  const next = [...list.filter((row) => row.signature !== item.signature), item].slice(-20);
+  const next = [...list.filter((saved) => saved.signature !== row.signature), row].slice(-20);
   await store.setLocal("solanaActivity", next);
   if (item.kind !== "send" || !item.to) return;
   const recents = (await store.getLocal("solanaRecents")) ?? [];

@@ -2,8 +2,9 @@
 // Pure: no network and no storage. Badges come only from real scheme metadata.
 
 import { SOLANA_PROGRAM_ID, type SolanaCluster } from "./solana-net.js";
-import { MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
+import { ED25519_VERIFIER_ID, MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
 import { IS_MAINNET } from "./network.js";
+import { b58decode } from "./solana-vault.js";
 
 export type ActivityChain = "solana" | "starknet";
 export type ActivityFilter = "all" | "solana" | "starknet";
@@ -32,7 +33,14 @@ export interface ActivitySourceItem {
   /** True when this account signed the transaction. Incoming transfers stay false. */
   signedByAccount?: boolean;
   accountStatus?: "undeployed" | "classical" | "hybrid";
+  /** First bytes of Vector program instructions, including inner ones. Migrate is 7. */
+  vectorIxs?: number[];
+  /** Unix milliseconds of the Starknet hybrid upgrade, when known. */
+  upgradedAt?: number;
 }
+
+/** Vector `Migrate` instruction discriminator. Signed by the outgoing Ed25519 key. */
+export const VECTOR_MIGRATE_IX = 7;
 
 export interface ActivityItem extends ActivitySourceItem {
   statusLabel: ActivityStatusLabel;
@@ -91,9 +99,43 @@ function vaultVerified(item: ActivitySourceItem): boolean {
 }
 
 function vectorMldsa(item: ActivitySourceItem): boolean {
+  if (isVectorMigrate(item)) return false;
+  if (item.schemeHint === "ed25519") return false;
   if (item.schemeHint === "mldsa") return true;
   const programs = programsOf(item);
   return programs.includes(MLDSA44_VERIFIER_ID);
+}
+
+/**
+ * Vector `migrate()` includes the ML-DSA-44 verifier in its account keys, but the
+ * outgoing Ed25519 key signs it. Discriminator 7, a Vector Migrate label, or both
+ * verifiers in the same transaction identify it.
+ */
+export function isVectorMigrate(item: ActivitySourceItem): boolean {
+  if (item.action === "Vector Migrate") return true;
+  if ((item.vectorIxs ?? []).includes(VECTOR_MIGRATE_IX)) return true;
+  const programs = programsOf(item);
+  return programs.includes(MLDSA44_VERIFIER_ID) && programs.includes(ED25519_VERIFIER_ID);
+}
+
+const PRE_UPGRADE_STARKNET = /deployed account|sponsored deploy|registered keys|register keys|hybrid upgrade|sponsored upgrade|starknet upgrade/i;
+
+/** Deploy, key registration, and the hybrid upgrade itself are ECDSA, even after the account is hybrid. */
+export function isPreUpgradeStarknet(item: Pick<ActivitySourceItem, "action" | "summary" | "schemeHint" | "time" | "upgradedAt">): boolean {
+  if (item.schemeHint === "starknet-classical") return true;
+  if (PRE_UPGRADE_STARKNET.test(`${item.action} ${item.summary ?? ""}`)) return true;
+  if (item.upgradedAt != null && item.time != null && item.time < item.upgradedAt) return true;
+  return false;
+}
+
+export function starknetSchemeForNote(label: string, status?: ActivitySourceItem["accountStatus"]): "starknet-pq" | "starknet-classical" {
+  if (PRE_UPGRADE_STARKNET.test(label) || /returned to classical/i.test(label)) return "starknet-classical";
+  return status === "hybrid" ? "starknet-pq" : "starknet-classical";
+}
+
+/** Saved cluster wins. Legacy Solana rows without a network fall back to the cluster selected now. */
+export function clusterOfLocalSolana(saved: SolanaCluster | undefined, current: SolanaCluster): SolanaCluster {
+  return saved ?? current;
 }
 
 /**
@@ -102,8 +144,14 @@ function vectorMldsa(item: ActivitySourceItem): boolean {
  */
 export function classifyPq(item: ActivitySourceItem): { badge: PqBadge | null; scheme: SchemeLabel } {
   if (item.chain === "starknet") {
-    const hybrid = item.accountStatus === "hybrid" || item.schemeHint === "starknet-pq";
-    if (hybrid && item.signedByAccount && item.schemeHint !== "starknet-classical") {
+    if (!item.signedByAccount || isPreUpgradeStarknet(item)) {
+      return { badge: null, scheme: "Starknet" };
+    }
+    if (item.schemeHint === "starknet-pq") {
+      return { badge: "Starknet PQ", scheme: "Starknet PQ" };
+    }
+    const afterUpgrade = item.upgradedAt != null && item.time != null && item.time >= item.upgradedAt;
+    if (item.accountStatus === "hybrid" && afterUpgrade) {
       return { badge: "Starknet PQ", scheme: "Starknet PQ" };
     }
     return { badge: null, scheme: "Starknet" };
@@ -121,7 +169,8 @@ export function classifyPq(item: ActivitySourceItem): { badge: PqBadge | null; s
   }
 
   if (cluster === "vector") {
-    if (vectorMldsa(item) && item.action !== "Vector Migrate") {
+    if (isVectorMigrate(item)) return { badge: null, scheme: "Ed25519" };
+    if (vectorMldsa(item)) {
       return { badge: "ML-DSA-44", scheme: "ML-DSA-44" };
     }
     return { badge: null, scheme: "Ed25519" };
@@ -193,6 +242,8 @@ function richer(a: ActivitySourceItem, b: ActivitySourceItem): ActivitySourceIte
     local: !!(a.local || b.local),
     cluster: a.cluster || b.cluster,
     starknetNetwork: a.starknetNetwork || b.starknetNetwork,
+    vectorIxs: [...new Set([...(a.vectorIxs ?? []), ...(b.vectorIxs ?? [])])],
+    upgradedAt: a.upgradedAt ?? b.upgradedAt,
   };
 }
 
@@ -213,14 +264,15 @@ export function mergeActivity(groups: ActivitySourceItem[][], now = Date.now()):
     return (b.time ?? 0) - (a.time ?? 0);
   });
   return merged.map((row) => {
-    const pq = classifyPq(row);
+    const labeled = row.cluster === "vector" && isVectorMigrate(row) ? { ...row, action: "Vector Migrate" } : row;
+    const pq = classifyPq(labeled);
     return {
-      ...row,
-      statusLabel: statusLabel(row.status),
+      ...labeled,
+      statusLabel: statusLabel(labeled.status),
       badge: pq.badge,
       scheme: pq.scheme,
-      explorerUrl: explorerUrl(row),
-      when: relativeWhen(row.time, now),
+      explorerUrl: explorerUrl(labeled),
+      when: relativeWhen(labeled.time, now),
     };
   });
 }
@@ -258,6 +310,74 @@ export function assembleActivityFeed(input: {
 
 export function starknetNetworkOf(isMainnet = IS_MAINNET): StarknetNet {
   return isMainnet ? "mainnet" : "sepolia";
+}
+
+interface ParsedSolIx {
+  program?: string;
+  programId?: string;
+  programIdIndex?: number;
+  data?: string | number[];
+}
+
+interface ParsedSolTx {
+  transaction?: { message?: { accountKeys?: unknown[]; instructions?: ParsedSolIx[] } };
+  meta?: { innerInstructions?: { instructions?: ParsedSolIx[] }[] | null } | null;
+}
+
+function keyAt(keys: unknown[] | undefined, index: number): string {
+  const row = keys?.[index];
+  if (typeof row === "string") return row;
+  if (row && typeof row === "object" && "pubkey" in row) return String((row as { pubkey?: unknown }).pubkey ?? "");
+  return "";
+}
+
+function ixProgram(ix: ParsedSolIx, keys: unknown[] | undefined): string {
+  if (ix.programId) return ix.programId;
+  if (typeof ix.programIdIndex === "number") return keyAt(keys, ix.programIdIndex);
+  return "";
+}
+
+function ixData(data: ParsedSolIx["data"]): Uint8Array | null {
+  if (!data) return null;
+  if (Array.isArray(data)) return Uint8Array.from(data.filter((n) => Number.isInteger(n) && n >= 0 && n <= 255));
+  if (typeof data !== "string" || !data) return null;
+  try { return b58decode(data); } catch { return null; }
+}
+
+/** Program ids and Vector instruction discriminators from a jsonParsed getTransaction result. */
+export function inspectSolanaTransaction(tx: ParsedSolTx | null | undefined): { programs: string[]; vectorIxs: number[] } {
+  const message = tx?.transaction?.message;
+  const keys = message?.accountKeys ?? [];
+  const instructions = [
+    ...(message?.instructions ?? []),
+    ...(tx?.meta?.innerInstructions ?? []).flatMap((group) => group.instructions ?? []),
+  ];
+  const programs = new Set<string>();
+  for (const key of keys) {
+    const id = typeof key === "string" ? key : key && typeof key === "object" && "pubkey" in key ? String((key as { pubkey?: unknown }).pubkey ?? "") : "";
+    if (id) programs.add(id);
+  }
+  const vectorIxs: number[] = [];
+  for (const ix of instructions) {
+    const program = ixProgram(ix, keys);
+    if (program) programs.add(program);
+    if (program !== VECTOR_PROGRAM_ID) continue;
+    const data = ixData(ix.data);
+    if (data && data.length) vectorIxs.push(data[0]!);
+  }
+  return { programs: [...programs], vectorIxs };
+}
+
+export function upgradeTimeFromStarknetHistory(items: { label?: string; time?: number | null; summary?: string; action?: string }[]): number | undefined {
+  let latest: number | undefined;
+  for (const item of items) {
+    const text = `${item.label ?? ""} ${item.summary ?? ""} ${item.action ?? ""}`;
+    if (!/hybrid upgrade|registered keys|sponsored upgrade/i.test(text)) continue;
+    if (item.time == null || !Number.isFinite(item.time) || item.time <= 0) continue;
+    const ms = item.time < 1e12 ? item.time * 1000 : item.time;
+    latest = latest == null ? ms : Math.max(latest, ms);
+  }
+  return latest;
 }
 
 export { VECTOR_PROGRAM_ID };
