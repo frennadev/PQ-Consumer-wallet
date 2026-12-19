@@ -19,12 +19,14 @@ function solText(lamports: string): string {
   return (n / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
-export function SolanaNetToggle({ cluster, onPick }: { cluster: SolanaCluster | undefined; onPick: (next: "mainnet-beta" | "edgenet") => void }) {
+export function SolanaNetToggle({ cluster, onPick }: { cluster: SolanaCluster | undefined; onPick: (next: "mainnet-beta" | "edgenet" | "vector") => void }) {
   const edgenet = cluster === "edgenet";
+  const vector = cluster === "vector";
   return (
-    <div class="chain-switch chain-switch--two" role="group" aria-label="Solana network">
-      <button type="button" aria-pressed={!edgenet && cluster !== "devnet"} onClick={() => { if (edgenet || cluster === "devnet") onPick("mainnet-beta"); }}>Mainnet</button>
+    <div class="chain-switch" role="group" aria-label="Solana network">
+      <button type="button" aria-pressed={!edgenet && !vector && cluster !== "devnet"} onClick={() => { if (edgenet || vector || cluster === "devnet") onPick("mainnet-beta"); }}>Mainnet</button>
       <button type="button" aria-pressed={edgenet} onClick={() => { if (!edgenet) onPick("edgenet"); }}>Edgenet</button>
+      <button type="button" aria-pressed={vector} onClick={() => { if (!vector) onPick("vector"); }}>Vector</button>
     </div>
   );
 }
@@ -89,7 +91,7 @@ export function EdgenetHome({
   const [tray, setTray] = useState(false);
   const [sending, setSending] = useState(false);
   const [receiving, setReceiving] = useState(false);
-  const switchNet = async (next: "mainnet-beta" | "edgenet") => {
+  const switchNet = async (next: "mainnet-beta" | "edgenet" | "vector") => {
     await rpc("setSettings", { settings: { solanaCluster: next } });
     await reload();
   };

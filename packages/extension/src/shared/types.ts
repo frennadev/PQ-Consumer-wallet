@@ -25,8 +25,8 @@ export interface Settings {
   rpcUrls: string[];
   /** Which chain the wallet opens on. Solana is the default. */
   activeChain?: "solana" | "starknet";
-  /** Solana cluster. Mainnet is the default. Edgenet is the ML-DSA-44 testnet. Devnet stays for older tests. */
-  solanaCluster?: "mainnet-beta" | "devnet" | "edgenet";
+  /** Solana cluster. Mainnet is the default. Edgenet is the ML-DSA-44 testnet. Vector is the opt-in Devnet prototype. Devnet stays for older tests. */
+  solanaCluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector";
   /** Fee-paying relayer. Empty until one is deployed. https, or http on localhost. */
   relayerUrl?: string;
 }

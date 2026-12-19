@@ -1086,3 +1086,19 @@ button.asset--pick:focus-visible { outline: 2px solid var(--focus); outline-offs
 .holder-card__balance { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
 .holder-card__tier { font-size: 13px; font-weight: 700; color: var(--violet); }
 .holder-card p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.vector-kicker { margin: 0 0 8px; font-size: 13px; font-weight: 800; line-height: 1.35; color: var(--warning); overflow-wrap: anywhere; }
+.vector-home .notice > span { min-width: 0; }
+.vector-programs { margin: 0 0 10px; }
+.vector-card { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.vector-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vector-card__head h2 { margin: 0; }
+.vector-facts { display: flex; flex-direction: column; gap: 8px; }
+.vector-fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vector-fact span { font-size: 11px; font-weight: 700; color: var(--muted); }
+.vector-fact b { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
+.vector-fact a { font-size: 12px; font-weight: 700; }
+.vector-balances { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 0; font-size: 12px; color: var(--muted); }
+.vector-balances b { color: var(--text); }
+.vector-home .stack { margin-bottom: 14px; }
+.vector-home .stack h2 { margin-bottom: 2px; }
+.vector-rotate .btn { font-weight: 800; }

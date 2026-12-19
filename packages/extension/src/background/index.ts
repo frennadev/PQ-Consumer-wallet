@@ -13,6 +13,7 @@ import { findTokens } from "./discover.js";
 import * as staking from "./staking-chain.js";
 import * as solana from "./solana.js";
 import * as edgenet from "./edgenet.js";
+import * as vector from "./vector.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -219,6 +220,12 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   edgenetPrepare: ({ index, to, sol }) => edgenet.edgenetPrepare(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
   edgenetSend: ({ holdId }) => edgenet.edgenetSend(String(holdId ?? "")),
   edgenetDrop: ({ holdId }) => { edgenet.edgenetDrop(String(holdId ?? "")); return true; },
+  vectorOverview: ({ index }) => vector.vectorOverview(Number(index) || 0),
+  vectorAirdrop: ({ index }) => vector.vectorAirdrop(Number(index) || 0),
+  vectorFund: ({ index, sol }) => vector.vectorFund(Number(index) || 0, String(sol ?? "")),
+  vectorInitialize: ({ index }) => vector.vectorInitialize(Number(index) || 0),
+  vectorTransfer: ({ index, to, sol }) => vector.vectorTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
+  vectorMigrate: ({ index }) => vector.vectorMigrate(Number(index) || 0),
   solanaHistory: ({ accountId, index }) => solana.vaultHistory(String(accountId ?? ""), Number(index) || 0),
   solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken(Number(index) || 0, String(accountId ?? ""), String(mint ?? "")),
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),

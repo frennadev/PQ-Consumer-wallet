@@ -84,7 +84,8 @@ async function compileSigned(args: {
   signUser: boolean;
   compile: (ctx: { feePayer: Uint8Array; user: Uint8Array; blockhash: Uint8Array; datas: Uint8Array[] }) => Uint8Array;
 }): Promise<Uint8Array> {
-  if ((await cluster()) === "edgenet") throw new Error("Switch to Solana Mainnet to use the vault.");
+  const net = await cluster();
+  if (net === "edgenet" || net === "vector") throw new Error("Switch to Solana Mainnet to use the vault.");
   const [genesis, block, info] = await Promise.all([
     rpc<string>("getGenesisHash", []),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]),
@@ -1210,7 +1211,8 @@ export function recoverSignerLeftover(index = 0, accountId = ""): Promise<{ swep
 
 async function sweepSigner(index: number, accountId: string): Promise<{ swept: boolean }> {
   try {
-    if ((await cluster()) === "edgenet") return { swept: false };
+    const net = await cluster();
+    if (net === "edgenet" || net === "vector") return { swept: false };
     if (!(await isUnlocked())) return { swept: false };
     const rec = await vaultRecord(accountId, index);
     const overview = await solanaOverview(rec.identityIndex, accountId);

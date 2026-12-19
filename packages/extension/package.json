@@ -13,12 +13,14 @@
     "build:mainnet": "PQ_NETWORK=SN_MAIN node build.mjs"
   },
   "dependencies": {
+    "@blueshift-gg/vector": "0.2.0-rc.1",
     "@fontsource-variable/manrope": "5.3.2",
     "@fontsource/ibm-plex-mono": "5.3.2",
     "@noble/curves": "1.6.0",
     "@noble/hashes": "1.6.1",
     "@pq-vault/kit": "0.1.0",
     "@scure/bip39": "1.6.0",
+    "@solana/web3.js": "3.2.1",
     "preact": "10.25.1",
     "qrcode": "1.5.4",
     "starknet": "10.8.0"

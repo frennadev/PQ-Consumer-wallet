@@ -12,8 +12,9 @@ import { isZeroRaw, totalCaption, type ChainPhase, type PortfolioAsset } from ".
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
-import { SOLANA_CLUSTERS, WSOL, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
+import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
 import { EdgenetHome, SolanaNetToggle } from "./edgenet.js";
+import { VectorHome } from "./vector.js";
 import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import { AETHER_MINT, HOLDER_COPY, formatRaw } from "../../../relayer/src/tiers.js";
@@ -559,6 +560,9 @@ export function SolanaHome(props: {
   if (props.state.settings.solanaCluster === "edgenet") {
     return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
   }
+  if (props.state.settings.solanaCluster === "vector") {
+    return <VectorHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
+  }
   return <SolanaVaultHome {...props} />;
 }
 
@@ -670,7 +674,7 @@ function SolanaVaultHome({
     rpc<{ from: string; vault: string } | null>("solanaProtectReminder", { accountId: id }).then((row) => { if (live) setReminder(row); }).catch(() => {});
     return () => { live = false; };
   }, [selected?.id, refresh, importing]);
-  const solanaNetwork = state.settings.solanaCluster === "devnet" ? "testnet" : "mainnet";
+  const solanaNetwork = clusterEntersMainnetUsd(solanaClusterOf(state.settings.solanaCluster)) ? "mainnet" : "testnet";
   const solanaPhase: ChainPhase = overview?.unreadable ? "error" : overview ? "ready" : err ? "error" : "loading";
   const portfolio = useHomePortfolio({
     account: selected,
