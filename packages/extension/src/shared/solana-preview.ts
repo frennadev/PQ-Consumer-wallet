@@ -210,6 +210,8 @@ export interface InspectContext {
   mints?: Record<string, MintMeta>;
   /** Wallet address, so a close that pays this wallet can be told apart from a sweep. */
   owner?: string;
+  /** The vault's SOL purse. It is the same wallet. */
+  purse?: string | null;
 }
 
 function tokenAmountPhrase(account: string | null, amount: bigint | null, ctx: InspectContext, decimalsHint?: number): string {
@@ -273,7 +275,7 @@ export function inspectInstructions(instructions: ParsedIx[], ctx: InspectContex
     }
     if (op === 9) {
       const dest = keyAt(ix, 1);
-      const self = !!ctx.owner && dest === ctx.owner;
+      const self = !!dest && (dest === ctx.owner || dest === ctx.purse);
       warnings.push({
         level: "warn",
         code: "close-account",
@@ -332,8 +334,13 @@ function purseInvolved(purse: string, transactions: ParsedTx[], pre: Record<stri
   return false;
 }
 
-/** The wallet, its purse when present or named, its token accounts, and associated accounts this transaction creates for it. */
-export function watchedAccounts(owner: string, transactions: ParsedTx[], pre: Record<string, PreviewAccount | null>, purse?: string | null): string[] {
+/**
+ * The wallet, its purse when present or named, its token accounts, and associated accounts this
+ * transaction creates for it. In a vault wrap the app's instructions are packed inside one vault
+ * instruction, so every writable token account, or account that does not exist yet, is watched
+ * and its owner is read after the run.
+ */
+export function watchedAccounts(owner: string, transactions: ParsedTx[], pre: Record<string, PreviewAccount | null>, purse?: string | null, wrapped = false): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (address: string | null | undefined) => {
@@ -345,6 +352,14 @@ export function watchedAccounts(owner: string, transactions: ParsedTx[], pre: Re
   const derived = purse === undefined ? purseForVault(owner) : purse;
   if (derived && derived !== owner && purseInvolved(derived, transactions, pre)) add(derived);
   for (const tx of transactions) {
+    if (wrapped) {
+      for (const ix of tx.instructions) for (const account of ix.accounts) {
+        const address = b58encode(account.key);
+        if (!account.writable || !Object.prototype.hasOwnProperty.call(pre, address)) continue;
+        const before = pre[address];
+        if (!before || readTokenAccount(before.program, before.data)) add(address);
+      }
+    }
     for (const ix of tx.instructions) {
       if (b58encode(ix.program) !== ATA_PROGRAM || ix.accounts.length < 3) continue;
       if (keyAt(ix, 2) === owner) add(keyAt(ix, 1));
@@ -355,6 +370,18 @@ export function watchedAccounts(owner: string, transactions: ParsedTx[], pre: Re
     }
   }
   return out;
+}
+
+/** SOL the fee payer sends to this wallet to keep the purse above rent. It is not the app paying the user. */
+function sponsorTopUp(tx: ParsedTx, wallet: string[]): bigint {
+  const payer = b58encode(tx.feePayer);
+  if (wallet.includes(payer)) return 0n;
+  let total = 0n;
+  for (const ix of tx.instructions) {
+    if (b58encode(ix.program) !== SYSTEM_PROGRAM || ix.data.length !== 12 || u32(ix.data, 0) !== 2) continue;
+    if (keyAt(ix, 0) === payer && wallet.includes(keyAt(ix, 1) ?? "")) total += u64(ix.data, 4);
+  }
+  return total;
 }
 
 function hasPost(post: Record<string, PreviewAccount | null> | undefined, address: string): boolean {
@@ -499,21 +526,28 @@ export function previewTransactions(args: {
   mints?: Record<string, MintMeta>;
   /** Derived purse. Omit to derive it from the vault address. */
   purse?: string | null;
+  /** The transactions are the vault wraps the wallet sends, paid for by the relayer. */
+  wrapped?: boolean;
+  /** The app's own transactions, read for warnings only. */
+  requested?: ParsedTx[];
 }): SignPreview {
   const mints = args.mints ?? {};
   const owner = args.owner;
   const purse = args.purse === undefined ? (owner ? purseForVault(owner) : null) : args.purse;
-  const watched = owner ? watchedAccounts(owner, args.transactions, args.pre, purse) : [];
+  const watched = owner ? watchedAccounts(owner, args.transactions, args.pre, purse, args.wrapped) : [];
+  const wallet = purse ? [owner, purse] : [owner];
   const purseWatched = !!purse && watched.includes(purse);
   const instructions: ParsedIx[] = [];
-  for (const tx of args.transactions) instructions.push(...tx.instructions);
+  for (const tx of [...(args.requested ?? []), ...args.transactions]) instructions.push(...tx.instructions);
   for (const sim of args.simulations) if (sim.inner?.length) instructions.push(...sim.inner);
-  const staticWarnings = inspectInstructions(instructions, { accounts: accountMints(args.pre), mints, owner });
+  const staticWarnings = inspectInstructions(instructions, { accounts: accountMints(args.pre), mints, owner, purse });
 
   if (!args.transactions.length) {
     return finish("unavailable", [], 0n, false, false, [...staticWarnings, unavailableWarning()]);
   }
 
+  // The relayer pays for a vault wrap, so no network fee comes out of this wallet.
+  const sponsored = !!args.wrapped && args.transactions.every((tx) => !wallet.includes(b58encode(tx.feePayer)));
   const unavailable = args.simulations.length !== args.transactions.length
     || args.simulations.some((sim) => sim.unavailable);
   let fee = 0n;
@@ -524,7 +558,7 @@ export function previewTransactions(args: {
   const revertNotes: string[] = [];
 
   args.transactions.forEach((tx, index) => {
-    const part = networkFee(tx);
+    const part = sponsored ? { lamports: 0n, priorityLamports: 0n } : networkFee(tx);
     fee += part.lamports;
     if (part.priorityLamports > 0n) priority = true;
     const sim = args.simulations[index];
@@ -542,7 +576,7 @@ export function previewTransactions(args: {
     const userPays = feePayer === owner || (!!purseWatched && feePayer === purse);
     const preLamports = combinedSolLamports(args.pre, owner, purseWatched ? purse : null);
     const postLamports = combinedSolLamports(sim.post, owner, purseWatched ? purse : null);
-    let solDelta = postLamports - preLamports;
+    let solDelta = postLamports - preLamports - (args.wrapped ? sponsorTopUp(tx, wallet) : 0n);
     if (userPays) {
       solDelta += part.lamports;
       feeSeparated = true;
@@ -560,7 +594,7 @@ export function previewTransactions(args: {
 
   const revertWarnings = revertNotes.map((text): PreviewWarning => ({ level: "danger", code: "simulation-revert", highSeverity: true, text }));
   if (unavailable || incomplete) {
-    return finish("unavailable", [], fee, priority, false, [...staticWarnings, ...revertWarnings, unavailableWarning()]);
+    return finish("unavailable", [], fee, priority, false, [...staticWarnings, ...revertWarnings, unavailableWarning()], sponsored);
   }
 
   const changes = toChanges(totals, mints);
@@ -579,7 +613,7 @@ export function previewTransactions(args: {
     }
     warnings.push(...drainWarnings(changes, balances));
   }
-  return finish(status, changes, fee, priority, feeSeparated, dedupeWarnings(warnings));
+  return finish(status, changes, fee, priority, feeSeparated, dedupeWarnings(warnings), sponsored);
 }
 
 function unavailableWarning(): PreviewWarning {
@@ -593,6 +627,7 @@ function finish(
   priority: boolean,
   feeSeparated: boolean,
   warnings: PreviewWarning[],
+  sponsored = false,
 ): SignPreview {
   const ordered = dedupeWarnings(warnings).sort((a, b) => {
     if (a.level !== b.level) return a.level === "danger" ? -1 : 1;
@@ -605,7 +640,7 @@ function finish(
     status,
     changes,
     feeLamports: fee,
-    feeText: fee > 0n ? amountText(fee, 9, "SOL") : "",
+    feeText: sponsored ? "Paid by the relayer" : fee > 0n ? amountText(fee, 9, "SOL") : "",
     feeNote: notes.join(" "),
     priorityFee: priority,
     warnings: ordered,

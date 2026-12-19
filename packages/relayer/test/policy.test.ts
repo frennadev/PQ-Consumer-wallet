@@ -363,6 +363,9 @@ describe("rpc proxy", () => {
     expect(forwarded.method).toBe("simulateTransaction");
     expect(forwarded.params[0]).toBe(v1);
     expect(forwarded.params[1].encoding).toBe("base64");
+    const many = await rpc.post({ jsonrpc: "2.0", id: 4, method: "getMultipleAccounts", params: [["vault", "purse"], { encoding: "base64" }] });
+    expect(many.status).toBe(200);
+    expect(JSON.parse(rpc.forwarded[5]).method).toBe("getMultipleAccounts");
     rpc.close();
   });
 

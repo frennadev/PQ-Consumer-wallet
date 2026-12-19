@@ -208,7 +208,7 @@ function App() {
       )}
       {req.kind === "solanaTx" && (
         <section class="stack">
-          <SolanaSignCard preview={signPreview} loading={!signReady} />
+          <SolanaSignCard preview={signPreview} loading={!signReady} swapFee={req.lines?.find((line) => line.label.startsWith("Aetherbase fee"))} />
           <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? "Both signatures. The relayer pays the fee." : friendlyError(req.note).text}</span></div>
           {req.lines?.length ? (
             <More summary="Wallet details">
@@ -396,7 +396,7 @@ function TypedTypes({ data }: { data: any }) {
 }
 
 /** Balance changes and warnings for a Solana transaction, while simulation is still running or after it returns. */
-function SolanaSignCard({ preview, loading }: { preview: SignPreviewJson | null; loading: boolean }) {
+function SolanaSignCard({ preview, loading, swapFee }: { preview: SignPreviewJson | null; loading: boolean; swapFee?: { label: string; value: string } }) {
   if (loading || !preview) {
     return (
       <section class="sign-preview" aria-busy="true" aria-label="Simulating transaction">
@@ -427,9 +427,15 @@ function SolanaSignCard({ preview, loading }: { preview: SignPreviewJson | null;
           </div>
         ))}
         {quiet && <p class="sign-empty">{NO_BALANCE_CHANGES}</p>}
+        {swapFee && (
+          <div class="sign-fee">
+            <span>{swapFee.label}</span>
+            <b>{swapFee.value}</b>
+          </div>
+        )}
         {preview.feeText && (
           <div class="sign-fee">
-            <span>Estimated network fee</span>
+            <span>{preview.feeLamports === "0" ? "Network fee" : "Estimated network fee"}</span>
             <b class="num">{preview.feeText}</b>
           </div>
         )}

@@ -245,7 +245,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaTxPreview: ({ id }) => {
     const req = dapp.getApproval(String(id ?? ""));
     if (!req || req.kind !== "solanaTx") throw new Error("no such request");
-    return solana.previewSolanaSign(req.vault || "", req.transactions ?? []);
+    return solana.previewSolanaSign(req.holdId || "", req.vault || "", req.transactions ?? []);
   },
   solanaSignHeld: ({ holdId }) => solana.signHeld(String(holdId ?? "")),
 
