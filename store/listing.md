@@ -21,31 +21,27 @@ Post-quantum wallet for Solana and Starknet. Adds a quantum-resistant second sig
 
 **Description:**
 
-AetherBase is a post-quantum wallet for Solana and Starknet. It adds a second, quantum-resistant signature (Falcon-512, a scheme selected by NIST) next to the usual one, so forging the usual signature alone is not enough to move your funds.
+AetherBase is a self-custodial post-quantum crypto wallet for Solana and Starknet.
 
-FEES
-- Solana swaps: AetherBase charges a fee of 0.8% of the swap. It is paid to AetherBase's own wallet, BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG, as part of the swap. This covers swaps you make in the wallet and swaps you make on jup.ag while connected with AetherBase.
-- The fee is lower if your wallet holds $AETHER: 0.5% from 0.1% of the supply, 0.25% from 0.5%, and no fee from 1%.
-- The wallet shows the fee before you approve a swap.
-- Solana network fees: AetherBase pays them on vault transactions, up to 20 a day, with no limit from 0.1% of the $AETHER supply.
-- Starknet: AetherBase adds no fee. You pay the Starknet network fee, and AVNU takes its own fee on swaps, which is shown in the quote.
-- Sending and receiving: AetherBase charges nothing.
+Key features:
+- Solana post-quantum vaults secured by hybrid Ed25519 + Falcon-512 signatures, with SOL and SPL token sends, built-in swaps, and dApp connections. A vault is a new address that you move funds into.
+- Starknet accounts with hybrid ECDSA + Falcon-512 signing. An existing account can be upgraded and keeps its address.
+- Unified Solana and Starknet portfolio balance on the home screen.
+- Pre-sign preview for Solana dApp transactions, showing simulated SOL and token balance changes before you approve. If a request cannot be simulated, the wallet tells you.
+- Optional Solana test network modes for trying ML-DSA-44 signatures with test SOL.
 
-SOLANA
-- Creates a vault that needs two signatures, Ed25519 and Falcon-512, for every transaction. The vault is a new address, so you move funds into it.
-- Sends SOL and tokens, and swaps through Jupiter.
-- Connects to Solana apps. Before you sign, the wallet simulates the transaction and shows what you send and receive.
+Fees and sponsorship:
+- Solana swaps include an AetherBase fee of 0.8%, paid to the AetherBase fee wallet (BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG). It drops to 0.5%, 0.25% or 0% if your wallet holds at least 0.1%, 0.5% or 1% of the $AETHER supply.
+- The fee applies to swaps made in the wallet and to swaps made on jup.ag while AetherBase is connected. In the wallet, the quote shows the fee percentage and amount. On jup.ag, the approval window shows the fee percentage. Both appear before you sign.
+- AetherBase adds no fee to Starknet swaps. AVNU, which runs them, takes its own fee, and it is shown in the quote.
+- AetherBase charges no fee to send or receive.
+- The AetherBase relayer pays the Solana network fee on vault transactions: 20 a day as standard, unlimited if you hold at least 0.1% of the $AETHER supply. Starknet network fees, and Solana rent for new token accounts, apply where needed.
 
-STARKNET
-- Upgrades the account you already have. Your address stays the same and your funds stay where they are. After the upgrade, transactions need your ECDSA signature and a Falcon-512 signature.
-- Restores accounts from 24 recovery words. Accounts made by Ready (Argent), Braavos, OKX, Xverse or OpenZeppelin-style wallets from the same words can be added by their address.
-- Shows your tokens, sends them, and swaps through AVNU. Each swap is simulated first, and nothing is signed unless only the token you sell leaves and at least the minimum arrives.
-- Connects to Starknet apps. Every request opens in the wallet's own window with what you send, what you receive, any allowance, and the network fee.
-- Rotates keys, and can return an account to a classical one.
+Your keys never leave your device. Keep your 24 recovery words offline, because anyone with them controls your funds.
 
-What it does not do: it protects how your account or vault authorizes transactions. It does not change bridges, other wallets, or the security of other contracts.
+**Note to reviewer** (paste on resubmission):
 
-Good to know: hybrid Starknet transactions cost more gas than ordinary ones. Keep your 24 words offline, because anyone with them controls your accounts. Your keys never leave your device.
+We updated the store description and the extension's summary to disclose the AetherBase swap fee: up to 0.8% on Solana swaps, reduced to as low as 0% by $AETHER holdings, paid to the AetherBase fee wallet. The fee applies to swaps made in the wallet and to swaps made on jup.ag while AetherBase is connected. The wallet's quote screen shows the fee percentage and amount, and the approval window for jup.ag swaps now shows the fee percentage, both before the user signs. We also removed "Same address, same funds, nothing to move", because Solana uses a new vault address.
 
 **Screenshots:** `store/out/images/screenshot-*.png` (1280×800).
 **Small promo tile:** `store/out/images/promo-small.png` (440×280).
