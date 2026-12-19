@@ -324,7 +324,7 @@ function EdgenetSend({ index, from, balance, onBack, onDone }: { index: number; 
           <p class="tx-state" role="status">
             {status === "confirmed" ? "Confirmed on Edgenet." : failed ? "Edgenet rejected this transaction." : "Waiting for Edgenet."}
           </p>
-          <div class="preview">
+          <div class="preview preview--plain">
             <div class="preview__row"><span>Signature</span><b>{sent.scheme}</b></div>
             <div class="preview__row"><span>Size</span><b>{sent.size}</b></div>
           </div>
@@ -344,7 +344,7 @@ function EdgenetSend({ index, from, balance, onBack, onDone }: { index: number; 
           <b class="summary__amount num">−{preview.amount}</b>
           <span class="summary__usd">Send test SOL</span>
         </div>
-        <section class="preview">
+        <section class="preview preview--plain">
           <div class="preview__row"><span>To</span><b><code title={preview.to}>{shortAddr(preview.to)}</code></b></div>
           <div class="preview__row"><span>From</span><b><code title={preview.address}>{shortAddr(preview.address)}</code></b></div>
           <div class="preview__row"><span>Signature</span><b>{preview.scheme}</b></div>
