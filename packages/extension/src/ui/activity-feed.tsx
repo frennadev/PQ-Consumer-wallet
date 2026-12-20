@@ -86,7 +86,6 @@ export function ActivityScreen({
   return (
     <main class="activity-screen">
       <Header title="Activity" onBack={onBack} />
-      <PopupTabs tab="activity" onHome={onBack} onActivity={() => {}} />
       <div class="balance-pills activity-pills" role="tablist" aria-label="Activity by network">
         {FILTERS.map((pill) => (
           <button type="button" role="tab" aria-selected={filter === pill.id} key={pill.id} onClick={() => setFilter(pill.id)}>

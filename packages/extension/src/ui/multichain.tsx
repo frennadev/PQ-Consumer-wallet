@@ -20,7 +20,7 @@ import { nothingToMove } from "../shared/solana-protect.js";
 import { aetherFeeLine } from "../shared/solana-swap.js";
 import { AETHER_MINT, HOLDER_COPY, formatRaw } from "../../../relayer/src/tiers.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, tokenActivity, usdText, usdToRaw,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, swapShortMessage, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 
@@ -100,6 +100,10 @@ interface HolderCard {
 
 function solscan(cluster: string, sig: string): string {
   return cluster === "Devnet" ? `https://solscan.io/tx/${sig}?cluster=devnet` : `https://solscan.io/tx/${sig}`;
+}
+
+function solscanAccount(cluster: string, address: string): string {
+  return cluster === "Devnet" ? `https://solscan.io/account/${address}?cluster=devnet` : `https://solscan.io/account/${address}`;
 }
 
 const SLIPPAGE = [
@@ -811,6 +815,10 @@ function SolanaVaultHome({
   const vaultChip = overview && !overview.unreadable ? (
     <span class={`chip chip--${vaultReady ? "two" : "none"}`} title={vaultReady ? "Ed25519 + Falcon-512 vault" : "No vault yet"}><LightBars lights={vaultReady ? "two" : "none"} />{vaultReady ? "Quantum-safe" : "Not protected"}</span>
   ) : null;
+  const starknetCanMove = !!selected && selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign;
+  const starknetTileCount = selected
+    ? (starknetCanMove ? 2 + (IS_MAINNET ? 1 : 0) : 0) + 1 + (selected.status !== "undeployed" ? 1 : 0)
+    : 0;
   return (
     <main class="home solana-home">
       <header class="topbar">
@@ -867,9 +875,9 @@ function SolanaVaultHome({
         status={view === "starknet" ? (selected ? <StatusChip a={selected} compact /> : null) : vaultChip}
         caption={totalCaption(portfolio.totals)}
         testnetHero={solanaNetwork === "testnet" ? { amount: solAmount || "—", unit: "SOL", label: `${cluster} · testnet` } : null}
-        address={addr && view === "starknet" ? (
+        address={addr ? (
           <span class="sky__addr">
-            <a href={EXPLORER_CONTRACT + addr} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(addr)}</code></a>
+            <a href={view === "starknet" ? EXPLORER_CONTRACT + addr : solscanAccount(cluster, addr)} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(addr)}</code></a>
             <Copy text={addr} bare />
           </span>
         ) : null}
@@ -918,20 +926,20 @@ function SolanaVaultHome({
         </section>
       )}
       {view === "starknet" && selected && (
-        <nav class="tiles" aria-label="Starknet actions">
-          {selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign && (
+        <nav class={`tiles tiles--${starknetTileCount}`} aria-label="Starknet actions">
+          {starknetCanMove && (
             <button type="button" class="tile tile--primary" onClick={() => onStarknetScreen?.("send")}>
               <span class="tile__icon"><Icon name="send" size={20} /></span>
               <span class="tile__text"><span class="tile__label">Send</span></span>
             </button>
           )}
-          {selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign && (
+          {starknetCanMove && (
             <button type="button" class="tile" onClick={() => onStarknetScreen?.("swap")}>
               <span class="tile__icon"><Icon name="swap" size={20} /></span>
               <span class="tile__text"><span class="tile__label">Swap</span></span>
             </button>
           )}
-          {IS_MAINNET && selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign && (
+          {IS_MAINNET && starknetCanMove && (
             <button type="button" class="tile" onClick={() => onStarknetScreen?.("stake")}>
               <span class="tile__icon"><Icon name="stake" size={20} /></span>
               <span class="tile__text"><span class="tile__label">Stake</span></span>
@@ -973,7 +981,7 @@ function SolanaVaultHome({
         )}
       </ul>
       {/* In the combined view the Starknet account card waits below the coins, so the first screen stays: balance, four actions, coins. */}
-      {view !== "starknet" && accountPanel}
+      {view === "all" && accountPanel}
       {showSol && overview && (
         <section class="holder-card" aria-label={HOLDER_COPY.symbol}>
           <div class="holder-card__top">
@@ -1057,7 +1065,7 @@ function SolanaVaultHome({
 const HIDDEN_LINES = new Set(["Action", "Amount", "You pay", "To"]);
 
 /** Rows a beginner does not need to decide; still one tap away under Details. */
-const TECH_LINES = new Set(["Scheme", "Signatures", "Rent", "Nonce", "Program", "Accounts"]);
+const TECH_LINES = new Set(["Scheme", "Signatures", "Nonce", "Program", "Accounts"]);
 
 export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmLabel = "Confirm" }: { preview: SolanaPreview; onSend: () => Promise<string>; onBack: () => void; onDone?: () => void; onRefresh?: () => void; confirmLabel?: string }) {
   const [err, setErr] = useState<string | null>(null);
@@ -1127,7 +1135,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
     );
   }
   return (
-    <main>
+    <main class="review-screen">
       <Header title="Review" onBack={reject} right={<span class="preview__cluster">Solana {preview.cluster}</span>} />
       {amount && (
         <div class="summary summary--small">
@@ -1176,7 +1184,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
           setSigning(true);
           setStrike((n) => n + 1);
           try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setSigning(false); }
-        }}>{signing ? "Signing…" : <>{confirmLabel}<small>{preview.signatures.length > 1 ? "Signed with both of your keys" : "Signed with your usual key"}</small></>}</Btn>
+        }}>{signing ? "Signing…" : <>{confirmLabel}<small>{preview.signatures.length > 1 ? "Signs with both of your keys" : "Signs with your usual key"}</small></>}</Btn>
       </div>
     </main>
   );
@@ -1413,6 +1421,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   const [err, setErr] = useState<string | null>(null);
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [quoting, setQuoting] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [now, setNow] = useState(Date.now());
   const gen = useRef(0);
   const usdc = SOLANA_CLUSTERS["mainnet-beta"].usdc;
@@ -1479,7 +1488,29 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
     return () => clearTimeout(timer);
   }, [quote?.at, short, raw]);
   if (preview) {
-    return <TxPreview preview={preview} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onRefresh={onRefresh} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} confirmLabel={preview.lines.some((line) => line.value === "Create the hybrid vault") ? "Create vault" : "Confirm"} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onRefresh={onRefresh} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+  }
+  const missing = overview?.exists === false && !overview.error;
+  const create = async () => {
+    setCreating(true); setErr(null);
+    try { setPreview(await rpc("solanaCreate", { index, accountId })); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setCreating(false); }
+  };
+  // No vault yet: one step on screen, not a form that cannot be used.
+  if (missing) {
+    return (
+      <main>
+        <Header title="Swap" onBack={onBack} />
+        <div class="setup__head setup__head--center">
+          <DiscPair lights="none" class="empty__art" />
+          <h1 class="display">Turn on protection<em>first.</em></h1>
+          <p class="muted">Swapping happens from your vault, and it is not set up yet. It takes one step, and you see the cost before you confirm.</p>
+        </div>
+        <Err msg={err} />
+        <Btn disabled={creating} onClick={create}>Create vault</Btn>
+      </main>
+    );
   }
   const fresh = quote ? quoteFresh(quote.at, Math.max(now, quote.at)) : false;
   const left = quote ? Math.max(0, Math.ceil((QUOTE_TTL_MS - (now - quote.at)) / 1000)) : 0;
@@ -1567,7 +1598,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
             </div>
           </section>
         </div>
-        {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{pay === "SOL" ? "Not enough SOL. Keep a little in the vault for network rent." : `Not enough ${payToken.symbol} for this swap.`}</span></p>}
+        {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{swapShortMessage(pay, payBalance, payToken.symbol)}</span></p>}
         {badAmount && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{`Use at most ${payToken.decimals} decimal places.`}</span></p>}
         {quote && copy && !short && (
           <>
