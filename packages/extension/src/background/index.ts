@@ -220,6 +220,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   edgenetHistory: ({ index }) => edgenet.edgenetHistory(Number(index) || 0),
   edgenetPrepare: ({ index, to, sol }) => edgenet.edgenetPrepare(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
   edgenetSend: ({ holdId }) => edgenet.edgenetSend(String(holdId ?? "")),
+  edgenetMigratePrepare: ({ index }) => edgenet.edgenetMigratePrepare(Number(index) || 0),
+  edgenetMigrateSend: ({ holdId }) => edgenet.edgenetMigrateSend(String(holdId ?? "")),
   edgenetDrop: ({ holdId }) => { edgenet.edgenetDrop(String(holdId ?? "")); return true; },
   vectorOverview: ({ index }) => vector.vectorOverview(Number(index) || 0),
   vectorAirdrop: ({ index }) => vector.vectorAirdrop(Number(index) || 0),

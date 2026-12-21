@@ -151,8 +151,14 @@ export function findVaultPda(identity: Uint8Array, programId = b58decode(SOLANA_
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 
-/** Associated token account for owner + mint. The token program defaults to classic SPL Token; pass Token-2022 when that program owns the mint. */
-export function associatedTokenAddress(owner: Uint8Array, mint: Uint8Array, tokenProgram?: Uint8Array): Uint8Array {
+/**
+ * Associated token account for owner + mint. The token program defaults to classic SPL Token;
+ * pass Token-2022 when that program owns the mint. `allowOwnerOffCurve` defaults to true so
+ * vault PDAs and ML-DSA-44 typed-signer addresses derive. Pass false to reject an off-curve owner.
+ */
+export function associatedTokenAddress(owner: Uint8Array, mint: Uint8Array, tokenProgram?: Uint8Array, allowOwnerOffCurve = true): Uint8Array {
+  if (owner.length !== 32) throw new Error("owner must be 32 bytes");
+  if (!allowOwnerOffCurve && !onCurve(owner)) throw new Error("owner is off curve");
   return findProgramAddress([owner, tokenProgram ?? b58decode(TOKEN_PROGRAM), mint], b58decode(ATA_PROGRAM)).address;
 }
 

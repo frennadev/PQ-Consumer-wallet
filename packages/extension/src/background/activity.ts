@@ -175,8 +175,8 @@ async function loadSolanaChain(accountId: string, index: number, cluster: Solana
       status: row.status,
       action: actionFromChainTitle(row.title, row.detail),
       summary: row.detail,
-      signedByAccount: /^Sent\b/i.test(row.title),
-      schemeHint: /^Sent\b/i.test(row.title) ? "mldsa" as const : undefined,
+      signedByAccount: /^Sent\b|^Migrate\b/i.test(row.title),
+      schemeHint: /^Sent\b|^Migrate\b/i.test(row.title) ? "mldsa" as const : undefined,
     }));
   }
   if (cluster === "vector") {

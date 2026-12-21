@@ -5,6 +5,7 @@ import { SOLANA_PROGRAM_ID, type SolanaCluster } from "./solana-net.js";
 import { ED25519_VERIFIER_ID, MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
 import { IS_MAINNET } from "./network.js";
 import { b58decode } from "./solana-vault.js";
+import { normalizeEdgenetTxId } from "@pq-vault/kit";
 
 export type ActivityChain = "solana" | "starknet";
 export type ActivityFilter = "all" | "solana" | "starknet";
@@ -83,7 +84,11 @@ export function explorerUrl(item: Pick<ActivitySourceItem, "id" | "chain" | "clu
     return `${mainnet ? "https://voyager.online/tx/" : "https://sepolia.voyager.online/tx/"}${id}`;
   }
   const cluster = item.cluster ?? "mainnet-beta";
-  if (cluster === "edgenet") return `${EDGENET_EXPLORER}${id}${EDGENET_CLUSTER}`;
+  if (cluster === "edgenet") {
+    let tx = id;
+    try { tx = normalizeEdgenetTxId(id); } catch { tx = id; }
+    return `${EDGENET_EXPLORER}${tx}${EDGENET_CLUSTER}`;
+  }
   if (cluster === "devnet" || cluster === "vector") return `https://explorer.solana.com/tx/${id}?cluster=devnet`;
   return `https://solscan.io/tx/${id}`;
 }
@@ -188,6 +193,7 @@ export function actionFromLocalSolana(kind: string, amount?: string): string {
   if (kind === "vector-migrate") return "Vector Migrate";
   if (kind === "vector-transfer") return "Send";
   if (kind === "edgenet-send") return "Send";
+  if (kind === "edgenet-migrate") return "Migrate";
   if (/protect/i.test(amount ?? "")) return "Protect";
   return "Send";
 }
@@ -208,6 +214,7 @@ export function actionFromChainTitle(title: string, detail?: string): string {
   const text = `${title} ${detail ?? ""}`;
   if (/protect/i.test(text)) return "Protect";
   if (/vector migrate|migrat/i.test(text) && /vector/i.test(text)) return "Vector Migrate";
+  if (/migrat/i.test(text) && /ml-dsa-44|edgenet/i.test(text)) return "Migrate";
   if (/swap/i.test(text)) return "Swap";
   if (/received/i.test(text)) return "Receive";
   if (/sent/i.test(text)) return "Send";
