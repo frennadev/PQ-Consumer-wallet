@@ -36,7 +36,8 @@ const extraHosts = [originOf(SOLANA_RPC, "PQ_SOLANA_RPC"), originOf(RELAYER_URL,
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 // static/ holds the pages, styles, manifest and the AetherBase icons and mark.
-cpSync(resolve(here, "static"), out, { recursive: true });
+// Provenance sidecars (art/*.webp.json) record how each raster was made; they stay in the repo, not the package.
+cpSync(resolve(here, "static"), out, { recursive: true, filter: (src) => !src.endsWith(".webp.json") });
 if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";

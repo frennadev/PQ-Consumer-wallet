@@ -1,135 +1,152 @@
 ---
 name: AetherBase Wallet
-description: Post-quantum upgrade wallet for Starknet; each account is a patch of polar night, its protection the light in it.
+description: Post-quantum upgrade wallet for Starknet and Solana; a sealed glass vault whose protection is the violet light inside it.
 colors:
-  aurora-green: "#5cf2b0"
-  aurora-violet: "#9b7bff"
-  aurora-rose: "#ff6fb5"
-  ember-amber: "#ffb86b"
-  night-a: "#0e1738"
-  night-b: "#17224d"
-  star-frost: "#eaf0ff"
-  sky-text: "#c9d3f5"
-  sky-address: "#a9b5e0"
-  chip-glass: "rgb(8 12 32 / 0.62)"
-  chip-frost: "#dbe3ff"
-  chip-mint: "#bff8e0"
-  chip-blush: "#ffc2de"
   ground: "#0b0c0e"
   surface: "#141518"
   raised: "#1c1e22"
   raised-hover: "#24262b"
-  line: "#22242a"
+  line: "#26282e"
   line-strong: "#3a3d45"
   text: "#f2f3f5"
-  muted: "#9ea3aa"
-  subtle: "#8a8f97"
+  soft: "#c9cbd1"
+  muted: "#a5a8b0"
+  subtle: "#8d9099"
   primary-bg: "#f2f3f5"
-  primary-text: "#0b0c0e"
+  primary-text: "#111216"
   primary-hover: "#ffffff"
-  success: "#7cf5c1"
-  success-soft: "rgb(92 242 176 / 0.1)"
-  warning: "#ffc98a"
-  warning-soft: "rgb(255 184 107 / 0.1)"
-  danger: "#ff98b8"
-  danger-soft: "rgb(255 111 181 / 0.1)"
+  violet: "#9b7bff"
+  violet-soft: "rgb(155 123 255 / 0.12)"
+  violet-line: "rgb(155 123 255 / 0.45)"
   focus: "#c4b3ff"
-  ground-light: "#f2f3f5"
-  surface-light: "#ffffff"
-  raised-light: "#e7e8eb"
-  raised-hover-light: "#dcdee2"
-  line-light: "#dcdee2"
-  line-strong-light: "#c8cbd0"
-  text-light: "#0b0c0e"
-  muted-light: "#5e636a"
-  subtle-light: "#63686f"
-  primary-bg-light: "#141518"
-  primary-text-light: "#f2f3f5"
-  primary-hover-light: "#000000"
-  success-light: "#0b6e49"
-  warning-light: "#8a4f00"
-  danger-light: "#b0204f"
-  focus-light: "#5b3fd6"
+  success: "#86e8bd"
+  success-soft: "rgb(134 232 189 / 0.1)"
+  warning: "#ffc98a"
+  warning-soft: "rgb(255 201 138 / 0.1)"
+  danger: "#ff9bb3"
+  danger-soft: "rgb(255 155 179 / 0.1)"
+  tray-scrim: "rgb(5 6 8 / 0.72)"
 typography:
-  display:
-    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "44px"
-    fontWeight: 800
-    lineHeight: 1.05
-    letterSpacing: "-0.035em"
-  headline:
-    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "32px"
-    fontWeight: 800
-    lineHeight: 1.1
-    letterSpacing: "-0.035em"
+  balance:
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "42px"
+    fontWeight: 660
+    lineHeight: 1.04
+    letterSpacing: "-0.04em"
+    fontFeature: "lnum, pnum; zero 0, tnum 0, ss01 0"
+    fontVariation: "wdth 110"
   amount:
-    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "36px"
-    fontWeight: 800
-    lineHeight: 1.1
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "38px"
+    fontWeight: 660
+    lineHeight: 1.08
+    letterSpacing: "-0.04em"
+    fontFeature: "lnum, pnum; zero 0, tnum 0, ss01 0"
+    fontVariation: "wdth 110"
+  display:
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "32px"
+    fontWeight: 640
+    lineHeight: 1.04
+    letterSpacing: "-0.035em"
+    fontVariation: "wdth 112"
+  display-compact:
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "30px"
+    fontWeight: 640
+    lineHeight: 1.04
+    letterSpacing: "-0.035em"
+    fontVariation: "wdth 112"
+  result-title:
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "26px"
+    fontWeight: 640
+    lineHeight: 1.08
     letterSpacing: "-0.03em"
-  title:
-    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "20px"
-    fontWeight: 800
+    fontVariation: "wdth 110"
+  panel-title:
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "21px"
+    fontWeight: 640
+    lineHeight: 1.12
+    letterSpacing: "-0.025em"
+    fontVariation: "wdth 108"
+  headline:
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "19px"
+    fontWeight: 640
     lineHeight: 1.2
     letterSpacing: "-0.02em"
-  heading:
-    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "18px"
-    fontWeight: 700
-    lineHeight: 1.2
-    letterSpacing: "-0.015em"
-  subheading:
-    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
+    fontVariation: "wdth 106"
+  title:
+    fontFamily: "Mona Sans Variable, Mona Sans, ui-sans-serif, system-ui, sans-serif"
     fontSize: "15px"
-    fontWeight: 700
+    fontWeight: 620
     lineHeight: 1.3
     letterSpacing: "-0.01em"
-  body:
-    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "14px"
-    fontWeight: 400
-    lineHeight: 1.5
+    fontVariation: "wdth 104"
   button:
     fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
     fontSize: "14.5px"
     fontWeight: 700
     lineHeight: 1.2
+  body:
+    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "14px"
+    fontWeight: 400
+    lineHeight: 1.5
+  row:
+    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "13px"
+    fontWeight: 700
+    lineHeight: 1.4
   label:
     fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
     fontSize: "12.5px"
     fontWeight: 700
-    lineHeight: 1.3
-  chip:
+    lineHeight: 1.4
+  small:
     fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
     fontSize: "12px"
+    fontWeight: 600
+    lineHeight: 1.4
+  caption:
+    fontFamily: "Manrope Variable, Manrope, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "11.5px"
     fontWeight: 700
-    lineHeight: 1.5
+    lineHeight: 1.35
+  tag:
+    fontFamily: "IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, monospace"
+    fontSize: "11.5px"
+    fontWeight: 500
+    letterSpacing: "0.08em"
   mono:
     fontFamily: "IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, monospace"
     fontSize: "12px"
     fontWeight: 400
     letterSpacing: "0"
+  mono-micro:
+    fontFamily: "IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, monospace"
+    fontSize: "10.5px"
+    fontWeight: 500
+    letterSpacing: "0.06em"
 rounded:
-  check: "5px"
-  focus: "8px"
-  sm: "10px"
-  icon-tile: "12px"
-  md: "14px"
-  tile: "18px"
-  lg: "20px"
-  xl: "24px"
-  pill: "999px"
+  sm: "6px"
+  md: "8px"
+  lg: "14px"
+  xl: "16px"
+  round: "50%"
 spacing:
-  2xs: "4px"
-  xs: "6px"
-  sm: "8px"
-  md: "10px"
-  lg: "12px"
-  xl: "14px"
-  sky: "18px"
+  sp-1: "4px"
+  sp-1h: "6px"
+  sp-2: "8px"
+  sp-2h: "10px"
+  sp-3: "12px"
+  sp-3h: "14px"
+  sp-4: "16px"
+  sp-5: "20px"
+  sp-6: "24px"
+  control: "48px"
 components:
   button-primary:
     backgroundColor: "{colors.primary-bg}"
@@ -140,13 +157,20 @@ components:
     height: "48px"
   button-primary-hover:
     backgroundColor: "{colors.primary-hover}"
+    textColor: "{colors.primary-text}"
   button-primary-disabled:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.muted}"
+  button-secondary:
+    backgroundColor: "{colors.raised}"
+    textColor: "{colors.text}"
+    typography: "{typography.button}"
+    rounded: "{rounded.md}"
+    padding: "0 18px"
+    height: "48px"
   button-ghost:
     backgroundColor: "transparent"
     textColor: "{colors.text}"
-    typography: "{typography.button}"
     rounded: "{rounded.md}"
     padding: "0 18px"
     height: "48px"
@@ -155,60 +179,34 @@ components:
   button-danger:
     backgroundColor: "transparent"
     textColor: "{colors.danger}"
-    typography: "{typography.button}"
     rounded: "{rounded.md}"
-    padding: "0 18px"
     height: "48px"
-  button-danger-hover:
-    backgroundColor: "{colors.danger-soft}"
   button-small:
-    rounded: "{rounded.pill}"
+    typography: "{typography.label}"
+    rounded: "{rounded.md}"
     padding: "0 12px"
-    height: "32px"
-  icon-button:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.muted}"
-    rounded: "{rounded.pill}"
-    size: "36px"
-  icon-button-hover:
-    backgroundColor: "{colors.raised}"
-    textColor: "{colors.text}"
+    height: "34px"
   action-tile:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.text}"
-    typography: "{typography.label}"
-    rounded: "{rounded.tile}"
-    size: "52px"
+    typography: "{typography.row}"
+    rounded: "{rounded.lg}"
+    padding: "12px 6px 10px"
+    height: "78px"
   action-tile-primary:
     backgroundColor: "{colors.primary-bg}"
     textColor: "{colors.primary-text}"
-  account-pill:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.pill}"
-    padding: "0 12px 0 7px"
-    height: "38px"
-  sky-plate:
-    backgroundColor: "{colors.night-b}"
-    textColor: "{colors.star-frost}"
-    rounded: "{rounded.xl}"
-    padding: "18px 20px"
-    height: "212px"
-  status-chip:
-    backgroundColor: "{colors.chip-glass}"
-    textColor: "{colors.chip-frost}"
-    typography: "{typography.chip}"
-    rounded: "{rounded.pill}"
-    padding: "5px 11px 5px 9px"
-  status-chip-two:
-    textColor: "{colors.chip-mint}"
-  status-chip-broken:
-    textColor: "{colors.chip-blush}"
+  action-tile-hover:
+    backgroundColor: "{colors.raised}"
   card:
     backgroundColor: "{colors.surface}"
-    textColor: "{colors.text}"
     rounded: "{rounded.lg}"
     padding: "14px"
+  vault-panel:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.text}"
+    rounded: "{rounded.xl}"
+    padding: "18px 18px 16px"
   input:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.text}"
@@ -216,197 +214,216 @@ components:
     rounded: "{rounded.md}"
     padding: "11px 14px"
     height: "48px"
+  status-chip:
+    textColor: "{colors.text}"
+    typography: "{typography.label}"
+    rounded: "{rounded.md}"
+    padding: "6px 10px 6px 8px"
+  status-chip-protected:
+    textColor: "{colors.focus}"
   badge:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.muted}"
-    rounded: "{rounded.pill}"
-    padding: "3px 10px"
-  notice-error:
-    backgroundColor: "{colors.danger-soft}"
-    textColor: "{colors.danger}"
+    typography: "{typography.caption}"
+    rounded: "{rounded.sm}"
+    padding: "3px 8px"
+  account-button:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.text}"
     rounded: "{rounded.md}"
-    padding: "11px 13px"
+    padding: "0 12px 0 8px"
+    height: "38px"
+  icon-button:
+    textColor: "{colors.muted}"
+    rounded: "{rounded.md}"
+    size: "36px"
+  settings-row:
+    textColor: "{colors.text}"
+    padding: "10px 14px"
+    height: "60px"
+  signature-chip:
+    textColor: "{colors.muted}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
+    padding: "6px 10px"
+  signature-chip-quantum-signed:
+    textColor: "{colors.focus}"
 ---
 
 # Design System: AetherBase Wallet
 
 ## Overview
 
-**Creative North Star: "Polar Night Aurora"**
+**Creative North Star: "Glass lattice"**
 
-Each account is a patch of polar night sky, and its protection is the light in it: one aurora ribbon for the ECDSA signature, a second for Falcon-512. A holder reads their security by counting ribbons, not by reading cryptography. The sky plate is the only place the world turns on colour; everything around it is the calm, greyscale chrome of the AetherBase vault, so the aurora reads as a signal and not as decoration.
+The wallet is a sealed glass vault on a near-black night, and its protection is the violet light inside it. It is the same world as the AetherBase site (startnet/vault, `website-v2.css`): near-black canvas, graphite cards drawn with hairlines rather than shadows, frost type, one violet accent, wide heavy Mona Sans for headings and money, and photoreal clear-glass renders that sit in the canvas as if lit from inside it. Every signature is a glass disc: clear for the usual key, violet for the quantum-safe key; both lit means protected.
 
-The direction contract specified an ink-blue night ground (#0B1026) with stepped night surfaces and a "polar dawn" light theme. At the user's request the build replaced that: the ground, surfaces, lines and text are the AetherBase vault greys (sampled from the vault's own `tokens.css` and logo), and light mode uses the vault's light greys. The night survives only inside the sky plate and the account sky dots. The build is the authority; this file records the build.
+Density is calm for a 380 by 600 popup: one number, one status line, four big buttons, one list. Each flow asks one question per screen and ends on a glass picture with a two-line title. Cryptography is present but folded: the plain outcome sits on top in Manrope, the exact scheme sits under it in small mono or behind a "Details" disclosure. Dark only: the glass renders need a black ground, so there is no light theme.
 
-The popup is dense and single-column (380px wide), quiet at rest and tactile under the finger: heavy Manrope numerals, soft concentric radii, tonal surfaces with no borders on cards, and short press-scale feedback. Motion is slow where it is atmosphere (ribbons drift over 14 to 17 seconds) and quick where it is response (120 to 260ms).
+The world rejects the category default of a crowded dashboard (stacked tabs, network pills, charts, explanations everywhere) and the user rejected a plain black-and-white look as boring; the violet light and the glass art are what keep this one alive.
 
 **Key Characteristics:**
-- One colour zone: the night-sky plate with green, violet and rose aurora; vault greys everywhere else.
-- Ribbons are the status signal: none, one, two, dashed, broken rose.
-- Each account owns its night hue, picked from its address and stable across sessions.
-- Frost-white primary actions on dark, graphite on light; never an aurora fill.
-- Flat tonal layering (ground, surface, raised); a single shadow on the account tray.
-- Manrope everywhere people read; IBM Plex Mono only for machine strings.
-- Dark by default; light follows `prefers-color-scheme`; the sky stays night in both.
+- Near-black #0B0C0E canvas, graphite cards with 1px inset hairlines, no drop shadows on content.
+- One accent, violet, reserved for the quantum-safe signature, focus, selection and the second line of display titles.
+- White primary action: the next step is always the white button.
+- Mona Sans (width axis 104 to 112%, weights 620 to 660) for headings and money; Manrope for everything read; IBM Plex Mono for addresses, words and small labels.
+- Photoreal glass rasters on black, faded into the canvas with a radial mask; never CSS-drawn glass.
+- 8px corners on anything pressed, 14 to 16px on surfaces.
 
 ## Colors
 
-A greyscale vault frame around a single plate of night, where the only saturated colour in the product lives.
+A graphite night with frost type and a single violet light; status colours are pale and always paired with words.
 
 ### Primary
-- **Aurora Green** (aurora-green): the first light. The ECDSA ribbon's glow, the first light bar in every status indicator, the completed migration step, the copied-state tick on the sky, and the green half of the success medallion and sky-dot avatars.
+- **Vault Violet** (`violet`): the quantum-safe key. The lit violet disc, the "Quantum key" signature chip border, the selected underline on the balance strip, the step bar, the second line of a display title, link hover underlines, the active stepper ring. Never a fill on a large surface.
+- **Lavender Focus** (`focus`): keyboard focus rings (2px solid, 2px offset), the text of a protected status chip and a signed quantum chip, the copied state, the input caret.
+- **Violet Haze** (`violet-soft`) and **Violet Hairline** (`violet-line`): tinted notice backgrounds (settings notes, mainnet badge) and the 1px ring on protected chips, the selected account row and result badges.
 
-### Secondary
-- **Aurora Violet** (aurora-violet): the second light. The Falcon ribbon, the second light bar (solid when verified, dashed while checks run), the selected-account ring and tick in the account tray, the active migration step's spinner, and the base for the focus and selection tints.
+### Neutral
+- **Night Ground** (`ground`): the canvas, the sheet background, the backdrop every glass render was made on. Also the inner field colour inside settings panels.
+- **Graphite** (`surface`): cards, lists, the vault panel, tiles, inputs.
+- **Raised Graphite** (`raised`) and **Raised Hover** (`raised-hover`): hover fills, icon wells inside tiles and rows, secondary buttons, badges.
+- **Hairline** (`line`) and **Strong Hairline** (`line-strong`): 1px card outlines and row dividers; the strong one for inputs, ghost buttons, chips and hover rings.
+- **Frost** (`text`): primary text; also the primary button fill (`primary-bg`), with **Ink** (`primary-text`) on it and pure white (`primary-hover`) on hover.
+- **Soft** (`soft`): ledes, field labels and secondary paragraph text. **Muted** (`muted`): row subtitles, units, quiet controls. **Subtle** (`subtle`): mono tags, hints, placeholders, scheme text under a status.
 
-### Tertiary
-- **Aurora Rose** (aurora-rose): the broken light. The second ribbon and bar turn rose and torn when keys are not registered; rose also tints the danger-soft fills and the mainnet risk footnote dot.
-- **Ember Amber** (ember-amber): one job only, the 6px dot before the "Experimental · unaudited" footnote on testnet builds.
-
-### Night (sky plate only)
-- **Night pair** (night-a to night-b, top to bottom): the default sky gradient. Each account replaces it with one of five pairs chosen by hashing its address (`NIGHTS` in `src/ui/components.tsx`): #0E1738/#17224D, #0A1C31/#103452, #160F34/#26194E, #0F1530/#1E2547, #0B1A2B/#15304A.
-- **Star Frost** (star-frost): text on the sky, stars, and the copy button's hover state.
-- **Sky Text / Sky Address** (sky-text, sky-address): secondary text and the short address on the sky (7.5:1 or better on every night pair).
-- **Chip Glass** (chip-glass) with **Chip Frost / Mint / Blush**: the status chip's dark glass and its text tint per state (one, two, broken).
-
-### Neutral (AetherBase vault greys)
-- **Vault Black** (ground): the popup ground in dark mode; also the QR code's dark modules.
-- **Graphite** (surface): cards, asset list, inputs, tiles, account pill, icon buttons.
-- **Raised Graphite** (raised, raised-hover): hover fills, badges, the next-step icon tile, disabled primary buttons, skeleton base.
-- **Hairline / Strong Line** (line, line-strong): row dividers, input strokes, ghost-button borders, scrollbar thumb.
-- **Frost** (text), **Ash** (muted), **Smoke** (subtle): text in three steps. Muted carries secondary copy; subtle carries hints, placeholders and the footnote.
-- **Light theme**: the same roles mapped to the vault's light greys (ground-light, surface-light, raised-light and the rest). Status colours darken to keep AA on the light ground.
-- **Subtle text contrast:** subtle-light (#63686f) measures 5.06:1 on the light ground, 5.61:1 on white and 4.58:1 on raised; it was darkened from the vault's #6b7078 (4.49:1 on the ground) to clear WCAG AA for the footnote, hints and placeholders.
+### Status
+- **Mint** (`success`), **Apricot** (`warning`), **Blush** (`danger`), each with a 10% soft fill: received amounts, simulation results, error and warning boxes, danger rows and badges. Pale on purpose so they read on graphite without shouting.
 
 ### Named Rules
-**The Aurora Stays in the Sky Rule.** Aurora green, violet and rose appear only in the sky plate, the sky-dot avatars, the light bars, success moments (the result medallion, completed steps, copied ticks), and as small state markers (selected account, active step, focus tint). Never as a button fill, surface, card tint or body-text colour.
+**The One Light Rule.** Violet means the second, quantum-safe signature (or focus and selection). If a violet element does not point at protection, focus, selection or the display title's second line, it should be frost or muted instead.
 
-**The Vault Greys Rule.** Every neutral is a vault grey. No tinted neutrals, no blue-black grounds outside the sky.
-
-**The Frost Primary Rule.** The primary action is the text colour inverted: frost on vault black in dark mode, graphite with frost text in light mode.
+**The Words-Too Rule.** Every status also says itself in words. A colour or a lit disc is never the only carrier of meaning.
 
 ## Typography
 
-**Display Font:** Manrope Variable (with Manrope, ui-sans-serif, system-ui)
-**Body Font:** Manrope Variable
-**Label/Mono Font:** IBM Plex Mono, weights 400 and 500 (with ui-monospace, SFMono-Regular, Menlo)
+**Display Font:** Mona Sans Variable, width and weight axes (with ui-sans-serif, system-ui)
+**Body Font:** Manrope Variable (with ui-sans-serif, system-ui, Segoe UI)
+**Label/Mono Font:** IBM Plex Mono 400 and 500 (with ui-monospace, SFMono-Regular, Menlo)
 
-Both are bundled locally through `src/ui/fonts.css` (`@fontsource-variable/manrope`, `@fontsource/ibm-plex-mono`); nothing loads from the network.
-
-**Character:** A friendly geometric grotesque pushed to weight 800 with tight negative tracking for money, so balances feel solid and immediate; a plain technical mono for the strings people compare character by character.
+**Character:** Mona Sans stretched wide (104 to 112%) and set heavy with tight tracking gives headings and balances the site's engineered weight; Manrope carries every sentence a beginner reads; Plex Mono marks the machine parts (addresses, recovery words, scheme names, spec labels). All three are bundled locally in `fonts.css`; nothing loads from the network.
 
 ### Hierarchy
-- **Display** (800, 44px, 1.05, -0.035em): the balance on the home sky, with an 18px/700 unit beside it.
-- **Headline** (800, 32px, 1.1, -0.035em): the welcome title on the sky; the second word is dimmed.
-- **Amount** (800, 36px, 1.1, -0.03em): the send amount input and the review summary amount. Result titles use 24px/800.
-- **Title** (800, 20px, 1.2, -0.02em): titles on the short sky plate.
-- **Heading** (700, 18px, 1.2, -0.015em): screen titles in the header. Subheading (700, 15px) names cards, groups and the next step.
-- **Body** (400, 14px, 1.5): running text; ledes in muted. Small text is 12.5px or 13px.
-- **Label** (700, 12.5px): tile labels, disclosure summaries; field labels are 13px/600 in muted. Chips are 12px/700; badges 11.5px/700. No uppercase labels anywhere.
-- **Mono** (400, 12px): addresses, recovery words, call entrypoints, typed-data and raw error details. Calls use 13px/500.
+The ramp below is the set of sizes actually shipped in `styles.css` and `tokens-polish.css`. New work picks from it.
+
+- **Balance** (660, 42px, 1.04, wdth 110%): the home total. Fit steps when long: 34px and 28px (portfolio panel: 40 / 33 / 27px). Unit beside it in Manrope 700 at 17px, muted.
+- **Amount** (660, 38px, 1.08, wdth 110%): send summary and amount input. Unit at 18px muted. Compact summary 22px.
+- **Display** (640, 32px, 1.04, wdth 112%, -0.035em, balanced): two-line screen titles; the second line is an `em` in violet. 30px on welcome and centred setup heads (display-compact).
+- **Result title** (640, 26px, 1.08, wdth 110%): the two-line title under a result picture.
+- **Panel title** (640, 21px, 1.12, wdth 108%): a title inside the vault panel.
+- **Headline** (640, 19px, 1.2, wdth 106%): `h1` in the top bar of inner screens. Brand wordmark 16px (15px on welcome).
+- **Title** (620, 15px, 1.3, wdth 104%): `h2`, card titles, row amounts, origin names (15px Manrope 700 for `strong` in cards).
+- **Button** (Manrope 700, 14.5px, 1.2): full-height buttons.
+- **Body** (Manrope, 14px, 1.5; ledes 1.6): paragraphs and ledes in `soft`. 13.5px for unlock and secondary ledes.
+- **Row** (Manrope 700, 13px, 1.4): the workhorse: tile labels, list text, notices, preview rows, field labels (650), link buttons.
+- **Label** (Manrope 700, 12.5px, 1.4): small buttons, status chips, disclosure summaries, detail rows, `.small` text.
+- **Small** (Manrope 500 to 600, 12px, 1.4): row subtitles, hints, captions, fee fiat values; mono at 12px for addresses and code.
+- **Caption** (Manrope 700, 11.5px, 1.35): badges, chain chips, tile hints, button sub-lines.
+- **Tag** (Plex Mono 500, 11.5px, 0.08em, uppercase, `subtle`): labels for numbers and groups: "TOTAL BALANCE", "YOUR COINS", settings section names.
+- **Mono micro** (Plex Mono, 10.5 to 11px): balance-strip labels (0.06em uppercase), the scheme text inside a status chip (400, no case change), the lattice hint, the fine print line (11px, 0.02em).
 
 ### Named Rules
-**The One Family Rule.** Manrope sets everything a person reads, including amounts, which use tabular numerals rather than mono. Plex Mono is reserved for machine strings (addresses, recovery words, entrypoints, raw data). The direction contract put amounts in mono; the build did not, and the build is the rule.
+**The Proportional Hero Rule.** Big money in Mona Sans uses proportional lining figures with a plain zero (slashed zero, tabular and ss01 turned off) (`lining-nums proportional-nums; "zero" 0, "tnum" 0, "ss01" 0`); tabular Mona Sans reads as code. Small numbers in rows, previews, strip values and activity amounts stay `tabular-nums` so columns align.
 
-**The Heavy Money Rule.** Any amount at 24px or above is weight 800 with negative tracking between -0.02em and -0.035em.
+**The Label-Not-Kicker Rule.** Mono uppercase is for naming a number or a group (the site's spec-strip device). It never sits above a display title or a headline as a kicker or eyebrow.
+
+**The Wide Heading Rule.** Every Mona Sans use sets `font-stretch` (104 to 112%) and negative tracking; the face is never used at its default width or for body copy.
 
 ## Layout
 
-A single 380px column (min-height 580px) with 12px outer padding and a 12px vertical gap between blocks. Inner rhythm steps through 4, 6, 8, 10, 12 and 14px; stacks default to 10px, tight stacks to 8px. The home screen reads top to bottom: a 40px top bar (account pill left, round settings and lock buttons right), the 212px sky plate, a row of three action tiles, the asset list, then the experimental footnote pushed to the bottom with `margin-top: auto`. Paired decisions (Reject / Connect) sit in a two-column grid with an 8px gap; in the approval window that bar sticks to the bottom over a fade to the ground. The account tray is a bottom sheet capped at 80% height. No breakpoints: the surface is a fixed-width popup and a fixed approval window.
+A single 380px column (popup `body` min-height 580px; the approval window fills its height). `main` pads 12px 14px 16px and stacks children with a 12px gap; settings use an 18px gap between groups. Spacing runs on a 4px base with the half-steps the build uses: 4, 6, 8, 10, 12, 14, 16, 20, 24px. Controls are 48px tall; small buttons 34px; icon buttons 36px; settings rows 60px; asset rows 56px; activity rows 58 to 62px.
 
-Screen entry is directional: forward screens slide in 16px from the right, going home slides in from the left, first-load rises 10px; children stagger by 25ms. Reduced motion zeroes the shift and collapses durations to 1ms.
+Home order: top bar (account button left; icon buttons right), vault panel with balance and protection, a row of four equal action tiles (Send is white), "Your coins", then a quiet "More" group. No second tab bar. The All / Solana / Starknet breakdown lives inside the vault panel as a spec strip that bleeds to the panel edges and doubles as the list filter.
+
+Flows: one question per screen; the next step is the white button at the bottom. Review and approval screens pin their action bar to the bottom with a gradient from transparent to `ground` (30%), cancel at 1fr and confirm at 1.75fr. The account switcher is a bottom sheet over a 72% scrim with a 16px top radius.
+
+Entrances: children of `main` rise 14px over 320ms (`ease-out`), staggered 40ms apart up to 160ms; forward navigation slides in from the right, back from the left. The home balance rises over 600ms. Reduced motion zeroes the shift distance.
 
 ## Elevation & Depth
 
-Flat by default. Depth comes from three tonal steps (ground, surface, raised); cards carry no border and no shadow. Separation inside a card is a 1px hairline. The sky plate is the only element with internal depth, from its gradient, blurred ribbons and stars.
+Flat and tonal. Depth comes from three greys (ground, surface, raised), 1px inset hairlines (`box-shadow: inset 0 0 0 1px` with `line`), and the glass art, not from cast shadows. The vault panel adds a faint cool light in its top-right corner (a 9% blue-violet radial over graphite) where the discs sit. The only cast shadow is the account sheet lifting off the page.
 
 ### Shadow Vocabulary
-- **Tray lift** (`box-shadow: 0 -16px 40px rgb(0 0 0 / 0.35)`): the account tray sheet only, over a dark scrim.
-- **Inset rings** (`inset 0 0 0 1px ...`, not lift): the sky dot's 12%-frost rim, the selected account's 1.5px violet ring, the danger group's and alert card's tinted ring, and the completed step's ground-coloured gap.
+- **Hairline** (`inset 0 0 0 1px var(--line)`): every card, list, tile, chip outline. Strong variant with `line-strong` on hover and for inputs.
+- **Selected ring** (`inset 0 0 0 1px var(--line-strong)`; violet variant `inset 0 0 0 1.5px var(--violet-line)`): selected segment, selected account.
+- **Cutout ring** (`0 0 0 2px var(--surface)`): seats a small chain or direction badge on a token mark.
+- **Sheet lift** (`inset 0 1px 0 var(--line-strong), 0 -24px 48px -12px rgb(0 0 0 / 0.7)`): the bottom sheet only.
 
 ### Named Rules
-**The Tonal Steps Rule.** Raise a surface by moving it one grey step lighter (dark) or to white (light), never by adding a drop shadow. The tray is the single exception.
+**The Hairline-Not-Shadow Rule.** Content surfaces are outlined, never lifted. A new card gets the inset hairline, not a drop shadow.
+
+**The Black Ground Rule.** Glass art is a photoreal raster rendered on flat #0B0C0E and faded into the canvas with a radial mask (`radial-gradient(closest-side, #000 62%, transparent 100%)`; 74% for the soft variant; 80% for the discs). The `lighten` blend on the wrapper is a helper, not the mechanism: the entrance animation isolates each section, so only the mask reliably hides a raster's square. Glass is never drawn with CSS gradients, blurs or borders. Every shipping raster in `static/art` carries a `.webp.json` provenance sidecar (generation prompt, or "copied unchanged from the site").
 
 ## Shapes
 
-Soft, concentric rounding that grows with the size of the container: 5px checkboxes, 10px recovery-word cells, 12px icon tiles, 14px buttons, inputs and notices, 18px action tiles, 20px cards, 24px sky plates and the tray's top corners. Pills (999px) are reserved for small or floating controls: icon buttons, the account pill, chips, badges, small buttons, the segmented control. Avatars, token marks and the success medallion are circles. Focus rings are a 2px outline with 2px offset and an 8px radius.
+Two radii carry the system: 8px on everything you press (buttons, chips, inputs, account button, icon buttons, signature chips) and 14px on surfaces (cards, lists, tiles, previews), with 16px on the vault panel, the receive plate and the sheet top. 6px is for small inner pieces (badges, copy buttons, the reveal toggle, chain-switch segments). Circles only for discs, token marks, avatars and stepper dots. No pills: the site has none, and the `--r-pill` token resolves to 8px. Row dividers are 1px `line` borders; the balance strip separates its cells with 1px inset verticals and marks selection with a 2px violet underline.
 
 ## Components
 
 ### Buttons
-Solid, weighty and quick to answer a press.
-- **Shape:** gently rounded (rounded.md), 48px tall, 18px side padding, 14.5px/700 text, optional 18px leading icon with an 8px gap.
-- **Primary:** frost on vault black in dark mode, graphite on light (button-primary). Disabled primary drops to raised grey with muted text at full opacity rather than fading.
-- **Hover / Focus / Active:** hover lightens primary to pure white (black in light) and gives ghost and danger a raised or danger-soft fill; press scales to 0.98 over 120ms; focus is the 2px focus-colour ring. Busy buttons swap their label for a 16px spinner.
-- **Ghost:** transparent with a 1px strong-line border. **Danger:** transparent, danger text, border at 55% danger. **Small:** a 32px pill at 12.5px/600, used for copy and disconnect.
-- **Done state:** after copying, text and border turn success for 1.2 seconds.
+Solid and quiet: one white button per screen, everything else graphite or outlined.
+- **Shape:** 8px corners, 48px tall, 0 18px padding, Manrope 700 14.5px.
+- **Primary:** frost fill, ink text; hover goes pure white and lifts 1px; disabled turns raised graphite with muted text (not a fade).
+- **Secondary:** raised graphite fill, frost text. **Ghost:** transparent with a strong hairline; hover fills raised. **Danger:** transparent, blush text and 55% blush border; hover fills danger-soft.
+- **Press:** scale 0.98 over 140ms. **Small:** 34px, 12.5px 650. Two-line buttons (welcome, review actions) stack a 12px or 11.5px sub-line at 72% opacity.
 
-### Action Tiles
-A row of up to three 52px icon squares (rounded.tile) with a 12.5px/700 label beneath. The primary tile (Send, on any deployed account) inverts to the primary fill; the rest are surface. Press scales the square to 0.92. External destinations carry a small external-link icon after the label.
+### Action tiles
+- Four equal tiles, 78px tall, 14px corners, graphite with hairline; icon in a 36px raised well over a 13px label. Send is the primary tile (frost fill, ink). Hover raises 1px with a strong hairline; press scales 0.97. With one or two tiles they lie flat as rows with a hint.
 
-### Chips and Badges
-- **Status chip:** sits on the sky; dark glass pill with two light bars and the plain status line ("Hybrid · ECDSA + Falcon"). Text tints frost, mint (verified) or blush (broken). Never wraps.
-- **Light bars:** two 14×3px bars, 3px apart. Off bars are 22% frost; first bar green; second bar violet, violet-dashed (pending) or rose-dashed (broken). Used in the chip, the approval window's signer line, and the next-step tile.
-- **Badge:** a raised-grey pill, 11.5px/700 muted text, for network and small facts.
+### Vault panel (signature component)
+- Graphite card, 16px corners, hairline, the cool corner light, the disc pair in the top-right (168px). Holds the status chip, the mono "TOTAL BALANCE" tag, the balance, and on the portfolio home the spec strip: three cells, mono uppercase label over a 13.5px tabular value, violet underline on the selected cell.
+
+### Disc pair and light bars
+- **Disc pair:** two glass rasters, clear left and violet right (violet uses `screen`). States: none (both 16% grey), one (violet greyed), two (both lit), pending (violet breathes 2.4s), broken (violet hue-shifted), fresh (violet slides in and joins over 1100ms on the swap curve).
+- **Light bars:** the same status at 11px as two overlapping CSS dots for chips and lists (the only CSS-drawn discs, deliberately tiny).
+
+### Status chip
+- 8px corners, strong hairline on translucent ground, 12.5px 700: light bars, then the plain outcome ("Quantum-safe", "Standard", "Not active yet", "Action needed"), then the exact scheme in 10.5px mono `subtle` ("Hybrid · ECDSA + Falcon", "Classic · ECDSA", "Not deployed"). Protected uses the violet hairline and lavender text; broken uses blush. The chip may wrap inside a row so the scheme stays visible.
 
 ### Cards / Containers
-- **Corner Style:** rounded.lg (20px); the receive plate uses 24px.
-- **Background:** surface; settings inputs inside a card drop to the ground colour.
-- **Shadow Strategy:** none (see Elevation & Depth).
-- **Border:** none; list rows divide with a 1px hairline. The danger group is transparent with a 35%-danger inset ring.
-- **Internal Padding:** 14px; fee box 12px 14px; summary 22px 16px 16px.
+- **Corner Style:** 14px (16px for vault panel and receive plate).
+- **Background:** graphite; nested cards inside a card go raised.
+- **Shadow Strategy:** inset hairline only (see Elevation).
+- **Internal Padding:** 14px; lists pad 2px 14px and divide rows with 1px hairlines. Optional invitations (the quantum upgrade on a classic account) use a dashed hairline on transparent.
 
 ### Inputs / Fields
-- **Style:** surface fill, 1px hairline stroke, rounded.md, 48px tall, 11px 14px padding. Hover strengthens the stroke. Labels sit above at 13px/600 muted; hints below at 12px subtle.
-- **Focus:** the stroke disappears and a 2px focus-colour outline takes its place at 1px offset.
-- **Amount input:** borderless and transparent, 36px/800 centred, 76px tall; its label and hint centre with it.
-- **Checkbox:** 18px, 5px radius, 1.5px strong-line border; checked fills with the primary colour and a masked tick.
-- **Segmented control:** a surface pill track with 4px padding; the selected half takes the primary fill.
+- **Style:** graphite fill, strong hairline, 8px corners, 48px, 11px 14px padding; labels 13px 650 `soft` above, hints 12px `subtle` below. Mono inputs for addresses and words; textareas in mono 12.5px.
+- **Focus:** 2px lavender outline, 1px offset, border goes transparent. Amount inputs are borderless, centred, Mona Sans 38px; the Solana amount card shows a 2px inset lavender ring on focus-within.
+- **Error:** inline 12px 600 blush line with an alert icon under the field.
+- **Checkbox:** 18px, 5px corners; checked fills frost with an ink tick. **Segmented:** ground track, strong hairline, selected segment frost with ink text.
 
 ### Navigation
-A 40px header: back arrow (36px round icon button) or brand mark, a single-line 18px title that truncates, and right-side actions. On home, the top bar holds the account pill (sky dot, name, chevron) and round settings and lock buttons. The account tray is a bottom sheet of rows (surface, rounded.md, 10px 12px padding) with a 32px sky dot each; the selected row gets the violet inset ring and a violet tick.
+- Top bar 40px: account button (glass bead avatar, name, chevron; 38px, 8px corners, graphite with hairline) left; 36px icon buttons right, muted until hover. Inner screens: back button and a 19px headline. Settings are grouped lists of 60px rows (34px raised icon well, 14px title, 12px muted subtitle, chevron), mono uppercase group names, panels opening in place.
 
-### Notices
-Error, warning, success and neutral notices share rounded.md, 11px 13px padding and 13px/1.45 text, each in its own status colour on its soft tint (neutral uses surface with muted text). Action buttons inside notices stretch full width. Raw technical detail collapses under a "Details" disclosure in 11px mono.
+### Signing lattice (signature component)
+- An interactive canvas of 64 glass-cube sprites (`art/cube.webp`) tinted cool blue. On welcome it hosts tap-to-strike and hold-to-charge; in review and approval a 168px version strikes when the user confirms. Two signature chips sit under it (8px corners, hairline, 12px 700 muted): "Your key" lights first (subtle ring, frost text), then "Quantum key" (violet ring, lavender text); checkmarks grow in. Reduced motion shows a static lattice and the final chip state.
 
-### The Sky Plate (signature)
-A 212px (home) or 156px-minimum (short) plate, 24px radius, filled with the account's night gradient. An SVG layer behind the content draws eight faint stars and up to two aurora ribbons, each a 26 to 34px blurred glow under a 1.2px frost line.
-- **Count the ribbons:** none means not deployed; one green ribbon means classical (ECDSA only); green plus violet means hybrid and verified; a dashed, faint violet second ribbon that flows means checks pending; a torn rose second ribbon means keys not registered.
-- **Motion:** ribbons fade in over 700ms, then drift sideways (14s and 17s, alternating, eased). When an upgrade verifies, the second line draws itself in once over 1.6s. Reduced motion stops the drift and the dash flow and makes the draw-in instant.
-- **Content:** status chip top-left; balance at display size with its unit; short mono address with a round 26px glass copy button.
-- **Sky dot:** a circle of the account's night with a green and a violet glow, used as the account's avatar at 20 to 32px.
-- **Theme:** the plate sets its own dark colour scheme and stays night in the light theme.
+### Result
+- A 176px glass picture per outcome (sent prism, swap, stake; the shell for failure; a breathing empty sphere for waiting), masked into the canvas, with a small ringed icon badge at its base so the outcome is never only in the picture, then a two-line 26px result title and a full-width button.
 
-### Footnote
-There is no standing experimental/unaudited footer (removed at the owner's request). The risk is stated once, where it matters: the "I understand" checkbox before an upgrade.
-
-Welcome and unlock are night screens: the sky fills the window edge to edge and fades into the ground, the mark, title and line sit centred on it, and the actions sit on the ground below. They stay dark in the light theme. Home keeps the sky as a card, because there it is the account itself.
-
-### Iconography and imagery
-Icons are Lucide shapes (ISC licence) inlined in `src/ui/icons.tsx`: 24px viewBox, 2px round stroke in `currentColor`, rendered at 13 to 20px (18px default), always decorative alongside visible text or an aria-label. The approval window shows the requesting site's first letter on a raised 40px tile instead of its favicon, because site icons are untrusted. The only raster files are the AetherBase brand assets, copied byte-for-byte from the vault repo (`startnet/vault`): `static/brand/mark.png` from `vault/public/brand/mark.png`, and `static/icons/{16,32,48,128}.png` from `vault/extension/icons/icon-{16,32,48,128}.png`. In light mode the mark is inverted with a CSS filter. The sky, ribbons, stars, avatars and QR code are drawn in code. Token logos are the only other rasters, all 250px squares bundled so the popup never fetches them. `static/tokens/strk.png` and `static/tokens/eth.png` are the CoinGecko token images (coin-images.coingecko.com, coins 26433 and 279). `static/tokens/sol.png` is the Solana Foundation logomark (solana.org/branding, Logomark SVG) centered on a transparent square without stretching. `static/tokens/usdc.png` is Circle's USDC Token logo from the press-room brand kit (circle.com/pressroom, Download USDC logos, file Token Logo/USDC Token.png). `static/tokens/usdt.png` is Tether's logo formatted for circular displays (tether.to/en/media, logoCircle.png). STRK, USDC, and USDT fill the disc. The Solana logomark sits centered inside it. The transparent ETH diamond sits at 70% on a light `#eceef2` disc so it reads on both themes.
+### Disclosure
+- "Details" and "More" are native `details` with a 12.5px 700 muted summary and a chevron that turns 180deg over 180ms. Technical rows (fee limit, calls, felt counts, scheme names, raw errors) live inside.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** signal account protection with the ribbon count and the matching light bars; every account surface that states protection uses the same five states.
-- **Do** pick an account's night with `nightOf(address)` wherever the account is pictured, so the same account always has the same sky.
-- **Do** keep primary actions frost-on-black (dark) and graphite-on-light (light), 48px tall, rounded.md.
-- **Do** set amounts in Manrope 800 with tabular numerals, and addresses, recovery words and entrypoints in IBM Plex Mono.
-- **Do** keep technical detail (call lists, fee limit, tip, felt counts) behind a "Details" disclosure.
-- **Do** respect reduced motion: no drift, no dash flow, instant draw-in, no entry shift.
-- **Do** keep the visible button and label text and the class hooks guarded by `test/ui-contract.test.ts` (for example "Upgrade to hybrid", "Sign and send", "Reject", `class="field"`, `class="label"`, `class="fee"`, `<ol class="words"`, `<ol class="calls"`, `class="error`). The browser e2e suites drive the UI through them; change the test and the e2e suites together, or not at all.
+- **Do** lead every screen with the outcome in plain Manrope words and put the cryptography under it in small mono or inside "Details" / "More".
+- **Do** keep the e2e-guarded strings exactly as shipped ("Not deployed", "Upgrade to hybrid") even where a friendlier label sits beside them.
+- **Do** end every flow on a glass picture, a two-line title and one white button.
+- **Do** use violet only for the quantum-safe signature, focus, selection and the display title's second line.
+- **Do** outline surfaces with the 1px inset hairline and separate rows with 1px `line` borders.
+- **Do** use 8px corners on pressed things and 14px (16px for the vault panel) on surfaces.
+- **Do** add new art as a photoreal raster on flat #0B0C0E with a `.webp.json` provenance sidecar, shown through the radial edge mask.
+- **Do** set hero money in Mona Sans with proportional lining figures and row numbers in tabular figures.
+- **Do** honour reduced motion: zero the shift, show final states, keep every word visible.
 
 ### Don't:
-- **Don't** use aurora green, violet or rose as a button fill, card tint, surface or body-text colour.
-- **Don't** let the sky plate turn light in the light theme.
-- **Don't** draw the second ribbon in except at the moment an upgrade or key registration verifies.
-- **Don't** let the wallet go monochrome: the user rejected the earlier black-and-white look, and the sky plate is the colour.
-- **Don't** add drop shadows to cards or controls; the tray sheet is the only lifted surface.
-- **Don't** add raster imagery or remote fonts; brand rasters come from the vault repo, token logos from `static/tokens/`, and everything else is drawn in code.
-- **Don't** show balances, prices, histories or claims the backend does not provide.
-
-## Action cards and history
-
-- **Action cards** (`Tiles` in `popup.tsx`) sit right under the sky and always put the account's next step first: Deploy (undeployed), Upgrade (classical), Register keys (emergency) or Send (hybrid), then Receive and History. Cards share the row equally: three stand as icon over label (84px tall); one or two lie flat with a short hint (64px), so a short row never looks sparse. The next step is the frost primary card; an unavailable step stays in place, dimmed, with a hint saying why ("Add STRK first"), and the card that unblocks it takes the primary fill.
-- **History** comes from the chain (`src/background/history.ts`): STRK and ETH `Transfer` events out of the account, any token's `Transfer` into it, grouped by transaction. The account's own transactions are found through their STRK fee transfer; their receipts (read once, kept) add every token they moved, the exact fee and whether they reverted, so swaps show both sides. Labels come from notes the wallet keeps when it sends ("Hybrid upgrade", "Approved on app.ekubo.org") or from the calls themselves. Rows (`src/ui/activity.tsx`): the token logo with a small direction badge, the title (Sent, Received, Swapped, or what the call did) with a Pending / Reverted / Failed badge, counterparty or pair or site with the time, and the signed amount with USD underneath. Tapping a row opens its details: status and reason, exact amounts, counterparty and transaction hash with copy buttons, fee, and the Voyager link. Pending lines are asked about every few seconds until they land. Zero-value transfers are hidden; tokens nobody lists are marked Unverified.
-- **Send** (`src/ui/send.tsx`): amount (with USD and a Max that leaves the STRK fee limit behind), recipient (recent recipients from the wallet's own sends; Ethereum addresses and token contracts are refused, the account's own address and undeployed addresses are warned about), then a review with the fee. The post-upgrade test transfer is reviewed the same way and sent once.
+- **Don't** draw glass with CSS (gradients, blur, borders imitating a disc or pane); the 11px light bars are the only CSS-drawn discs.
+- **Don't** rely on `mix-blend-mode: lighten` alone to hide a raster's black square; the radial mask is required.
+- **Don't** add a light theme; the glass renders need the black ground.
+- **Don't** use pills or 999px radii; the site has none.
+- **Don't** put a mono uppercase kicker or eyebrow above a heading.
+- **Don't** add a second tab bar or network pills to home; the spec strip inside the vault panel is the only network filter.
+- **Don't** lift content with drop shadows; only the bottom sheet casts one.
+- **Don't** let a colour or a lit disc carry status alone; say it in words.
+- **Don't** remove the violet light or the glass art to make the wallet look plain.

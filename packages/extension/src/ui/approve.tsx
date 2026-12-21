@@ -2,7 +2,7 @@
 import { Fragment, render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { LOCKED_EVENT, rpc } from "./rpc.js";
-import { Addr, Btn, CallsList, Err, FeeBox, Field, Header, LightBars, More, SigningChoice, SiteIcon, Skeleton, SkyDot, TokenEffects, lightsOf, statusText } from "./components.js";
+import { Addr, Btn, CallsList, Err, FeeBox, Field, GlassArt, Header, LightBars, More, SigningChoice, SiteIcon, Skeleton, SkyDot, TokenEffects, lightsOf, statusText } from "./components.js";
 import { CONNECT_CLASSICAL, HOLD_APPROVE, REGISTER_FIRST, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
@@ -145,13 +145,14 @@ function App() {
         </div>
       )}
       {solanaKind && vault && <code class="addr-full" aria-label={vault}>{vault}</code>}
+      {(req.kind === "connect" || req.kind === "solanaConnect") && <GlassArt name="connect" class="approval__art" />}
       {req.kind === "connect" && (
         <section class="stack">
           {canSign ? (
             <>
               <p class="lede">Share <b>{selected!.label}</b> with this site? It can see your address and ask for signatures. Every transaction still needs your approval here.</p>
               {gate?.kind === "ecdsa-warn" && <p class="muted small">{CONNECT_CLASSICAL}</p>}
-              {hybrid && <div class="muted small">Hybrid signatures are 62 felts (ECDSA + Falcon-512). Sites that expect a 2-felt signature or check the ECDSA key themselves may not work.</div>}
+              {hybrid && <More summary="Will this site work?"><p class="muted small">Hybrid signatures are 62 felts (ECDSA + Falcon-512). Sites that expect a 2-felt signature or check the ECDSA key themselves may not work.</p></More>}
               {selected!.cannotSign && <div class="warn small">{selected!.cannotSign}</div>}
             </>
           ) : (
@@ -188,7 +189,7 @@ function App() {
       )}
       {req.kind === "solanaConnect" && (
         <section class="stack">
-          <p class="lede">Share this wallet's Solana vault with this site? It can see the vault address and ask you to approve messages. A spend still needs both an Ed25519 signature and a Falcon-512 signature.</p>
+          <p class="lede">Let this site see your Solana vault address? It can ask you to approve things, but it can never move money without both of your keys signing here.</p>
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
             <Btn onClick={() => approve({ accountId: selected?.id })}>Connect</Btn>

@@ -5,7 +5,7 @@ import { PURSE_RENT, VAULT_RENT, b58decode, spendableVaultSol, splTransferAction
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapQuoteCopy, tokenActivity, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapQuoteCopy, swapShortMessage, tokenActivity, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -54,6 +54,12 @@ describe("solana send and quote decisions", () => {
     expect(accountKind({ executable: false, owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", dataLength: 82 })).toBe("mint");
     expect(accountKind({ executable: false, owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", dataLength: 165 })).toBe("token");
     expect(accountKind({ executable: false, owner: "11111111111111111111111111111111", dataLength: 0 })).toBe("wallet");
+  });
+
+  it("names an empty SOL swap plainly, and keeps the rent reserve wording when SOL is there", () => {
+    expect(swapShortMessage("SOL", 0n, "SOL")).toBe("No SOL balance to swap.");
+    expect(swapShortMessage("SOL", 1_000_000n, "SOL")).toBe("Not enough SOL. Keep a little in the vault for network rent.");
+    expect(swapShortMessage(USDC, 0n, "USDC")).toBe("Not enough USDC for this swap.");
   });
 
   it("leaves the vault rent reserve and hides dust", () => {
