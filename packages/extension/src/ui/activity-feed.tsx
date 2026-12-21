@@ -26,7 +26,7 @@ function Row({ item }: { item: ActivityItem }) {
     <li>
       <button type="button" class="activity-row" onClick={open}>
         <span class={`tx__icon tx__icon--${item.status === "failed" || item.status === "reverted" ? "bad" : item.action === "Receive" ? "receive" : "send"}`}>
-          <Icon name={item.status === "failed" || item.status === "reverted" ? "alert" : item.action === "Receive" ? "receive" : item.action === "Swap" ? "swap" : item.action === "Protect" || item.action === "Starknet Upgrade" || item.action === "Vector Migrate" ? "shield" : "send"} size={16} />
+          <Icon name={item.status === "failed" || item.status === "reverted" ? "alert" : item.action === "Receive" ? "receive" : item.action === "Swap" ? "swap" : item.action === "Protect" || item.action === "Starknet Upgrade" || item.action === "Vector Migrate" || item.action === "Migrate" ? "shield" : "send"} size={16} />
         </span>
         <span class="activity-row__main">
           <span class="activity-row__title">

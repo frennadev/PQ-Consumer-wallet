@@ -210,8 +210,9 @@ export function parseSignatureList(value: unknown): { signature: string; slot: n
   const out: { signature: string; slot: number; err: boolean }[] = [];
   for (const row of value) {
     if (!row || typeof row !== "object") continue;
-    const signature = String((row as { signature?: unknown }).signature ?? "");
+    let signature = String((row as { signature?: unknown }).signature ?? "");
     if (!signature) continue;
+    if (/^[0-9a-fA-F]{64}$/.test(signature)) signature = signature.toLowerCase();
     out.push({
       signature,
       slot: Number((row as { slot?: unknown }).slot) || 0,

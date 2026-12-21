@@ -35,7 +35,9 @@ export function SolanaNetToggle({ cluster, onPick }: { cluster: SolanaCluster | 
 interface Overview {
   clusterLabel: string;
   address: string;
+  classicAddress?: string;
   sol: string;
+  classicSol?: string;
   error?: string;
 }
 
@@ -66,6 +68,20 @@ interface Sent {
   scheme: string;
 }
 
+interface MigratePreview {
+  from: string;
+  to: string;
+  amount: string;
+  tokens: { mint: string; amount: string; decimals: number; program: string }[];
+  creates: number;
+  bytes: number;
+  size: string;
+  scheme: string;
+  fee: string;
+  feePayer: string;
+  holdId: string;
+}
+
 export function EdgenetHome({
   state, selected, view, onView, go, onActivity, reload, refresh = 0, onRefresh, accountPanel,
 }: {
@@ -93,6 +109,7 @@ export function EdgenetHome({
   const [tray, setTray] = useState(false);
   const [sending, setSending] = useState(false);
   const [receiving, setReceiving] = useState(false);
+  const [migrating, setMigrating] = useState(false);
   const switchNet = async (next: "mainnet-beta" | "edgenet" | "vector") => {
     await rpc("setSettings", { settings: { solanaCluster: next } });
     await reload();
@@ -124,6 +141,9 @@ export function EdgenetHome({
   }
   if (receiving && overview) {
     return <EdgenetReceive address={overview.address} label={selected?.label ?? "Account"} onBack={() => setReceiving(false)} />;
+  }
+  if (migrating && overview) {
+    return <EdgenetMigrate index={index} onBack={() => setMigrating(false)} onDone={() => { setMigrating(false); onRefresh?.(); }} />;
   }
 
   const amount = overview ? solText(overview.sol) : "";
@@ -215,6 +235,11 @@ export function EdgenetHome({
           <span class="tile__text"><span class="tile__label">Activity</span></span>
         </button>
       </nav>
+      <section class="stack" aria-label="Migrate wallet">
+        <p class="muted small">Move Edgenet SOL and tokens from this account's Ed25519 address to the ML-DSA-44 address in one transaction.</p>
+        {overview?.classicAddress && <p class="muted small">Ed25519 <code>{shortAddr(overview.classicAddress)}</code>{overview.classicSol ? ` · ${solText(overview.classicSol)} SOL` : ""}</p>}
+        <Btn disabled={!overview} onClick={() => setMigrating(true)}>Migrate wallet to ML-DSA-44</Btn>
+      </section>
       {airdropNote && <p class="muted small" role="status">{airdropNote} {airdropHref && <a class="link" href={airdropHref} target="_blank" rel="noreferrer">View on Explorer</a>}</p>}
       <Err msg={airdropErr} />
       {overview?.error && <div class="warn small">{overview.error}</div>}
@@ -387,6 +412,119 @@ function EdgenetSend({ index, from, balance, onBack, onDone }: { index: number; 
         <Btn disabled={busy || !amount.trim() || !to.trim()} onClick={() => { void review(); }}>{busy ? "Preparing…" : "Review"}</Btn>
         <p class="muted small">From <code>{shortAddr(from)}</code></p>
       </section>
+    </main>
+  );
+}
+
+function tokenText(amount: string, decimals: number): string {
+  try {
+    const raw = BigInt(amount);
+    const scale = 10n ** BigInt(Math.max(0, decimals));
+    const whole = raw / scale;
+    const frac = (raw % scale).toString().padStart(Math.max(0, decimals), "0").replace(/0+$/, "");
+    return frac ? `${whole.toString()}.${frac}` : whole.toString();
+  } catch {
+    return amount;
+  }
+}
+
+function EdgenetMigrate({ index, onBack, onDone }: { index: number; onBack: () => void; onDone: () => void }) {
+  const [preview, setPreview] = useState<MigratePreview | null>(null);
+  const [sent, setSent] = useState<Sent | null>(null);
+  const [status, setStatus] = useState<"pending" | "confirmed" | "failed" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    setBusy(true);
+    rpc<MigratePreview>("edgenetMigratePrepare", { index }).then((row) => { if (live) setPreview(row); }).catch((e) => {
+      if (live) setErr(e instanceof Error ? e.message : String(e));
+    }).finally(() => { if (live) setBusy(false); });
+    return () => { live = false; };
+  }, [index]);
+
+  useEffect(() => {
+    if (!sent) return;
+    let live = true;
+    let tries = 0;
+    const tick = async () => {
+      try {
+        const row = await rpc<{ status: "pending" | "confirmed" | "failed" }>("solanaStatus", { signature: sent.id });
+        if (!live) return;
+        setStatus(row.status);
+        if (row.status !== "pending") return;
+      } catch {
+        if (live) setStatus("pending");
+      }
+      if (live && ++tries < 30) setTimeout(tick, 2000);
+    };
+    setStatus("pending");
+    void tick();
+    return () => { live = false; };
+  }, [sent?.id]);
+
+  if (sent) {
+    const failed = status === "failed";
+    return (
+      <main>
+        <Header title="Migrated" onBack={onDone} />
+        <section class="result">
+          <span class={`result__icon${failed ? " result__icon--bad" : status === "confirmed" ? "" : " result__icon--wait"}`}><Icon name={failed ? "alert" : "check"} size={28} /></span>
+          <h2 class="result__title">{failed ? "Failed" : status === "confirmed" ? "Confirmed" : "Submitted"}</h2>
+          <p class="tx-state" role="status">
+            {status === "confirmed" ? "Confirmed on Edgenet." : failed ? "Edgenet rejected this transaction." : "Waiting for Edgenet."}
+          </p>
+          <div class="preview">
+            <div class="preview__row"><span>Signature</span><b>{sent.scheme}</b></div>
+            <div class="preview__row"><span>Size</span><b>{sent.size}</b></div>
+          </div>
+          <span class="addr-cell"><code title={sent.id}>{shortAddr(sent.id)}</code><Copy text={sent.id} bare what="transaction" /></span>
+          <a class="btn ghost" href={sent.href} target="_blank" rel="noreferrer">View on Explorer<Icon name="external" size={14} /></a>
+          <Btn onClick={onDone}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main>
+      <Header title="Migrate" onBack={() => { if (preview) rpc("edgenetDrop", { holdId: preview.holdId }); onBack(); }} right={<span class="badge badge--warn">Edgenet · Testnet</span>} />
+      {!preview && !err && <p class="muted small">Preparing the migration…</p>}
+      {preview && (
+        <>
+          <div class="summary summary--small">
+            <b class="summary__amount num">{preview.amount}</b>
+            <span class="summary__usd">Move to ML-DSA-44</span>
+          </div>
+          <section class="preview">
+            <div class="preview__row"><span>From Ed25519</span><b><code title={preview.from}>{shortAddr(preview.from)}</code></b></div>
+            <div class="preview__row"><span>To ML-DSA-44</span><b><code title={preview.to}>{shortAddr(preview.to)}</code></b></div>
+            <div class="preview__row"><span>Fee payer</span><b><code title={preview.feePayer}>{shortAddr(preview.feePayer)}</code></b></div>
+            <div class="preview__row"><span>Tokens</span><b>{preview.tokens.length ? `${preview.tokens.length}` : "None"}</b></div>
+            {preview.tokens.map((token) => (
+              <div class="preview__row" key={token.mint}><span>{shortAddr(token.mint)}</span><b>{tokenText(token.amount, token.decimals)}</b></div>
+            ))}
+            <div class="preview__row"><span>New token accounts</span><b>{preview.creates}</b></div>
+            <div class="preview__row"><span>Signature</span><b>{preview.scheme}</b></div>
+            <div class="preview__row"><span>Size</span><b>{preview.size}</b></div>
+            <div class="preview__row"><span>Network fee</span><b>{preview.fee}</b></div>
+          </section>
+          <p class="muted small">This transaction is {preview.bytes.toLocaleString("en-US")} bytes. Recipient token accounts are created for the off-curve ML-DSA-44 owner.</p>
+        </>
+      )}
+      <Err msg={err} />
+      <div class="preview-actions">
+        <Btn kind="ghost" onClick={() => { if (preview) rpc("edgenetDrop", { holdId: preview.holdId }); onBack(); }}>Reject</Btn>
+        <Btn disabled={busy || !preview} onClick={async () => {
+          if (!preview) return;
+          setBusy(true);
+          setErr(null);
+          try { setSent(await rpc<Sent>("edgenetMigrateSend", { holdId: preview.holdId })); }
+          catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+          finally { setBusy(false); }
+        }}>{busy ? "Signing…" : "Sign and migrate"}</Btn>
+      </div>
     </main>
   );
 }

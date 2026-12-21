@@ -6,7 +6,7 @@ export interface LocalWalletActivity {
   accountId: string;
   chain: "solana" | "starknet";
   cluster?: SolanaCluster;
-  kind: "protect" | "edgenet-send" | "vector-migrate" | "vector-transfer" | "send" | "swap";
+  kind: "protect" | "edgenet-send" | "edgenet-migrate" | "vector-migrate" | "vector-transfer" | "send" | "swap";
   action: string;
   summary?: string;
   at: number;

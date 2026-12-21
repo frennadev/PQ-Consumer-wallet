@@ -4,6 +4,8 @@ export { FALCON_WASM_SHA256, FALCON_WASM_SOURCE } from "./falcon_wasm.js";
 export * from "./keys.js";
 export * from "./solana.js";
 export * from "./edgenet.js";
+export * from "./ata.js";
+export * from "./b58.js";
 export * from "./release.js";
 export * from "./account.js";
 export * from "./classic.js";

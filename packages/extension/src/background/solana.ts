@@ -827,10 +827,15 @@ async function clusterRpc<T>(method: string, params: unknown[]): Promise<T> {
 }
 
 export async function signatureStatus(signature: string): Promise<{ status: "pending" | "confirmed" | "failed" }> {
-  const base58 = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature);
-  const edgenetId = /^[0-9a-fA-F]{64}$/.test(signature);
+  const { isEdgenetTxId, normalizeEdgenetTxId } = await import("@pq-vault/kit");
+  let key = signature;
+  if (isEdgenetTxId(signature)) {
+    try { key = normalizeEdgenetTxId(signature); } catch { key = signature; }
+  }
+  const base58 = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(key);
+  const edgenetId = /^[0-9a-fA-F]{64}$/.test(key);
   if (!base58 && !edgenetId) throw new Error("that is not a signature");
-  const res = await clusterRpc<{ value: ({ err: unknown; confirmationStatus?: string } | null)[] }>("getSignatureStatuses", [signature ? [signature] : [], { searchTransactionHistory: true }]);
+  const res = await clusterRpc<{ value: ({ err: unknown; confirmationStatus?: string } | null)[] }>("getSignatureStatuses", [key ? [key] : [], { searchTransactionHistory: true }]);
   const row = res.value?.[0];
   if (!row) return { status: "pending" };
   if (row.err) return { status: "failed" };
