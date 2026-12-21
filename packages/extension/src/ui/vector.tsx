@@ -1,7 +1,8 @@
-// Opt-in Blueshift Vector prototype. Devnet only, beside the Falcon vault and Edgenet.
+// Vector mode on Devnet: same-address upgrade from Ed25519 to ML-DSA-44.
+// Mainnet home stays on the Falcon vault until mainnet Vector is live and audited.
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { Btn, Copy, Err, SkyDot } from "./components.js";
+import { Btn, Copy, Err, Header, SkyDot } from "./components.js";
 import { Icon } from "./icons.js";
 import { SolanaNetToggle } from "./edgenet.js";
 import { rpc } from "./rpc.js";
@@ -13,6 +14,8 @@ import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { VECTOR_PROTOTYPE_LABEL, vectorExplorerAddress } from "../shared/vector-mode.js";
 import { PopupTabs } from "./activity-feed.js";
+import { SolanaSignCard } from "./sign-preview.js";
+import type { SignPreviewJson } from "../shared/solana-preview.js";
 
 interface ProgramPresence { id: string; deployed: boolean }
 
@@ -44,6 +47,20 @@ interface Migration {
   verifier: string;
 }
 
+interface MigratePreview {
+  holdId: string;
+  addressBefore: string;
+  addressAfter: string;
+  systemAddressBefore: string;
+  systemAddressAfter: string;
+  verifierBefore: "Ed25519";
+  verifierAfter: "ML-DSA-44";
+  sameAddress: true;
+  sameSystemAddress: true;
+  feePayer: string;
+  preview: SignPreviewJson;
+}
+
 function solText(lamports: string): string {
   try { return formatUnits(lamports || "0", 9, 4); }
   catch { return "0"; }
@@ -59,6 +76,77 @@ function Fact({ label, value, href }: { label: string; value: string; href?: str
         {href && <a href={href} target="_blank" rel="noreferrer">Explorer</a>}
       </b>
     </div>
+  );
+}
+
+function SameAddressCard({ preview }: { preview: MigratePreview }) {
+  return (
+    <section class="vector-same" aria-label="Same address guarantee">
+      <div class="vector-same__row"><span>Address before</span><b><code title={preview.addressBefore}>{shortAddr(preview.addressBefore)}</code></b></div>
+      <div class="vector-same__row"><span>Address after</span><b><code title={preview.addressAfter}>{shortAddr(preview.addressAfter)}</code></b></div>
+      <div class="vector-same__row"><span>Verifier before</span><b>{preview.verifierBefore}</b></div>
+      <div class="vector-same__row"><span>Verifier after</span><b>{preview.verifierAfter}</b></div>
+      <p class="small muted">The Solana address and balances stay the same. Only the verifier changes from Ed25519 to ML-DSA-44.</p>
+    </section>
+  );
+}
+
+function VectorUpgrade({
+  index, onBack, onDone,
+}: {
+  index: number;
+  onBack: () => void;
+  onDone: (row: Migration) => void;
+}) {
+  const [preview, setPreview] = useState<MigratePreview | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [ack, setAck] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    setBusy(true);
+    rpc<MigratePreview>("vectorMigratePrepare", { index }).then((row) => { if (live) setPreview(row); }).catch((e) => {
+      if (live) setErr(e instanceof Error ? e.message : String(e));
+    }).finally(() => { if (live) setBusy(false); });
+    return () => { live = false; };
+  }, [index]);
+
+  const drop = () => { if (preview?.holdId) rpc("vectorMigrateDrop", { holdId: preview.holdId }).catch(() => {}); };
+
+  return (
+    <main class="home solana-home vector-home">
+      <Header title="Upgrade to ML-DSA-44" onBack={() => { drop(); onBack(); }} right={<span class="badge badge--warn">Vector · Devnet</span>} />
+      {!preview && !err && <p class="muted small">Preparing the upgrade...</p>}
+      {preview && (
+        <>
+          <div class="summary summary--small">
+            <b class="summary__amount">Same address</b>
+            <span class="summary__usd">Ed25519 to ML-DSA-44</span>
+          </div>
+          <SameAddressCard preview={preview} />
+          <SolanaSignCard preview={preview.preview} loading={false} />
+          {preview.preview.needsAck && (
+            <label class="care-check">
+              <input type="checkbox" checked={ack} onChange={(e) => setAck((e.target as HTMLInputElement).checked)} />
+              <span>I have read this warning and still want to approve.</span>
+            </label>
+          )}
+        </>
+      )}
+      <Err msg={err} />
+      <div class="preview-actions">
+        <Btn kind="ghost" onClick={() => { drop(); onBack(); }}>Reject</Btn>
+        <Btn disabled={busy || !preview || (!!preview.preview.needsAck && !ack)} onClick={async () => {
+          if (!preview) return;
+          setBusy(true);
+          setErr(null);
+          try { onDone(await rpc<Migration>("vectorMigrateSend", { holdId: preview.holdId })); }
+          catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+          finally { setBusy(false); }
+        }}>{busy ? "Signing..." : "Sign and upgrade"}</Btn>
+      </div>
+    </main>
   );
 }
 
@@ -84,6 +172,7 @@ export function VectorHome({
   const [migration, setMigration] = useState<Migration | null>(null);
   const [tray, setTray] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
   const [amount, setAmount] = useState("0.001");
   const [to, setTo] = useState("");
   const [fund, setFund] = useState("0.05");
@@ -126,6 +215,22 @@ export function VectorHome({
   const readyMl = overview?.initialized && verifier === "ML-DSA-44";
   const programLive = overview?.programs.vector.deployed === true;
 
+  if (upgrading) {
+    return (
+      <VectorUpgrade
+        index={index}
+        onBack={() => setUpgrading(false)}
+        onDone={(row) => {
+          setUpgrading(false);
+          setMigration(row);
+          setReceipt(row);
+          setNote("Verifier is now ML-DSA-44. The address did not change.");
+          onRefresh?.();
+        }}
+      />
+    );
+  }
+
   return (
     <main class="home solana-home vector-home">
       <header class="topbar">
@@ -163,7 +268,7 @@ export function VectorHome({
         filter={view}
         onFilter={onView}
         caption={totalCaption(portfolio.totals)}
-        testnetHero={{ amount: overview ? solText(overview.systemLamports) : "—", unit: "SOL", label: "Prototype · Devnet" }}
+        testnetHero={{ amount: overview ? solText(overview.systemLamports) : "0", unit: "SOL", label: "Vector · Devnet" }}
         address={overview ? (
           <span class="sky__addr">
             <code>{shortAddr(overview.systemAddress)}</code>
@@ -205,8 +310,19 @@ export function VectorHome({
         )}
       </section>
 
+      {readyEd && (
+        <section class="vector-upgrade" aria-label="Upgrade to ML-DSA-44">
+          <h2>Upgrade to ML-DSA-44</h2>
+          <p class="small muted">One tap keeps this Solana address and its balances. The verifier changes from Ed25519 to ML-DSA-44.</p>
+          <Btn onClick={() => { setErr(null); setUpgrading(true); }}>Upgrade to ML-DSA-44</Btn>
+        </section>
+      )}
+      {readyMl && (
+        <p class="ok-line" role="status">This Vector account already uses ML-DSA-44. The address is unchanged.</p>
+      )}
+
       <section class="stack">
-        <h2>1. Create and fund</h2>
+        <h2>Create and fund</h2>
         <Btn kind="ghost" onClick={() => run(async () => {
           const row = await rpc<Receipt>("vectorAirdrop", { index });
           setReceipt(row);
@@ -227,7 +343,7 @@ export function VectorHome({
       </section>
 
       <section class="stack">
-        <h2>2. Test transfer</h2>
+        <h2>Test transfer</h2>
         <label class="label" for="vector-to">To</label>
         <input id="vector-to" class="field input--mono" spellcheck={false} value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} />
         <label class="label" for="vector-amount">Amount (SOL)</label>
@@ -241,26 +357,16 @@ export function VectorHome({
         })}>{readyMl ? "Send test SOL with ML-DSA-44" : "Send test SOL with Ed25519"}</Btn>
       </section>
 
-      <section class="stack vector-rotate">
-        <h2>3. Rotate the key</h2>
-        <p class="small muted">One transaction, signed by the current Ed25519 key, swaps the verifier to ML-DSA-44. The Vector address and the system address stay the same. The new key does not sign this step. The fee payer covers the extra rent, about 0.16 SOL, because the ML-DSA-44 account is larger.</p>
-        <Btn disabled={!readyEd} onClick={() => run(async () => {
-          const row = await rpc<Migration>("vectorMigrate", { index });
-          setMigration(row);
-          setReceipt(row);
-          setNote("Verifier is now ML-DSA-44.");
-        })}>Rotate key to ML-DSA-44</Btn>
-        {migration && (
-          <div class="ok-box" role="status">
-            <span>Same Vector address <code>{shortAddr(migration.address)}</code>.</span>
-            <span>Same system address <code>{shortAddr(migration.systemAddress)}</code>.</span>
-            <span>System SOL before {solText(migration.systemLamportsBefore)}, after {solText(migration.systemLamportsAfter)}. {migration.systemLamportsBefore === migration.systemLamportsAfter ? "That balance did not change." : "That balance changed."}</span>
-            <span>Vector account lamports before {solText(migration.vectorLamportsBefore)}, after {solText(migration.vectorLamportsAfter)}. The fee payer added the rent for the ML-DSA-44 key into this account.</span>
-            <span>Active verifier: {migration.verifier}.</span>
-            <a href={migration.href} target="_blank" rel="noreferrer">View migrate on Solana Explorer</a>
-          </div>
-        )}
-      </section>
+      {migration && (
+        <div class="ok-box" role="status">
+          <span>Same Vector address <code>{shortAddr(migration.address)}</code>.</span>
+          <span>Same system address <code>{shortAddr(migration.systemAddress)}</code>.</span>
+          <span>System SOL before {solText(migration.systemLamportsBefore)}, after {solText(migration.systemLamportsAfter)}. {migration.systemLamportsBefore === migration.systemLamportsAfter ? "That balance did not change." : "That balance changed."}</span>
+          <span>Vector account lamports before {solText(migration.vectorLamportsBefore)}, after {solText(migration.vectorLamportsAfter)}. The fee payer added the rent for the ML-DSA-44 key into this account.</span>
+          <span>Active verifier: {migration.verifier}.</span>
+          <a href={migration.href} target="_blank" rel="noreferrer">View migrate on Solana Explorer</a>
+        </div>
+      )}
 
       <Btn kind="ghost" onClick={() => onActivity?.()}>Activity</Btn>
       {note && <p class="ok-line" role="status">{note}</p>}

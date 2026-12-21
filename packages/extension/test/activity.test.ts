@@ -89,12 +89,12 @@ describe("PQ badge classification", () => {
     expect(classifyPq(sol({ id: "v2", cluster: "vector", programs: [MLDSA44_VERIFIER_ID], action: "Send" }))).toEqual({ badge: "ML-DSA-44", scheme: "ML-DSA-44" });
   });
 
-  it("leaves Vector migrate and pre-migration Vector sends as Ed25519", () => {
-    expect(classifyPq(sol({ id: "m", cluster: "vector", action: "Vector Migrate", schemeHint: "ed25519" }))).toEqual({ badge: null, scheme: "Ed25519" });
+  it("badges Vector migrate as Vector · ML-DSA-44 and leaves pre-migration Vector sends as Ed25519", () => {
+    expect(classifyPq(sol({ id: "m", cluster: "vector", action: "Vector Migrate", schemeHint: "mldsa" }))).toEqual({ badge: "Vector · ML-DSA-44", scheme: "Vector · ML-DSA-44" });
     expect(classifyPq(sol({ id: "pre", cluster: "vector", action: "Send", schemeHint: "ed25519" }))).toEqual({ badge: null, scheme: "Ed25519" });
   });
 
-  it("does not badge an on-chain Vector migrate as ML-DSA-44 just because the verifier is in the account keys", () => {
+  it("badges an on-chain Vector migrate as Vector · ML-DSA-44 even though Ed25519 signed the upgrade", () => {
     const migrate = sol({
       id: "mig-chain",
       cluster: "vector",
@@ -104,9 +104,10 @@ describe("PQ badge classification", () => {
       signedByAccount: true,
     });
     expect(isVectorMigrate(migrate)).toBe(true);
-    expect(classifyPq(migrate)).toEqual({ badge: null, scheme: "Ed25519" });
+    expect(classifyPq(migrate)).toEqual({ badge: "Vector · ML-DSA-44", scheme: "Vector · ML-DSA-44" });
     const merged = mergeActivity([[migrate]], NOW);
-    expect(merged[0]).toMatchObject({ action: "Vector Migrate", badge: null, scheme: "Ed25519" });
+    expect(merged[0]).toMatchObject({ action: "Vector Migrate", badge: "Vector · ML-DSA-44", scheme: "Vector · ML-DSA-44" });
+    expect(merged[0]!.explorerUrl).toBe("https://explorer.solana.com/tx/mig-chain?cluster=devnet");
   });
 
   it("reads the Vector migrate discriminator from inner instructions and labels the row Vector Migrate", () => {
@@ -133,7 +134,7 @@ describe("PQ badge classification", () => {
       signedByAccount: true,
     });
     expect(row.action).toBe("Vector Migrate");
-    expect(classifyPq(row)).toEqual({ badge: null, scheme: "Ed25519" });
+    expect(classifyPq(row)).toEqual({ badge: "Vector · ML-DSA-44", scheme: "Vector · ML-DSA-44" });
   });
 
   it("still tags a post-migration Vector execute as ML-DSA-44", () => {

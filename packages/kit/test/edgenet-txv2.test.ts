@@ -44,6 +44,7 @@ describe("TxV2 transaction ids", () => {
     const parsed = parseV2(unsigned);
     expect(unsigned[0]).toBe(V2_PREFIX);
     expect(parsed.signatures).toHaveLength(1);
+    expect(parsed.blockhash).toEqual(hexToBytes(live.blockhashHex));
     expect(parsed.signatures[0]!.scheme).toBe(0x01);
     expect(1 + 1 + parsed.signatures[0]!.publicKey!.length + parsed.signatures[0]!.signature.length).toBe(MLDSA_ENTRY);
     expect(MLDSA_ENTRY).toBe(3734);

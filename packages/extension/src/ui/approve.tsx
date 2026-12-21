@@ -11,7 +11,8 @@ import { friendlyError } from "../shared/errors.js";
 import { shortString } from "starknet";
 import { NETWORK_LABEL, distinctProviders } from "../shared/network.js";
 import { callsNeedCare } from "../shared/calls.js";
-import { NO_BALANCE_CHANGES, unavailablePreview, type SignPreviewJson } from "../shared/solana-preview.js";
+import { unavailablePreview, type SignPreviewJson } from "../shared/solana-preview.js";
+import { SolanaSignCard } from "./sign-preview.js";
 
 const id = location.hash.slice(1);
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -392,56 +393,6 @@ function TypedTypes({ data }: { data: any }) {
           <Fragment key={t}><dt><code>{t}</code></dt><dd>{Array.isArray(types[t]) ? types[t].map((f: any, i: number) => <div key={i}><code>{String(f?.name)}: {String(f?.type)}{f?.contains ? ` (${f.contains})` : ""}</code></div>) : <code>{JSON.stringify(types[t])}</code>}</dd></Fragment>
         ))}
       </dl>
-    </section>
-  );
-}
-
-/** Balance changes and warnings for a Solana transaction, while simulation is still running or after it returns. */
-function SolanaSignCard({ preview, loading, swapFee }: { preview: SignPreviewJson | null; loading: boolean; swapFee?: { label: string; value: string } }) {
-  if (loading || !preview) {
-    return (
-      <section class="sign-preview" aria-busy="true" aria-label="Simulating transaction">
-        <div class="sign-card">
-          <div class="sign-skel">
-            <span class="sign-skel__status"><span class="spinner" /> Simulating</span>
-            <Skeleton w="100%" />
-            <Skeleton w="72%" />
-          </div>
-        </div>
-      </section>
-    );
-  }
-  const quiet = preview.status === "ok" && preview.changes.length === 0;
-  return (
-    <section class="sign-preview" aria-label="Transaction preview">
-      {preview.warnings.map((warning) => (
-        <div key={`${warning.code}:${warning.text}`} class={`sign-banner sign-banner--${warning.level === "danger" ? "danger" : "warn"}`} role={warning.level === "danger" ? "alert" : "status"}>
-          <Icon name="alert" size={16} />
-          <span>{warning.text}</span>
-        </div>
-      ))}
-      <div class="sign-card">
-        {preview.changes.map((change) => (
-          <div class={`sign-row sign-row--${change.direction}`} key={`${change.mint}:${change.direction}`}>
-            <span>{change.direction === "out" ? "You send" : "You receive"}</span>
-            <b class="num">{change.direction === "out" ? "−" : "+"}{change.text}</b>
-          </div>
-        ))}
-        {quiet && <p class="sign-empty">{NO_BALANCE_CHANGES}</p>}
-        {swapFee && (
-          <div class="sign-fee">
-            <span>{swapFee.label}</span>
-            <b>{swapFee.value}</b>
-          </div>
-        )}
-        {preview.feeText && (
-          <div class="sign-fee">
-            <span>{preview.feeLamports === "0" ? "Network fee" : "Estimated network fee"}</span>
-            <b class="num">{preview.feeText}</b>
-          </div>
-        )}
-        {preview.feeNote && <p class="sign-fee-note">{preview.feeNote}</p>}
-      </div>
     </section>
   );
 }

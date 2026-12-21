@@ -4,7 +4,9 @@ import { AETHER_DECIMALS, AETHER_MINT } from "../../../relayer/src/tiers.js";
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_CLUSTERS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { formatToken } from "./solana-ux.js";
 import { b58decode, b58encode, findPursePda } from "./solana-vault.js";
-import type { ParsedAccount, ParsedIx, ParsedTx } from "./solana-dapp.js";
+import { parseDappTransaction, type ParsedAccount, type ParsedIx, type ParsedTx } from "./solana-dapp.js";
+import { decodeParsedTx, type DecodedInstruction } from "./solana-decode.js";
+import { expiryWarning, inspectExpiryBatch, type TxExpiry } from "./solana-expiry.js";
 
 const LAMPORTS_PER_SIGNATURE = 5_000n;
 /** Budget used when the transaction sets a price and does not set a limit. */
@@ -37,7 +39,7 @@ export interface PreviewAccount {
 
 export interface PreviewWarning {
   level: "danger" | "warn";
-  code: "delegate-approval" | "authority-transfer" | "close-account" | "high-outflow" | "simulation-revert" | "simulation-unavailable";
+  code: "delegate-approval" | "authority-transfer" | "close-account" | "high-outflow" | "simulation-revert" | "simulation-unavailable" | "non-expiring";
   /** Authority transfer, delegate approval, or a simulated revert. */
   highSeverity: boolean;
   text: string;
@@ -63,6 +65,8 @@ export interface SignPreview {
   priorityFee: boolean;
   warnings: PreviewWarning[];
   needsAck: boolean;
+  expiry: TxExpiry;
+  decoded: DecodedInstruction[];
 }
 
 /** Wire form. Bigints cannot cross the extension message channel. */
@@ -75,6 +79,8 @@ export interface SignPreviewJson {
   priorityFee: boolean;
   warnings: PreviewWarning[];
   needsAck: boolean;
+  expiry: TxExpiry;
+  decoded: DecodedInstruction[];
 }
 
 export interface TxSimulation {
@@ -540,10 +546,15 @@ export function previewTransactions(args: {
   const instructions: ParsedIx[] = [];
   for (const tx of [...(args.requested ?? []), ...args.transactions]) instructions.push(...tx.instructions);
   for (const sim of args.simulations) if (sim.inner?.length) instructions.push(...sim.inner);
+  const lifetimeTxs = [...(args.requested ?? []), ...args.transactions];
+  const expiry = inspectExpiryBatch(lifetimeTxs);
+  const decoded = lifetimeTxs.flatMap(decodeParsedTx);
+  const expiryWarn = expiryWarning(expiry);
   const staticWarnings = inspectInstructions(instructions, { accounts: accountMints(args.pre), mints, owner, purse });
+  const lifetimeWarnings = expiryWarn ? [expiryWarn] : [];
 
   if (!args.transactions.length) {
-    return finish("unavailable", [], 0n, false, false, [...staticWarnings, unavailableWarning()]);
+    return finish("unavailable", [], 0n, false, false, [...staticWarnings, ...lifetimeWarnings, unavailableWarning()], false, expiry, decoded);
   }
 
   // The relayer pays for a vault wrap, so no network fee comes out of this wallet.
@@ -594,11 +605,11 @@ export function previewTransactions(args: {
 
   const revertWarnings = revertNotes.map((text): PreviewWarning => ({ level: "danger", code: "simulation-revert", highSeverity: true, text }));
   if (unavailable || incomplete) {
-    return finish("unavailable", [], fee, priority, false, [...staticWarnings, ...revertWarnings, unavailableWarning()], sponsored);
+    return finish("unavailable", [], fee, priority, false, [...staticWarnings, ...lifetimeWarnings, ...revertWarnings, unavailableWarning()], sponsored, expiry, decoded);
   }
 
   const changes = toChanges(totals, mints);
-  const warnings = [...staticWarnings, ...revertWarnings];
+  const warnings = [...staticWarnings, ...lifetimeWarnings, ...revertWarnings];
   const status = revertNotes.length ? "reverted" : "ok";
   if (status === "ok") {
     const balances: Record<string, bigint> = {};
@@ -613,7 +624,7 @@ export function previewTransactions(args: {
     }
     warnings.push(...drainWarnings(changes, balances));
   }
-  return finish(status, changes, fee, priority, feeSeparated, dedupeWarnings(warnings), sponsored);
+  return finish(status, changes, fee, priority, feeSeparated, dedupeWarnings(warnings), sponsored, expiry, decoded);
 }
 
 function unavailableWarning(): PreviewWarning {
@@ -628,6 +639,8 @@ function finish(
   feeSeparated: boolean,
   warnings: PreviewWarning[],
   sponsored = false,
+  expiry: TxExpiry = inspectExpiryBatch([]),
+  decoded: DecodedInstruction[] = [],
 ): SignPreview {
   const ordered = dedupeWarnings(warnings).sort((a, b) => {
     if (a.level !== b.level) return a.level === "danger" ? -1 : 1;
@@ -645,6 +658,8 @@ function finish(
     priorityFee: priority,
     warnings: ordered,
     needsAck: ordered.some((warning) => warning.highSeverity),
+    expiry,
+    decoded,
   };
 }
 
@@ -658,9 +673,25 @@ export function previewToJson(preview: SignPreview): SignPreviewJson {
     priorityFee: preview.priorityFee,
     warnings: preview.warnings,
     needsAck: preview.needsAck,
+    expiry: preview.expiry,
+    decoded: preview.decoded,
   };
 }
 
 export function unavailablePreview(extra: PreviewWarning[] = []): SignPreviewJson {
   return previewToJson(finish("unavailable", [], 0n, false, false, [...extra, unavailableWarning()]));
+}
+
+/** Local preview from packet bytes. Simulation is marked unavailable; expiry and decoding still run. */
+export function localPacketPreview(bytes: Uint8Array, owner = ""): SignPreviewJson {
+  const read = parseDappTransaction(bytes);
+  if (!read.ok) return unavailablePreview();
+  const payer = owner || b58encode(read.tx.feePayer);
+  return previewToJson(previewTransactions({
+    owner: payer,
+    purse: null,
+    transactions: [read.tx],
+    pre: {},
+    simulations: [{ unavailable: true }],
+  }));
 }
