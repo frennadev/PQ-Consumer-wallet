@@ -4,7 +4,8 @@
 // the relayer URL is empty.
 import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-vault/kit";
 import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mldsa.js";
-import { payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan, type ParsedTx } from "../shared/solana-dapp.js";
+import { parseDappTransaction, payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan, type ParsedTx } from "../shared/solana-dapp.js";
+import { inspectExpiry } from "../shared/solana-expiry.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
 import { previewToJson, previewTransactions, type SignPreviewJson } from "../shared/solana-preview.js";
 import { base64Bytes, parseWithTables, previewWrapped, type PreviewCall } from "../shared/solana-preview-run.js";
@@ -2273,6 +2274,10 @@ async function waitForSignature(signature: string): Promise<void> {
 export async function signHeld(holdId: string, broadcast = false): Promise<{ transaction: string; signature: string }> {
   const item = held.get(holdId);
   if (!item?.build) throw new Error("review this again");
+  const parsedHold = parseDappTransaction(item.bytes);
+  if (parsedHold.ok && !inspectExpiry(parsedHold.tx).expires) {
+    throw new Error("This transaction does not expire. Review it again.");
+  }
   const info = await relayerInfo();
   if (!info) throw new Error("no relayer");
   try {

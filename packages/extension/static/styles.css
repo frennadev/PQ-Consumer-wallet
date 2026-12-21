@@ -741,6 +741,21 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .sign-fee { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 8px 8px; font-size: 12.5px; color: var(--muted); }
 .sign-fee b { color: var(--text); font-weight: 700; text-align: right; }
 .sign-fee-note { margin: 0; padding: 0 8px 8px; font-size: 11.5px; line-height: 1.4; color: var(--subtle); }
+.sign-expiry { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 8px 8px; font-size: 12.5px; color: var(--muted); }
+.sign-expiry b { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 700; text-align: right; }
+.sign-expiry--danger { color: var(--danger); }
+.sign-expiry--danger b { color: var(--danger); }
+.sign-decoded { margin: 0; padding: 4px 8px 8px 24px; display: flex; flex-direction: column; gap: 6px; }
+.sign-decoded li { min-width: 0; }
+.sign-decoded b { display: block; font-size: 12.5px; }
+.sign-decoded small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.sign-banner .badge { margin-right: 6px; }
+.vector-upgrade { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; padding: 12px; border-radius: var(--r-md); background: var(--surface); }
+.vector-upgrade h2 { margin: 0; }
+.vector-same { display: flex; flex-direction: column; gap: 6px; }
+.vector-same__row { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.vector-same__row span { color: var(--muted); }
+.vector-same__row b { text-align: right; overflow-wrap: anywhere; }
 .sign-skel { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
 .sign-skel__status { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; }
 .typed-rows { display: grid; grid-template-columns: minmax(70px, auto) 1fr; gap: 6px 12px; margin: 0; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface); font-size: 12.5px; }

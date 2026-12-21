@@ -472,12 +472,15 @@ describe("simulation failures", () => {
   it("never calls a transaction safe", () => {
     const src = readFileSync(resolve(__dirname, "../src/shared/solana-preview.ts"), "utf8");
     const ui = readFileSync(resolve(__dirname, "../src/ui/approve.tsx"), "utf8");
+    const card = readFileSync(resolve(__dirname, "../src/ui/sign-preview.tsx"), "utf8");
     expect(src.toLowerCase()).not.toMatch(/\bsafe\b/);
-    expect(ui).toContain("You send");
-    expect(ui).toContain("You receive");
-    expect(ui).toContain("{NO_BALANCE_CHANGES}");
-    expect(ui).toContain("Estimated network fee");
+    expect(card).toContain("You send");
+    expect(card).toContain("You receive");
+    expect(card).toContain("{NO_BALANCE_CHANGES}");
+    expect(card).toContain("Estimated network fee");
+    expect(card).toContain("Expires");
     expect(ui).toContain("I have read this warning and still want to approve.");
     expect(ui).toContain("solanaTxPreview");
+    expect(ui).toContain("SolanaSignCard");
   });
 });

@@ -1,5 +1,6 @@
 // What a dapp transaction can become inside the hybrid vault, and the sentence
 // shown when it cannot. Parsing only. Signing stays in the background.
+import { parseV2 } from "@pq-vault/kit";
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
 import { associatedTokenAddress, b58decode, b58encode } from "./solana-vault.js";
 
@@ -29,13 +30,15 @@ export interface ParsedIx {
 }
 
 export interface ParsedTx {
-  version: "legacy" | "v0";
+  version: "legacy" | "v0" | "v2";
   feePayer: Uint8Array;
   signers: Uint8Array[];
   instructions: ParsedIx[];
   /** Full account list, static keys then lookup-table loads, in message order. */
   keys: Uint8Array[];
   lookupTables: number;
+  /** Recent blockhash or durable nonce. Missing only on hand-built test objects. */
+  blockhash?: Uint8Array;
 }
 
 export type DappPlan =
@@ -138,17 +141,61 @@ function parseV1Dapp(bytes: Uint8Array): { ok: true; tx: ParsedTx } | { ok: fals
     if (o + numRequired * 64 !== bytes.length) return { ok: false, message: V1 };
     return {
       ok: true,
-      tx: { version: "v0", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, keys, lookupTables: 0 },
+      tx: { version: "v0", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, keys, lookupTables: 0, blockhash: bytes.slice(8, 40) },
     };
   } catch {
     return { ok: false, message: V1 };
   }
 }
 
-/** Legacy, v0, or v1 transaction. Pass the loaded lookup tables, in message order, to name those accounts. */
+const V2 = "This version 2 transaction could not be read.";
+
+function parseV2Dapp(bytes: Uint8Array): { ok: true; tx: ParsedTx } | { ok: false; message: string } {
+  try {
+    const parsed = parseV2(bytes);
+    const keys = parsed.addresses.map((key) => Uint8Array.from(key));
+    const numRequired = parsed.numRequiredSignatures;
+    const writableSigners = numRequired - parsed.numReadonlySigned;
+    const meta = (index: number): { signer: boolean; writable: boolean } => {
+      if (index < writableSigners) return { signer: true, writable: true };
+      if (index < numRequired) return { signer: true, writable: false };
+      if (index >= keys.length - parsed.numReadonlyUnsigned) return { signer: false, writable: false };
+      return { signer: false, writable: true };
+    };
+    const instructions: ParsedIx[] = [];
+    for (const ix of parsed.instructions) {
+      const program = keys[ix.program];
+      if (!program) return { ok: false, message: V2 };
+      const accounts: ParsedAccount[] = [];
+      for (const index of ix.accounts) {
+        const key = keys[index];
+        if (!key) return { ok: false, message: V2 };
+        accounts.push({ key, ...meta(index) });
+      }
+      instructions.push({ program, accounts, data: Uint8Array.from(ix.data) });
+    }
+    return {
+      ok: true,
+      tx: {
+        version: "v2",
+        feePayer: keys[0]!,
+        signers: keys.slice(0, numRequired),
+        instructions,
+        keys,
+        lookupTables: 0,
+        blockhash: Uint8Array.from(parsed.blockhash),
+      },
+    };
+  } catch {
+    return { ok: false, message: V2 };
+  }
+}
+
+/** Legacy, v0, v1, or v2 transaction. Pass the loaded lookup tables, in message order, to name those accounts. */
 export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][]): { ok: true; tx: ParsedTx } | { ok: false; message: string; lookupKeys?: Uint8Array[] } {
   try {
     if (!bytes.length) return { ok: false, message: UNREADABLE };
+    if (bytes[0] === 0x82) return parseV2Dapp(bytes);
     if (bytes[0] === 0x81) return parseV1Dapp(bytes);
     const sigs = bytes[0];
     if (sigs < 1 || sigs > 8) return { ok: false, message: UNREADABLE };
@@ -170,6 +217,7 @@ export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][])
       o += 32;
     }
     if (o + 32 > bytes.length) return { ok: false, message: UNREADABLE };
+    const blockhash = bytes.slice(o, o + 32);
     o += 32;
     const nIx = readCompact(bytes, o);
     o = nIx.next;
@@ -272,7 +320,7 @@ export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][])
     if (lookups.length && !tables) return { ok: false, message: ALT, lookupKeys: lookups.map((row) => row.key) };
     return {
       ok: true,
-      tx: { version: versioned ? "v0" : "legacy", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, keys: full, lookupTables: lookups.length },
+      tx: { version: versioned ? "v0" : "legacy", feePayer: keys[0], signers: keys.slice(0, numRequired), instructions, keys: full, lookupTables: lookups.length, blockhash },
     };
   } catch (e) {
     return { ok: false, message: e instanceof Error && e.message.startsWith("This transaction") ? e.message : UNREADABLE };

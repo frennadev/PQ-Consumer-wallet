@@ -11,7 +11,7 @@ export type ActivityChain = "solana" | "starknet";
 export type ActivityFilter = "all" | "solana" | "starknet";
 export type ActivityStatus = "pending" | "confirmed" | "failed" | "reverted";
 export type ActivityStatusLabel = "Confirmed" | "Failed" | "Pending";
-export type PqBadge = "Falcon-512" | "ML-DSA-44" | "Starknet PQ";
+export type PqBadge = "Falcon-512" | "ML-DSA-44" | "Starknet PQ" | "Vector · ML-DSA-44";
 export type SchemeLabel = PqBadge | "Solana" | "Ed25519" | "Starknet";
 export type StarknetNet = "mainnet" | "sepolia";
 
@@ -145,7 +145,8 @@ export function clusterOfLocalSolana(saved: SolanaCluster | undefined, current: 
 
 /**
  * PQ badge from real transaction or network metadata.
- * Plain Ed25519 spends, incoming transfers, and Vector migrate (still Ed25519) get no PQ badge.
+ * Plain Ed25519 spends and incoming transfers get no PQ badge.
+ * Vector migrate records Vector · ML-DSA-44: the address stays the same and the verifier becomes ML-DSA-44.
  */
 export function classifyPq(item: ActivitySourceItem): { badge: PqBadge | null; scheme: SchemeLabel } {
   if (item.chain === "starknet") {
@@ -174,7 +175,7 @@ export function classifyPq(item: ActivitySourceItem): { badge: PqBadge | null; s
   }
 
   if (cluster === "vector") {
-    if (isVectorMigrate(item)) return { badge: null, scheme: "Ed25519" };
+    if (isVectorMigrate(item)) return { badge: "Vector · ML-DSA-44", scheme: "Vector · ML-DSA-44" };
     if (vectorMldsa(item)) {
       return { badge: "ML-DSA-44", scheme: "ML-DSA-44" };
     }

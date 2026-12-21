@@ -229,6 +229,8 @@ export interface ParsedV2 {
   numRequiredSignatures: number;
   numReadonlySigned: number;
   numReadonlyUnsigned: number;
+  /** Lifetime specifier. A recent blockhash expires; a durable nonce does not. */
+  blockhash: Uint8Array;
   addresses: Uint8Array[];
   instructions: { program: number; accounts: number[]; data: Uint8Array }[];
   computeUnitLimit: number | null;
@@ -264,6 +266,7 @@ export function parseV2(packet: Uint8Array): ParsedV2 {
   if (numReadonlySigned >= numRequiredSignatures || numReadonlyUnsigned > numAddr - numRequiredSignatures) {
     throw new Error("not a v2 transaction");
   }
+  const blockhash = packet.subarray(8, 40);
 
   let offset = 42;
   if (offset + numAddr * 32 > packet.length) throw new Error("not a v2 transaction");
@@ -344,6 +347,7 @@ export function parseV2(packet: Uint8Array): ParsedV2 {
     numRequiredSignatures,
     numReadonlySigned,
     numReadonlyUnsigned,
+    blockhash,
     addresses,
     instructions,
     computeUnitLimit,

@@ -28,6 +28,10 @@ import {
   VECTOR_PROTOTYPE_LABEL,
   vectorExplorerTx,
 } from "../shared/vector-mode.js";
+import { inspectExpiry } from "../shared/solana-expiry.js";
+import { parseDappTransaction } from "../shared/solana-dapp.js";
+import { vectorMigrateReview, type VectorMigrateReview } from "../shared/vector-review.js";
+import type { SignPreviewJson } from "../shared/solana-preview.js";
 
 const AIRDROP_LAMPORTS = 1_000_000_000;
 const BPF_LOADER = "BPFLoaderUpgradeab1e11111111111111111111111";
@@ -68,6 +72,22 @@ export interface VectorMigrationReceipt extends VectorReceipt {
   addressUnchanged: true;
   systemAddressUnchanged: true;
 }
+
+export interface VectorMigratePreview extends VectorMigrateReview {
+  holdId: string;
+  feePayer: string;
+  preview: SignPreviewJson;
+}
+
+interface MigrateHold {
+  index: number;
+  address: string;
+  systemAddress: string;
+  systemLamportsBefore: string;
+  vectorLamportsBefore: string;
+}
+
+const migrateHeld = new Map<string, MigrateHold>();
 
 interface AccountInfo {
   lamports: number;
@@ -196,7 +216,7 @@ async function slot(): Promise<bigint> {
   return BigInt(Math.trunc(value));
 }
 
-async function sendSigned(secret: Uint8Array, instructions: TransactionInstruction[], kind: "init" | "fund" | "ed25519" | "mldsa" | "migrate"): Promise<string> {
+async function compileSigned(secret: Uint8Array, instructions: TransactionInstruction[], kind: "init" | "fund" | "ed25519" | "mldsa" | "migrate"): Promise<Uint8Array> {
   const payer = await Keypair.fromSeed(secret);
   try {
     const block = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
@@ -209,13 +229,24 @@ async function sendSigned(secret: Uint8Array, instructions: TransactionInstructi
       kind,
     });
     await tx.sign([payer]);
-    const signature = await rpc<string>("sendTransaction", [bytesB64(tx.serialize()), { encoding: "base64", preflightCommitment: "confirmed", maxRetries: 3 }]);
-    if (typeof signature !== "string" || signature.length < 32) throw new Error("Devnet did not return a signature.");
-    await confirm(signature);
-    return signature;
+    const bytes = tx.serialize();
+    const parsed = parseDappTransaction(bytes);
+    if (parsed.ok) {
+      const expiry = inspectExpiry(parsed.tx);
+      if (!expiry.expires) throw new Error("Refusing to sign a Vector transaction that does not expire.");
+    }
+    return bytes;
   } finally {
     payer.secretKey.fill(0);
   }
+}
+
+async function sendSigned(secret: Uint8Array, instructions: TransactionInstruction[], kind: "init" | "fund" | "ed25519" | "mldsa" | "migrate"): Promise<string> {
+  const bytes = await compileSigned(secret, instructions, kind);
+  const signature = await rpc<string>("sendTransaction", [bytesB64(bytes), { encoding: "base64", preflightCommitment: "confirmed", maxRetries: 3 }]);
+  if (typeof signature !== "string" || signature.length < 32) throw new Error("Devnet did not return a signature.");
+  await confirm(signature);
+  return signature;
 }
 
 async function confirm(signature: string): Promise<void> {
@@ -380,35 +411,86 @@ export async function vectorTransfer(index = 0, to: string, sol: string): Promis
   });
 }
 
-export async function vectorMigrate(index = 0): Promise<VectorMigrationReceipt> {
+async function buildMigratePacket(index: number, keys: VectorKeys): Promise<{
+  bytes: Uint8Array;
+  hold: MigrateHold;
+  preview: VectorMigratePreview;
+}> {
+  const { feePayer, vectorAddress, systemAddress } = addressesOf(keys);
+  const [vectorInfo, systemInfo, feeInfo, programInfo] = await accountsOf([
+    vectorAddress, systemAddress, feePayer.toBase58(), VECTOR_PROGRAM_ID,
+  ]);
+  if (!deployed(programInfo)) throw new Error("The Vector program is not on Devnet yet, so migrate cannot land.");
+  if (!vectorInfo?.data || vectorInfo.owner !== VECTOR_PROGRAM_ID) throw new Error("Initialize the Vector account with Ed25519 first.");
+  const read = readVectorAccount(vectorInfo.data);
+  if (!read.initialized || !read.nonce) throw new Error("The Vector account is not ready to upgrade yet.");
+  if (read.verifier !== "Ed25519") throw new Error(read.verifier === "ML-DSA-44" ? "This account already uses ML-DSA-44." : "This account is not controlled by Ed25519.");
+  if (lamportsOf(feeInfo) < 160_000_000n) {
+    throw new Error("The fee payer needs about 0.16 SOL on Devnet. It pays the rent for the larger ML-DSA-44 key. Airdrop first.");
+  }
+  const current = ed25519VectorAccount(keys.ed25519.publicKey);
+  const built = await buildVectorMigrate({
+    current,
+    nextKey: mldsa44Signer(keys.mldsa44.publicKey),
+    sign: signVectorEd25519(keys.ed25519.secretKey),
+    nonce: read.nonce,
+    feePayer,
+    validUntil: (await slot()) + 150n,
+  });
+  if (built.address.toBase58() !== vectorAddress || built.systemAddress.toBase58() !== systemAddress) {
+    throw new Error("Refusing to submit a migration that would change the address.");
+  }
+  const bytes = await compileSigned(keys.ed25519.secretKey, built.instructions, "migrate");
+  const review = vectorMigrateReview(bytes, vectorAddress, systemAddress, feePayer.toBase58());
+  if (review.addressBefore !== review.addressAfter || review.systemAddressBefore !== review.systemAddressAfter) {
+    throw new Error("Refusing to submit a migration that would change the address.");
+  }
+  return {
+    bytes,
+    hold: {
+      index,
+      address: vectorAddress,
+      systemAddress,
+      systemLamportsBefore: lamportsOf(systemInfo).toString(),
+      vectorLamportsBefore: lamportsOf(vectorInfo).toString(),
+    },
+    preview: {
+      ...review,
+      holdId: "",
+      feePayer: feePayer.toBase58(),
+    },
+  };
+}
+
+export async function vectorMigratePrepare(index = 0): Promise<VectorMigratePreview> {
   return withKeys(index, async (keys) => {
-    const { feePayer, vectorAddress, systemAddress } = addressesOf(keys);
-    const [vectorInfo, systemInfo, feeInfo, programInfo] = await accountsOf([
-      vectorAddress, systemAddress, feePayer.toBase58(), VECTOR_PROGRAM_ID,
-    ]);
-    if (!deployed(programInfo)) throw new Error("The Vector program is not on Devnet yet, so migrate cannot land.");
-    if (!vectorInfo?.data || vectorInfo.owner !== VECTOR_PROGRAM_ID) throw new Error("Initialize the Vector account with Ed25519 first.");
-    const read = readVectorAccount(vectorInfo.data);
-    if (!read.initialized || !read.nonce) throw new Error("The Vector account is not ready to rotate yet.");
-    if (read.verifier !== "Ed25519") throw new Error(read.verifier === "ML-DSA-44" ? "This account already uses ML-DSA-44." : "This account is not controlled by Ed25519.");
-    if (lamportsOf(feeInfo) < 160_000_000n) {
-      throw new Error("The fee payer needs about 0.16 SOL on Devnet. It pays the rent for the larger ML-DSA-44 key. Airdrop first.");
-    }
-    const current = ed25519VectorAccount(keys.ed25519.publicKey);
-    const beforeSystem = lamportsOf(systemInfo).toString();
-    const beforeVector = lamportsOf(vectorInfo).toString();
-    const built = await buildVectorMigrate({
-      current,
-      nextKey: mldsa44Signer(keys.mldsa44.publicKey),
-      sign: signVectorEd25519(keys.ed25519.secretKey),
-      nonce: read.nonce,
-      feePayer,
-      validUntil: (await slot()) + 150n,
-    });
-    if (built.address.toBase58() !== vectorAddress || built.systemAddress.toBase58() !== systemAddress) {
+    const built = await buildMigratePacket(index, keys);
+    const holdId = crypto.randomUUID();
+    migrateHeld.set(holdId, built.hold);
+    return { ...built.preview, holdId };
+  });
+}
+
+export function vectorMigrateDrop(holdId: string): void {
+  migrateHeld.delete(holdId);
+}
+
+export async function vectorMigrateSend(holdId: string): Promise<VectorMigrationReceipt> {
+  const item = migrateHeld.get(holdId);
+  if (!item) throw new Error("This review expired. Start the upgrade again.");
+  migrateHeld.delete(holdId);
+  return vectorMigrate(item.index, item);
+}
+
+export async function vectorMigrate(index = 0, held?: MigrateHold): Promise<VectorMigrationReceipt> {
+  return withKeys(index, async (keys) => {
+    const built = await buildMigratePacket(index, keys);
+    const hold = held ?? built.hold;
+    if (built.hold.address !== hold.address || built.hold.systemAddress !== hold.systemAddress) {
       throw new Error("Refusing to submit a migration that would change the address.");
     }
-    const signature = await sendSigned(keys.ed25519.secretKey, built.instructions, "migrate");
+    const signature = await rpcSend(built.bytes);
+    await confirm(signature);
     const accountId = String((await (await import("./store.js")).getLocal("selectedId")) ?? "");
     if (accountId) {
       const { rememberWalletActivity } = await import("./activity.js");
@@ -422,11 +504,11 @@ export async function vectorMigrate(index = 0): Promise<VectorMigrationReceipt> 
         summary: "Ed25519 to ML-DSA-44",
         at: Date.now(),
         status: "confirmed",
-        schemeHint: "ed25519",
+        schemeHint: "mldsa",
         signedByAccount: true,
       }).catch(() => {});
     }
-    const [vectorAfter, systemAfter] = await accountsOf([vectorAddress, systemAddress]);
+    const [vectorAfter, systemAfter] = await accountsOf([hold.address, hold.systemAddress]);
     const afterRead = vectorAfter?.data ? readVectorAccount(vectorAfter.data) : { verifier: "uninitialized" as const };
     if (afterRead.verifier !== "ML-DSA-44") {
       throw new Error(`The migration was submitted (${signature}) but the account is not showing ML-DSA-44 yet. Check ${vectorExplorerTx(signature)}`);
@@ -434,15 +516,21 @@ export async function vectorMigrate(index = 0): Promise<VectorMigrationReceipt> 
     return {
       signature,
       href: vectorExplorerTx(signature),
-      address: vectorAddress,
-      systemAddress,
-      systemLamportsBefore: beforeSystem,
+      address: hold.address,
+      systemAddress: hold.systemAddress,
+      systemLamportsBefore: hold.systemLamportsBefore,
       systemLamportsAfter: lamportsOf(systemAfter).toString(),
-      vectorLamportsBefore: beforeVector,
+      vectorLamportsBefore: hold.vectorLamportsBefore,
       vectorLamportsAfter: lamportsOf(vectorAfter).toString(),
       verifier: "ML-DSA-44",
       addressUnchanged: true,
       systemAddressUnchanged: true,
     };
   });
+}
+
+async function rpcSend(bytes: Uint8Array): Promise<string> {
+  const signature = await rpc<string>("sendTransaction", [bytesB64(bytes), { encoding: "base64", preflightCommitment: "confirmed", maxRetries: 3 }]);
+  if (typeof signature !== "string" || signature.length < 32) throw new Error("Devnet did not return a signature.");
+  return signature;
 }
