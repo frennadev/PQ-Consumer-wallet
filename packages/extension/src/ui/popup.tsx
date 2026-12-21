@@ -3,8 +3,9 @@ import { validateMnemonic } from "@scure/bip39";
 import { wordlist as english } from "@scure/bip39/wordlists/english";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { LOCKED_EVENT, rpc } from "./rpc.js";
-import { Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, Steps, TokenIcon, TokenMark, fmtUsd, lightsOf, statusText, usdText } from "./components.js";
+import { Brand, Btn, CallsList, Copy, CopySecret, Err, ErrDetails, FeeBox, Field, GlassArt, Header, LightBars, More, SiteIcon, Skeleton, Sky, SkyDot, StatusChip, Steps, TokenIcon, TokenMark, VaultArt, fmtUsd, lightsOf, statusText, usdText } from "./components.js";
 import { Icon, type IconName } from "./icons.js";
+import { Lattice } from "./lattice.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
 import { padAddress } from "../shared/input.js";
@@ -16,6 +17,7 @@ import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
 import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
+import { ActivityScreen, PopupTabs } from "./activity-feed.js";
 import { Receive, Send, TestTransfer } from "./send.js";
 import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TokenPage, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
 import { configuredRelayerUrl } from "../shared/solana-net.js";
@@ -23,7 +25,7 @@ import { PROTECT_HASH } from "../shared/site.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" }
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" } | { name: "activity" }
   | { name: "sol-send" } | { name: "sol-swap" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -36,7 +38,7 @@ function App() {
   // Auto-lock while a screen was open: Unlock goes over it, and the screen (with what was typed)
   // stays mounted underneath until the password is back.
   const [relocked, setRelocked] = useState(false);
-  const [chainView, setChainView] = useState<ChainView>("solana");
+  const [chainView, setChainView] = useState<ChainView>("all");
   // #protect is how the website's exposure checker opens this page: Solana, on the move-a-wallet screen.
   const [openProtect, setOpenProtect] = useState(location.hash === PROTECT_HASH);
   const [solTick, setSolTick] = useState(0);
@@ -161,12 +163,13 @@ function App() {
     case "send": return selected ? <Send account={selected} token={screen.token} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
+    case "activity": return <ActivityScreen accountId={selected?.id ?? ""} index={selected?.keyIndex ?? 0} onBack={back} />;
     case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "sol-swap": return <SolanaSwap index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
-    default: return chainView === "starknet"
+    default: return !selected
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} />;
+      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onActivity={() => go("activity")} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={<StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} view={chainView} />} />;
   }
   }
 }
@@ -229,33 +232,37 @@ function Onboarding({ onDone }: { onDone: () => void }) {
     } catch (e) { setErr(errMsg(e)); }
   };
 
+  const strength = pwStrength(pw);
   return (
-    <main class={mode === "welcome" ? "night" : undefined}>
+    <main class={mode === "welcome" ? "welcome" : "onboard"}>
       {mode === "welcome" ? (
         <>
-          <div class="night__sky" aria-hidden="true"><Sky seed="aetherbase" lights="two" /></div>
-          <header class="night__head">
-            <Brand word={false} size={56} />
-            <h1 class="night__title">Aether<span>Base</span></h1>
-            <p class="night__tag">Your account, upgraded.</p>
+          <div class="welcome__bar"><Brand size={20} /></div>
+          <div class="welcome__art"><Lattice hint={false} /></div>
+          <header class="welcome__head">
+            <h1 class="display">Safe from<em>tomorrow.</em></h1>
+            <p class="welcome__lede">A wallet that signs with two keys, so even a quantum computer can't get in.</p>
           </header>
-          <p class="night__lede">Keep your Starknet account and add a second light to it: every transaction then needs <b>both</b> its ECDSA signature and a Falcon-512 signature. Same address, same funds.</p>
         </>
       ) : (
-        <Header title={mode === "create" ? "Your recovery words" : mode === "quiz" ? "Confirm your words" : mode === "restore" ? "Restore with words" : "Set a password"} onBack={() => { setErr(null); setMode(mode === "quiz" ? "create" : mode === "password" ? (create ? "quiz" : "restore") : "welcome"); }} />
+        <Header title={mode === "create" ? "Your recovery words" : mode === "quiz" ? "Check your copy" : mode === "restore" ? "Restore with words" : "Set a password"} onBack={() => { setErr(null); setMode(mode === "quiz" ? "create" : mode === "password" ? (create ? "quiz" : "restore") : "welcome"); }} />
       )}
       {mode !== "welcome" && <Steps total={create ? 3 : 2} at={mode === "create" ? 1 : mode === "quiz" ? 2 : mode === "restore" ? 1 : create ? 3 : 2} />}
       {mode === "welcome" && (
         <section class="stack welcome__actions">
-          <Btn onClick={() => setMode("restore")}>I have recovery words</Btn>
-          <span class="hint center-text">From Ready (Argent X), Braavos or another Starknet wallet.</span>
-          <Btn kind="ghost" onClick={startCreate}>Create a new vault account</Btn>
+          <div class="welcome__pair">
+            <Btn onClick={startCreate}>Create wallet</Btn>
+            <Btn kind="ghost" onClick={() => setMode("restore")}>Import wallet</Btn>
+          </div>
+          <p class="fine">Experimental · start with small amounts</p>
         </section>
       )}
       {mode === "create" && (
-        <section class="stack">
-          <p class="lede">These 24 words restore <b>both</b> keys. Write them down on paper. Anyone with them controls the account.</p>
-          <ol class="words">{words.split(" ").map((w, i) => <li key={i}><span>{i + 1}</span>{w}</li>)}</ol>
+        <section class="stack words-screen">
+          {/* The words come first: all 24 fit on the first screen, no scrolling. */}
+          <h2 class="words-screen__title">Write these words <em>on paper.</em></h2>
+          <p class="words-screen__warn"><Icon name="shield" size={14} /><span>Your <b>only way back in</b>. Never share them or type them into a website.</span></p>
+          <ol class="words words--tight">{words.split(" ").map((w, i) => <li key={i} style={{ "--i": i }}><span>{i + 1}</span>{w}</li>)}</ol>
           <CopySecret text={words} />
           <label class="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved((e.target as HTMLInputElement).checked)} /> I wrote these words down</label>
           <Btn disabled={!saved} onClick={startQuiz}>Continue</Btn>
@@ -263,21 +270,22 @@ function Onboarding({ onDone }: { onDone: () => void }) {
       )}
       {mode === "quiz" && (
         <section class="stack">
-          <p class="muted">Type these words from your written copy.</p>
+          <p class="lede">Let's make sure your paper copy is right. Type these words from it.</p>
           {quiz.map((q, k) => (
             <Field key={q.i} label={`Word #${q.i + 1}`}>
-              <input autocomplete="off" value={q.v} onInput={(e) => setQuiz(quiz.map((x, j) => (j === k ? { ...x, v: (e.target as HTMLInputElement).value } : x)))} />
+              <input autocomplete="off" autoCapitalize="off" spellcheck={false} value={q.v} onInput={(e) => setQuiz(quiz.map((x, j) => (j === k ? { ...x, v: (e.target as HTMLInputElement).value } : x)))} />
             </Field>
           ))}
           <Err msg={err} />
-          <Btn onClick={checkQuiz} disabled={quiz.some((q) => !q.v.trim())}>Check</Btn>
+          <Btn onClick={checkQuiz} disabled={quiz.some((q) => !q.v.trim())}>Check my words</Btn>
         </section>
       )}
       {mode === "restore" && (() => {
         const w = wordsCheck(words);
         return (
           <section class="stack">
-            <Field label="Recovery words" hint="12 or 24 words from your existing wallet. They never leave this extension.">
+            <p class="lede">Type or paste the recovery words from your other wallet, in order, with a space between each.</p>
+            <Field label="Recovery words" hint="12 or 24 words. They are checked here and never leave this extension.">
               <textarea rows={4} autocomplete="off" spellcheck={false} value={words} aria-describedby="words-count" onInput={(e) => setWords((e.target as HTMLTextAreaElement).value)} />
             </Field>
             <p id="words-count" class={`words-count${w.problem ? " words-count--bad" : w.ok ? " words-count--ok" : ""}`} role="status">
@@ -290,9 +298,15 @@ function Onboarding({ onDone }: { onDone: () => void }) {
       })()}
       {mode === "password" && (
         <section class="stack">
-          <p class="muted">Set a password to lock this extension. It encrypts your words on this device only.</p>
-          <Field label="Password"><input type="password" value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
-          <Field label="Repeat password"><input type="password" value={pw2} onInput={(e) => setPw2((e.target as HTMLInputElement).value)} /></Field>
+          <VaultArt />
+          <p class="lede">You'll type this each time you open AetherBase. It locks the wallet on this computer only: it can't bring back your words, so keep those on paper too.</p>
+          <Field label="Password"><input type="password" autocomplete="new-password" value={pw} onInput={(e) => { setPw((e.target as HTMLInputElement).value); setErr(null); }} /></Field>
+          {pw && (
+            <p class="pw-meter" role="status">
+              <span class="pw-meter__bar"><i style={{ "--w": `${strength.pct}%`, "--v": strength.color }} /></span>{strength.label}
+            </p>
+          )}
+          <Field label="Repeat password"><input type="password" autocomplete="new-password" value={pw2} onInput={(e) => { setPw2((e.target as HTMLInputElement).value); setErr(null); }} /></Field>
           <Err msg={err} />
           <Btn onClick={finish}>Create wallet</Btn>
         </section>
@@ -301,27 +315,56 @@ function Onboarding({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** A rough guide to a password's strength, for the meter under the field. It blocks nothing:
+ *  the only rule is 8 characters, checked on Create. */
+function pwStrength(pw: string): { pct: number; label: string; color: string } {
+  if (pw.length < 8) return { pct: Math.max(8, pw.length * 6), label: `${8 - pw.length} more character${8 - pw.length === 1 ? "" : "s"}`, color: "var(--danger)" };
+  let score = 1;
+  if (pw.length >= 12) score++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
+  if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score++;
+  return score >= 4 ? { pct: 100, label: "Strong", color: "var(--violet)" }
+    : score >= 2 ? { pct: 66, label: "Good", color: "var(--text)" }
+    : { pct: 40, label: "OK. Longer is stronger", color: "var(--warning)" };
+}
+
 function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [show, setShow] = useState(false);
+  // The lock is the glass box itself: it waits in pieces, each character pulls more cubes home,
+  // the right password locks the last ones in with a strike; a wrong one knocks it apart again.
+  const [opening, setOpening] = useState(false);
+  const [strike, setStrike] = useState(0);
+  const [shatter, setShatter] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const gather = opening ? 1 : failed ? 0 : Math.min(0.86, pw.length * 0.09);
   const submit = async () => {
-    if (!pw) return;
-    try { await rpc("unlock", { password: pw }); onDone(); } catch (e) { setErr(errMsg(e)); }
+    if (!pw || opening) return;
+    try {
+      await rpc("unlock", { password: pw });
+      setOpening(true);
+      setStrike((n) => n + 1);
+      const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.setTimeout(onDone, calm ? 0 : 750);
+    } catch (e) {
+      setErr(errMsg(e));
+      setFailed(true);
+      setShatter((n) => n + 1);
+    }
   };
   return (
-    <main class="night">
-      <div class="night__sky" aria-hidden="true"><Sky seed="aetherbase" lights="two" /></div>
-      <header class="night__head">
-        <Brand word={false} size={56} />
-        <h1 class="night__title">{kept ? "Locked" : "Welcome back"}</h1>
-        <p class="night__tag">{kept ? "The wallet locked itself after a while without use. Unlock to carry on where you were; what you entered is kept." : "Enter your password to unlock AetherBase."}</p>
+    <main class={`unlock${opening ? " is-opening" : ""}`}>
+      <div class="unlock__art"><Lattice auto={false} hint={false} gather={gather} strike={strike} shatter={shatter} /></div>
+      <header class="unlock__head">
+        <h1 class="display">{kept ? <>Locked<em>for safety.</em></> : <>Welcome<em>back.</em></>}</h1>
+        <p>{kept ? "It locked itself while you were away. Your password puts it back together; nothing you entered is lost." : "Type your password to put it back together."}</p>
       </header>
       <form class="lock__form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <label class="lock__pw">
           <span class="sr-only">Password</span>
-          <input type={show ? "text" : "password"} autoFocus placeholder="Password" autoComplete="current-password" value={pw} onInput={(e) => { setPw((e.target as HTMLInputElement).value); setErr(null); }} />
+          <input type={show ? "text" : "password"} autoFocus placeholder="Password" autoComplete="current-password" value={pw} onInput={(e) => { setPw((e.target as HTMLInputElement).value); setErr(null); setFailed(false); }} />
           <button type="button" class="lock__eye" aria-label={show ? "Hide password" : "Show password"} aria-pressed={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
         </label>
         <Err msg={err} />
@@ -340,6 +383,69 @@ function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
 }
 
 // ---------------------------------------------------------------- home
+
+/** Starknet account work that stays on the homepage: deploy, upgrade, and a failed balance read. */
+function StarknetAccountPanel({ state, selected, go, reload, view = "all" }: { state: PublicState; selected: AccountView; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void>; view?: ChainView }) {
+  const [migration, setMigration] = useState<MigrationProgress | null>(null);
+  useEffect(() => { rpc<MigrationProgress | null>("migrationProgress").then(setMigration).catch(() => {}); }, [selected.id]);
+  return (
+    <>
+      <SiteBar connections={state.connections} />
+      {/* On the Starknet view the panel above already says this; elsewhere, one line for the Starknet account. */}
+      {view !== "starknet" && (
+        <div class="net-status" role="status"><Icon name="chainStarknet" size={15} /><span>Starknet account</span><StatusChip a={selected} /></div>
+      )}
+      {selected.emergency && (
+        <section class="alert-card" role="alert">
+          <b>{selected.emergency}</b>
+          <Btn kind="danger" onClick={() => go("migrate")}>Register my keys now</Btn>
+        </section>
+      )}
+      {selected.verifierRevoked && (
+        <section class="warn stack">
+          <b>{selected.verifierRevoked}</b>
+          <Btn kind="ghost" onClick={() => go("settings")}>See options</Btn>
+        </section>
+      )}
+      {selected.balancesError && (
+        <section class="notice notice--warn small offline" role="status">
+          <Icon name="alert" size={14} />
+          <span class="offline__body">
+            <span>{selected.balances ? `Couldn't reach Starknet. Showing the last balances this wallet read; they may be out of date.` : "Couldn't reach Starknet, so balances and account checks are not shown yet."}</span>
+            <span class="offline__actions"><button type="button" class="link-btn" onClick={() => reload()}>Retry</button><ErrDetails raw={selected.balancesError} /></span>
+          </span>
+        </section>
+      )}
+      {selected.problems?.map((p, i) => { const t = problemText(p); return <div key={i} class="warn small">{t.text}{t.details && <ErrDetails raw={t.details} />}</div>; })}
+      {migration && migration.accountId === selected.id && (migration.error || migration.step < MIGRATION_STEPS.length - 1) && (
+        <div class="warn small">
+          Last upgrade stopped at “{MIGRATION_STEPS[Math.min(migration.step, MIGRATION_STEPS.length - 1)]}”{migration.error ? `: ${friendlyError(migration.error).text}` : "."}
+          {migration.error && friendlyError(migration.error).details && <ErrDetails raw={migration.error} />}
+          {migration.txHash && <> <a href={EXPLORER_TX + migration.txHash} target="_blank" rel="noreferrer">View tx</a>.</>}
+        </div>
+      )}
+      {selected.status === "undeployed" && (
+        <section class="next">
+          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate your Starknet account</strong><p>It needs a little STRK to go on chain. Then you can use it right away; the quantum upgrade is optional.</p></div></div>
+          <Activate account={selected} onDone={() => reload()} />
+        </section>
+      )}
+      {selected.cannotSign && !selected.emergency && <div class="warn small" role="status">{selected.cannotSign}</div>}
+      {selected.status === "classical" && !selected.emergency && (
+        <section class="next next--optional" aria-label="Optional upgrade">
+          <div class="next__head"><span class="next__icon"><LightBars lights="pending" /></span><div><strong>Protect this account against quantum computers <span class="badge next__tag">Optional</span></strong><p>Add a quantum-safe key (Falcon-512) next to your usual one (ECDSA). Same address, same funds. You can keep using the account as it is.</p></div></div>
+          <Btn kind="ghost" onClick={() => go("migrate")}>Upgrade to hybrid</Btn>
+        </section>
+      )}
+      {selected.status === "hybrid" && !selected.verified && !selected.emergency && (
+        <section class="next">
+          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. To prove both keys work, send a tiny test transfer to yourself: 1 fri of STRK plus the network fee. You review it first.</p></div></div>
+          <TestTransfer key={selected.id} account={selected} onDone={() => reload()} />
+        </section>
+      )}
+    </>
+  );
+}
 
 function Home({ state, selected, go, reload, onView }: { state: PublicState; selected: AccountView | null; go: (n: Screen["name"]) => void; reload: (b?: boolean) => Promise<void>; onView: (v: ChainView) => void }) {
   const { rows: others, cached: othersCached } = useOtherTokens(selected);
@@ -407,6 +513,7 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
+      <PopupTabs tab="home" onHome={() => {}} onActivity={() => go("activity")} />
       <ChainSwitcher view="starknet" onChange={onView} />
       {tray && selected && (
         <AccountTray
@@ -422,18 +529,20 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
         <section class="stack">
           {scan === "running" ? (
             <>
-              <Sky seed="empty" lights="none" size="short">
-                <h1 class="sky__title">Looking for your accounts</h1>
-                <p class="sky__text">Checking which vault accounts these recovery words created.</p>
-              </Sky>
+              <div class="setup__head setup__head--center">
+                <GlassArt name="empty" class="empty__art" />
+                <h1 class="display">Looking for<em>your accounts.</em></h1>
+                <p class="muted">Checking which accounts belong to your recovery words.</p>
+              </div>
               <p class="scan-status" role="status"><span class="spinner" aria-hidden="true" />This takes a few seconds</p>
             </>
           ) : (
             <>
-              <Sky seed="empty" lights="none" size="short">
-                <h1 class="sky__title">No accounts yet</h1>
-                <p class="sky__text">Add the account you want to protect, or create a new vault account.</p>
-              </Sky>
+              <div class="setup__head setup__head--center">
+                <GlassArt name="empty" class="empty__art" />
+                <h1 class="display">No accounts<em>yet.</em></h1>
+                <p class="muted">Bring in an account you already use, or make a fresh one. Both get the same two-key protection.</p>
+              </div>
               <Btn onClick={() => go("add")}>Add an existing account</Btn>
               {scan === "failed" && <Btn kind="ghost" onClick={discover}>Look for my accounts again</Btn>}
               <Btn kind="ghost" onClick={async () => { await rpc("createAccount"); reload(); }}>Create a new vault account</Btn>
@@ -502,20 +611,20 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
       )}
       {selected && selected.status === "undeployed" && (
         <section class="next">
-          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate this account</strong><p>Fund it and deploy it. Then use it right away; the quantum upgrade is optional.</p></div></div>
+          <div class="next__head"><span class="next__icon"><Icon name="key" /></span><div><strong>Activate your Starknet account</strong><p>It needs a little STRK to go on chain. Then you can use it right away; the quantum upgrade is optional.</p></div></div>
           <Activate account={selected} onDone={() => reload()} />
         </section>
       )}
       {selected?.cannotSign && !selected.emergency && <div class="warn small" role="status">{selected.cannotSign}</div>}
       {selected && selected.status === "classical" && !selected.emergency && (
         <section class="next next--optional" aria-label="Optional upgrade">
-          <div class="next__head"><span class="next__icon"><LightBars lights="pending" /></span><div><strong>Protect this account against quantum computers <span class="badge next__tag">Optional</span></strong><p>Add a Falcon-512 signature next to ECDSA. Same address, same funds. You can keep using the account as it is.</p></div></div>
+          <div class="next__head"><span class="next__icon"><LightBars lights="pending" /></span><div><strong>Protect this account against quantum computers <span class="badge next__tag">Optional</span></strong><p>Add a quantum-safe key (Falcon-512) next to your usual one (ECDSA). Same address, same funds. You can keep using the account as it is.</p></div></div>
           <Btn kind="ghost" onClick={() => go("migrate")}>Upgrade to hybrid</Btn>
         </section>
       )}
       {selected && selected.status === "hybrid" && !selected.verified && !selected.emergency && (
         <section class="next">
-          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. To prove both keys sign, send a tiny test transfer to yourself: 1 fri of STRK plus the network fee. You review it first.</p></div></div>
+          <div class="next__head"><span class="next__icon"><Icon name="shieldCheck" /></span><div><strong>One last step</strong><p>The upgrade is on chain and your funds are safe. To prove both keys work, send a tiny test transfer to yourself: 1 fri of STRK plus the network fee. You review it first.</p></div></div>
           <TestTransfer key={selected.id} account={selected} onDone={() => reload()} />
         </section>
       )}
@@ -532,7 +641,7 @@ function Home({ state, selected, go, reload, onView }: { state: PublicState; sel
           <li class="assets__foot"><button type="button" class="assets__manage" onClick={() => go("tokens")}>Manage tokens<Icon name="chevron" size={14} /></button></li>
         </ul>
       )}
-      {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("history")} />}
+      {selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => go("activity")} />}
     </main>
   );
 }
@@ -793,7 +902,7 @@ function Tiles({ account: a, go }: { account: AccountView; go: (n: Screen["name"
       if (IS_MAINNET) tiles.push(<Tile key="stake" icon="stake" label="Stake" onClick={() => go("stake")} />);
     }
     tiles.push(<Tile key="receive" icon="receive" label="Receive" onClick={() => go("receive")} />);
-    tiles.push(<Tile key="history" icon="history" label="History" onClick={() => go("history")} />);
+    tiles.push(<Tile key="activity" icon="history" label="Activity" onClick={() => go("activity")} />);
   }
   return <nav class={`tiles tiles--${tiles.length}`} aria-label="Actions">{tiles}</nav>;
 }
@@ -859,12 +968,14 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
   }
   return (
     <div class="stack tight" ref={box}>
-      <p class="small muted">It exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "deploying costs a few cents and the upgrade a few STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}.</p>
       <Btn disabled={!funded || busy} onClick={estimate}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
       <Btn kind="ghost" disabled={busy} onClick={async () => { setBusy(true); try { setErr(null); await rpc("activateSponsored", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } }}>Deploy without STRK</Btn>
-      <p class="small muted">Deploy without STRK uses a paymaster. The API key stays on the relayer. If it is not configured, this says so and nothing is sent.</p>
+      <More summary="How does this work?">
+        <p class="small muted">The account exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "deploying costs a few cents and the upgrade a few STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}. Use Receive to see its address.</p>
+        <p class="small muted">Deploy without STRK uses a paymaster. The API key stays on the relayer. If it is not configured, this says so and nothing is sent.</p>
+      </More>
       <Err msg={err} />
     </div>
   );
@@ -962,8 +1073,8 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
     <main>
       <Header title={rescue ? "Register your keys" : "Upgrade to hybrid"} onBack={running ? undefined : () => { if (quote) rpc("drop", { prepId: quote.prepId }); onBack(); }} />
       <Sky seed={account.address} lights={done ? "two" : progress ? "pending" : rescue ? "broken" : "one"} fresh={!!done} size="short">
-        <p class="sky__title">{done ? "Two lights" : rescue ? "Finish the second light" : "Add the second light"}</p>
-        <p class="sky__text">{done ? "ECDSA + Falcon-512 now sign every transaction." : `${account.label} · same address, same funds`}</p>
+        <p class="sky__title">{done ? "Both keys are on" : rescue ? "Finish adding your quantum key" : "Add your quantum key"}</p>
+        <p class="sky__text">{done ? "Your usual key and your quantum-safe key now sign every payment." : `${account.label} · same address, same money`}</p>
       </Sky>
       {!info && !err && <div class="center"><span class="spinner" /></div>}
       {info && (
@@ -1057,7 +1168,7 @@ function AccountSettings({ account, onChanged }: { account: AccountView; onChang
     <section class="set-section">
       <h2>This account</h2>
       <div class="set-list">
-        <SetRow icon="key" title="Name" sub={account.label} open={open === "rename"} onClick={() => toggle("rename")} />
+        <SetRow icon="info" title="Name" sub={account.label} open={open === "rename"} onClick={() => toggle("rename")} />
         {open === "rename" && (
           <div class="set-panel">
             <form class="set-inline" onSubmit={(e) => e.preventDefault()}>
@@ -1195,10 +1306,10 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
   const [connections, setConnections] = useState(state.connections);
   const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" || state.settings.solanaCluster === "edgenet" ? state.settings.solanaCluster : "mainnet-beta");
+  const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" || state.settings.solanaCluster === "edgenet" || state.settings.solanaCluster === "vector" ? state.settings.solanaCluster : "mainnet-beta");
   const [relayerUrl, setRelayerUrl] = useState(state.settings.relayerUrl ?? "");
   const toggle = (k: string) => { setErr(null); setOpen(open === k ? null : k); };
-  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet" | "edgenet"; relayerUrl?: string }, note: string) => {
+  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector"; relayerUrl?: string }, note: string) => {
     try { await rpc("setSettings", { settings }); setErr(null); setMsg(note); return true; } catch (e) { setErr(errMsg(e)); return false; }
   };
   const lockChoices = LOCK_CHOICES.includes(autoLock) ? LOCK_CHOICES : [...LOCK_CHOICES, autoLock].sort((x, y) => x - y);
@@ -1294,19 +1405,20 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
       <section class="set-section">
         <h2>Network</h2>
         <div class="set-list">
-          <SetRow icon="plug" title="Solana" sub={solanaCluster === "edgenet" ? "Edgenet · Testnet" : solanaCluster === "devnet" ? "Devnet · for testing" : "Mainnet"} open={open === "solana"} onClick={() => toggle("solana")} />
+          <SetRow icon="chainSolana" title="Solana" sub={solanaCluster === "vector" ? "Prototype · Devnet (Verifiers in audit)" : solanaCluster === "edgenet" ? "Edgenet · Testnet" : solanaCluster === "devnet" ? "Devnet · for testing" : "Mainnet"} open={open === "solana"} onClick={() => toggle("solana")} />
           {open === "solana" && (
             <div class="set-panel">
               <label class="label" for="set-solana">Cluster</label>
               <select id="set-solana" class="set-select" value={solanaCluster} onChange={async (e) => {
                 const raw = (e.target as HTMLSelectElement).value;
-                const next = raw === "devnet" || raw === "edgenet" ? raw : "mainnet-beta";
-                const note = next === "edgenet" ? "Solana set to Edgenet." : next === "devnet" ? "Solana set to Devnet." : "Solana set to Mainnet.";
+                const next = raw === "devnet" || raw === "edgenet" || raw === "vector" ? raw : "mainnet-beta";
+                const note = next === "vector" ? "Solana set to the Vector prototype on Devnet." : next === "edgenet" ? "Solana set to Edgenet." : next === "devnet" ? "Solana set to Devnet." : "Solana set to Mainnet.";
                 if (await save({ solanaCluster: next }, note)) setSolanaCluster(next);
               }}>
                 <option value="mainnet-beta">Mainnet</option>
                 <option value="edgenet">Edgenet · Testnet</option>
                 <option value="devnet">Devnet</option>
+                <option value="vector">Vector · Prototype (Devnet)</option>
               </select>
               <label class="label" for="set-relayer">Relayer</label>
               <input id="set-relayer" class="field" spellcheck={false} placeholder={configuredRelayerUrl() || "https://…"} value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />
@@ -1314,7 +1426,7 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
               <Btn onClick={async () => { if (await save({ relayerUrl }, relayerUrl.trim() ? "Relayer saved." : (configuredRelayerUrl() ? "Using the built-in relayer." : "Relayer cleared."))) setRelayerUrl(relayerUrl.trim()); }}>Save relayer</Btn>
             </div>
           )}
-          <SetRow icon="plug" title="RPC endpoints" sub={`Starknet ${NETWORK_LABEL} · ${saved.length} ${saved.length === 1 ? "endpoint" : "endpoints"}`} open={open === "rpc"} onClick={() => toggle("rpc")} />
+          <SetRow icon="settings" title="RPC endpoints" sub={`Starknet ${NETWORK_LABEL} · ${saved.length} ${saved.length === 1 ? "endpoint" : "endpoints"}`} open={open === "rpc"} onClick={() => toggle("rpc")} />
           {open === "rpc" && (
             <div class="set-panel">
               <label class="sr-only" for="set-rpc">{NETWORK_LABEL} RPC URLs, one per line</label>

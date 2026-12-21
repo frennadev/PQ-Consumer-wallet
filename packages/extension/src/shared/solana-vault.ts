@@ -126,6 +126,23 @@ export function spendableVaultSol(vaultLamports: bigint, purseLamports: bigint, 
   return vaultFree + purseFree;
 }
 
+export interface SolPart { amount: bigint; fromPurse: boolean }
+
+/**
+ * Where a SOL send is paid from. The program pays from the purse or from the vault account, never
+ * both in one spend, so a send larger than the purse takes two. Null when there is not enough.
+ * The vault part goes first: a purse spend sweeps the vault's extra SOL onto the purse.
+ */
+export function splitSolSend(lamports: bigint, vaultFree: bigint, purseFree: bigint): SolPart[] | null {
+  const pursePart = purseFree >= lamports ? lamports : purseFree;
+  const vaultPart = lamports - pursePart;
+  if (vaultPart > vaultFree) return null;
+  return [
+    ...(vaultPart > 0n ? [{ amount: vaultPart, fromPurse: false }] : []),
+    ...(pursePart > 0n ? [{ amount: pursePart, fromPurse: true }] : []),
+  ];
+}
+
 export function findVaultPda(identity: Uint8Array, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
   if (identity.length !== 32) throw new Error("vault identity must be 32 bytes");
   return findProgramAddress([text("vault"), identity], programId);

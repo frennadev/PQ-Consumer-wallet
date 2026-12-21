@@ -31,6 +31,8 @@ export interface SolanaActivity {
   to?: string;
   at: number;
   status: "pending" | "confirmed" | "failed";
+  /** Cluster this send or swap was submitted on. Missing on records saved before Activity stored it. */
+  cluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector";
 }
 
 export interface SolanaRecent {
@@ -112,6 +114,15 @@ export function accountKind(info: { executable: boolean; owner: string; dataLeng
 /** SOL that can leave the vault. The reserve stays so the vault can keep paying rent. */
 export function spendableLamports(balance: bigint): bigint {
   return balance > BigInt(VAULT_RENT) ? balance - BigInt(VAULT_RENT) : 0n;
+}
+
+/** Swap form copy when the pay amount is more than the vault holds. */
+export function swapShortMessage(pay: string, payBalance: bigint, symbol: string): string {
+  if (pay === "SOL") {
+    if (payBalance <= 0n) return "No SOL balance to swap.";
+    return "Not enough SOL. Keep a little in the vault for network rent.";
+  }
+  return `Not enough ${symbol} for this swap.`;
 }
 
 /** Whole tokens plus up to `maxFrac` decimals. A non-zero amount that would show as 0 is dust. */

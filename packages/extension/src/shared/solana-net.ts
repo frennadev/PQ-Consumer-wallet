@@ -2,7 +2,7 @@
 // select devnet. No API keys live here: public RPC URLs only. A Helius URL, if
 // the relayer uses one, stays in that service's environment.
 
-export type SolanaCluster = "mainnet-beta" | "devnet" | "edgenet";
+export type SolanaCluster = "mainnet-beta" | "devnet" | "edgenet" | "vector";
 export type ChainName = "solana" | "starknet";
 
 /** The vault program id. The same key is used on every cluster; mainnet is not deployed until the owner says so. */
@@ -41,14 +41,28 @@ export const SOLANA_CLUSTERS: Record<SolanaCluster, {
     jupiter: null,
     usdc: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
   },
+  // Opt-in Blueshift Vector prototype. Same public Devnet RPC as the Devnet
+  // cluster. It is not the Falcon vault, and it is not mainnet.
+  vector: {
+    label: "Prototype · Devnet",
+    rpc: "https://api.devnet.solana.com",
+    explorer: "https://explorer.solana.com/?cluster=devnet",
+    jupiter: null,
+    usdc: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+  },
 };
 
 export const DEFAULT_SOLANA_CLUSTER: SolanaCluster = "mainnet-beta";
 export const DEFAULT_CHAIN: ChainName = "solana";
 
 export function solanaClusterOf(value: unknown): SolanaCluster {
-  if (value === "devnet" || value === "edgenet") return value;
+  if (value === "devnet" || value === "edgenet" || value === "vector") return value;
   return DEFAULT_SOLANA_CLUSTER;
+}
+
+/** Homepage USD includes Solana mainnet only. Devnet, Edgenet, and Vector stay out. */
+export function clusterEntersMainnetUsd(cluster: SolanaCluster): boolean {
+  return cluster === "mainnet-beta";
 }
 
 export function chainOf(value: unknown): ChainName {

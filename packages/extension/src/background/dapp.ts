@@ -407,6 +407,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
           id: newId(), origin, kind: "solanaTx", accountId: acc.id,
           vault: preview.address,
           lines: preview.lines,
+          transactions,
           note: preview.blocked || preview.simulation || "This transaction cannot be wrapped through the vault.",
         });
         throw new WalletApiError(ERR.USER_REFUSED_OP, preview.blocked || "This transaction cannot be wrapped through the vault.");
@@ -418,6 +419,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
         id: newId(), origin, kind: "solanaTx", accountId: acc.id,
         vault: preview.address,
         lines: preview.lines,
+        transactions,
         note: preview.lines.map((line) => `${line.label}: ${line.value}`).join("\n"),
         holdId: preview.holdId,
         send,

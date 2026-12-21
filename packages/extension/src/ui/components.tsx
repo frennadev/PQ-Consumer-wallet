@@ -1,6 +1,6 @@
 import { friendlyError } from "../shared/errors.js";
 import { ECDSA_WARNING, UPGRADE_FIRST, type TxVerb } from "../shared/signing-policy.js";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { AccountView, FeeQuote } from "../shared/types.js";
 import { formatUnits, shortAddr } from "../shared/format.js";
@@ -21,12 +21,12 @@ export function Brand({ word = true, size = 24 }: { word?: boolean; size?: numbe
   );
 }
 
-// ---------------------------------------------------------------- the sky (signature move)
+// ---------------------------------------------------------------- glass (signature move)
 
 /**
- * How many lights an account's sky shows. One ribbon per signature the account requires:
- * none = not deployed, one = ECDSA only, two = ECDSA + Falcon verified,
- * pending = Falcon registered but checks still running, broken = keys not registered (emergency).
+ * How many signatures an account needs, shown as two glass discs (clear = your usual key,
+ * violet = the quantum-safe key): none = not deployed, one = usual key only, two = both, verified,
+ * pending = quantum key registered but checks still running, broken = keys not registered (emergency).
  */
 export type Lights = "none" | "one" | "two" | "pending" | "broken";
 
@@ -37,74 +37,50 @@ export function lightsOf(a: AccountView): Lights {
   return "none";
 }
 
-/** Each account owns its own night: a hue pair picked from its address, stable across sessions. */
-const NIGHTS: [string, string][] = [
-  ["#0E1738", "#17224D"],
-  ["#0A1C31", "#103452"],
-  ["#160F34", "#26194E"],
-  ["#0F1530", "#1E2547"],
-  ["#0B1A2B", "#15304A"],
-];
-export function nightOf(seed: string): [string, string] {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  return NIGHTS[h % NIGHTS.length];
+/** A glass render from static/art, lightened into the canvas. Decorative. */
+export function GlassArt({ name, class: cls = "", soft }: { name: string; class?: string; soft?: boolean }) {
+  return <span class={`glass${soft ? " glass--soft" : ""}${cls ? " " + cls : ""}`} aria-hidden="true"><img src={`art/${name}.webp`} alt="" draggable={false} /></span>;
 }
 
-const RIBBON_A = "M-20 120 C 60 40, 140 150, 220 70 S 340 60, 380 20";
-const RIBBON_B = "M-20 150 C 80 90, 150 170, 240 110 S 330 80, 380 70";
-const STARS: [number, number, number][] = [[30, 22, 0.9], [92, 48, 0.6], [168, 18, 0.8], [244, 36, 0.5], [318, 14, 0.9], [286, 64, 0.6], [56, 84, 0.5], [206, 52, 0.7]];
-
-let skyUid = 0;
-
-/** A patch of polar night sky. Its ribbons say how the account signs; children sit on top. */
-export function Sky({ seed, lights, fresh, size = "full", children }: { seed: string; lights: Lights; fresh?: boolean; size?: "full" | "short"; children?: ComponentChildren }) {
-  const id = useMemo(() => `sky${++skyUid}`, []);
-  const [a, b] = nightOf(seed);
-  const second = lights === "two" || lights === "pending" || lights === "broken";
+/** The two signatures as two glass discs. Which are lit says how the account signs. */
+export function DiscPair({ lights, fresh, class: cls = "" }: { lights: Lights; fresh?: boolean; class?: string }) {
   return (
-    <div class={`sky sky--${lights} sky--${size}${fresh ? " sky--fresh" : ""}`} style={{ "--night-a": a, "--night-b": b }}>
-      <svg class="sky__art" viewBox="0 0 356 212" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-        <defs>
-          <linearGradient id={`${id}a`} x1="0" x2="1">
-            <stop offset="0" stop-color="#5CF2B0" stop-opacity="0" />
-            <stop offset=".35" stop-color="#5CF2B0" stop-opacity=".55" />
-            <stop offset="1" stop-color="#5CF2B0" stop-opacity=".06" />
-          </linearGradient>
-          <linearGradient id={`${id}b`} x1="0" x2="1">
-            <stop offset="0" stop-color={lights === "broken" ? "#FF6FB5" : "#9B7BFF"} stop-opacity=".1" />
-            <stop offset=".6" stop-color={lights === "broken" ? "#FF6FB5" : "#9B7BFF"} stop-opacity=".58" />
-            <stop offset="1" stop-color="#FF6FB5" stop-opacity=".1" />
-          </linearGradient>
-          <filter id={`${id}f`} x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="6" /></filter>
-        </defs>
-        <g class="sky__stars">{STARS.map(([x, y, o], i) => <circle key={i} cx={x} cy={y} r="0.9" fill="#EAF0FF" opacity={o * 0.55} />)}</g>
-        {lights !== "none" && (
-          <g class="ribbon ribbon--a">
-            <path class="ribbon__glow" d={RIBBON_A} stroke={`url(#${id}a)`} stroke-width="34" fill="none" filter={`url(#${id}f)`} />
-            <path class="ribbon__line" d={RIBBON_A} pathLength={1} stroke="#BFF8E0" stroke-opacity=".3" stroke-width="1.2" fill="none" />
-          </g>
-        )}
-        {second && (
-          <g class="ribbon ribbon--b">
-            <path class="ribbon__glow" d={RIBBON_B} stroke={`url(#${id}b)`} stroke-width="26" fill="none" filter={`url(#${id}f)`} />
-            <path class="ribbon__line" d={RIBBON_B} pathLength={1} stroke={lights === "broken" ? "#FFC2DE" : "#D9CCFF"} stroke-opacity=".32" stroke-width="1.2" fill="none" />
-          </g>
-        )}
-      </svg>
+    <span class={`glass discs discs--${lights}${fresh ? " discs--fresh" : ""}${cls ? " " + cls : ""}`} aria-hidden="true">
+      <img class="discs__clear" src="art/disc-clear.webp" alt="" width={511} height={570} draggable={false} />
+      <img class="discs__violet" src="art/disc-violet.webp" alt="" width={510} height={570} draggable={false} />
+    </span>
+  );
+}
+
+/** The key crystal turning inside its glass box: "your keys stay on this device". */
+export function VaultArt({ open }: { open?: boolean }) {
+  return (
+    <span class={`vault${open ? " vault--open" : ""}`} aria-hidden="true">
+      <img class="vault__crystal" src="art/vault-crystal.webp" alt="" width={160} height={353} draggable={false} />
+      <img class="vault__box" src="art/vault-box.webp" alt="" width={420} height={417} draggable={false} />
+    </span>
+  );
+}
+
+/** The account panel (was a sky plate): graphite glass with the two signature discs at its corner.
+ *  Its children (balance, status, address) sit on top. */
+export function Sky({ lights, fresh, size = "full", layout, children }: { seed?: string; lights: Lights; fresh?: boolean; size?: "full" | "short"; layout?: "portfolio"; children?: ComponentChildren }) {
+  return (
+    <div class={`sky sky--${lights} sky--${size}${layout === "portfolio" ? " sky--portfolio" : ""}${fresh ? " sky--fresh" : ""}`}>
+      <DiscPair lights={lights} fresh={fresh} class="sky__art" />
       <div class="sky__body">{children}</div>
     </div>
   );
 }
 
-/** The same status as two tiny bars, for chips and account lists. */
+/** The same status as two tiny discs, for chips and account lists. */
 export function LightBars({ lights }: { lights: Lights }) {
   return (
     <span class={`bars bars--${lights}`} aria-hidden="true"><i /><i /></span>
   );
 }
 
-/** Plain-language status line for an account; the only place these words appear on home. */
+/** The exact signing scheme; shown small under the plain status, and named by the e2e suites. */
 export function statusText(a: AccountView): string {
   // Emergency first: an upgraded class without registered keys is not "almost done".
   if (a.emergency) return "Keys not registered";
@@ -113,18 +89,28 @@ export function statusText(a: AccountView): string {
   return "Not deployed";
 }
 
-export function StatusChip({ a }: { a: AccountView }) {
-  const l = lightsOf(a);
-  return <span class={`chip chip--${l}`}><LightBars lights={l} />{statusText(a)}</span>;
+/** What the protection means, in words anyone reads. */
+export function plainStatus(a: AccountView): string {
+  if (a.emergency) return "Action needed";
+  if (a.status === "hybrid") return a.verified ? "Quantum-safe" : "Finishing checks";
+  if (a.status === "classical") return "Standard";
+  return "Not active yet";
 }
 
-/** Aurora colours a dot's two glows are drawn from (green, violet, rose, amber). */
-const GLOWS = ["92 242 176", "155 123 255", "255 111 181", "255 184 107"];
+/** `compact`: the plain outcome only (balance panel); the exact scheme moves to the tooltip. */
+export function StatusChip({ a, compact }: { a: AccountView; compact?: boolean }) {
+  const l = lightsOf(a);
+  return compact
+    ? <span class={`chip chip--${l}`} title={statusText(a)}><LightBars lights={l} />{plainStatus(a)}</span>
+    : <span class={`chip chip--${l}`}><LightBars lights={l} />{plainStatus(a)}<small>{statusText(a)}</small></span>;
+}
 
-/** A round swatch of an account's night, used as its avatar. Where its two glows sit and which
- *  aurora colours they take come from the address, so accounts, recipients and validators differ. */
+/** Highlight colours a dot's two glints are drawn from: frost, violet, lavender, steel. */
+const GLOWS = ["242 243 245", "155 123 255", "196 179 255", "165 168 176"];
+
+/** A round glass bead used as an account's avatar. Where its two glints sit and which colours
+ *  they take come from the address, so accounts, recipients and validators differ. */
 export function SkyDot({ seed, size = 24 }: { seed: string; size?: number }) {
-  const [a, b] = nightOf(seed);
   // The same address in any spelling (padded, upper case) gets the same dot.
   let key = seed.toLowerCase();
   try { if (/^0x[0-9a-f]+$/.test(key)) key = "0x" + BigInt(key).toString(16); } catch { /* as given */ }
@@ -134,7 +120,6 @@ export function SkyDot({ seed, size = 24 }: { seed: string; size?: number }) {
   const c1 = bits(0, 4);
   const c2 = (c1 + 1 + bits(2, 3)) % 4;
   const st = {
-    "--night-a": a, "--night-b": b,
     "--g1": GLOWS[c1], "--g2": GLOWS[c2],
     "--g1x": `${16 + bits(5, 32)}%`, "--g1y": `${16 + bits(10, 32)}%`,
     "--g2x": `${52 + bits(15, 32)}%`, "--g2y": `${52 + bits(20, 32)}%`,

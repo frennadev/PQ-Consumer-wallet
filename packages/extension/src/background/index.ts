@@ -13,6 +13,8 @@ import { findTokens } from "./discover.js";
 import * as staking from "./staking-chain.js";
 import * as solana from "./solana.js";
 import * as edgenet from "./edgenet.js";
+import * as vector from "./vector.js";
+import * as activity from "./activity.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -219,7 +221,14 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   edgenetPrepare: ({ index, to, sol }) => edgenet.edgenetPrepare(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
   edgenetSend: ({ holdId }) => edgenet.edgenetSend(String(holdId ?? "")),
   edgenetDrop: ({ holdId }) => { edgenet.edgenetDrop(String(holdId ?? "")); return true; },
+  vectorOverview: ({ index }) => vector.vectorOverview(Number(index) || 0),
+  vectorAirdrop: ({ index }) => vector.vectorAirdrop(Number(index) || 0),
+  vectorFund: ({ index, sol }) => vector.vectorFund(Number(index) || 0, String(sol ?? "")),
+  vectorInitialize: ({ index }) => vector.vectorInitialize(Number(index) || 0),
+  vectorTransfer: ({ index, to, sol }) => vector.vectorTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? "")),
+  vectorMigrate: ({ index }) => vector.vectorMigrate(Number(index) || 0),
   solanaHistory: ({ accountId, index }) => solana.vaultHistory(String(accountId ?? ""), Number(index) || 0),
+  activityFeed: ({ accountId, index, filter }) => activity.activityFeed(String(accountId ?? ""), Number(index) || 0, filter === "solana" || filter === "starknet" ? filter : "all"),
   solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken(Number(index) || 0, String(accountId ?? ""), String(mint ?? "")),
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
   solanaChart: ({ mint }) => solana.tokenChart(String(mint ?? "")),
@@ -233,6 +242,11 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaProtectReminder: ({ accountId }) => solana.protectReminder(String(accountId ?? "")),
   solanaProtectDismiss: ({ accountId }) => solana.dismissProtect(String(accountId ?? "")),
   solanaPrepareDapp: ({ accountId, index, transactions }) => solana.prepareDappTransactions(String(accountId ?? ""), Number(index) || 0, Array.isArray(transactions) ? transactions.map(String) : []),
+  solanaTxPreview: ({ id }) => {
+    const req = dapp.getApproval(String(id ?? ""));
+    if (!req || req.kind !== "solanaTx") throw new Error("no such request");
+    return solana.previewSolanaSign(req.holdId || "", req.vault || "", req.transactions ?? []);
+  },
   solanaSignHeld: ({ holdId }) => solana.signHeld(String(holdId ?? "")),
 
   // approval window

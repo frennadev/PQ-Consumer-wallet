@@ -36,11 +36,12 @@ const extraHosts = [originOf(SOLANA_RPC, "PQ_SOLANA_RPC"), originOf(RELAYER_URL,
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 // static/ holds the pages, styles, manifest and the AetherBase icons and mark.
-cpSync(resolve(here, "static"), out, { recursive: true });
+// Provenance sidecars (art/*.webp.json) record how each raster was made; they stay in the repo, not the package.
+cpSync(resolve(here, "static"), out, { recursive: true, filter: (src) => !src.endsWith(".webp.json") });
 if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";
-  m.description = "The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.";
+  m.description = "Post-quantum wallet for Solana and Starknet. Adds a quantum-resistant second signature. Solana swaps carry a fee of up to 0.8%.";
   m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://edgenet.solana.com/*", "https://lite-api.jup.ag/*", "https://api.geckoterminal.com/*", "https://aether-relayer.onrender.com/*"];
   if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");

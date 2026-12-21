@@ -18,6 +18,8 @@ export interface StoredAccount {
   verified: boolean;
   /** Created by this wallet (plain OZ account, deployed then migrated). */
   createdHere?: boolean;
+  /** Unix milliseconds when this account became hybrid. Used so pre-upgrade history stays unbadged. */
+  upgradedAt?: number;
 }
 
 export interface Settings {
@@ -25,8 +27,8 @@ export interface Settings {
   rpcUrls: string[];
   /** Which chain the wallet opens on. Solana is the default. */
   activeChain?: "solana" | "starknet";
-  /** Solana cluster. Mainnet is the default. Edgenet is the ML-DSA-44 testnet. Devnet stays for older tests. */
-  solanaCluster?: "mainnet-beta" | "devnet" | "edgenet";
+  /** Solana cluster. Mainnet is the default. Edgenet is the ML-DSA-44 testnet. Vector is the opt-in Devnet prototype. Devnet stays for older tests. */
+  solanaCluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector";
   /** Fee-paying relayer. Empty until one is deployed. https, or http on localhost. */
   relayerUrl?: string;
 }
@@ -144,7 +146,7 @@ export type ApprovalRequest =
   | { id: string; origin: string; kind: "signTypedData"; typedData: unknown; accountId: string }
   | { id: string; origin: string; kind: "solanaConnect"; accountId: string; vault?: string }
   | { id: string; origin: string; kind: "solanaMessage"; accountId: string; keyIndex: number; message: string; vault?: string }
-  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string; holdId?: string; send?: boolean; vault?: string; lines?: { label: string; value: string }[] };
+  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string; holdId?: string; send?: boolean; vault?: string; lines?: { label: string; value: string }[]; transactions?: string[] };
 
 export const MIGRATION_STEPS = ["Check the account", "Send upgrade + migrate", "Read keys back from chain", "Hybrid test transfer"] as const;
 
@@ -225,6 +227,9 @@ export interface TxNote {
   to?: string;
   /** Swap: the token bought. */
   inToken?: string;
+  /** Signing scheme at the moment this wallet sent the transaction. */
+  schemeHint?: "starknet-pq" | "starknet-classical";
+  accountStatus?: "undeployed" | "classical" | "hybrid";
 }
 
 /** A recipient this account sent to before (from the wallet's own notes). */

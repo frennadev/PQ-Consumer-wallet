@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Existing Starknet holders (accounts created in Ready / Argent X, Braavos, or similar) who want to protect that account against future quantum attacks without moving funds. They open the wallet to import their account once, upgrade it once, and then do everyday things: check the balance, send, receive, and approve requests from sites. They know what a wallet and recovery words are; they do not want to learn signature schemes.
+Existing Starknet holders (accounts created in Ready / Argent X, Braavos, or similar) who want to protect that account against future quantum attacks without moving funds. They open the wallet to import their account once, upgrade it once, and then do everyday things: check the balance, send, receive, and approve requests from sites. Many are complete beginners: assume they have never used a crypto wallet, do not know what recovery words, networks or signatures are, and will follow the biggest button on screen. Every screen must be usable without reading the fine print; the cryptography stays one tap away.
 
 ## Product Purpose
 
@@ -38,8 +38,8 @@ An account upgrade, not a new wallet: the same address and holdings gain post-qu
 ## Brand Commitments
 
 - Name **AetherBase** and the wave mark (`static/brand/mark.png`, icons in `static/icons/`) are kept.
-- Dark mode is the default; light follows the system setting.
-- The user rejected the previous monochrome black-and-white look as boring; the new look must not be monochrome.
+- Dark only (2026-12-19). The look matches the AetherBase site's "Glass lattice" direction (`startnet/vault`): near-black canvas, graphite cards with hairlines, one violet accent, Mona Sans headings, photoreal clear-glass art blended on black. Glass renders need a black ground, so there is no light theme.
+- The user earlier rejected a plain black-and-white look as boring; the violet light and the glass art are what keep this one alive. Do not remove them.
 
 ## Evidence on Hand
 
@@ -54,4 +54,4 @@ An account upgrade, not a new wallet: the same address and holdings gain post-qu
 
 ## Accessibility & Inclusion
 
-Keyboard-operable throughout, visible focus, reduced-motion respected, text contrast at WCAG AA in both themes.
+Keyboard-operable throughout, visible focus, reduced-motion respected, text contrast at WCAG AA.

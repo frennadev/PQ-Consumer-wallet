@@ -1,19 +1,18 @@
 // Edgenet home: ML-DSA-44 address, faucet, and a native v2 SOL transfer.
 // Mainnet vault screens stay in multichain.tsx.
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { AddressQr, Btn, Copy, Err, Header, Skeleton, Sky, SkyDot } from "./components.js";
-import { Icon, type IconName } from "./icons.js";
+import { AddressQr, Btn, Copy, Err, Header, SkyDot, StatusChip, TokenLogo, TokenMark, fmtUsd } from "./components.js";
+import { Icon } from "./icons.js";
 import { rpc } from "./rpc.js";
-import { shortAddr } from "../shared/format.js";
+import { formatUnits, shortAddr } from "../shared/format.js";
+import { totalCaption, type ChainPhase, type PortfolioAsset } from "../shared/portfolio.js";
 import type { SolanaCluster } from "../shared/solana-net.js";
 import type { AccountView, PublicState } from "../shared/types.js";
 import type { ChainView } from "./multichain.js";
-
-const CHAINS: [ChainView, string, IconName][] = [
-  ["all", "All", "chainAll"],
-  ["solana", "Solana", "chainSolana"],
-  ["starknet", "Starknet", "chainStarknet"],
-];
+import { PortfolioHero } from "./portfolio-view.js";
+import { useHomePortfolio } from "./use-portfolio.js";
+import { PopupTabs } from "./activity-feed.js";
 
 function solText(lamports: string): string {
   const n = Number(lamports);
@@ -21,12 +20,14 @@ function solText(lamports: string): string {
   return (n / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
-export function SolanaNetToggle({ cluster, onPick }: { cluster: SolanaCluster | undefined; onPick: (next: "mainnet-beta" | "edgenet") => void }) {
+export function SolanaNetToggle({ cluster, onPick }: { cluster: SolanaCluster | undefined; onPick: (next: "mainnet-beta" | "edgenet" | "vector") => void }) {
   const edgenet = cluster === "edgenet";
+  const vector = cluster === "vector";
   return (
-    <div class="chain-switch chain-switch--two" role="group" aria-label="Solana network">
-      <button type="button" aria-pressed={!edgenet && cluster !== "devnet"} onClick={() => { if (edgenet || cluster === "devnet") onPick("mainnet-beta"); }}>Mainnet</button>
+    <div class="chain-switch" role="group" aria-label="Solana network">
+      <button type="button" aria-pressed={!edgenet && !vector && cluster !== "devnet"} onClick={() => { if (edgenet || vector || cluster === "devnet") onPick("mainnet-beta"); }}>Mainnet</button>
       <button type="button" aria-pressed={edgenet} onClick={() => { if (!edgenet) onPick("edgenet"); }}>Edgenet</button>
+      <button type="button" aria-pressed={vector} onClick={() => { if (!vector) onPick("vector"); }}>Vector</button>
     </div>
   );
 }
@@ -66,16 +67,19 @@ interface Sent {
 }
 
 export function EdgenetHome({
-  state, selected, view, onView, go, reload, refresh = 0, onRefresh,
+  state, selected, view, onView, go, onActivity, reload, refresh = 0, onRefresh, accountPanel,
 }: {
   state: PublicState;
   selected: AccountView | null;
   view: ChainView;
   onView: (v: ChainView) => void;
   go: (name: "settings" | "add") => void;
+  onActivity?: () => void;
   reload: (b?: boolean) => Promise<void>;
   refresh?: number;
   onRefresh?: () => void;
+  /** Starknet deploy / upgrade cards. Edgenet SOL is never folded into their dollar total. */
+  accountPanel?: ComponentChildren;
 }) {
   const index = selected?.keyIndex ?? 0;
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -89,7 +93,7 @@ export function EdgenetHome({
   const [tray, setTray] = useState(false);
   const [sending, setSending] = useState(false);
   const [receiving, setReceiving] = useState(false);
-  const switchNet = async (next: "mainnet-beta" | "edgenet") => {
+  const switchNet = async (next: "mainnet-beta" | "edgenet" | "vector") => {
     await rpc("setSettings", { settings: { solanaCluster: next } });
     await reload();
   };
@@ -104,6 +108,17 @@ export function EdgenetHome({
     return () => { live = false; };
   }, [index, refresh]);
 
+  const solanaPhase: ChainPhase = overview ? "ready" : err ? "error" : "loading";
+  const portfolio = useHomePortfolio({
+    account: selected,
+    solanaNetwork: "testnet",
+    solanaPhase,
+    lamports: overview?.sol ?? "0",
+    tokens: [],
+    refresh,
+    filter: view,
+  });
+
   if (sending && overview) {
     return <EdgenetSend index={index} from={overview.address} balance={overview.sol} onBack={() => setSending(false)} onDone={() => { setSending(false); setAirdropNote(null); setAirdropHref(null); onRefresh?.(); }} />;
   }
@@ -112,8 +127,7 @@ export function EdgenetHome({
   }
 
   const amount = overview ? solText(overview.sol) : "";
-  const strk = selected?.balances?.STRK;
-  const strkText = strk ? (Number(strk) / 1e18).toLocaleString("en-US", { maximumFractionDigits: 4 }) : "0";
+  const rowText = (asset: PortfolioAsset) => asset.chain === "solana" ? solText(asset.raw) : (() => { try { return formatUnits(asset.raw, asset.decimals, asset.symbol === "ETH" ? 6 : 4); } catch { return "—"; } })();
   const request = async () => {
     setRequesting(true);
     setAirdropErr(null);
@@ -147,34 +161,43 @@ export function EdgenetHome({
           <button class="icon-btn icon-btn--round" title="Lock" aria-label="Lock" onClick={async () => { await rpc("lock"); reload(false); }}><Icon name="lock" /></button>
         </div>
       </header>
-      <div class="chain-switch" role="tablist" aria-label="Network">
-        {CHAINS.map(([id, label, icon]) => (
-          <button type="button" role="tab" aria-selected={view === id} key={id} onClick={() => onView(id)}>
-            <Icon name={icon} size={15} />
-            {label}
-          </button>
-        ))}
-      </div>
+      {onActivity && <PopupTabs tab="home" onHome={() => {}} onActivity={onActivity} />}
       <SolanaNetToggle cluster="edgenet" onPick={(next) => { void switchNet(next); }} />
-      <Sky seed={overview?.address || "edgenet"} lights="one">
-        <span class="sky__chain">
-          <b>Solana</b>
-          <span class="badge badge--warn">Edgenet · Testnet</span>
-        </span>
-        <div class="sky__balance">
-          <b class="num">{overview ? amount : <Skeleton w="5ch" />}</b>
-          <span>SOL</span>
-        </div>
-        {overview?.address && (
+      <PortfolioHero
+        seed={overview?.address || "edgenet"}
+        totals={portfolio.totals}
+        filter={view}
+        onFilter={onView}
+        status={selected ? <StatusChip a={selected} /> : null}
+        caption={totalCaption(portfolio.totals)}
+        testnetHero={{ amount: overview ? amount : "—", unit: "SOL", label: "Edgenet · Testnet" }}
+        address={overview?.address ? (
           <span class="sky__addr">
             <code>{shortAddr(overview.address)}</code>
             <Copy text={overview.address} bare />
           </span>
-        )}
-      </Sky>
+        ) : null}
+      />
+      {accountPanel}
       <p class="notice"><Icon name="info" size={16} /><span>Edgenet SOL is testnet only. It is separate from your mainnet vault and cannot be used on Solana Mainnet.</span></p>
-      {view === "all" && selected && <p class="muted small">Starknet {strkText} STRK stays on {selected.label}.</p>}
-      <nav class="tiles" aria-label="Actions">
+      {portfolio.assets.length > 0 && (
+        <ul class="assets" aria-label="Assets">
+          {portfolio.assets.map((asset) => (
+            <li class="asset" key={asset.id}>
+              <span class="asset__mark">
+                {asset.symbol === "STRK" || asset.symbol === "ETH" ? <TokenMark token={asset.symbol} symbol={asset.symbol} size={36} /> : <TokenLogo t={{ symbol: asset.symbol }} size={36} />}
+                <span class="asset__chain"><Icon name={asset.chain === "solana" ? "chainSolana" : "chainStarknet"} size={10} /></span>
+              </span>
+              <span class="asset__name">
+                <span class="asset__title"><span class="asset__sym">{asset.symbol}</span><span class="badge badge--tiny chain-badge">{asset.chain === "solana" ? "Solana" : "Starknet"}</span></span>
+                <small>{asset.chain === "solana" ? "Edgenet · testnet" : asset.symbol === "STRK" ? "Pays network fees" : asset.symbol === "ETH" ? "Ether on Starknet" : "Starknet"}</small>
+              </span>
+              <span class="asset__value"><b class="num">{rowText(asset)}</b>{asset.usd != null && asset.usd > 0 ? <small class="num">{fmtUsd(asset.usd)}</small> : null}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <nav class="tiles tiles--4" aria-label="Actions">
         <button type="button" class="tile tile--primary" disabled={requesting || !overview} onClick={() => { void request(); }}>
           <span class="tile__icon">{requesting ? <span class="spinner spinner--xs" aria-hidden="true" /> : <Icon name="receive" size={20} />}</span>
           <span class="tile__text"><span class="tile__label">{requesting ? "Requesting…" : "Request 1 SOL"}</span></span>
@@ -186,6 +209,10 @@ export function EdgenetHome({
         <button type="button" class="tile" disabled={!overview} onClick={() => setReceiving(true)}>
           <span class="tile__icon"><Icon name="receive" size={20} /></span>
           <span class="tile__text"><span class="tile__label">Receive</span></span>
+        </button>
+        <button type="button" class="tile" onClick={() => onActivity?.()}>
+          <span class="tile__icon"><Icon name="history" size={20} /></span>
+          <span class="tile__text"><span class="tile__label">Activity</span></span>
         </button>
       </nav>
       {airdropNote && <p class="muted small" role="status">{airdropNote} {airdropHref && <a class="link" href={airdropHref} target="_blank" rel="noreferrer">View on Explorer</a>}</p>}

@@ -1,7 +1,7 @@
 # Chrome Web Store listing (mainnet build)
 
 Package: `node scripts/package-extension.mjs` builds `packages/extension/dist-mainnet` and writes
-`store/out/aetherbase-<version>.zip` plus its SHA-256. Version 0.3.1.
+`store/out/aetherbase-<version>.zip` plus its SHA-256. Version 0.3.2.
 Solana mainnet reads go through `https://aether-relayer.onrender.com/v1/rpc`. The node URL
 stays on the relayer and is not in the package. Images: save popup screenshots from
 the real mainnet extension in `store/shots/` (home.png, approve.png, connect.png, upgrade.png,
@@ -13,7 +13,7 @@ Upload in the Chrome Web Store developer dashboard: https://chrome.google.com/we
 **Name** (from the manifest): AetherBase
 
 **Summary** (manifest description, max 132 characters):
-The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.
+Post-quantum wallet for Solana and Starknet. Adds a quantum-resistant second signature. Solana swaps carry a fee of up to 0.8%.
 
 **Category:** Productivity → Tools (there is no finance category for extensions)
 
@@ -21,23 +21,27 @@ The post-quantum wallet for Starknet. Protect your crypto from quantum computers
 
 **Description:**
 
-The post-quantum wallet for Starknet. Your account, upgraded.
+AetherBase is a self-custodial post-quantum crypto wallet for Solana and Starknet.
 
-Protect your crypto against tomorrow's quantum computers. AetherBase upgrades the Starknet account you already have: same address, same funds, nothing to move. After the upgrade, every transaction needs two signatures: your usual Starknet ECDSA signature and a Falcon-512 signature, a post-quantum scheme selected by NIST. Even a quantum computer that can forge ECDSA cannot move your funds.
+Key features:
+- Solana post-quantum vaults secured by hybrid Ed25519 + Falcon-512 signatures, with SOL and SPL token sends, built-in swaps, and dApp connections. A vault is a new address that you move funds into.
+- Starknet accounts with hybrid ECDSA + Falcon-512 signing. An existing account can be upgraded and keeps its address.
+- Unified Solana and Starknet portfolio balance on the home screen.
+- Pre-sign preview for Solana dApp transactions, showing simulated SOL and token balance changes before you approve. If a request cannot be simulated, the wallet tells you.
+- Optional Solana test network modes for trying ML-DSA-44 signatures with test SOL.
 
-What it does:
-- Creates or restores a wallet from 24 recovery words and finds the accounts it created. Accounts made by Ready (Argent), Braavos, OKX, Xverse or OpenZeppelin-style wallets from the same words can be added by their address (the wallet checks the words control them).
-- Upgrades an account in place, checks the keys stored on chain against your words, and sends a test transfer before calling it done.
-- Shows all your tokens with logos and USD values, and sends any of them.
-- Finds any Starknet token by name, symbol or address, memes included, and flags tokens that are not verified.
-- Swaps tokens in the wallet through AVNU. The trade is simulated first, and nothing is signed unless only the token you sell leaves and at least the minimum arrives.
-- Connects to Starknet apps. Every request opens in the wallet's own window and shows what you send, what you receive, any allowance, and the fee.
-- Rotates keys, rescues an interrupted upgrade, and can return an account to a classical one.
-- Reads the chain from two RPC providers and refuses to sign if they disagree.
+Fees and sponsorship:
+- Solana swaps include an AetherBase fee of 0.8%, paid to the AetherBase fee wallet (BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG). It drops to 0.5%, 0.25% or 0% if your wallet holds at least 0.1%, 0.5% or 1% of the $AETHER supply.
+- The fee applies to swaps made in the wallet and to swaps made on jup.ag while AetherBase is connected. In the wallet, the quote shows the fee percentage and amount. On jup.ag, the approval window shows the fee percentage. Both appear before you sign.
+- AetherBase adds no fee to Starknet swaps. AVNU, which runs them, takes its own fee, and it is shown in the quote.
+- AetherBase charges no fee to send or receive.
+- The AetherBase relayer pays the Solana network fee on vault transactions: 20 a day as standard, unlimited if you hold at least 0.1% of the $AETHER supply. Starknet network fees, and Solana rent for new token accounts, apply where needed.
 
-What it does not do: it protects how your account authorizes transactions. It does not change bridges, Ethereum settlement, other wallets, or the security of other contracts.
+Your keys never leave your device. Keep your 24 recovery words offline, because anyone with them controls your funds.
 
-Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24 words offline: anyone with them controls your accounts. Your keys never leave your device.
+**Note to reviewer** (paste on resubmission):
+
+We updated the store description and the extension's summary to disclose the AetherBase swap fee: up to 0.8% on Solana swaps, reduced to as low as 0% by $AETHER holdings, paid to the AetherBase fee wallet. The fee applies to swaps made in the wallet and to swaps made on jup.ag while AetherBase is connected. The wallet's quote screen shows the fee percentage and amount, and the approval window for jup.ag swaps now shows the fee percentage, both before the user signs. We also removed "Same address, same funds, nothing to move", because Solana uses a new vault address.
 
 **Screenshots:** `store/out/images/screenshot-*.png` (1280×800).
 **Small promo tile:** `store/out/images/promo-small.png` (440×280).
@@ -45,8 +49,8 @@ Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24
 
 ## Privacy practices tab
 
-**Single purpose:** A Starknet wallet that upgrades accounts to hybrid ECDSA + Falcon-512
-(post-quantum) signing and signs transactions with them.
+**Single purpose:** A crypto wallet for Solana and Starknet that adds a post-quantum
+(Falcon-512) signature to the user's accounts and signs transactions with them.
 
 **Permission justifications:**
 - `storage`: keeps the encrypted wallet, settings, account list and connected sites on the device.
@@ -56,6 +60,11 @@ Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24
 - `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
 - Host permissions (`starknet-mainnet.g.alchemy.com`, `starknet-rpc.publicnode.com`, `api.zan.top`): the default Starknet RPC providers used to read the chain and send transactions.
 - Host permission `aether-relayer.onrender.com`: Solana account reads, the token list, blockhash and simulation go to `/v1/rpc`. Vault transactions go to `/v1/relay`. The node URL stays on the server.
+- Host permission `lite-api.jup.ag`: Jupiter's swap API. Solana swap quotes, token names and prices.
+- Host permission `api.geckoterminal.com`: price charts for Solana tokens.
+- Host permission `solana-rpc.publicnode.com`: backup for reading Solana activity when the relayer does not answer.
+- Host permission `api.devnet.solana.com`: Solana's Devnet test network. Only used when the user switches the Solana network to Devnet or to the Vector test mode, which runs on Devnet.
+- Host permission `edgenet.solana.com`: Solana's Edgenet test network. Only used when the user switches the Solana network to Edgenet, to read balances, request test SOL and send ML-DSA-44 test transfers.
 - Network request without a host permission: `starknet.impulse.avnu.fi` (AVNU's public token
   API, CORS-enabled) for logos and USD prices of tokens the account holds. Only the token's
   contract address is sent. Token logos are images only, never scripts.
@@ -63,9 +72,11 @@ Good to know: hybrid transactions cost more gas than ordinary ones. Keep your 24
   CORS-enabled), only when the user asks for a swap: returns a quote and the calls to sign. The
   wallet checks those calls and simulates them before showing them to the user. The same host's
   token list answers token searches; only the search text is sent.
-- Content scripts on `https://*/*` and localhost: make the wallet available to Starknet websites
-  (the standard `window.starknet_*` provider). They do not read or change page content; every
-  request goes to the wallet's own approval window.
+- Content scripts on `https://*/*` and localhost: make the wallet available to Solana and Starknet
+  websites (Wallet Standard and `window.starknet_*`). On jup.ag and Raydium they also answer some of the
+  site's own transaction requests, because a vault needs them built differently. On jup.ag the rebuilt
+  swap carries the AetherBase fee described in the listing. Every signature goes through the wallet's
+  own approval window.
 
 **Remote code:** No. All code is in the package; the Falcon WebAssembly module is bundled and
 its SHA-256 is pinned in the source.
@@ -73,8 +84,8 @@ its SHA-256 is pinned in the source.
 **Data usage** (check these boxes):
 - Collected: *Website content*: no. *Personally identifiable information*: no.
   *Financial and payment information*: **yes**. Account addresses and the transactions the user
-  signs go to the RPC providers, and a swap sends the account address, tokens and amount to
-  AVNU, only to do what the user asked.
+  signs go to the RPC providers and our relayer, and a swap sends the account address, tokens and
+  amount to AVNU (Starknet) or Jupiter (Solana), only to do what the user asked.
   *Authentication information*: the recovery words and password are handled **only locally**
   (encrypted on the device, never transmitted). Declare "Authentication information" if the
   form treats locally handled credentials as handled data; it is not transmitted.

@@ -1,6 +1,7 @@
 // A swap withdraws SOL to the signing key, then Jupiter swaps from that key.
 // The system program refuses to debit the vault: the vault account carries data.
-import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
+import { sha256 } from "@noble/hashes/sha256";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, JUPITER_PROGRAM, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { feeLineLabel } from "../../../relayer/src/tiers.js";
 import { PURSE_RENT, associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { DEFAULT_SLIPPAGE_BPS, slippageBpsOf } from "./solana-ux.js";
@@ -904,6 +905,34 @@ export function swapFeeRaw(amount: string, reported?: string, bps = SWAP_FEE_BPS
   const den = 10_000n - BigInt(bps);
   if (den <= 0n) return "0";
   return (n * BigInt(bps) / den).toString();
+}
+
+/** Jupiter v6 swaps whose last byte is the platform fee. The relayer's SWAP_LAYOUTS lists the same names. */
+const FEE_LAST = new Set([
+  "route", "route_with_token_ledger", "shared_accounts_route", "shared_accounts_route_with_token_ledger", "shared_accounts_exact_out_route",
+].map((name) => sha256(new TextEncoder().encode(`global:${name}`)).slice(0, 8).join()));
+
+/**
+ * The AetherBase fee inside a swap an app asks for. jup.ag orders are rebuilt with it, so the
+ * approval window has to say so. Null when no Jupiter instruction pays the fee wallet.
+ */
+export function aetherFeeInRequest(
+  instructions: { program: Uint8Array; accounts: { key: Uint8Array }[]; data: Uint8Array }[],
+  feeWallet: string,
+): { label: string; value: string } | null {
+  if (!feeWallet) return null;
+  for (const ix of instructions) {
+    if (b58encode(ix.program) !== JUPITER_PROGRAM) continue;
+    const keys = new Set(ix.accounts.map((account) => b58encode(account.key)));
+    // `route` does not name the input mint, and the fee can be in it.
+    const paid = [...new Set([...FEE_MINTS, ...keys])].some((mint) =>
+      [TOKEN_PROGRAM, TOKEN_2022_PROGRAM].some((program) => keys.has(swapFeeAccount(feeWallet, mint, program))));
+    if (!paid) continue;
+    const bps = FEE_LAST.has(ix.data.slice(0, 8).join()) ? ix.data[ix.data.length - 1] : null;
+    if (bps === 0) continue;
+    return { label: bps ? feeLineLabel(bps) : "Aetherbase fee", value: "Included in this swap" };
+  }
+  return null;
 }
 
 export function aetherFeeLine(amountRaw: string, decimals: number, symbol: string, bps = SWAP_FEE_BPS): { label: string; value: string } {

@@ -1,6 +1,6 @@
 # AetherBase privacy policy
 
-Last updated: December 17, 2026
+Last updated: December 18, 2026
 
 AetherBase is a non-custodial browser extension wallet for Solana and Starknet. There are no accounts
 with us, and your keys never reach us. We run one server, the relayer, which some features send
@@ -26,6 +26,13 @@ called.
   transactions you sign, all of which are public on Solana anyway. The relayer passes them to a
   Solana RPC provider and pays the network fee on vault transactions. If it does not answer, your
   activity is read from `solana-rpc.publicnode.com` instead.
+- **$AETHER holder tiers.** Your swap fee, and how many Solana network fees the relayer pays for you
+  each day, depend on how much $AETHER your wallet holds. To show the relayer which accounts are yours,
+  each of your Solana addresses (up to 32: your vaults, the keys that control them, and an imported
+  wallet while the extension is unlocked) signs a short message that expires after 10 minutes. The
+  extension sends these addresses and signatures to the relayer when it shows your tier, when it quotes
+  a swap and with each vault transaction. The relayer then reads their $AETHER balances from the chain.
+  This tells the relayer that those addresses belong to one wallet. The signatures cannot move funds.
 - **Sponsored Starknet transactions.** If you choose to have a Starknet network fee paid for you, the
   transaction goes through the relayer to AVNU's paymaster (`starknet.paymaster.avnu.fi`).
 - **The key check on our website.** When you check an address at `aetherbase.xyz/checker`, that address
@@ -33,8 +40,10 @@ called.
   prices from Jupiter, and holds the result in memory so that a repeat check within a minute is
   quick. The address is also in the page's link, so anyone you share the link with can see it.
 
-The relayer has no database. It does not store your addresses or transactions, and it never receives
-your recovery words, password or keys. You can set a different relayer in the extension's settings.
+The relayer has no database and writes nothing to disk. Rate limits, recent key-check results and a
+count of each address's sponsored transactions today are held in memory only, and are gone when it
+restarts. The count starts again every day at 00:00 UTC. It never receives your recovery words,
+password or keys. You can set a different relayer in the extension's settings.
 
 ## What else leaves your device, and to whom
 
@@ -69,6 +78,10 @@ your recovery words, password or keys. You can set a different relayer in the ex
   token names and prices. A swap request contains the tokens, the amount, your Solana address and your
   IP address; a price request contains only token addresses and your IP address. Price charts come from
   GeckoTerminal (`api.geckoterminal.com`), which sees the token's address and your IP address.
+- **Solana test networks.** If you switch Solana to Devnet or Edgenet, the extension talks to Solana's
+  own test nodes (`api.devnet.solana.com`, `edgenet.solana.com`) directly, not through the relayer, to
+  read your test balance and history, ask for test SOL and send test transfers. These requests contain
+  your test address and your IP address.
 - **Websites you connect.** A website you approve can see the account you chose to share and can
   request signatures. Every transaction or message to sign is shown to you in the wallet's own window
   first, and nothing is signed without your approval.

@@ -52,6 +52,7 @@ async function readBody(req: http.IncomingMessage, max = 4096, tooLarge = "trans
 /** Reads the extension actually sends. sendTransaction is not one of them: vault txs go to /v1/relay. */
 export const RPC_METHODS = new Set([
   "getAccountInfo",
+  "getMultipleAccounts",
   "getLatestBlockhash",
   "getSlot",
   "getGenesisHash",
