@@ -1,7 +1,7 @@
 // Client-side instruction decoding for the pre-sign preview. Works from the
 // packet itself, so a missing simulation log or dApp label still explains the spend.
 import { parseV2 } from "@pq-vault/kit";
-import { ATA_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
+import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
 import { ED25519_VERIFIER_ID, MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
 import { b58encode } from "./solana-vault.js";
 import { parseDappTransaction, type ParsedIx, type ParsedTx } from "./solana-dapp.js";
@@ -160,7 +160,7 @@ function decodeVerifier(program: string, ix: ParsedIx): DecodedInstruction {
   return {
     program,
     title: `${scheme} verifier update`,
-    detail: `Verify a ${scheme} signature for Vector account ${short(keyAt(ix, 0))}.`,
+    detail: `Verify an ${scheme} signature for Vector account ${short(keyAt(ix, 0))}.`,
   };
 }
 
@@ -169,6 +169,9 @@ export function decodeInstruction(ix: ParsedIx): DecodedInstruction {
   if (program === SYSTEM_PROGRAM) return decodeSystem(ix);
   if (program === TOKEN_PROGRAM || program === TOKEN_2022_PROGRAM) return decodeToken(ix, program);
   if (program === ATA_PROGRAM) return decodeAta(ix);
+  if (program === COMPUTE_BUDGET_PROGRAM) {
+    return { program, title: "Compute budget", detail: "Set the compute unit limit or priority fee for this transaction." };
+  }
   if (program === VECTOR_PROGRAM_ID) return decodeVector(ix);
   if (program === ED25519_VERIFIER_ID || program === MLDSA44_VERIFIER_ID) return decodeVerifier(program, ix);
   return {
