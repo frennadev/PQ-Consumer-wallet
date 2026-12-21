@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import {
-  ED25519_ENTRY, ED25519_SCHEME, EDGENET_LOADED_DATA, MLDSA_ENTRY, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID,
+  ED25519_ENTRY, ED25519_SCHEME, EDGENET_LOADED_DATA, EDGENET_TOKEN_LOADED_DATA, MLDSA_ENTRY, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID,
   V2_PACKET, V2_PREFIX, associatedTokenAddress, b58decode, b58encode, compileEdgenetMigration,
   compileEdgenetTransfer, compileV2, edgenetKeypair, edgenetTxId, edgenetTxIdFromPacket,
   isEdgenetTxId, migrationFeeLamports, migrationInstructions, normalizeEdgenetTxId, ownerIsOffCurve,
@@ -173,7 +173,7 @@ describe("Edgenet one-click migration builder", () => {
     const parsed = parseV2(compiled.packet);
     expect(parsed.numRequiredSignatures).toBe(1);
     expect(parsed.signatures[0]!.scheme).toBe(ED25519_SCHEME);
-    expect(parsed.loadedAccountsDataSizeLimit).toBe(EDGENET_LOADED_DATA);
+    expect(parsed.loadedAccountsDataSizeLimit).toBe(EDGENET_TOKEN_LOADED_DATA);
     expect(parsed.instructions).toHaveLength(5);
     expect(parsed.instructions[0]!.accounts.length).toBe(6);
     const signed = signV2(compiled.packet, [{ address: source.publicKey, scheme: ED25519_SCHEME, secretKey: source.secretKey }]);
@@ -207,6 +207,7 @@ describe("Edgenet one-click migration builder", () => {
     expect(parsed.signatures[0]!.scheme).toBe(0x01);
     expect(parsed.signatures[1]!.scheme).toBe(ED25519_SCHEME);
     expect(compiled.packet.length).toBeLessThanOrEqual(V2_PACKET);
+    expect(parsed.loadedAccountsDataSizeLimit).toBe(EDGENET_LOADED_DATA);
     expect(migrationFeeLamports(false)).toBe(10_000);
     const signed = signV2(compiled.packet, [
       { address: dest.address, scheme: 0x01, secretKey: dest.secretKey },
@@ -216,6 +217,42 @@ describe("Edgenet one-click migration builder", () => {
     expect(() => rejectSignatureAsTxId(signed)).toThrow(/3734-byte typed signature/);
     source.secretKey.fill(0);
     dest.secretKey.fill(0);
+  });
+});
+
+describe("Edgenet token loaded-accounts data limit", () => {
+  it("requests 1,048,576 bytes when a v2 packet invokes SPL Token, Token-2022, or ATA", () => {
+    const seed = new Uint8Array(64);
+    seed[4] = 2;
+    const source = solanaEd25519(seed, 0);
+    const dest = new Uint8Array(32).fill(9);
+    const mint = USDC;
+    const sourceAta = associatedTokenAddress({ owner: source.publicKey, mint, allowOwnerOffCurve: true });
+    const destAta = associatedTokenAddress({ owner: dest, mint, allowOwnerOffCurve: true });
+    const compiled = compileV2({
+      feePayer: source.publicKey,
+      blockhash: new Uint8Array(32).fill(3),
+      signerSchemes: [{ address: source.publicKey, scheme: ED25519_SCHEME }],
+      instructions: [{
+        programId: b58decode(TOKEN_PROGRAM_ID),
+        keys: [
+          { pubkey: sourceAta, isSigner: false, isWritable: true },
+          { pubkey: mint, isSigner: false, isWritable: false },
+          { pubkey: destAta, isSigner: false, isWritable: true },
+          { pubkey: source.publicKey, isSigner: true, isWritable: false },
+        ],
+        data: (() => {
+          const data = new Uint8Array(10);
+          data[0] = 12;
+          new DataView(data.buffer).setBigUint64(1, 5n, true);
+          data[9] = 6;
+          return data;
+        })(),
+      }],
+    });
+    expect(parseV2(compiled.packet).loadedAccountsDataSizeLimit).toBe(EDGENET_TOKEN_LOADED_DATA);
+    expect(EDGENET_TOKEN_LOADED_DATA).toBe(1_048_576);
+    source.secretKey.fill(0);
   });
 });
 

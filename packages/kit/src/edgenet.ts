@@ -4,7 +4,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { blake3 } from "@noble/hashes/blake3";
 import { sha256 } from "@noble/hashes/sha2";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { associatedTokenAddress } from "./ata.js";
+import { ATA_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, associatedTokenAddress } from "./ata.js";
 import { b58decode, b58encode } from "./b58.js";
 
 export const EDGENET_RPC = "https://edgenet.solana.com";
@@ -33,15 +33,25 @@ export const MLDSA_ENTRY = 1 + 1 + MLDSA_PK + MLDSA_SIG;
 /** SIMD-0784 proposal. Not active on Edgenet. */
 export const V2_PACKET_12K = 12_288;
 
-/** Compute units and loaded-account data that a confirmed Edgenet transfer used. */
+/** Compute units and loaded-account data requested by a confirmed native SOL transfer. */
 export const EDGENET_COMPUTE_UNITS = 10_000;
 export const EDGENET_LOADED_DATA = 65_536;
+/**
+ * Loaded-accounts data request for Edgenet v2 packets that invoke SPL Token,
+ * Token-2022, or the Associated Token Account program. Live Edgenet simulation
+ * of a SOL + SPL + Token-2022 packet failed with MaxLoadedAccountsDataSizeExceeded
+ * at 65,536 and succeeded at 1,048,576.
+ */
+export const EDGENET_TOKEN_LOADED_DATA = 1_048_576;
 /** One signature. Edgenet charges the base fee and nothing extra for ML-DSA-44. */
 export const EDGENET_FEE_LAMPORTS = 5_000;
 /** Rent-exempt minimum for an empty system account, so a new address can hold SOL. */
 export const EDGENET_RENT_LAMPORTS = 890_880;
 
 const SYSTEM_PROGRAM = new Uint8Array(32);
+const TOKEN_PROGRAM = b58decode(TOKEN_PROGRAM_ID);
+const TOKEN_2022_PROGRAM = b58decode(TOKEN_2022_PROGRAM_ID);
+const ATA_PROGRAM = b58decode(ATA_PROGRAM_ID);
 const DOMAIN = new TextEncoder().encode("solana-ml-dsa-44-key-derive-v1");
 const PDA_MARK = new TextEncoder().encode("ProgramDerivedAddress");
 const TYPED = new TextEncoder().encode("typed-signer");
@@ -431,7 +441,7 @@ export function compileV2(args: {
   if (!args.signerSchemes.length || args.signerSchemes.length > 12) throw new Error("bad transaction header");
   if (!same(args.signerSchemes[0]!.address, args.feePayer)) throw new Error("the fee payer must sign");
   const cu = args.computeUnitLimit ?? EDGENET_COMPUTE_UNITS;
-  const dataLimit = args.loadedAccountsDataSizeLimit ?? EDGENET_LOADED_DATA;
+  const dataLimit = args.loadedAccountsDataSizeLimit ?? loadedDataLimitFor(args.instructions);
   if (!Number.isInteger(cu) || cu < 1 || cu > 0xffffffff) throw new Error("compute unit limit is not set");
   if (!Number.isInteger(dataLimit) || dataLimit < 1 || dataLimit > 0xffffffff) throw new Error("loaded accounts data size is not set");
 
@@ -586,7 +596,17 @@ export interface MigrationPlan {
 }
 
 const SYSTEM_ID = SYSTEM_PROGRAM;
-const ATA_ID = b58decode("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+const ATA_ID = ATA_PROGRAM;
+
+/** True when a v2 packet loads SPL Token, Token-2022, or the ATA program. */
+export function loadsTokenPrograms(instructions: { programId: Uint8Array }[]): boolean {
+  return instructions.some((ix) => same(ix.programId, TOKEN_PROGRAM) || same(ix.programId, TOKEN_2022_PROGRAM) || same(ix.programId, ATA_PROGRAM));
+}
+
+/** Native SOL packets keep 65,536. Token and ATA packets request 1,048,576. */
+export function loadedDataLimitFor(instructions: { programId: Uint8Array }[]): number {
+  return loadsTokenPrograms(instructions) ? EDGENET_TOKEN_LOADED_DATA : EDGENET_LOADED_DATA;
+}
 
 function systemTransfer(lamports: bigint): Uint8Array {
   const data = new Uint8Array(12);
@@ -677,7 +697,7 @@ export function compileEdgenetMigration(plan: MigrationPlan & {
     instructions,
     signerSchemes,
     computeUnitLimit: plan.computeUnitLimit ?? 200_000,
-    loadedAccountsDataSizeLimit: plan.loadedAccountsDataSizeLimit ?? EDGENET_LOADED_DATA,
+    loadedAccountsDataSizeLimit: plan.loadedAccountsDataSizeLimit ?? loadedDataLimitFor(instructions),
   });
 }
 

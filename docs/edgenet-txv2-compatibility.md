@@ -41,7 +41,11 @@ The Edgenet migration builder creates the destination ATA with `allowOwnerOffCur
 
 SIMD-0385, which v2 reuses, treats an unset loaded-accounts data size as `0`. A v2 packet that omits config bit 3 therefore fails when the runtime loads account data.
 
-Aetherbase sets config bits 2 and 3 on every Edgenet v2 packet: a compute-unit limit and `loadedAccountsDataSizeLimit = 65_536` (`EDGENET_LOADED_DATA`). The confirmed native transfer requests `computeUnitLimit` 10,000 and `loadedAccountsDataSizeLimit` 65,536 in `transactionConfig`. Those are the request values stored on the transaction, not a measured runtime cost. SPL Token, Token-2022, and ATA creates on Edgenet use the same header field. ComputeBudget instructions are not the v2 config path.
+Aetherbase sets config bits 2 and 3 on every Edgenet v2 packet: a compute-unit limit and a loaded-accounts data size. Native SOL transfers request `loadedAccountsDataSizeLimit = 65_536` (`EDGENET_LOADED_DATA`). The confirmed native transfer requests `computeUnitLimit` 10,000 and `loadedAccountsDataSizeLimit` 65,536 in `transactionConfig`. Those are the request values stored on the transaction, not a measured runtime cost. ComputeBudget instructions are not the v2 config path.
+
+Live Edgenet testing on 2026-12-21 found that 65,536 is too small once SPL Token, Token-2022, or the Associated Token Account program is loaded. A SOL-only migration finalized with that 65,536-byte request. The same migration path with SOL plus SPL and Token-2022 failed simulation and preflight with `MaxLoadedAccountsDataSizeExceeded` and `loadedAccountsDataSize: 65536`. Raising the request to `1_048_576` (1 MiB) made that token packet simulate cleanly.
+
+`compileV2` now requests `EDGENET_TOKEN_LOADED_DATA` (`1_048_576`) whenever an instruction invokes SPL Token, Token-2022, or the ATA program. Migration packets use the same rule, so a token migration and a standard Edgenet SPL send both carry the higher limit. SOL-only packets keep 65,536.
 
 ## SIMD-0385 / SIMD-0759 instruction header layout
 
@@ -82,6 +86,6 @@ Edgenet's public RPC does not implement `getTokenAccountsByOwner` or `getProgram
 ## Tests
 
 - `packages/kit/test/edgenet.test.ts`: confirmed transfer message, limits, and hex id.
-- `packages/kit/test/edgenet-txv2.test.ts`: typed-signature parsing, id normalization, off-curve ATA derivation, migration packet layout and size.
-- `packages/extension/test/edgenet-compat.test.ts`: explorer links, history ids, extension ATA helper, migration builder, ML-DSA-44 badge.
+- `packages/kit/test/edgenet-txv2.test.ts`: typed-signature parsing, id normalization, off-curve ATA derivation, migration packet layout and size, and the 1,048,576-byte loaded-data request on token packets.
+- `packages/extension/test/edgenet-compat.test.ts`: explorer links, history ids, extension ATA helper, migration builder, ML-DSA-44 badge, and the higher loaded-data limit on a token migration packet.
 - `packages/extension/test/edgenet.live.test.ts`: live transfer, skipped unless `LIVE=1`.

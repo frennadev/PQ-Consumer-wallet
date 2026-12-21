@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ED25519_SCHEME, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, V2_PACKET,
+  ED25519_SCHEME, EDGENET_TOKEN_LOADED_DATA, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, V2_PACKET,
   compileEdgenetMigration, edgenetExplorerTx, edgenetKeypair, edgenetTxIdFromPacket,
   normalizeEdgenetTxId, parseV2, solanaEd25519,
 } from "@pq-vault/kit";
@@ -113,7 +113,8 @@ describe("Edgenet migration builder", () => {
     expect(compiled.packet.length).toBeLessThanOrEqual(V2_PACKET);
     expect(parsed.signatures[0]!.scheme).toBe(ED25519_SCHEME);
     expect(parsed.instructions.length).toBe(3);
-    expect(parsed.loadedAccountsDataSizeLimit).toBe(65_536);
+    expect(parsed.loadedAccountsDataSizeLimit).toBe(EDGENET_TOKEN_LOADED_DATA);
+    expect(EDGENET_TOKEN_LOADED_DATA).toBe(1_048_576);
     source.secretKey.fill(0);
     dest.secretKey.fill(0);
   });

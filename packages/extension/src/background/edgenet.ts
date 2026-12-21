@@ -1,7 +1,7 @@
 // Edgenet reads and native ML-DSA-44 transfers. This file never calls the
 // mainnet relayer and never builds a vault transaction.
 import {
-  ED25519_SCHEME, EDGENET_FEE_LAMPORTS, EDGENET_LOADED_DATA, EDGENET_RENT_LAMPORTS, EDGENET_RPC,
+  ED25519_SCHEME, EDGENET_FEE_LAMPORTS, EDGENET_RENT_LAMPORTS, EDGENET_RPC,
   MLDSA_SCHEME, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID,
   associatedTokenAddress, compileEdgenetMigration, compileEdgenetTransfer, edgenetExplorerTx,
   edgenetKeypair, edgenetTxIdFromPacket, formatTxBytes, migrationFeeLamports, normalizeEdgenetTxId,
@@ -572,7 +572,6 @@ async function buildMigration(index: number): Promise<{
       tokens: planned,
       blockhash: b58decode(block.value.blockhash),
       computeUnitLimit: MIGRATE_COMPUTE_UNITS,
-      loadedAccountsDataSizeLimit: EDGENET_LOADED_DATA,
     });
     const secrets = sourcePaysFee
       ? [{ address: source, scheme: ED25519_SCHEME, secretKey: pair.classic.secretKey }]
@@ -649,7 +648,6 @@ export async function edgenetMigrateSend(holdId: string): Promise<{ id: string; 
       tokens: item.tokens,
       blockhash: b58decode(block.value.blockhash),
       computeUnitLimit: MIGRATE_COMPUTE_UNITS,
-      loadedAccountsDataSizeLimit: EDGENET_LOADED_DATA,
     });
     const secrets = item.sourcePaysFee
       ? [{ address: pair.classic.publicKey, scheme: ED25519_SCHEME, secretKey: pair.classic.secretKey }]
