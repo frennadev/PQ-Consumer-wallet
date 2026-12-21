@@ -166,6 +166,9 @@
 /* Sticky action bar on the review screen, same treatment as the approval window. */
 .preview-actions .btn { white-space: nowrap; padding: 0 12px; }
 .preview-actions { position: sticky; bottom: 0; display: grid; grid-template-columns: 1fr 1.75fr; gap: var(--sp-2); margin: auto -12px -14px; padding: var(--sp-3); background: linear-gradient(to bottom, transparent, var(--ground) 30%); }
+/* Keep the last detail rows (Nonce and the rest) above the pinned Reject / Confirm footer. */
+main.review-screen { padding-bottom: 96px; scroll-padding-bottom: 96px; }
+main.review-screen .more { margin-bottom: 8px; }
 
 /* ---------- 6. Send / swap (Solana) ---------- */
 .sol-amount { display: flex; flex-direction: column; gap: var(--sp-1h); padding: var(--sp-3h); border-radius: var(--r-lg); background: var(--surface); }
