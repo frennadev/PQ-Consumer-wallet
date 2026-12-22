@@ -1133,6 +1133,9 @@ button.asset--pick:focus-visible { outline: 2px solid var(--focus); outline-offs
 .holder-card__balance { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
 .holder-card__tier { font-size: 13px; font-weight: 700; color: var(--focus); }
 .holder-card p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.holder-card--free { border-color: var(--focus); }
+.holder-card__actions { display: flex; gap: 8px; }
+.holder-card__actions .btn { flex: 1; }
 .vector-kicker { margin: 0 0 8px; font-size: 13px; font-weight: 800; line-height: 1.35; color: var(--warning); overflow-wrap: anywhere; }
 .vector-home .notice > span { min-width: 0; }
 .vector-programs { margin: 0 0 10px; }

@@ -10,8 +10,9 @@ import { RelayRefuse } from "./policy.js";
 import {
   AETHER_DECIMALS, AETHER_MINT, DEFAULT_SWAP_FEE_WALLET, HOLDER_BALANCE_CACHE_MS, HOLDER_COPY,
   HOLDER_MAX_ACCOUNTS, HOLDER_SUPPLY_CACHE_MS, HOLDER_TTL_SEC, QuotaError, SponsoredQuota,
-  feeLineLabel, formatRaw, holderMessage, nextLine, quotaMessage, rawForShare, remainingLine,
+  feeLineLabel, formatRaw, holderMessage, nextLine, pricedTier, quotaMessage, rawForShare, remainingLine,
   standardTier, statusLine, sumBalances, tierForBalance, tierShort, unlimitedHoldText,
+  actionsCompletelyFree, freeStatusLine, freeTierShort,
   type TierSpec,
 } from "./tiers.js";
 
@@ -74,6 +75,10 @@ export interface HolderView {
   sponsoredToday: number;
   sponsoredRemaining: number | null;
   remainingLine: string | null;
+  /** Strictly more than 0.5% of supply. Every Aetherbase fee on a wallet action is waived. */
+  actionsFree: boolean;
+  /** False when the supply read failed and no cached supply is available. */
+  supplyKnown: boolean;
 }
 
 export interface JupiterIx {
@@ -297,7 +302,10 @@ function quotaKeys(vaults: string[], proved: string[] | null): string[] {
   return [...keys];
 }
 
-function viewOf(tier: TierSpec, balance: bigint, supply: bigint, sponsoredToday: number): HolderView {
+function viewOf(balance: bigint, supply: bigint, sponsoredToday: number, supplyKnown: boolean): HolderView {
+  const base = supplyKnown ? tierForBalance(balance, supply) : standardTier();
+  const free = supplyKnown && actionsCompletelyFree(balance, supply);
+  const tier = free ? pricedTier(balance, supply) : base;
   const cap = tier.dailySponsored;
   const remaining = cap == null ? null : Math.max(0, cap - sponsoredToday);
   return {
@@ -306,15 +314,17 @@ function viewOf(tier: TierSpec, balance: bigint, supply: bigint, sponsoredToday:
     decimals: AETHER_DECIMALS,
     tierId: tier.id,
     tierName: tier.name,
-    tierShort: tierShort(tier),
-    statusLine: statusLine(tier),
-    nextLine: nextLine(tier, supply),
+    tierShort: free ? freeTierShort() : tierShort(tier),
+    statusLine: !supplyKnown ? HOLDER_COPY.supplyFallback : free ? freeStatusLine() : statusLine(tier),
+    nextLine: !supplyKnown ? HOLDER_COPY.supplyFallback : free ? HOLDER_COPY.freeUnlocked : nextLine(tier, supply),
     swapFeeBps: tier.swapFeeBps,
-    feeLabel: feeLineLabel(tier.swapFeeBps),
+    feeLabel: free ? HOLDER_COPY.freeFee : feeLineLabel(tier.swapFeeBps),
     dailySponsored: cap,
     sponsoredToday,
     sponsoredRemaining: remaining,
     remainingLine: cap == null || remaining == null ? null : remainingLine(remaining, cap),
+    actionsFree: free,
+    supplyKnown,
   };
 }
 
@@ -335,10 +345,13 @@ export class HolderService {
 
   async status(proof: HolderProof | null): Promise<HolderView> {
     const proved = this.readProof(proof);
-    const { balance, supply } = await this.balanceOf(proved);
-    const tier = tierForBalance(balance, supply);
     const today = this.quota.used(quotaKeys([], proved));
-    return viewOf(tier, balance, supply, today);
+    try {
+      const read = await this.balanceOf(proved);
+      return viewOf(read.balance, read.supply, today, read.supplyKnown);
+    } catch {
+      return viewOf(0n, this.supplyCache?.raw ?? 0n, today, false);
+    }
   }
 
   /**
@@ -360,7 +373,7 @@ export class HolderService {
         const read = await this.balanceOf(proved);
         balance = read.balance;
         supply = read.supply;
-        tier = tierForBalance(balance, supply);
+        tier = read.supplyKnown ? pricedTier(balance, supply) : standardTier();
       } catch {
         tier = standardTier();
         supply = this.supplyCache?.raw ?? 0n;
@@ -387,26 +400,36 @@ export class HolderService {
     }
   }
 
-  private async balanceOf(owners: string[] | null): Promise<{ balance: bigint; supply: bigint }> {
-    if (!owners?.length) return { balance: 0n, supply: await this.supply() };
-    const supply = await this.supply();
+  private async balanceOf(owners: string[] | null): Promise<{ balance: bigint; supply: bigint; supplyKnown: boolean }> {
+    const supply = await this.readSupply();
+    if (!owners?.length) return { balance: 0n, supply: supply.raw, supplyKnown: supply.known };
     const amounts: bigint[] = [];
     for (const owner of owners) amounts.push(await this.ownerBalance(owner));
-    return { balance: sumBalances(amounts), supply };
+    return { balance: sumBalances(amounts), supply: supply.raw, supplyKnown: supply.known };
   }
 
-  private async supply(): Promise<bigint> {
+  /**
+   * Live supply when the cluster answers. A failed read reuses the last good
+   * figure. With nothing cached, the share cannot be priced and actions stay
+   * on the standard fee.
+   */
+  private async readSupply(): Promise<{ raw: bigint; known: boolean }> {
     const cached = this.supplyCache;
-    if (cached && this.now() - cached.at < HOLDER_SUPPLY_CACHE_MS) return cached.raw;
-    if (this.opts.balances) {
-      const read = await this.opts.balances([]);
-      this.supplyCache = { at: this.now(), raw: read.supply };
-      return read.supply;
+    if (cached && cached.raw > 0n && this.now() - cached.at < HOLDER_SUPPLY_CACHE_MS) {
+      return { raw: cached.raw, known: true };
     }
-    if (!this.opts.rpcUrl) return 0n;
-    const raw = await rpcSupply(this.opts.rpcUrl);
-    this.supplyCache = { at: this.now(), raw };
-    return raw;
+    try {
+      let raw = 0n;
+      if (this.opts.balances) raw = (await this.opts.balances([])).supply;
+      else if (!this.opts.rpcUrl) return cached && cached.raw > 0n ? { raw: cached.raw, known: true } : { raw: 0n, known: false };
+      else raw = await rpcSupply(this.opts.rpcUrl);
+      if (raw <= 0n) return cached && cached.raw > 0n ? { raw: cached.raw, known: true } : { raw: 0n, known: false };
+      this.supplyCache = { at: this.now(), raw };
+      return { raw, known: true };
+    } catch {
+      if (cached && cached.raw > 0n) return { raw: cached.raw, known: true };
+      return { raw: 0n, known: false };
+    }
   }
 
   private async ownerBalance(owner: string): Promise<bigint> {

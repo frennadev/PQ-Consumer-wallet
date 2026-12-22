@@ -7,8 +7,9 @@ import { createServer } from "../src/server.js";
 import { VAULT_PROGRAM_ID } from "../src/policy.js";
 import { HolderService, associatedTokenAddress, jupiterInstructions, readJupiterFee, verifyHolderProof, type HolderProof } from "../src/holder.js";
 import {
-  AETHER_MINT, DEFAULT_SWAP_FEE_WALLET, HOLDER_COPY, HOLDER_TIERS, SponsoredQuota, feeLineLabel,
-  formatRaw, holderCopyCatalog, holderMessage, nextLine, quotaMessage, rawForShare, statusLine,
+  AETHER_MINT, DEFAULT_SWAP_FEE_WALLET, HOLDER_COPY, HOLDER_TIERS, SponsoredQuota, WALLET_ACTIONS,
+  actionsCompletelyFree, chargeForAction, feeLineLabel, formatRaw, freeHoldText, holderCopyCatalog,
+  holderMessage, nextLine, pricedTier, quotaMessage, rawForShare, statusLine,
   sumBalances, tierForBalance, tierShort, unlimitedHoldText,
 } from "../src/tiers.js";
 import { compileV1 } from "../../extension/src/shared/solana-v1.ts";
@@ -76,6 +77,39 @@ describe("tier math", () => {
     expect(catalog).toContain("Hold 10,000,000 $AETHER for a 0% swap fee.");
     expect(catalog).toContain("20 of 20 sponsored transactions left today.");
     expect(new Set(catalog).size).toBe(catalog.length);
+    expect(catalog).toContain(freeHoldText(SUPPLY));
+    expect(catalog).toContain(HOLDER_COPY.freeFee);
+    expect(catalog).toContain(HOLDER_COPY.supplyFallback);
+  });
+
+  it("waives every wallet action only when the hold is strictly above 0.5% of supply", () => {
+    const below = SUPPLY * 49n / 10_000n;
+    const exact = SUPPLY * 50n / 10_000n;
+    const above = SUPPLY * 5001n / 1_000_000n;
+    expect(below * 10_000n < SUPPLY * 50n).toBe(true);
+    expect(exact * 10_000n === SUPPLY * 50n).toBe(true);
+    expect(above * 10_000n > SUPPLY * 50n).toBe(true);
+    expect(actionsCompletelyFree(below, SUPPLY)).toBe(false);
+    expect(actionsCompletelyFree(exact, SUPPLY)).toBe(false);
+    expect(actionsCompletelyFree(exact + 1n, SUPPLY)).toBe(true);
+    expect(actionsCompletelyFree(above, SUPPLY)).toBe(true);
+    expect(actionsCompletelyFree(above, 0n)).toBe(false);
+    expect(actionsCompletelyFree(0n, SUPPLY)).toBe(false);
+    for (const action of WALLET_ACTIONS) {
+      expect(chargeForAction(action, below, SUPPLY).waived).toBe(false);
+      expect(chargeForAction(action, exact, SUPPLY).waived).toBe(false);
+      const free = chargeForAction(action, above, SUPPLY);
+      expect(free.waived).toBe(true);
+      expect(free.aetherbaseFeeBps).toBe(0);
+      expect(free.dailySponsored).toBeNull();
+      expect(chargeForAction(action, above, 0n).waived).toBe(false);
+    }
+    expect(chargeForAction("swap", below, SUPPLY).aetherbaseFeeBps).toBe(50);
+    expect(chargeForAction("swap", exact, SUPPLY).aetherbaseFeeBps).toBe(25);
+    expect(chargeForAction("send", below, SUPPLY).aetherbaseFeeBps).toBe(0);
+    expect(pricedTier(above, SUPPLY).swapFeeBps).toBe(0);
+    expect(pricedTier(exact, SUPPLY).swapFeeBps).toBe(25);
+    expect(freeHoldText(0n)).toBe(HOLDER_COPY.supplyFallback);
   });
 });
 
@@ -209,6 +243,8 @@ describe("holder proof and fee", () => {
     expect(view.balance).toBe(rawTokens(1_000_000n).toString());
     expect(view.statusLine).toBe("0.1% tier. Swap fee 0.5%. Unlimited sponsored transactions.");
     expect(view.nextLine).toBe("Hold 5,000,000 $AETHER for a 0.25% swap fee.");
+    expect(view.actionsFree).toBe(false);
+    expect(view.supplyKnown).toBe(true);
     const after = reads;
     await holder.status(proof);
     expect(reads).toBe(after);
@@ -287,6 +323,66 @@ describe("holder proof and fee", () => {
     expect(found).toHaveLength(1);
     expect(readJupiterFee(found[0]!)?.bps).toBe(25);
     expect(readJupiterFee(found[0]!)?.feeAccount?.equals(fee)).toBe(true);
+  });
+
+  it("sponsors a 0% swap only above 0.5% and keeps the standard fee when supply cannot be read", async () => {
+    const now = Date.parse("2026-12-17T12:00:00.000Z");
+    const payer = Keypair.generate();
+    const user = Keypair.generate();
+    const exact = Keypair.generate();
+    const above = Keypair.generate();
+    const book = new Map<string, bigint>([
+      [exact.publicKey.toBase58(), SUPPLY * 50n / 10_000n],
+      [above.publicKey.toBase58(), SUPPLY * 5001n / 1_000_000n],
+    ]);
+    let supply: bigint | null = SUPPLY;
+    const holder = new HolderService({
+      rpcUrl: null,
+      programId: PROGRAM,
+      now: () => now,
+      accountExists: async () => true,
+      balances: async (owners) => {
+        if (supply == null) throw new Error("supply rpc down");
+        return { amounts: owners.map((owner) => book.get(owner) ?? 0n), supply };
+      },
+    });
+    const exactView = await holder.status(prove(Math.floor(now / 1000) + 120, [exact]));
+    expect(exactView.actionsFree).toBe(false);
+    expect(exactView.swapFeeBps).toBe(25);
+    await expect(holder.admit({
+      proof: prove(Math.floor(now / 1000) + 120, [exact]),
+      vaults: [exact.publicKey.toBase58()],
+      bytes: splitSwap(payer, user, exact.publicKey, 0),
+    })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+    await holder.admit({
+      proof: prove(Math.floor(now / 1000) + 120, [exact]),
+      vaults: [exact.publicKey.toBase58()],
+      bytes: splitSwap(payer, user, exact.publicKey, 25),
+    });
+
+    const freeView = await holder.status(prove(Math.floor(now / 1000) + 180, [above]));
+    expect(freeView.actionsFree).toBe(true);
+    expect(freeView.swapFeeBps).toBe(0);
+    expect(freeView.feeLabel).toBe(HOLDER_COPY.freeFee);
+    expect(freeView.dailySponsored).toBeNull();
+    await holder.admit({
+      proof: prove(Math.floor(now / 1000) + 180, [above]),
+      vaults: [above.publicKey.toBase58()],
+      bytes: splitSwap(payer, user, above.publicKey, 0),
+    });
+
+    supply = null;
+    const down = new HolderService({
+      rpcUrl: null,
+      programId: PROGRAM,
+      now: () => now,
+      balances: async () => { throw new Error("supply rpc down"); },
+    });
+    const fallback = await down.status(prove(Math.floor(now / 1000) + 180, [above]));
+    expect(fallback.actionsFree).toBe(false);
+    expect(fallback.supplyKnown).toBe(false);
+    expect(fallback.swapFeeBps).toBe(80);
+    expect(fallback.statusLine).toBe(HOLDER_COPY.supplyFallback);
   });
 
   it("answers /v1/holder from the signed balances and sponsors only the tier fee", async () => {

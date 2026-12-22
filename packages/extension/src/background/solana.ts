@@ -7,7 +7,7 @@ import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mld
 import { parseDappTransaction, payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan, type ParsedTx } from "../shared/solana-dapp.js";
 import { inspectExpiry } from "../shared/solana-expiry.js";
 import { dappHardBlock, flagsForDeltas, flagsForInstructions, mergeFlags, programName, type TokenDelta } from "../shared/solana-risk.js";
-import { previewToJson, previewTransactions, type SignPreviewJson } from "../shared/solana-preview.js";
+import { previewToJson, previewTransactions, unavailablePreview, type SignPreviewJson } from "../shared/solana-preview.js";
 import { base64Bytes, parseWithTables, previewWrapped, type PreviewCall } from "../shared/solana-preview-run.js";
 import { parseChainTransaction, parseSignatureList } from "../shared/solana-history.js";
 import { keyFromMnemonic, keyFromPrivate, planSweep, publicFromSecret, QUANTUM_EXPOSURE, type ImportAsset } from "../shared/solana-import.js";
@@ -29,7 +29,7 @@ import {
 } from "../shared/solana-ux.js";
 import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeInRequest, aetherFeeLine, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeInRequest, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, displayedSwapFee, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 import { HOLDER_COPY, cachedHolderProof, clearHolderCache, fetchHolderStatus, holderSwapFeeBps, type HolderView } from "./holder.js";
 import { priceMintBatches, readPriceBatch } from "../shared/solana-prices.js";
 
@@ -311,6 +311,10 @@ export interface SolanaPreview {
   feePayer: string;
   simulation?: string;
   relayer?: string;
+  /** Rabby-style balance changes and warnings for the transaction that will be signed. */
+  signPreview?: SignPreviewJson;
+  actionsFree?: boolean;
+  supplyKnown?: boolean;
 }
 
 interface SolanaBook {
@@ -1045,12 +1049,14 @@ export async function jupiterQuote(inputMint: string, outputMint: string, amount
   const path = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, quoteBps && quoteBps > 0 ? charge?.instructionVersion : null, slip);
   const quote = await fetchJupiterQuote(`${base}${path}`);
   const holderTier = tier?.tierShort;
-  if (quoteBps == null || !picked || !display) return { ...quote, aetherFee: null, holderTier };
+  const actionsFree = tier?.actionsFree === true;
+  if (quoteBps == null || !picked || !display) return { ...quote, aetherFee: null, holderTier, actionsFree };
   const basis = picked.side === "input" ? quote.inAmount : quote.outAmount;
   const reported = picked.side === "output" ? quote.platformFee?.amount : undefined;
   return {
     ...quote,
     holderTier,
+    actionsFree,
     aetherFee: {
       bps: quoteBps,
       amount: quoteBps === 0 ? "0" : swapFeeRaw(basis, reported, quoteBps, picked.side),
@@ -1282,7 +1288,7 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
   if (!overview.exists) throw new Error("this vault is not on chain yet");
   if (lamports > BigInt(overview.sol || "0")) throw new Error("Not enough SOL. Max leaves the vault account its rent.");
   const compile = async (quote: Awaited<ReturnType<typeof jupiterQuote>>) => {
-    const { aetherFee, ...quoteResponse } = quote;
+    const { aetherFee, actionsFree, holderTier, ...quoteResponse } = quote;
     const keys = await pair(rec.identityIndex, rec.signingIndex);
     try {
       const vault = b58decode(overview.address);
@@ -1353,9 +1359,11 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
         { symbol: "SOL", amount: lamports.toString(), decimals: 9, mint: WSOL },
         { symbol: outSymbol, amount: quote.otherAmountThreshold ?? quote.outAmount, decimals: outDecimals, mint: outputMintText },
         inner.length,
-        aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol, bps: aetherFee.bps } : undefined,
+        actionsFree ? undefined : aetherFee ? { amount: aetherFee.amount, decimals: aetherFee.decimals, symbol: aetherFee.symbol, bps: aetherFee.bps } : undefined,
         tokenRent,
       );
+      const freeLine = displayedSwapFee(!!actionsFree, aetherFee);
+      if (freeLine && actionsFree) lines.push(freeLine);
       const receive = lines.find((line) => line.label === "You receive");
       if (receive) receive.value = `${formatAmount(quote.outAmount, outDecimals)} ${outSymbol}`;
       const receiveAt = lines.findIndex((line) => line.label === "You receive");
@@ -1372,10 +1380,10 @@ export async function prepareSolSwap(index: number, accountId: string, sol: stri
         nonce: overview.nonce,
         lines: [
           ...lines,
-          ...(quote.holderTier ? [{ label: HOLDER_COPY.yourTier, value: quote.holderTier }] : []),
+          ...(holderTier ? [{ label: HOLDER_COPY.yourTier, value: holderTier }] : []),
           { label: "Price impact", value: formatImpact(impact) },
           { label: "Venue", value: venue },
-          { label: "Network fee", value: "Paid by the relayer" },
+          { label: "Network fee", value: info ? "Paid by the relayer" : HOLDER_COPY.chainFee },
           { label: "Slippage", value: `${(slip / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%` },
           { label: "Balance after", value: `${formatToken(after < 0n ? 0n : after, 9)} SOL` },
         ],
@@ -1415,7 +1423,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   if (raw > BigInt(token.amount)) throw new Error(`Not enough ${token.symbol} for this swap.`);
   const meta = SOLANA_CLUSTERS[await cluster()];
   const quote = await jupiterQuote(inputMint, outputMint, raw.toString(), true, slip);
-  const { aetherFee, ...quoteResponse } = quote;
+  const { aetherFee, actionsFree, holderTier, ...quoteResponse } = quote;
   const vault = b58decode(overview.address);
   const outProgram = b58decode(quote.outputMint === outputMint ? TOKEN_PROGRAM : TOKEN_PROGRAM);
   const destination = associatedTokenAddress(vault, b58decode(outputMint), outProgram);
@@ -1502,12 +1510,15 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
     lines: [
       { label: "You pay", value: `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol}` },
       { label: "You receive", value: `${outText} ${out.symbol}` },
-      ...(aetherFee ? [aetherFeeLine(aetherFee.amount, aetherFee.decimals, aetherFee.symbol, aetherFee.bps)] : []),
-      ...(quote.holderTier ? [{ label: HOLDER_COPY.yourTier, value: quote.holderTier }] : []),
+      ...(() => {
+        const line = displayedSwapFee(!!actionsFree, aetherFee);
+        return line ? [line] : [];
+      })(),
+      ...(holderTier ? [{ label: HOLDER_COPY.yourTier, value: holderTier }] : []),
       ...(missing.length ? [{ label: "Token account rent", value: `${formatToken(rentTotal, 9, 9)} SOL from the vault, to open the output account` }] : []),
       ...(outputMint === WSOL ? [{ label: "Unwrap", value: "Wrapped SOL is closed into the vault as native SOL" }] : []),
       { label: "Venue", value: routeLabel(quote.routePlan) },
-      { label: "Network fee", value: "Paid by the relayer" },
+      { label: "Network fee", value: info ? "Paid by the relayer" : HOLDER_COPY.chainFee },
     ],
     signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
@@ -1558,10 +1569,35 @@ async function simulateBuilt(build: () => Promise<Uint8Array>): Promise<{ bytes:
   return { bytes, err };
 }
 
+async function signPreviewOf(owner: string, bytes: Uint8Array): Promise<SignPreviewJson> {
+  if (!owner) return unavailablePreview();
+  const signal = AbortSignal.timeout(PREVIEW_MS);
+  const call: PreviewCall = (method, params) => previewRpc(method, params, signal);
+  try {
+    const sign = await previewWrapped({
+      owner,
+      purse: b58encode(findPursePda(b58decode(owner)).address),
+      wrapped: bytes,
+      requested: [],
+      call,
+    });
+    return previewToJson(sign);
+  } catch {
+    return unavailablePreview();
+  }
+}
+
 async function finishHold(preview: SolanaPreview, bytesOrBuild: Uint8Array | (() => Promise<Uint8Array>), info: { url: string } | null, book?: SolanaBook): Promise<SolanaPreview & { holdId: string }> {
   const build = typeof bytesOrBuild === "function" ? bytesOrBuild : async () => bytesOrBuild;
   const reviewed = await simulateBuilt(build);
   preview.simulation = simulationLine(reviewed.err);
+  const perk = await holderSwapFeeBps(liveImportedSecret()).catch(() => null);
+  preview.actionsFree = perk?.actionsFree === true;
+  preview.supplyKnown = perk?.supplyKnown === true;
+  preview.signPreview = await signPreviewOf(preview.address, reviewed.bytes);
+  if (preview.actionsFree && !preview.lines.some((line) => line.label === HOLDER_COPY.freeFee)) {
+    preview.lines.push({ label: HOLDER_COPY.freeFee, value: "FREE" });
+  }
   if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
   held.set(holdId, { bytes: reviewed.bytes, preview, book, build });

@@ -17,10 +17,12 @@ import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, solanaClusterOf, type S
 import { EdgenetHome } from "./edgenet.js";
 import { VectorHome } from "./vector.js";
 import { nothingToMove } from "../shared/solana-protect.js";
-import { aetherFeeLine } from "../shared/solana-swap.js";
-import { AETHER_MINT, HOLDER_COPY, formatRaw } from "../../../relayer/src/tiers.js";
+import { displayedSwapFee } from "../shared/solana-swap.js";
+import { AETHER_MINT, HOLDER_COPY, formatRaw, freeHoldText, freeStatusLine } from "../../../relayer/src/tiers.js";
+import { SolanaSignCard } from "./sign-preview.js";
+import type { SignPreviewJson } from "../shared/solana-preview.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapQuoteCopy, swapShortMessage, tokenActivity, usdText, usdToRaw,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, payMintChoices, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapFlowError, swapQuoteCopy, swapShortMessage, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 
@@ -36,6 +38,9 @@ export interface SolanaPreview {
   simulation?: string;
   relayer?: string;
   holdId: string;
+  signPreview?: SignPreviewJson;
+  actionsFree?: boolean;
+  supplyKnown?: boolean;
 }
 
 const CHAINS: [ChainView, string, IconName][] = [
@@ -86,15 +91,19 @@ interface Quote {
   priceImpactPct?: string;
   routePlan?: { swapInfo?: { label?: string } }[];
   holderTier?: string;
+  actionsFree?: boolean;
   aetherFee?: { amount: string; mint: string; decimals: number; symbol: string; bps?: number } | null;
 }
 
 interface HolderCard {
   balance: string;
+  supply?: string;
   tierShort: string;
   statusLine: string;
   nextLine: string;
   remainingLine: string | null;
+  actionsFree?: boolean;
+  supplyKnown?: boolean;
   error?: string;
 }
 
@@ -621,6 +630,7 @@ function SolanaVaultHome({
   const [chainRows, setChainRows] = useState<{ signature: string; title: string; detail: string; status: string }[]>([]);
   const [tokenSwap, setTokenSwap] = useState(false);
   const [aetherSwap, setAetherSwap] = useState(false);
+  const [perks, setPerks] = useState(false);
   const [holder, setHolder] = useState<HolderCard | { error: string } | null>(null);
   const addresses = useSolanaAddresses(state.accounts, tray);
   const index = selected?.keyIndex ?? 0;
@@ -700,6 +710,9 @@ function SolanaVaultHome({
   }
   if (aetherSwap) {
     return <SolanaSwap index={index} accountId={selected?.id ?? ""} initialReceive={AETHER_MINT} onBack={() => setAetherSwap(false)} onRefresh={onRefresh} />;
+  }
+  if (perks) {
+    return <HolderPerks holder={holder} onBack={() => setPerks(false)} onSwap={() => { setPerks(false); setAetherSwap(true); }} />;
   }
   if (receiving && overview?.address) {
     return <SolanaReceive address={overview.address} label={selected?.label ?? "Vault"} cluster={cluster} onBack={() => setReceiving(false)} />;
@@ -983,16 +996,20 @@ function SolanaVaultHome({
       {/* In the combined view the Starknet account card waits below the coins, so the first screen stays: balance, four actions, coins. */}
       {view === "all" && accountPanel}
       {showSol && overview && (
-        <section class="holder-card" aria-label={HOLDER_COPY.symbol}>
+        <section class={`holder-card${holder && "actionsFree" in holder && holder.actionsFree ? " holder-card--free" : ""}`} aria-label={HOLDER_COPY.symbol}>
           <div class="holder-card__top">
             <b class="holder-card__balance">{holder && "balance" in holder && /^[0-9]+$/.test(holder.balance) ? `${formatRaw(BigInt(holder.balance))} ${HOLDER_COPY.symbol}` : HOLDER_COPY.symbol}</b>
             {holder && "tierShort" in holder && <span class="holder-card__tier">{holder.tierShort}</span>}
           </div>
           {holder && "error" in holder && holder.error && <p>{holder.error}</p>}
-          {holder && "statusLine" in holder && <p>{holder.statusLine}</p>}
-          {holder && "nextLine" in holder && <p>{holder.nextLine}</p>}
+          {holder && "actionsFree" in holder && holder.actionsFree && <p>{freeStatusLine()}</p>}
+          {holder && "statusLine" in holder && !("actionsFree" in holder && holder.actionsFree) && <p>{holder.statusLine}</p>}
+          {holder && "nextLine" in holder && holder.nextLine && holder.nextLine !== ("statusLine" in holder ? holder.statusLine : "") && <p>{holder.nextLine}</p>}
           {holder && "remainingLine" in holder && holder.remainingLine && <p>{holder.remainingLine}</p>}
-          <Btn onClick={() => setAetherSwap(true)}>{HOLDER_COPY.swapInto}</Btn>
+          <div class="holder-card__actions">
+            <Btn kind="ghost" onClick={() => setPerks(true)}>{HOLDER_COPY.perksTitle}</Btn>
+            <Btn onClick={() => setAetherSwap(true)}>{HOLDER_COPY.swapInto}</Btn>
+          </div>
         </section>
       )}
       {view === "starknet" && selected && selected.status !== "undeployed" && <RecentActivity account={selected} onAll={() => onActivity?.()} />}
@@ -1152,6 +1169,19 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
           {simKind === "bad" && simFriendly?.details && <ErrDetails raw={simFriendly.details} />}
         </span>
       </div>
+      {preview.signPreview && (
+        <SolanaSignCard
+          preview={preview.signPreview}
+          loading={false}
+          swapFee={preview.lines.find((line) => line.label.startsWith("Aetherbase fee"))}
+        />
+      )}
+      {preview.actionsFree && (
+        <p class="notice" role="status"><Icon name="info" size={16} /><span>{freeStatusLine()} {preview.relayer ? HOLDER_COPY.relayerPays : HOLDER_COPY.chainFee}</span></p>
+      )}
+      {preview.actionsFree === false && preview.supplyKnown === false && (
+        <p class="notice" role="status"><Icon name="info" size={16} /><span>{HOLDER_COPY.supplyFallback}</span></p>
+      )}
       <div class="sign-stage">
         <Lattice class="lattice--sign" auto={false} hint={false} strike={strike}>
           <SigChips first="Your key" second={preview.signatures.length > 1 ? "Quantum key" : null} />
@@ -1413,9 +1443,45 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
   );
 }
 
+function HolderPerks({ holder, onBack, onSwap }: { holder: HolderCard | { error: string } | null; onBack: () => void; onSwap: () => void }) {
+  const row = holder && "statusLine" in holder ? holder : null;
+  const free = row?.actionsFree === true;
+  const supplyKnown = row?.supplyKnown !== false && !!row?.supply && /^[0-9]+$/.test(row.supply);
+  const actions = ["Send", "Vault", "Swap", "Starknet"] as const;
+  return (
+    <main>
+      <Header title={HOLDER_COPY.perksTitle} onBack={onBack} />
+      <section class={`holder-card${free ? " holder-card--free" : ""}`} aria-label={HOLDER_COPY.perksTitle}>
+        <div class="holder-card__top">
+          <b class="holder-card__balance">{row && /^[0-9]+$/.test(row.balance) ? `${formatRaw(BigInt(row.balance))} ${HOLDER_COPY.symbol}` : HOLDER_COPY.symbol}</b>
+          {row && <span class="holder-card__tier">{row.tierShort}</span>}
+        </div>
+        {holder && "error" in holder && holder.error && <p>{holder.error}</p>}
+        {free && <p>{freeStatusLine()}</p>}
+        {row && !free && <p>{row.statusLine}</p>}
+        {row && !free && row.nextLine && row.nextLine !== row.statusLine && <p>{row.nextLine}</p>}
+        {supplyKnown && row?.supply && <p>{freeHoldText(BigInt(row.supply))}</p>}
+        {!row && <p>{HOLDER_COPY.unavailable}</p>}
+        {row?.supplyKnown === false && <p>{HOLDER_COPY.supplyFallback}</p>}
+        <div class="preview">
+          {actions.map((name) => (
+            <div class="preview__row" key={name}>
+              <span>{name}</span>
+              <b>{free ? HOLDER_COPY.freeFee : "Aetherbase fee applies"}</b>
+            </div>
+          ))}
+        </div>
+        <p>{free ? HOLDER_COPY.relayerPays : HOLDER_COPY.chainFee} {HOLDER_COPY.starknetFee}</p>
+        <Btn onClick={onSwap}>{HOLDER_COPY.swapInto}</Btn>
+      </section>
+    </main>
+  );
+}
+
 export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPay, initialReceive }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void; initialPay?: string; initialReceive?: string }) {
   const [amount, setAmount] = useState("");
   const [slip, setSlip] = useState(DEFAULT_SLIPPAGE_BPS);
+  const [customSlip, setCustomSlip] = useState("");
   const [quote, setQuote] = useState<(Quote & { at: number }) | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -1440,9 +1506,9 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
     return () => clearInterval(timer);
   }, [quote]);
   const choices = receiveMintChoices(usdc, WSOL, overview?.tokens ?? [], added);
-  const payToken = pay === "SOL"
-    ? { mint: "SOL", decimals: 9, symbol: "SOL" }
-    : (overview?.tokens.find((row) => row.mint === pay) ?? added.find((row) => row.mint === pay) ?? { mint: pay, decimals: 6, symbol: pay.slice(0, 4) });
+  const payChoices = payMintChoices(usdc, overview?.tokens ?? [], added);
+  const payToken = payChoices.find((row) => row.mint === pay)
+    ?? (overview?.tokens.find((row) => row.mint === pay) ?? added.find((row) => row.mint === pay) ?? { mint: pay, decimals: 6, symbol: pay.slice(0, 4) });
   const receiveToken = choices.find((row) => row.mint === receive) ?? { mint: receive, symbol: receive.slice(0, 4), decimals: 6 };
   const raw = parseDecimal(amount, payToken.decimals);
   const payBalance = pay === "SOL"
@@ -1463,7 +1529,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
       }
     } catch (e) {
       if (id !== gen.current) return;
-      setErr(e instanceof Error ? e.message : String(e));
+      setErr(swapFlowError(e instanceof Error ? e.message : String(e)));
     } finally {
       if (id === gen.current) setQuoting(false);
     }
@@ -1516,7 +1582,10 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   const left = quote ? Math.max(0, Math.ceil((QUOTE_TTL_MS - (now - quote.at)) / 1000)) : 0;
   const impact = Number(quote?.priceImpactPct);
   const level = priceImpactLevel(impact);
-  const fee = quote?.aetherFee ? aetherFeeLine(quote.aetherFee.amount, quote.aetherFee.decimals, quote.aetherFee.symbol, quote.aetherFee.bps) : null;
+  const fee = displayedSwapFee(!!quote?.actionsFree, quote?.aetherFee);
+  const customSlipErr = customSlip.trim() !== "" && (!/^\d+$/.test(customSlip.trim()) || Number(customSlip) < 1 || Number(customSlip) > 500)
+    ? "Slippage must be a whole number from 1 to 500 bps."
+    : null;
   const copy = quote ? swapQuoteCopy({
     paySymbol: payToken.symbol,
     payDecimals: payToken.decimals,
@@ -1530,7 +1599,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
     if (!quote) return;
     setErr(null);
     try { setPreview(await rpc("solanaPrepareSwap", { index, accountId, sol: amount, slippageBps: slip, quote, inputMint: pay === "SOL" ? "SOL" : pay, outputMint: receive })); }
-    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    catch (e) { setErr(swapFlowError(e instanceof Error ? e.message : String(e))); }
   };
   const payable = (mint: string) => mint === "SOL" || !!overview?.tokens.some((row) => row.mint === mint);
   const flipPay = receive === WSOL ? "SOL" : receive;
@@ -1576,8 +1645,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
                 <span>{payToken.symbol}</span>
                 <Icon name="chevron" size={14} />
                 <select aria-label="Token to pay with" value={pay} onChange={(e) => setPay((e.target as HTMLSelectElement).value)}>
-                  <option value="SOL">SOL</option>
-                  {overview?.tokens.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
+                  {payChoices.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
                 </select>
               </label>
             </div>
@@ -1614,6 +1682,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
               {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
               <div class="preview__row"><span>Venue</span><b>{routeLabel(quote.routePlan)}</b></div>
               {quote.holderTier && <div class="preview__row"><span>{HOLDER_COPY.yourTier}</span><b>{quote.holderTier}</b></div>}
+              {quote.actionsFree && <p class="notice" role="status"><Icon name="info" size={16} /><span>{freeStatusLine()} {HOLDER_COPY.relayerPays}</span></p>}
             </section>
             {(level === "high" || level === "severe") && (
               <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>Price impact is {formatImpact(impact)}. The price moved a lot for this size. Swap less, or wait.</span></p>
@@ -1633,6 +1702,16 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
                 </label>
               ))}
             </div>
+            <label class="swp__label" for="custom-slip">Custom slippage (bps)</label>
+            <input id="custom-slip" class="field" inputMode="numeric" placeholder="50" value={customSlip} onInput={(e) => {
+              const text = (e.target as HTMLInputElement).value;
+              setCustomSlip(text);
+              if (/^\d+$/.test(text.trim())) {
+                const n = Number(text.trim());
+                if (n >= 1 && n <= 500) setSlip(n);
+              }
+            }} />
+            {customSlipErr && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{customSlipErr}</span></p>}
             <label class="swp__label" for="custom-mint">Add a token by address</label>
             <div class="addr-line">
               <input id="custom-mint" class="field input--mono" value={custom} placeholder="Mint address" onInput={(e) => setCustom((e.target as HTMLInputElement).value)} />
