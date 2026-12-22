@@ -378,6 +378,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
     case "solana_signMessage": {
       await solana.rememberChain(origin, "solana");
       if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
+      if (!(await wallet.isUnlocked())) throw new WalletApiError(ERR.UNKNOWN_ERROR, "locked");
       const acc = await selectedAccount();
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no account selected");
       const message = String(params?.message ?? "");
@@ -412,6 +413,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
     case "solana_signTransaction": {
       await solana.rememberChain(origin, "solana");
       if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
+      if (!(await wallet.isUnlocked())) throw new WalletApiError(ERR.UNKNOWN_ERROR, "locked");
       const acc = await selectedAccount();
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no account selected");
       const transactions = Array.isArray(params?.transactions) ? params.transactions.map(String) : [];

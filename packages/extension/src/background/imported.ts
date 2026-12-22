@@ -6,9 +6,10 @@ import {
   type DerivedChoice,
 } from "../shared/solana-import.js";
 import { signImportedTransaction } from "../shared/solana-txsign.js";
-import { parseDappTransaction } from "../shared/solana-dapp.js";
+import { parseDappTransaction, type ParsedTx } from "../shared/solana-dapp.js";
 import { previewToJson, previewTransactions, unavailablePreview, type SignPreviewJson } from "../shared/solana-preview.js";
 import { parseWithTables, type PreviewCall } from "../shared/solana-preview-run.js";
+import { lookupAddresses } from "../shared/solana-tx.js";
 import {
   DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
   configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaClusterOf, type SolanaCluster,
@@ -267,10 +268,48 @@ async function submit(bytes: Uint8Array): Promise<string> {
   return signature;
 }
 
+const LOOKUP_FAILED = "This transaction uses an address lookup table that could not be loaded.";
+
+function requireReady(overview: ImportedOverview) {
+  if (overview.error === "locked") throw new Error("locked");
+  if (!overview.address) throw new Error(overview.error || "This imported account is missing.");
+}
+
+/** Load lookup tables the same way the vault preview does, then parse the resolved accounts. */
+async function resolveImportedTransaction(bytes: Uint8Array): Promise<{ tx: ParsedTx; tables?: Uint8Array[][] }> {
+  const call: PreviewCall = (method, params) => rpc(method, params);
+  let read = parseDappTransaction(bytes);
+  if (read.ok) return { tx: read.tx };
+  if (!read.lookupKeys?.length) throw new Error(read.message);
+  const tables: Uint8Array[][] = [];
+  try {
+    for (const key of read.lookupKeys) {
+      const info = await call<{ value: { data?: [string, string] | string | null } | null }>("getAccountInfo", [b58encode(key), { encoding: "base64" }]);
+      const data = info.value?.data;
+      const text = Array.isArray(data) ? data[0] : typeof data === "string" ? data : "";
+      if (!text) throw new Error(LOOKUP_FAILED);
+      tables.push(lookupAddresses(Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0))));
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === LOOKUP_FAILED) throw error;
+    throw new Error(LOOKUP_FAILED);
+  }
+  read = parseDappTransaction(bytes, tables);
+  if (!read.ok) throw new Error(LOOKUP_FAILED);
+  const parsed = await parseWithTables(bytes, call);
+  if (!parsed) throw new Error(LOOKUP_FAILED);
+  return { tx: parsed, tables };
+}
+
 async function holdSigned(accountId: string, preview: Omit<ImportedPreview, "holdId" | "imported">, bytes: Uint8Array, book?: HeldImported["book"]): Promise<ImportedPreview> {
+  const resolved = await resolveImportedTransaction(bytes);
+  const owner = b58decode(preview.address);
+  if (!resolved.tx.signers.some((key) => key.length === owner.length && key.every((b, i) => b === owner[i]))) {
+    throw new Error("This transaction is not for the selected account.");
+  }
   const secret = await importedSecretFor(accountId);
   let signed: Uint8Array;
-  try { signed = signImportedTransaction(bytes, secret); }
+  try { signed = signImportedTransaction(bytes, secret, resolved.tables); }
   finally { secret.fill(0); }
   let err: unknown = null;
   try {
@@ -286,7 +325,7 @@ async function holdSigned(accountId: string, preview: Omit<ImportedPreview, "hol
     imported: true,
   };
   try {
-    full.signPreview = await previewImported(full.address, signed);
+    full.signPreview = previewFromResolved(full.address, resolved.tx);
   } catch {
     full.signPreview = unavailablePreview();
   }
@@ -296,10 +335,7 @@ async function holdSigned(accountId: string, preview: Omit<ImportedPreview, "hol
   return { ...full, holdId };
 }
 
-async function previewImported(owner: string, bytes: Uint8Array): Promise<SignPreviewJson> {
-  const call: PreviewCall = (method, params) => rpc(method, params);
-  const parsed = await parseWithTables(bytes, call);
-  if (!parsed) return unavailablePreview();
+function previewFromResolved(owner: string, parsed: ParsedTx): SignPreviewJson {
   return previewToJson(previewTransactions({
     owner,
     purse: null,
@@ -311,9 +347,16 @@ async function previewImported(owner: string, bytes: Uint8Array): Promise<SignPr
   }));
 }
 
+async function previewImported(owner: string, bytes: Uint8Array): Promise<SignPreviewJson> {
+  const call: PreviewCall = (method, params) => rpc(method, params);
+  const parsed = await parseWithTables(bytes, call);
+  if (!parsed) return unavailablePreview();
+  return previewFromResolved(owner, parsed);
+}
+
 export async function prepareImportedTransfer(accountId: string, to: string, amount: string, mint = ""): Promise<ImportedPreview> {
   const overview = await importedOverview(accountId);
-  if (!overview.address) throw new Error(overview.error || "This imported account is missing.");
+  requireReady(overview);
   let destText = to.trim();
   let dest: Uint8Array;
   try { dest = b58decode(destText); }
@@ -418,7 +461,7 @@ export async function prepareImportedTransfer(accountId: string, to: string, amo
 
 export async function prepareImportedSwap(accountId: string, amount: string, slippageBps: number, given: unknown, payMint: string, receiveMint: string): Promise<ImportedPreview> {
   const overview = await importedOverview(accountId);
-  if (!overview.address) throw new Error(overview.error || "This imported account is missing.");
+  requireReady(overview);
   const c = await cluster();
   const meta = SOLANA_CLUSTERS[c];
   if (!meta.jupiter) throw new Error("Swaps run on Solana mainnet");
@@ -525,20 +568,30 @@ async function quoteImportedSwap(inputMint: string, outputMint: string, amount: 
 }
 
 export async function prepareImportedDapp(accountId: string, transactions: string[]): Promise<ImportedPreview & { blocked?: string }> {
+  if (transactions.length > 1) {
+    const message = "This request has more than one transaction. This account signs one transaction at a time.";
+    return {
+      cluster: "", address: "", nonce: "0",
+      lines: [{ label: "Cannot sign", value: message }],
+      signatures: [], feePayer: "", simulation: message, holdId: "", imported: true, blocked: message,
+    };
+  }
   const overview = await importedOverview(accountId);
-  if (!overview.address) throw new Error(overview.error || "This imported account is missing.");
+  requireReady(overview);
   if (!transactions.length) throw new Error("transaction is missing");
   const first = Uint8Array.from(atob(transactions[0]), (ch) => ch.charCodeAt(0));
-  const parsed = parseDappTransaction(first);
-  if (!parsed.ok) {
+  let parsed: ParsedTx;
+  try { parsed = (await resolveImportedTransaction(first)).tx; }
+  catch (error) {
+    const message = error instanceof Error ? error.message : LOOKUP_FAILED;
     return {
       cluster: overview.clusterLabel, address: overview.address, nonce: "0",
-      lines: [{ label: "Cannot sign", value: parsed.message }],
-      signatures: [], feePayer: "", simulation: parsed.message, holdId: "", imported: true, blocked: parsed.message,
+      lines: [{ label: "Cannot sign", value: message }],
+      signatures: [], feePayer: "", simulation: message, holdId: "", imported: true, blocked: message,
     };
   }
   const owner = b58decode(overview.address);
-  if (!parsed.tx.signers.some((key) => key.length === owner.length && key.every((b, i) => b === owner[i]))) {
+  if (!parsed.signers.some((key) => key.length === owner.length && key.every((b, i) => b === owner[i]))) {
     const message = "This transaction is not for the selected account.";
     return {
       cluster: overview.clusterLabel, address: overview.address, nonce: "0",
@@ -556,7 +609,7 @@ export async function prepareImportedDapp(accountId: string, transactions: strin
       { label: "Scheme", value: "Ed25519. Not post-quantum." },
     ],
     signatures: ["Ed25519"],
-    feePayer: parsed.tx.feePayer.every((b, i) => b === owner[i]) ? "This account pays the network fee" : "Another account pays the network fee",
+    feePayer: parsed.feePayer.every((b, i) => b === owner[i]) ? "This account pays the network fee" : "Another account pays the network fee",
   }, first);
 }
 

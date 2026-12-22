@@ -139,7 +139,7 @@ function App() {
   }
   if (!state) return <main class="center"><span class="spinner" /></main>;
   if (!state.initialized) return <Onboarding onDone={() => reload()} />;
-  if (!state.unlocked && !relocked) return <Unlock onDone={() => reload()} />;
+  if (!state.unlocked && !relocked) return <Unlock onDone={() => reload()} imported={state.accounts.some(isImportedAccount)} />;
 
   const selected = state.accounts.find((a) => a.id === state.selectedId) ?? state.accounts[0] ?? null;
   const go = (name: Screen["name"]) => { document.body.dataset.dir = "fwd"; setScreen({ name } as Screen); };
@@ -148,7 +148,7 @@ function App() {
   return (
     <>
       <div style={{ display: relocked ? "none" : "contents" }} aria-hidden={relocked || undefined}>{body}</div>
-      {relocked && <Unlock kept onDone={() => { setRelocked(false); reload(false); }} />}
+      {relocked && <Unlock kept imported={state.accounts.some(isImportedAccount)} onDone={() => { setRelocked(false); reload(false); }} />}
     </>
   );
 
@@ -332,7 +332,7 @@ function pwStrength(pw: string): { pct: number; label: string; color: string } {
     : { pct: 40, label: "OK. Longer is stronger", color: "var(--warning)" };
 }
 
-function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
+function Unlock({ onDone, kept, imported = false }: { onDone: () => void; kept?: boolean; imported?: boolean }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -377,7 +377,9 @@ function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
           <button type="button" class="link-btn lock__forgot" onClick={() => setConfirmReset(true)}>Forgot password? Restore from words</button>
         ) : (
           <div class="warn">
-            This removes the wallet from this browser. You need your recovery words, or the imported key if this wallet has no words, to restore it. Your accounts on chain are not affected.
+            {imported
+              ? "This removes the wallet from this browser. You need your recovery words, or the imported key if this wallet has no words, to restore it. Your accounts on chain are not affected."
+              : "This removes the wallet from this browser. You need your recovery words to restore it. Your accounts on chain are not affected."}
             <Btn kind="danger" onClick={async () => { await rpc("reset"); onDone(); }}>Remove and restore</Btn>
           </div>
         )}
@@ -1508,7 +1510,11 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
           <SetRow icon="alert" title="Remove wallet from this browser" sub="Your accounts stay on chain" danger open={open === "reset"} onClick={() => { setConfirmReset(false); toggle("reset"); }} />
           {open === "reset" && (
             <div class="set-panel">
-              <p class="small muted">{state.hasWords === false ? "Only continue if you still have the imported key or words. This wallet has no recovery words of its own." : "Only continue if your recovery words are written down. Without them you cannot get these accounts back."}</p>
+              <p class="small muted">{state.hasWords === false
+                ? "Only continue if you still have the imported key or words. This wallet has no recovery words of its own."
+                : state.accounts.some(isImportedAccount)
+                  ? "Only continue if your recovery words and any imported key are backed up. Without them you cannot get these accounts back."
+                  : "Only continue if your recovery words are written down. Without them you cannot get these accounts back."}</p>
               {!confirmReset
                 ? <Btn kind="danger" onClick={() => setConfirmReset(true)}>Remove wallet</Btn>
                 : <Btn kind="danger" onClick={async () => { await rpc("reset"); onReset(); }}>Remove now</Btn>}

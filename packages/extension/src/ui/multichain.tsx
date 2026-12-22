@@ -1429,6 +1429,14 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
       </main>
     );
   }
+  if (overview?.error === "locked") {
+    return (
+      <main>
+        <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
+        <Err msg="locked" />
+      </main>
+    );
+  }
   return (
     <main>
       <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
@@ -1570,7 +1578,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   const payBalance = pay === "SOL"
     ? BigInt(overview?.sol || "0")
     : BigInt(overview?.tokens.find((row) => row.mint === pay)?.amount || "0");
-  const short = !!overview && raw != null && raw > payBalance;
+  const short = !!overview && overview.error !== "locked" && raw != null && raw > payBalance;
   const badAmount = amount.trim() !== "" && raw == null;
   const quoteNow = async (units: bigint) => {
     const id = ++gen.current;
@@ -1619,6 +1627,14 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
+  if (overview?.error === "locked") {
+    return (
+      <main>
+        <Header title="Swap" onBack={onBack} />
+        <Err msg="locked" />
+      </main>
+    );
+  }
   // No vault yet: one step on screen, not a form that cannot be used.
   if (missing) {
     return (

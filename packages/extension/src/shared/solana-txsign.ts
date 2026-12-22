@@ -40,11 +40,15 @@ function slotEmpty(bytes: Uint8Array, index: number): boolean {
   return true;
 }
 
-/** Place this key's signature. Other required signatures must already be present, or this account must be the only remaining signer. */
-export function signImportedTransaction(bytes: Uint8Array, secretKey: Uint8Array): Uint8Array {
+/** Place this key's signature. Other required signatures must already be present, or this account must be the only remaining signer. Pass loaded lookup tables when the transaction uses them. */
+export function signImportedTransaction(bytes: Uint8Array, secretKey: Uint8Array, tables?: Uint8Array[][]): Uint8Array {
   if (secretKey.length !== 64) throw new Error("missing key");
-  const parsed = parseDappTransaction(bytes);
-  if (!parsed.ok) throw new Error(parsed.message);
+  const parsed = parseDappTransaction(bytes, tables);
+  if (!parsed.ok) {
+    throw new Error(parsed.lookupKeys?.length || /lookup table/i.test(parsed.message)
+      ? "This transaction uses an address lookup table that could not be loaded."
+      : parsed.message);
+  }
   const pub = secretKey.slice(32);
   const index = parsed.tx.signers.findIndex((key) => same(key, pub));
   if (index < 0) throw new Error("This transaction is not for the selected account.");
