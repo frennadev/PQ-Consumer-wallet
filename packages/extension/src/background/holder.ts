@@ -38,6 +38,8 @@ export interface HolderView {
   sponsoredToday: number;
   sponsoredRemaining: number | null;
   remainingLine: string | null;
+  actionsFree?: boolean;
+  supplyKnown?: boolean;
 }
 
 const PROOF_CACHE_MS = 60_000;
@@ -161,13 +163,19 @@ export async function fetchHolderStatus(proof: HolderProof | null, now = Date.no
 }
 
 /** Basis points for the next quote. A failed lookup stays on the standard fee. */
-export async function holderSwapFeeBps(importedSecret: Uint8Array | null): Promise<{ bps: number; tierShort: string; feeLabel: string }> {
+export async function holderSwapFeeBps(importedSecret: Uint8Array | null): Promise<{ bps: number; tierShort: string; feeLabel: string; actionsFree: boolean; supplyKnown: boolean }> {
   const tier = standardTier();
-  const standard = { bps: tier.swapFeeBps, tierShort: tierShort(tier), feeLabel: feeLineLabel(tier.swapFeeBps) };
+  const standard = { bps: tier.swapFeeBps, tierShort: tierShort(tier), feeLabel: feeLineLabel(tier.swapFeeBps), actionsFree: false, supplyKnown: false };
   try {
     const proof = await cachedHolderProof(importedSecret);
     const view = await fetchHolderStatus(proof);
-    return { bps: view.swapFeeBps, tierShort: view.tierShort, feeLabel: view.feeLabel };
+    return {
+      bps: view.swapFeeBps,
+      tierShort: view.tierShort,
+      feeLabel: view.feeLabel,
+      actionsFree: view.actionsFree === true,
+      supplyKnown: view.supplyKnown !== false,
+    };
   } catch {
     return standard;
   }

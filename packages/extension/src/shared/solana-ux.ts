@@ -171,6 +171,22 @@ export interface MintChoice {
   decimals: number;
 }
 
+/** Pay list: SOL, USDC, $AETHER, tokens the vault holds, then a mint the user added by address. */
+export function payMintChoices(usdc: string, held: MintChoice[], added: MintChoice[]): MintChoice[] {
+  const out: MintChoice[] = [
+    { mint: "SOL", symbol: "SOL", decimals: 9 },
+    { mint: usdc, symbol: "USDC", decimals: 6 },
+    { mint: AETHER_MINT, symbol: "$AETHER", decimals: AETHER_DECIMALS },
+  ];
+  const seen = new Set(out.map((row) => row.mint));
+  for (const row of [...held, ...added]) {
+    if (!row.mint || seen.has(row.mint)) continue;
+    seen.add(row.mint);
+    out.push({ mint: row.mint, symbol: row.symbol, decimals: row.decimals });
+  }
+  return out;
+}
+
 /** Receive list: USDC, SOL, tokens the vault holds, then a mint the user added by address. */
 export function receiveMintChoices(usdc: string, wsol: string, held: MintChoice[], added: MintChoice[]): MintChoice[] {
   const out: MintChoice[] = [
@@ -246,6 +262,23 @@ export function formatImpact(fraction: number): string {
 export function routeLabel(plan: { swapInfo?: { label?: string } }[] | undefined): string {
   const labels = (plan ?? []).map((row) => row.swapInfo?.label).filter((label): label is string => !!label);
   return [...new Set(labels)].join(" → ") || "Jupiter";
+}
+
+/**
+ * Words for a swap that could not be quoted or signed.
+ * Balance, quote, RPC, and slippage each get their own sentence.
+ */
+export function swapFlowError(message: string): string {
+  const text = message.trim();
+  if (!text) return "The swap could not be prepared. Try again.";
+  if (/not enough|insufficient|balance/i.test(text) && !/rpc/i.test(text)) return text;
+  if (/decimal places/i.test(text) || /enter an amount/i.test(text)) return text;
+  if (/slippage|price moved|expired|Price impact/i.test(text)) return "The price moved past your slippage. Refresh the quote and try again.";
+  if (/did not return a quote/i.test(text)) return "Jupiter did not return a quote. Try again in a moment.";
+  if (/did not return a route/i.test(text)) return "Jupiter did not return a route for this pair.";
+  if (/too large|does not fit|more than 8 instructions|more than 32 accounts/i.test(text)) return text;
+  if (/timeout|failed to fetch|network|rpc|did not answer/i.test(text)) return "The network did not answer. Try again.";
+  return text;
 }
 
 export function quoteFresh(at: number, now: number, ttl = QUOTE_TTL_MS): boolean {

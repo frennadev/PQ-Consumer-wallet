@@ -2,7 +2,7 @@
 // The system program refuses to debit the vault: the vault account carries data.
 import { sha256 } from "@noble/hashes/sha256";
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_PROGRAM_ID, JUPITER_PROGRAM, SWAP_FEE_BPS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
-import { feeLineLabel } from "../../../relayer/src/tiers.js";
+import { HOLDER_COPY, feeLineLabel } from "../../../relayer/src/tiers.js";
 import { PURSE_RENT, associatedTokenAddress, b58decode, b58encode, cpiAction, type CpiIx } from "./solana-vault.js";
 import { DEFAULT_SLIPPAGE_BPS, slippageBpsOf } from "./solana-ux.js";
 import { compileV0, setComputeUnitLimit, setComputeUnitPrice, type AddressLookup } from "./solana-tx.js";
@@ -937,6 +937,78 @@ export function aetherFeeInRequest(
 
 export function aetherFeeLine(amountRaw: string, decimals: number, symbol: string, bps = SWAP_FEE_BPS): { label: string; value: string } {
   return { label: feeLineLabel(bps), value: `${formatAmount(amountRaw, decimals)} ${symbol}` };
+}
+
+/** Fee row on a quote or a review. Qualifying holders see 0% · FREE, not a zero token amount. */
+export function displayedSwapFee(
+  actionsFree: boolean,
+  fee?: { amount: string; decimals: number; symbol: string; bps?: number } | null,
+): { label: string; value: string } | null {
+  if (actionsFree) return { label: HOLDER_COPY.freeFee, value: "FREE" };
+  if (!fee) return null;
+  return aetherFeeLine(fee.amount, fee.decimals, fee.symbol, fee.bps);
+}
+
+/** Quote summary the swap screen and its tests share. */
+export function quoteFeeBreakdown(args: {
+  actionsFree: boolean;
+  bps: number;
+  amountRaw: string;
+  decimals: number;
+  symbol: string;
+  priceImpactPct: string;
+  route: string;
+  slippageBps: number;
+  inAmount: string;
+  outAmount: string;
+}): {
+  feeLabel: string;
+  feeValue: string;
+  platformFeeBps: number;
+  impact: string;
+  route: string;
+  slippage: string;
+  inAmount: string;
+  outAmount: string;
+} {
+  const fee = displayedSwapFee(args.actionsFree, {
+    amount: args.amountRaw,
+    decimals: args.decimals,
+    symbol: args.symbol,
+    bps: args.bps,
+  });
+  const slip = args.slippageBps / 100;
+  return {
+    feeLabel: fee?.label ?? feeLineLabel(args.bps),
+    feeValue: fee?.value ?? "",
+    platformFeeBps: args.actionsFree ? 0 : args.bps,
+    impact: args.priceImpactPct,
+    route: args.route,
+    slippage: `${slip}%`,
+    inAmount: args.inAmount,
+    outAmount: args.outAmount,
+  };
+}
+
+/**
+ * What the pre-sign card shows for a swap: the Aetherbase fee, the chain fee,
+ * and whether the simulation listed balance changes and warnings.
+ */
+export function swapReviewModel(args: {
+  actionsFree: boolean;
+  fee: { label: string; value: string } | null;
+  relayer: boolean;
+  changes: { direction: string }[];
+  warnings: { text: string }[];
+}): { feeLabel: string; feeValue: string; chainNote: string; balanceChanges: number; warnings: number } {
+  const fee = args.actionsFree ? displayedSwapFee(true, null) : args.fee;
+  return {
+    feeLabel: fee?.label ?? "Aetherbase fee",
+    feeValue: fee?.value ?? "",
+    chainNote: args.relayer ? HOLDER_COPY.relayerPays : HOLDER_COPY.chainFee,
+    balanceChanges: args.changes.length,
+    warnings: args.warnings.length,
+  };
 }
 
 export function swapPreviewLines(

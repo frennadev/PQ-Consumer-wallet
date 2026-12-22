@@ -45,7 +45,30 @@ export const HOLDER_COPY = {
   feeMismatch: "This swap fee does not match your $AETHER tier. Review it again.",
   feeUnchecked: "This swap fee could not be checked. Review it again.",
   expired: "This $AETHER check expired. Review it again.",
+  perksTitle: "Holder perks",
+  freeUnlocked: "Wallet actions are free at this hold.",
+  freeFee: "Aetherbase fee 0% · FREE",
+  supplyFallback: "Couldn't read the $AETHER supply. Wallet actions keep the standard Aetherbase fee until the supply can be read.",
+  chainFee: "The chain still charges its own network fee. Aetherbase is not paying it.",
+  relayerPays: "The relayer pays the network fee.",
+  starknetFee: "Starknet still charges its own STRK network fee.",
 } as const;
+
+/** Strictly above this share of total supply, every Aetherbase fee is waived. 50 = 0.5%. */
+export const FREE_ACTIONS_SHARE_BPS = 50;
+
+export const WALLET_ACTIONS = ["send", "vault", "swap", "starknet"] as const;
+export type WalletAction = (typeof WALLET_ACTIONS)[number];
+
+export interface ActionCharge {
+  action: WalletAction;
+  /** Aetherbase fee in basis points. Zero when this action is waived. */
+  aetherbaseFeeBps: number;
+  /** Sponsored transactions per UTC day. Null means the relayer cap does not apply. */
+  dailySponsored: number | null;
+  /** True only when the hold is strictly above 0.5% of supply. */
+  waived: boolean;
+}
 
 export function standardTier(): TierSpec {
   return HOLDER_TIERS[HOLDER_TIERS.length - 1]!;
@@ -98,6 +121,49 @@ export function tierForBalance(balanceRaw: bigint, supplyRaw: bigint): TierSpec 
     if (balanceRaw * 10_000n >= supplyRaw * BigInt(tier.minShareBps)) return tier;
   }
   return standardTier();
+}
+
+/**
+ * True when `balanceRaw / supplyRaw` is strictly greater than 0.5%.
+ * Exactly 0.5% is not free. A missing or zero supply is not free.
+ */
+export function actionsCompletelyFree(balanceRaw: bigint, supplyRaw: bigint): boolean {
+  if (balanceRaw <= 0n || supplyRaw <= 0n) return false;
+  return balanceRaw * 10_000n > supplyRaw * BigInt(FREE_ACTIONS_SHARE_BPS);
+}
+
+/** Tier fees the relayer and the wallet actually charge. Above 0.5% the fees are waived. */
+export function pricedTier(balanceRaw: bigint, supplyRaw: bigint): TierSpec {
+  const tier = tierForBalance(balanceRaw, supplyRaw);
+  if (!actionsCompletelyFree(balanceRaw, supplyRaw)) return tier;
+  return { ...tier, swapFeeBps: 0, dailySponsored: null };
+}
+
+export function chargeForAction(action: WalletAction, balanceRaw: bigint, supplyRaw: bigint): ActionCharge {
+  const waived = actionsCompletelyFree(balanceRaw, supplyRaw);
+  const tier = pricedTier(balanceRaw, supplyRaw);
+  const listed = action === "swap" ? tier.swapFeeBps : 0;
+  return {
+    action,
+    aetherbaseFeeBps: waived ? 0 : listed,
+    dailySponsored: tier.dailySponsored,
+    waived,
+  };
+}
+
+export function freeStatusLine(): string {
+  return `More than 0.5% of ${HOLDER_COPY.symbol}. ${HOLDER_COPY.freeFee} on sends, vault actions, swaps, and Starknet.`;
+}
+
+export function freeTierShort(): string {
+  return "More than 0.5% · FREE";
+}
+
+/** The hold that unlocks free actions: one raw unit above exactly 0.5% of supply. */
+export function freeHoldText(supplyRaw: bigint): string {
+  if (supplyRaw <= 0n) return HOLDER_COPY.supplyFallback;
+  const exact = rawForShare(supplyRaw, FREE_ACTIONS_SHARE_BPS);
+  return `Hold more than ${formatRaw(exact)} ${HOLDER_COPY.symbol} (more than 0.5% of supply). ${formatRaw(exact + 1n)} unlocks 0% · FREE on every wallet action. Exactly 0.5% does not.`;
 }
 
 export function nextTier(tier: TierSpec): TierSpec | null {
@@ -192,7 +258,17 @@ export function holderCopyCatalog(supplyRaw: bigint): string[] {
     HOLDER_COPY.feeMismatch,
     HOLDER_COPY.feeUnchecked,
     HOLDER_COPY.expired,
+    HOLDER_COPY.perksTitle,
+    HOLDER_COPY.freeUnlocked,
+    HOLDER_COPY.freeFee,
+    HOLDER_COPY.supplyFallback,
+    HOLDER_COPY.chainFee,
+    HOLDER_COPY.relayerPays,
+    HOLDER_COPY.starknetFee,
+    freeStatusLine(),
+    freeTierShort(),
   ];
+  if (supplyRaw > 0n) lines.push(freeHoldText(supplyRaw));
   for (const tier of HOLDER_TIERS) {
     lines.push(statusLine(tier), tierShort(tier), feeLineLabel(tier.swapFeeBps), nextLine(tier, supplyRaw));
   }

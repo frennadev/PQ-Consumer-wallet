@@ -217,7 +217,7 @@ describe("solana send and quote decisions", () => {
     const logic = readFileSync(resolve(__dirname, "../src/shared/solana-ux.ts"), "utf8");
     const swap = readFileSync(resolve(__dirname, "../src/shared/solana-swap.ts"), "utf8");
     const background = readFileSync(resolve(__dirname, "../src/background/solana.ts"), "utf8");
-    expect(ui).toContain("aetherFeeLine");
+    expect(ui).toContain("displayedSwapFee");
     expect(ui).toContain("HOLDER_COPY.swapInto");
     expect(ui).toContain("HOLDER_COPY.yourTier");
     expect(ui).toContain("holder-card");

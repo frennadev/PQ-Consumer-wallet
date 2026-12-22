@@ -1,3 +1,4 @@
+import { HOLDER_COPY, freeStatusLine } from "../../../relayer/src/tiers.js";
 import { friendlyError } from "../shared/errors.js";
 import { ECDSA_WARNING, UPGRADE_FIRST, type TxVerb } from "../shared/signing-policy.js";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -256,8 +257,18 @@ export function Field(props: { label: string; children: ComponentChildren; hint?
 }
 
 /** The network fee of a quote; with `strkUsd` (USD per STRK) its value in dollars too. */
-export function FeeBox({ quote, strkUsd }: { quote: FeeQuote; strkUsd?: number | null }) {
+export function FeeBox({ quote, strkUsd, actionsFree = false }: { quote: FeeQuote; strkUsd?: number | null; actionsFree?: boolean }) {
   const usd = strkUsd ? usdText(quote.overallFee, 18, strkUsd) : null;
+  const [note, setNote] = useState<string | null>(actionsFree ? `${freeStatusLine()} ${HOLDER_COPY.starknetFee}` : null);
+  useEffect(() => {
+    let live = true;
+    rpc<{ actionsFree?: boolean; supplyKnown?: boolean; error?: string }>("holderStatus").then((row) => {
+      if (!live || row.error) return;
+      if (row.actionsFree) setNote(`${freeStatusLine()} ${HOLDER_COPY.starknetFee}`);
+      else if (row.supplyKnown === false) setNote(HOLDER_COPY.supplyFallback);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   return (
     <div class="fee">
       <div class="fee__head"><span>Network fee</span><span class="fee__amt"><strong class="num">about {formatUnits(quote.overallFee)} STRK</strong>{usd && <small class="num">≈ {usd}</small>}</span></div>
@@ -269,6 +280,7 @@ export function FeeBox({ quote, strkUsd }: { quote: FeeQuote; strkUsd?: number |
         </dl>
         <p class="fee__note">You pay the actual fee, usually close to the estimate and never above the limit. The network only accepts the transaction if your balance covers the fee limit. Estimated with the signature check included.</p>
       </More>
+      {note && <p class="fee__note">{note}</p>}
     </div>
   );
 }
