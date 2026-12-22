@@ -40,7 +40,7 @@ async function listWalletActivity(accountId: string): Promise<LocalWalletActivit
   return ((await store.getLocal("walletActivity")) ?? []).filter((row) => row.accountId === accountId);
 }
 
-function localFromSolana(row: SolanaActivity, current: SolanaCluster): ActivitySourceItem {
+function localFromSolana(row: SolanaActivity, current: SolanaCluster, imported = false): ActivitySourceItem {
   const cluster = clusterOfLocalSolana(row.cluster, current);
   return {
     id: row.signature,
@@ -51,8 +51,8 @@ function localFromSolana(row: SolanaActivity, current: SolanaCluster): ActivityS
     action: actionFromLocalSolana(row.kind, row.amount),
     summary: row.kind === "swap" && row.received ? `${row.amount} → ${row.received}` : row.amount,
     local: true,
-    vaultVerified: cluster === "mainnet-beta" || cluster === "devnet",
-    schemeHint: cluster === "mainnet-beta" || cluster === "devnet" ? "falcon" : undefined,
+    vaultVerified: !imported && (cluster === "mainnet-beta" || cluster === "devnet"),
+    schemeHint: imported ? "ed25519" : cluster === "mainnet-beta" || cluster === "devnet" ? "falcon" : undefined,
     signedByAccount: true,
   };
 }
@@ -218,6 +218,23 @@ async function loadSolanaChain(accountId: string, index: number, cluster: Solana
     }
     return out;
   }
+  const imported = (await store.getAccounts()).find((row) => row.id === accountId);
+  if (imported?.origin === "imported-solana") {
+    const { importedHistory } = await import("./imported.js");
+    const rows = await importedHistory(accountId);
+    return rows.map((row) => ({
+      id: row.signature,
+      chain: "solana" as const,
+      cluster,
+      time: row.time,
+      status: row.status === "failed" ? "failed" as const : "confirmed" as const,
+      action: "Send",
+      summary: row.detail,
+      signedByAccount: true,
+      vaultVerified: false,
+      schemeHint: "ed25519" as const,
+    }));
+  }
   const rows = await solana.vaultHistory(accountId, index);
   return rows.map((row) => fromVaultHistory(row, cluster));
 }
@@ -247,7 +264,8 @@ export async function activityFeed(accountId: string, index: number, filter: Act
   let solanaLocal: ActivitySourceItem[] = [];
   try {
     const recorded = await solana.listSolanaActivity(accountId);
-    solanaLocal = recorded.map((row) => localFromSolana(row, cluster));
+    const imported = (await store.getAccounts()).find((row) => row.id === accountId)?.origin === "imported-solana";
+    solanaLocal = recorded.map((row) => localFromSolana(row, cluster, imported));
   } catch { /* local vault sends still load from walletActivity below */ }
 
   const notes = ((await store.getLocal("txNotes")) ?? []).filter((note) => note.accountId === accountId);
@@ -291,7 +309,8 @@ export async function activityFeed(accountId: string, index: number, filter: Act
 
   let starknetChain: ActivitySourceItem[] | { error: string } = [];
   try {
-    if (accountId) starknetChain = await loadStarknetChain(accountId);
+    const imported = (await store.getAccounts()).find((row) => row.id === accountId)?.origin === "imported-solana";
+    if (accountId && !imported) starknetChain = await loadStarknetChain(accountId);
   } catch (error) {
     starknetChain = { error: error instanceof Error ? error.message : "Could not reach Starknet." };
   }

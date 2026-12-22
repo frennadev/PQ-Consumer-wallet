@@ -9,7 +9,7 @@ import { rpc } from "./rpc.js";
 import { friendlyError } from "../shared/errors.js";
 import { formatUnits, shortAddr } from "../shared/format.js";
 import { padAddress } from "../shared/input.js";
-import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type PortfolioAsset } from "../shared/portfolio.js";
+import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type PortfolioAsset, type PortfolioTotals } from "../shared/portfolio.js";
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
@@ -24,7 +24,9 @@ import type { SignPreviewJson } from "../shared/solana-preview.js";
 import {
   DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, payMintChoices, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapFlowError, swapQuoteCopy, swapShortMessage, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
-import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
+import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, isImportedAccount, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
+import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
+import { MoveImportedToVault } from "./import-solana.js";
 
 export type ChainView = "all" | "solana" | "starknet";
 
@@ -41,6 +43,7 @@ export interface SolanaPreview {
   signPreview?: SignPreviewJson;
   actionsFree?: boolean;
   supplyKnown?: boolean;
+  imported?: boolean;
 }
 
 const CHAINS: [ChainView, string, IconName][] = [
@@ -49,10 +52,11 @@ const CHAINS: [ChainView, string, IconName][] = [
   ["starknet", "Starknet", "chainStarknet"],
 ];
 
-export function ChainSwitcher({ view, onChange }: { view: ChainView; onChange: (v: ChainView) => void }) {
+export function ChainSwitcher({ view, onChange, solanaOnly = false }: { view: ChainView; onChange: (v: ChainView) => void; solanaOnly?: boolean }) {
+  const rows = solanaOnly ? CHAINS.filter(([id]) => id === "solana") : CHAINS;
   return (
     <div class="chain-switch" role="tablist" aria-label="Network">
-      {CHAINS.map(([id, label, icon]) => (
+      {rows.map(([id, label, icon]) => (
         <button type="button" role="tab" aria-selected={view === id} key={id} onClick={() => onChange(id)}>
           <Icon name={icon} size={15} />
           {label}
@@ -60,6 +64,17 @@ export function ChainSwitcher({ view, onChange }: { view: ChainView; onChange: (
       ))}
     </div>
   );
+}
+
+/** Imported accounts are Solana only, so the total never mentions Starknet. */
+function importedCaption(totals: PortfolioTotals): string | null {
+  if (totals.solana.phase === "error") return "Solana couldn't be reached.";
+  return totalCaption({
+    ...totals,
+    starknetUsd: null,
+    partial: totals.solana.phase !== "ready" || (totals.solana.network === "mainnet" && totals.solana.prices !== "ready"),
+    starknet: { ...totals.starknet, network: "mainnet", phase: "ready", prices: "ready", assets: [] },
+  });
 }
 
 function solText(lamports: string): string {
@@ -82,6 +97,7 @@ interface SolanaOverview {
   tokens: { mint: string; amount: string; decimals: number; symbol: string }[];
   error?: string;
   unreadable?: boolean;
+  imported?: boolean;
 }
 
 interface Quote {
@@ -572,6 +588,18 @@ export function SolanaHome(props: {
   startImport?: boolean;
   onImportClosed?: () => void;
 }) {
+  if (isImportedAccount(props.selected) && (props.state.settings.solanaCluster === "edgenet" || props.state.settings.solanaCluster === "vector")) {
+    return (
+      <main>
+        <Header title="Imported account" />
+        <section class="stack">
+          <p class="lede">Imported accounts work on Solana mainnet. Switch back to Mainnet to use this account.</p>
+          <p class="muted small">{NOT_POST_QUANTUM}</p>
+          <Btn kind="ghost" onClick={() => props.go("settings")}>Networks and settings</Btn>
+        </section>
+      </main>
+    );
+  }
   if (props.state.settings.solanaCluster === "edgenet") {
     return <EdgenetHome state={props.state} selected={props.selected} view={props.view} onView={props.onView} go={props.go} onActivity={props.onActivity} reload={props.reload} refresh={props.refresh} onRefresh={props.onRefresh} accountPanel={props.accountPanel} />;
   }
@@ -614,6 +642,8 @@ function SolanaVaultHome({
   const [closeErr, setCloseErr] = useState<string | null>(null);
   const [sendMint, setSendMint] = useState<string | null>(null);
   const [importing, setImporting] = useState(startImport);
+  const [movingVault, setMovingVault] = useState(false);
+  const imported = isImportedAccount(selected);
   /** A vault was just submitted from the move screen: look for it until it is on chain. */
   const [vaultSent, setVaultSent] = useState(false);
   const vaultOnChain = !!overview?.exists;
@@ -715,7 +745,7 @@ function SolanaVaultHome({
     return <HolderPerks holder={holder} onBack={() => setPerks(false)} onSwap={() => { setPerks(false); setAetherSwap(true); }} />;
   }
   if (receiving && overview?.address) {
-    return <SolanaReceive address={overview.address} label={selected?.label ?? "Vault"} cluster={cluster} onBack={() => setReceiving(false)} />;
+    return <SolanaReceive address={overview.address} label={selected?.label ?? (imported ? "Imported wallet" : "Vault")} cluster={cluster} imported={imported} onBack={() => setReceiving(false)} />;
   }
   if (preview) {
     return (
@@ -759,6 +789,17 @@ function SolanaVaultHome({
       </main>
     );
   }
+  if (movingVault && selected) {
+    return (
+      <MoveImportedToVault
+        accountId={selected.id}
+        hasWords={state.hasWords !== false}
+        vaultAccounts={state.accounts.filter((row) => !isImportedAccount(row)).map((row) => ({ id: row.id, label: row.label, keyIndex: row.keyIndex }))}
+        onDone={() => { setMovingVault(false); onRefresh?.(); reload(); }}
+        onBack={() => setMovingVault(false)}
+      />
+    );
+  }
   if (held && overview) {
     const swap = canSwapToken(held.chain, held.symbol);
     const lines = held.chain === "solana"
@@ -792,7 +833,7 @@ function SolanaVaultHome({
         }}
         onSwap={swap ? () => { if (held.chain === "starknet") onStarknet?.("swap", held.symbol); else setTokenSwap(true); } : undefined}
         onReceive={() => { if (held.chain === "starknet") onStarknet?.("receive"); else setReceiving(true); }}
-        onCloseAccount={canCloseTokenAccount({ chain: held.chain, mint: held.address, native: held.native, amount: BigInt(held.raw || "0") }) ? async () => {
+        onCloseAccount={!imported && canCloseTokenAccount({ chain: held.chain, mint: held.address, native: held.native, amount: BigInt(held.raw || "0") }) ? async () => {
           setCloseErr(null);
           try {
             const row = await rpc<SolanaPreview & { holdId: string }>("solanaCloseToken", { index, accountId: selected?.id ?? "", mint: held.address });
@@ -822,10 +863,12 @@ function SolanaVaultHome({
     });
   };
   const addr = view === "starknet" && selected ? padAddress(selected.address) : overview?.address;
-  const vaultMissing = showSol && !!overview && !overview.exists && !overview.error && !overview.unreadable;
-  const vaultReady = !!overview?.exists;
-  const heroLights: Lights = view === "starknet" ? (selected ? lightsOf(selected) : "none") : vaultReady ? "two" : "none";
-  const vaultChip = overview && !overview.unreadable ? (
+  const vaultMissing = !imported && showSol && !!overview && !overview.exists && !overview.error && !overview.unreadable;
+  const vaultReady = !imported && !!overview?.exists;
+  const heroLights: Lights = imported ? "none" : view === "starknet" ? (selected ? lightsOf(selected) : "none") : vaultReady ? "two" : "none";
+  const vaultChip = imported ? (
+    <span class="chip chip--none" title={NOT_POST_QUANTUM}><LightBars lights="none" />{NOT_POST_QUANTUM}</span>
+  ) : overview && !overview.unreadable ? (
     <span class={`chip chip--${vaultReady ? "two" : "none"}`} title={vaultReady ? "Ed25519 + Falcon-512 vault" : "No vault yet"}><LightBars lights={vaultReady ? "two" : "none"} />{vaultReady ? "Quantum-safe" : "Not protected"}</span>
   ) : null;
   const starknetCanMove = !!selected && selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign;
@@ -837,7 +880,7 @@ function SolanaVaultHome({
       <header class="topbar">
         {selected ? (
           <button class="acct-pill" aria-haspopup="dialog" aria-expanded={tray} onClick={() => setTray(true)}>
-            <SkyDot seed={selected.address} />
+            <SkyDot seed={selected.solanaAddress || selected.address} />
             <span class="acct-pill__name">{selected.label}</span>
             <Icon name="chevron" size={14} />
           </button>
@@ -857,17 +900,19 @@ function SolanaVaultHome({
             </div>
             <ul class="tray__list">
               {state.accounts.map((a) => {
-                const solana = addresses[a.id] || (a.id === selected.id ? overview?.address : "") || "";
+                const solana = a.solanaAddress || addresses[a.id] || (a.id === selected.id ? overview?.address : "") || "";
                 return (
                 <li key={a.id}>
                   <button class={`acct-row${a.id === selected.id ? " is-on" : ""}`} aria-current={a.id === selected.id || undefined} onClick={async () => {
                     setTray(false);
                     if (a.id !== selected.id) { await rpc("select", { id: a.id }); reload(); }
                   }}>
-                    <SkyDot seed={a.address} size={32} />
+                    <SkyDot seed={a.solanaAddress || a.address} size={32} />
                     <span class="acct-row__name">{a.label}<small>
+                      {isImportedAccount(a) ? <>Solana <code>{shortAddr(solana)}</code> · {NOT_POST_QUANTUM}</> : <>
                       {solana ? <>Solana <code>{shortAddr(solana)}</code> · </> : null}
                       Starknet <code>{shortAddr(a.address)}</code>
+                      </>}
                     </small></span>
                     {a.id === selected.id && <Icon name="check" size={16} />}
                   </button>
@@ -882,11 +927,12 @@ function SolanaVaultHome({
       <PortfolioHero
         seed={overview?.address || selected?.address || "solana"}
         totals={portfolio.totals}
-        filter={view}
+        filter={imported ? "solana" : view}
         onFilter={onView}
+        solanaOnly={imported}
         lights={heroLights}
         status={view === "starknet" ? (selected ? <StatusChip a={selected} compact /> : null) : vaultChip}
-        caption={totalCaption(portfolio.totals)}
+        caption={imported ? importedCaption(portfolio.totals) : totalCaption(portfolio.totals)}
         testnetHero={solanaNetwork === "testnet" ? { amount: solAmount || "—", unit: "SOL", label: `${cluster} · testnet` } : null}
         address={addr ? (
           <span class="sky__addr">
@@ -915,6 +961,12 @@ function SolanaVaultHome({
           </button>
         </nav>
       )}
+      {imported && showSol && (
+        <section class="next" aria-label="Imported account">
+          <p class="notice"><Icon name="alert" size={16} /><span>{NOT_POST_QUANTUM} This account pays its own Solana fees.</span></p>
+          <Btn onClick={() => setMovingVault(true)}>Move to a post-quantum vault</Btn>
+        </section>
+      )}
       {vaultMissing && (
         <section class="next setup" aria-label="Quantum protection">
           <div class="setup__head">
@@ -931,7 +983,7 @@ function SolanaVaultHome({
           </More>
         </section>
       )}
-      {showSol && reminder && (
+      {showSol && reminder && !imported && (
         <section class="next" aria-label="Unprotected wallet">
           <p class="notice"><Icon name="alert" size={16} /><span>An imported wallet{reminder.from ? <> (<code>{shortAddr(reminder.from)}</code>)</> : null} is still an ordinary key, not protected yet.</span></p>
           <Btn onClick={() => setImporting(true)}>Protect with post-quantum</Btn>
@@ -1060,11 +1112,13 @@ function SolanaVaultHome({
         <section class="set-section" aria-label="More">
           <h2>More</h2>
           <div class="set-list">
+            {!imported && (
             <button type="button" class="set-row" onClick={() => setImporting(true)}>
               <span class="set-row__icon"><Icon name="receive" /></span>
               <span class="set-row__text"><strong>Move from Phantom or Solflare</strong><small>Bring a wallet you already have into your vault</small></span>
               <span class="set-row__chev"><Icon name="chevronRight" size={16} /></span>
             </button>
+            )}
             <button type="button" class="set-row" onClick={() => go("settings")}>
               <span class="set-row__icon"><Icon name="settings" /></span>
               <span class="set-row__text"><strong>Networks and settings</strong><small>Test networks, Vector, auto-lock, recovery words</small></span>
@@ -1098,7 +1152,8 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
   const swap = preview.lines.some((line) => line.label === "You receive");
   const creating = preview.lines.some((line) => line.value === "Create the hybrid vault");
   const actionLine = preview.lines.find((line) => line.label === "Action")?.value;
-  const summary = creating ? "Create the hybrid vault" : swap ? "Swap through the vault" : (actionLine || "Send SOL from the vault");
+  const imported = !!preview.imported;
+  const summary = creating ? "Create the hybrid vault" : swap ? (imported ? "Swap from this account" : "Swap through the vault") : (actionLine || (imported ? "Send from this account" : "Send SOL from the vault"));
   useEffect(() => {
     if (!done) { setStatus(null); return; }
     let live = true;
@@ -1140,7 +1195,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
           <TokenArt symbols={art} size={28} />
           <p class={`tx-state${failed ? " tx-state--bad" : ""}`} role="status">
             {status === "confirmed" ? <><Icon name="check" size={14} />Confirmed on Solana</>
-              : failed ? <><Icon name="alert" size={14} />The network rejected this transaction. The vault did not change.</>
+              : failed ? <><Icon name="alert" size={14} />The network rejected this transaction. {imported ? "This account did not change." : "The vault did not change."}</>
                 : <><span class="spinner spinner--xs" aria-hidden="true" />Waiting for the network.</>}
           </p>
           {venue && <p class="muted small">Venue · {venue}</p>}
@@ -1184,12 +1239,13 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
       )}
       <div class="sign-stage">
         <Lattice class="lattice--sign" auto={false} hint={false} strike={strike}>
-          <SigChips first="Your key" second={preview.signatures.length > 1 ? "Quantum key" : null} />
+          <SigChips first="Your key" second={!imported && preview.signatures.length > 1 ? "Quantum key" : null} />
         </Lattice>
       </div>
       <section class="preview">
         {to && <div class="preview__row"><span>To</span><b><code title={to.value}>{shortAddr(to.value)}</code></b></div>}
-        <div class="preview__row"><span>From vault</span><b><code title={preview.address}>{shortAddr(preview.address)}</code></b></div>
+        <div class="preview__row"><span>{imported ? "From" : "From vault"}</span><b><code title={preview.address}>{shortAddr(preview.address)}</code></b></div>
+        {imported && <div class="preview__row"><span>Scheme</span><b>{NOT_POST_QUANTUM}</b></div>}
         {rest.filter((line) => !TECH_LINES.has(line.label)).map((line) => (
           <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
         ))}
@@ -1376,7 +1432,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
   return (
     <main>
       <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
-      <p class="muted small">Your money leaves only when both of your keys sign, so a stolen everyday key alone cannot move it.</p>
+      {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Your money leaves only when both of your keys sign, so a stolen everyday key alone cannot move it."}</p>}
       {missing && <p class="notice" role="status"><Icon name="info" size={16} /><span>This vault is not on chain yet. Create it first.</span></p>}
       {!overview ? (
         <div class="sol-picks" aria-hidden="true">
@@ -1717,7 +1773,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
               <input id="custom-mint" class="field input--mono" value={custom} placeholder="Mint address" onInput={(e) => setCustom((e.target as HTMLInputElement).value)} />
               <button type="button" class="btn btn--ghost" disabled={!custom.trim()} onClick={addMint}>Add</button>
             </div>
-            <p class="muted small">Both of your keys (Ed25519 and Falcon-512) sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit.</p>
+            {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Both of your keys (Ed25519 and Falcon-512) sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit."}</p>}
           </div>
         </More>
       </div>
@@ -1728,7 +1784,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   );
 }
 
-function SolanaReceive({ address, label, cluster, onBack }: { address: string; label: string; cluster: string; onBack: () => void }) {
+function SolanaReceive({ address, label, cluster, imported = false, onBack }: { address: string; label: string; cluster: string; imported?: boolean; onBack: () => void }) {
   const groups = address.match(/.{1,4}/g) ?? [address];
   return (
     <main>
@@ -1736,7 +1792,7 @@ function SolanaReceive({ address, label, cluster, onBack }: { address: string; l
       <section class="stack receive">
         <div class="receive__plate">
           <AddressQr value={address} />
-          <div class="receive__who"><strong>{label}</strong><span class="badge">Solana {cluster}</span></div>
+          <div class="receive__who"><strong>{label}</strong><span class="badge">Solana {cluster}</span>{imported && <span class="badge">{NOT_POST_QUANTUM}</span>}</div>
         </div>
         <code class="addr-full" aria-label={address}>{groups.map((group, i) => <span key={i}>{group}</span>)}</code>
         <Copy text={address} label="Copy address" />

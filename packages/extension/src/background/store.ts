@@ -241,6 +241,15 @@ export async function getSessionMnemonic(): Promise<string | null> {
   return ((await chrome.storage.session.get("mnemonic")).mnemonic as string | undefined) ?? null;
 }
 export const setSessionMnemonic = (m: string) => chrome.storage.session.set({ mnemonic: m });
+export async function getSessionUnlocked(): Promise<boolean> {
+  if ((await getSessionMnemonic()) !== null) return true;
+  return (await chrome.storage.session.get("unlocked")).unlocked === true;
+}
+export const setSessionUnlocked = () => chrome.storage.session.set({ unlocked: true });
+export async function getSessionImported(): Promise<Record<string, string>> {
+  return ((await chrome.storage.session.get("importedSecrets")).importedSecrets as Record<string, string> | undefined) ?? {};
+}
+export const setSessionImported = (secrets: Record<string, string>) => chrome.storage.session.set({ importedSecrets: secrets });
 export const clearSession = () => chrome.storage.session.clear();
 
 // ---------------------------------------------------------------- vault (IndexedDB)

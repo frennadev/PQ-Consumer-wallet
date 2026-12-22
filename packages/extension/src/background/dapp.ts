@@ -7,6 +7,8 @@ import { CallRefusedError, assertDappCallsAllowed } from "./policy.js";
 import type { ApprovalRequest } from "../shared/types.js";
 import { CHAIN_ID, NETWORK_LABEL } from "../shared/types.js";
 import * as solana from "./solana.js";
+import * as imported from "./imported.js";
+import { isImportedAccount } from "../shared/types.js";
 import { isVaultDomain, b58decode } from "../shared/solana-vault.js";
 import { isJupiterHost } from "../shared/solana-swap.js";
 import { PROTECT_HASH, isOwnSite } from "../shared/site.js";
@@ -137,6 +139,11 @@ async function hasGrant(origin: string) {
 /** The site was granted the account selected now (and it is deployed). */
 async function isConnected(origin: string) {
   const g = (await grants())[origin];
+  const selected = await selectedAccount();
+  if (isImportedAccount(selected)) {
+    const addr = selected?.solanaAddress || selected?.id || "";
+    return !!addr && Array.isArray(g) && g.some((a) => a === addr);
+  }
   const sel = await selectedSigningAccount();
   return !!sel && Array.isArray(g) && g.some((a) => sameAddr(a, sel.address));
 }
@@ -144,8 +151,10 @@ async function isConnected(origin: string) {
 async function grant(origin: string, address: string) {
   const all = await grants();
   const cur = all[origin];
-  const list = Array.isArray(cur) ? cur.filter((a) => !sameAddr(a, address)) : [];
-  all[origin] = [...list, num.toHex(address)];
+  const list = Array.isArray(cur) ? cur.filter((a) => a !== address && !sameAddr(a, address)) : [];
+  let stored = address;
+  try { stored = num.toHex(address); } catch { stored = address; }
+  all[origin] = [...list, stored];
   await store.setLocal("connections", all as Record<string, string[]>);
 }
 
@@ -163,7 +172,7 @@ async function selectedSigningAccount() {
   const accounts = await store.getAccounts();
   const id = (await store.getLocal("selectedId")) ?? accounts[0]?.id;
   const acc = accounts.find((a) => a.id === id);
-  if (!acc || (acc.status !== "hybrid" && acc.status !== "classical")) return null;
+  if (!acc || isImportedAccount(acc) || (acc.status !== "hybrid" && acc.status !== "classical")) return null;
   return acc;
 }
 
@@ -298,6 +307,8 @@ export async function handleRequest(origin: string, type: string, params: any): 
 
     case "wallet_requestAccounts": {
       await solana.rememberChain(origin, "starknet");
+      const selected = await selectedAccount();
+      if (isImportedAccount(selected)) throw new WalletApiError(ERR.USER_REFUSED_OP, "this imported account is Solana only");
       const accounts = await connectedAccounts(origin);
       if (accounts.length) return accounts;
       if (params?.silent_mode) return [];
@@ -350,16 +361,18 @@ export async function handleRequest(origin: string, type: string, params: any): 
       await solana.rememberChain(origin, "solana");
       const acc = await selectedAccount();
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "create an account in the wallet first");
+      const overview = isImportedAccount(acc)
+        ? await imported.importedOverview(acc.id).catch(() => null)
+        : await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
       if (!(await hasGrant(origin))) {
         if (params?.silent) return { address: null };
-        const overview = await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
         const shown = await askUser<string>({ id: newId(), origin, kind: "solanaConnect", accountId: acc.id, vault: overview?.address || "" });
         if (shown !== acc.id) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet changed while the request was open: connect again");
-        await grant(origin, acc.address);
+        await grant(origin, isImportedAccount(acc) ? (acc.solanaAddress || acc.id) : acc.address);
       }
-      const overview = await solana.solanaOverview(acc.keyIndex, acc.id);
-      if (!overview.address) throw new WalletApiError(ERR.UNKNOWN_ERROR, overview.error || "the vault address is not available");
-      return { address: overview.address, publicKey: [...b58decode(overview.address)], cluster: overview.cluster };
+      const ready = isImportedAccount(acc) ? await imported.importedOverview(acc.id) : await solana.solanaOverview(acc.keyIndex, acc.id);
+      if (!ready.address) throw new WalletApiError(ERR.UNKNOWN_ERROR, ready.error || "the vault address is not available");
+      return { address: ready.address, publicKey: [...b58decode(ready.address)], cluster: ready.cluster };
     }
 
     case "solana_signMessage": {
@@ -372,7 +385,9 @@ export async function handleRequest(origin: string, type: string, params: any): 
       try { bytes = Uint8Array.from(atob(message), (c) => c.charCodeAt(0)); }
       catch { throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "message must be base64"); }
       if (isVaultDomain(bytes)) throw new WalletApiError(ERR.USER_REFUSED_OP, "this message is a vault authorization, so it is not signed here");
-      const overview = await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
+      const overview = isImportedAccount(acc)
+        ? await imported.importedOverview(acc.id).catch(() => null)
+        : await solana.solanaOverview(acc.keyIndex, acc.id).catch(() => null);
       return askUser<string>({ id: newId(), origin, kind: "solanaMessage", accountId: acc.id, keyIndex: acc.keyIndex, message, vault: overview?.address || "" });
     }
 
@@ -386,7 +401,7 @@ export async function handleRequest(origin: string, type: string, params: any): 
       if (!isJupiterHost(origin)) return null;
       if (!(await hasGrant(origin)) || !(await wallet.isUnlocked())) return null;
       const acc = await selectedAccount();
-      if (!acc) return null;
+      if (!acc || isImportedAccount(acc)) return null;
       try {
         return await solana.jupiterLiteOrder(String(params?.url ?? ""), acc.id, acc.keyIndex, String(params?.body ?? ""));
       } catch {
@@ -401,16 +416,18 @@ export async function handleRequest(origin: string, type: string, params: any): 
       if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no account selected");
       const transactions = Array.isArray(params?.transactions) ? params.transactions.map(String) : [];
       if (!transactions.length) throw new WalletApiError(ERR.INVALID_REQUEST_PAYLOAD, "transaction is missing");
-      const preview = await solana.prepareDappTransactions(acc.id, acc.keyIndex, transactions);
+      const preview = isImportedAccount(acc)
+        ? await imported.prepareImportedDapp(acc.id, transactions)
+        : await solana.prepareDappTransactions(acc.id, acc.keyIndex, transactions);
       if (preview.blocked || !preview.holdId) {
         await askUser({
           id: newId(), origin, kind: "solanaTx", accountId: acc.id,
           vault: preview.address,
           lines: preview.lines,
           transactions,
-          note: preview.blocked || preview.simulation || "This transaction cannot be wrapped through the vault.",
+          note: preview.blocked || preview.simulation || (isImportedAccount(acc) ? "This transaction cannot be signed by this account." : "This transaction cannot be wrapped through the vault."),
         });
-        throw new WalletApiError(ERR.USER_REFUSED_OP, preview.blocked || "This transaction cannot be wrapped through the vault.");
+        throw new WalletApiError(ERR.USER_REFUSED_OP, preview.blocked || (isImportedAccount(acc) ? "This transaction cannot be signed by this account." : "This transaction cannot be wrapped through the vault."));
       }
       // jup.ag submits the signed bytes to its own order engine, which rejects a
       // vault-wrapped transaction. The relayer broadcasts it here instead.

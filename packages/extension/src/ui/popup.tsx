@@ -10,6 +10,7 @@ import { friendlyError } from "../shared/errors.js";
 import { formatUnits, isAddress, shortAddr } from "../shared/format.js";
 import { padAddress } from "../shared/input.js";
 import type { AccountView, FeeQuote, MigrationProgress, PublicState, TokenBalance } from "../shared/types.js";
+import { isImportedAccount } from "../shared/types.js";
 import { DEFAULT_SETTINGS, EXPLORER_CONTRACT, EXPLORER_TX, FAUCET_URL, IS_MAINNET, MIGRATION_STEPS, NETWORK_LABEL, WALLET_NAME } from "../shared/types.js";
 import { reviewRpcLines } from "../shared/rpc-urls.js";
 import { distinctProviders } from "../shared/network.js";
@@ -23,6 +24,7 @@ import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TokenPage, TxPreview
 import { configuredRelayerUrl } from "../shared/solana-net.js";
 import { PROTECT_HASH } from "../shared/site.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
+import { ImportSolanaAccount } from "./import-solana.js";
 
 type Screen =
   | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" } | { name: "activity" }
@@ -153,7 +155,7 @@ function App() {
   function screenFor() {
   if (!state) return null;
   switch (screen.name) {
-    case "add": return <AddAccount onBack={back} />;
+    case "add": return <AddAccount onBack={back} hasWords={state.hasWords !== false} />;
     // Reached from Manage tokens, so Back returns there.
     case "add-token": return selected ? <AddToken account={selected} onBack={() => { document.body.dataset.dir = "back"; setScreen({ name: "tokens" }); }} /> : null;
     case "tokens": return selected ? <TokenList account={selected} onBack={back} onAdd={() => go("add-token")} /> : null;
@@ -163,13 +165,13 @@ function App() {
     case "send": return selected ? <Send account={selected} token={screen.token} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
     case "history": return selected ? <History account={selected} onBack={back} /> : null;
-    case "activity": return <ActivityScreen accountId={selected?.id ?? ""} index={selected?.keyIndex ?? 0} onBack={back} />;
+    case "activity": return <ActivityScreen accountId={selected?.id ?? ""} index={selected?.keyIndex ?? 0} onBack={back} solanaOnly={isImportedAccount(selected)} />;
     case "sol-send": return <SolanaSend index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "sol-swap": return <SolanaSwap index={selected?.keyIndex ?? 0} accountId={selected?.id ?? ""} onBack={back} onRefresh={bumpSol} />;
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
     default: return !selected
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={chainView} onView={setChainView} go={go} onActivity={() => go("activity")} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={<StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} view={chainView} />} />;
+      : <SolanaHome state={state} selected={selected} view={isImportedAccount(selected) ? "solana" : chainView} onView={setChainView} go={go} onActivity={() => go("activity")} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={isImportedAccount(selected) ? null : <StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} view={chainView} />} />;
   }
   }
 }
@@ -199,7 +201,7 @@ function wordsCheck(text: string): { count: string; problem: string | null; ok: 
 }
 
 function Onboarding({ onDone }: { onDone: () => void }) {
-  const [mode, setMode] = useState<"welcome" | "create" | "quiz" | "restore" | "password">("welcome");
+  const [mode, setMode] = useState<"welcome" | "create" | "quiz" | "restore" | "password" | "solana">("welcome");
   const [words, setWords] = useState("");
   const [create, setCreate] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -233,6 +235,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
   };
 
   const strength = pwStrength(pw);
+  if (mode === "solana") return <ImportSolanaAccount fromWelcome onDone={onDone} onBack={() => setMode("welcome")} />;
   return (
     <main class={mode === "welcome" ? "welcome" : "onboard"}>
       {mode === "welcome" ? (
@@ -254,6 +257,7 @@ function Onboarding({ onDone }: { onDone: () => void }) {
             <Btn onClick={startCreate}>Create wallet</Btn>
             <Btn kind="ghost" onClick={() => setMode("restore")}>Import wallet</Btn>
           </div>
+          <Btn kind="ghost" onClick={() => setMode("solana")}>Import Solana wallet</Btn>
           <p class="fine">Experimental · start with small amounts</p>
         </section>
       )}
@@ -373,7 +377,7 @@ function Unlock({ onDone, kept }: { onDone: () => void; kept?: boolean }) {
           <button type="button" class="link-btn lock__forgot" onClick={() => setConfirmReset(true)}>Forgot password? Restore from words</button>
         ) : (
           <div class="warn">
-            This removes the wallet from this browser. You need your recovery words to restore it. Your accounts on chain are not affected.
+            This removes the wallet from this browser. You need your recovery words, or the imported key if this wallet has no words, to restore it. Your accounts on chain are not affected.
             <Btn kind="danger" onClick={async () => { await rpc("reset"); onDone(); }}>Remove and restore</Btn>
           </div>
         )}
@@ -989,7 +993,7 @@ const PROFILES = [
   { v: "pq", label: "OpenZeppelin / created by this wallet" },
 ];
 
-function AddAccount({ onBack }: { onBack: () => void }) {
+function AddAccount({ onBack, hasWords }: { onBack: () => void; hasWords: boolean }) {
   const [address, setAddress] = useState("");
   const [profile, setProfile] = useState("argentx");
   const [label, setLabel] = useState("");
@@ -997,26 +1001,38 @@ function AddAccount({ onBack }: { onBack: () => void }) {
   const [result, setResult] = useState<any>(null);
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [scanNote, setScanNote] = useState<string | null>(null);
+  const [solana, setSolana] = useState(false);
+  if (solana) return <ImportSolanaAccount fromWelcome={false} onDone={onBack} onBack={() => setSolana(false)} />;
   return (
     <main>
       <Header title="Add account" onBack={onBack} />
       <section class="stack">
-        <h2>New account</h2>
-        <p class="small muted">Another account from these recovery words. It starts not deployed: add STRK to deploy it. The upgrade to hybrid is optional. You can rename it in Settings.</p>
-        <Btn onClick={async () => {
-          try { setCreateErr(null); await rpc("createAccount"); onBack(); }
-          catch (e) { setCreateErr(errMsg(e)); }
-        }}>Create new account</Btn>
-        <Btn kind="ghost" onClick={async () => {
-          try {
-            setCreateErr(null); setScanNote(null);
-            const found = await rpc<{ id: string }[]>("discover");
-            if (found[0]) { await rpc("select", { id: found[0].id }); onBack(); }
-            else setScanNote("No other account from these words is on chain yet. If you created one and never sent it funds, Create new account brings back that same address.");
-          } catch (e) { setCreateErr(errMsg(e)); }
-        }}>Find more accounts</Btn>
-        {scanNote && <p class="small muted">{scanNote}</p>}
-        <Err msg={createErr} />
+        {hasWords ? (
+          <>
+            <h2>New account</h2>
+            <p class="small muted">Another account from these recovery words. It starts not deployed: add STRK to deploy it. The upgrade to hybrid is optional. You can rename it in Settings.</p>
+            <Btn onClick={async () => {
+              try { setCreateErr(null); await rpc("createAccount"); onBack(); }
+              catch (e) { setCreateErr(errMsg(e)); }
+            }}>Create new account</Btn>
+            <Btn kind="ghost" onClick={async () => {
+              try {
+                setCreateErr(null); setScanNote(null);
+                const found = await rpc<{ id: string }[]>("discover");
+                if (found[0]) { await rpc("select", { id: found[0].id }); onBack(); }
+                else setScanNote("No other account from these words is on chain yet. If you created one and never sent it funds, Create new account brings back that same address.");
+              } catch (e) { setCreateErr(errMsg(e)); }
+            }}>Find more accounts</Btn>
+            {scanNote && <p class="small muted">{scanNote}</p>}
+            <Err msg={createErr} />
+          </>
+        ) : (
+          <p class="small muted">This wallet has no recovery words. Import another Solana wallet, or move funds into a vault to create words first.</p>
+        )}
+        <h2 class="add-split">Import a Solana wallet</h2>
+        <p class="small muted">Keep an existing Solana address. The account is Ed25519. Not post-quantum.</p>
+        <Btn kind="ghost" onClick={() => setSolana(true)}>Import Solana wallet</Btn>
+        {hasWords && <>
         <h2 class="add-split">Import an existing account</h2>
         <Field label="Account address"><input spellcheck={false} placeholder="0x…" value={address} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} /></Field>
         <Field label="Which wallet created it?" hint="Decides how the existing key is derived from your words. The wallet checks the result against the chain.">
@@ -1040,6 +1056,7 @@ function AddAccount({ onBack }: { onBack: () => void }) {
             try { setErr(null); setResult(await rpc("importAccount", { address: address.trim(), profile, label: label.trim() })); } catch (e) { setErr(errMsg(e)); }
           }}>Check and add</Btn>
         )}
+        </>}
       </section>
     </main>
   );
@@ -1178,16 +1195,36 @@ function AccountSettings({ account, onChanged }: { account: AccountView; onChang
             </form>
           </div>
         )}
-        <SetRow icon="alert" title="Remove from this wallet" sub="It stays on chain; add it again from your words" danger open={open === "remove"} onClick={() => toggle("remove")} />
+        <SetRow icon="alert" title="Remove from this wallet" sub={isImportedAccount(account) ? "Deletes the stored key. Keep your own backup." : "It stays on chain; add it again from your words"} danger open={open === "remove"} onClick={() => toggle("remove")} />
         {open === "remove" && (
           <div class="set-panel">
-            <p class="small muted">{account.label} (<code>{shortAddr(account.address)}</code>) leaves this wallet's list. Its funds stay at its address; you can add it again with the same recovery words.</p>
-            <Btn kind="danger" onClick={async () => { try { await rpc("removeAccount", { id: account.id }); setOpen(null); onChanged(); } catch (e) { setErr(errMsg(e)); } }}>Remove {account.label}</Btn>
+            {isImportedAccount(account) ? (
+              <>
+                <p class="small muted">{account.label} leaves this wallet. The stored key is deleted. You need your own backup of the private key or recovery words. Funds stay at the original address.</p>
+                <RemoveImported accountId={account.id} label={account.label} onDone={() => { setOpen(null); onChanged(); }} onErr={setErr} />
+              </>
+            ) : (
+              <>
+                <p class="small muted">{account.label} (<code>{shortAddr(account.address)}</code>) leaves this wallet's list. Its funds stay at its address; you can add it again with the same recovery words.</p>
+                <Btn kind="danger" onClick={async () => { try { await rpc("removeAccount", { id: account.id }); setOpen(null); onChanged(); } catch (e) { setErr(errMsg(e)); } }}>Remove {account.label}</Btn>
+              </>
+            )}
           </div>
         )}
       </div>
       <Err msg={err} />
     </section>
+  );
+}
+
+function RemoveImported({ accountId, label, onDone, onErr }: { accountId: string; label: string; onDone: () => void; onErr: (msg: string) => void }) {
+  const [pw, setPw] = useState("");
+  return (
+    <form class="set-inline" onSubmit={(e) => e.preventDefault()}>
+      <label class="sr-only" for="rm-pw">Password</label>
+      <input id="rm-pw" type="password" placeholder="Password" autoComplete="current-password" value={pw} onInput={(e) => setPw((e.target as HTMLInputElement).value)} />
+      <Btn kind="danger" disabled={!pw} onClick={async () => { try { await rpc("removeAccount", { id: accountId, password: pw }); onDone(); } catch (e) { onErr(errMsg(e)); } }}>Remove {label}</Btn>
+    </form>
   );
 }
 
@@ -1336,10 +1373,12 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
               if (await save({ autoLockMinutes: m }, `Auto-lock set to ${minutes(m)}.`)) setAutoLock(m);
             }}>{lockChoices.map((m) => <option key={m} value={m}>{minutes(m)}</option>)}</select>
           } />
-          <SetRow icon="key" title="Recovery words" sub="Shown after you enter your password" open={open === "words"} onClick={() => { setWords(null); toggle("words"); }} />
+          <SetRow icon="key" title="Recovery words" sub={state.hasWords === false ? "This wallet has no recovery words" : "Shown after you enter your password"} open={open === "words"} onClick={() => { setWords(null); toggle("words"); }} />
           {open === "words" && (
             <div class="set-panel">
-              {words ? (
+              {state.hasWords === false ? (
+                <p class="small muted">This wallet was started from an imported key. Keep your own backup of that key. Recovery words are created only if you move funds into a vault.</p>
+              ) : words ? (
                 <>
                   <ol class="words">{words.split(" ").map((w, i) => <li key={i}><span>{i + 1}</span>{w}</li>)}</ol>
                   <Btn kind="ghost" onClick={() => setWords(null)}>Hide</Btn>
@@ -1456,14 +1495,20 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
         </div>
       </section>
 
-      <SolanaVaultKeys accountId={selected?.id ?? "solana"} index={selected?.keyIndex ?? 0} onRefresh={onRefresh} />
+      {selected && !isImportedAccount(selected) && <SolanaVaultKeys accountId={selected.id} index={selected.keyIndex} onRefresh={onRefresh} />}
+      {selected && isImportedAccount(selected) && (
+        <section class="set-section">
+          <h2>Imported account</h2>
+          <p class="muted small">Ed25519. Not post-quantum. This account has no Starknet side.</p>
+        </section>
+      )}
 
       <section class="set-section">
         <div class="set-list">
           <SetRow icon="alert" title="Remove wallet from this browser" sub="Your accounts stay on chain" danger open={open === "reset"} onClick={() => { setConfirmReset(false); toggle("reset"); }} />
           {open === "reset" && (
             <div class="set-panel">
-              <p class="small muted">Only continue if your recovery words are written down. Without them you cannot get these accounts back.</p>
+              <p class="small muted">{state.hasWords === false ? "Only continue if you still have the imported key or words. This wallet has no recovery words of its own." : "Only continue if your recovery words are written down. Without them you cannot get these accounts back."}</p>
               {!confirmReset
                 ? <Btn kind="danger" onClick={() => setConfirmReset(true)}>Remove wallet</Btn>
                 : <Btn kind="danger" onClick={async () => { await rpc("reset"); onReset(); }}>Remove now</Btn>}

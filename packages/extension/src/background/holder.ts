@@ -2,7 +2,7 @@
 // add up their $AETHER. Each account signs one short-lived message. Nothing is
 // custodial: the relayer never sees a secret, and the binding cannot spend.
 import { signEd25519, solanaEd25519 } from "@pq-vault/kit";
-import { isUnlocked, sessionSeed } from "./wallet.js";
+import { isUnlocked, listImportedSecrets, sessionSeed } from "./wallet.js";
 import * as store from "./store.js";
 import { b58encode, findVaultPda } from "../shared/solana-vault.js";
 import { publicFromSecret } from "../shared/solana-import.js";
@@ -66,7 +66,10 @@ interface SignerRow {
 export async function buildHolderProof(importedSecret: Uint8Array | null, now = Date.now()): Promise<HolderProof | null> {
   if (!(await isUnlocked())) return null;
   // sessionSeed() is the unlocked seed itself. Deriving from it must not wipe it.
-  const seed = await sessionSeed();
+  // A wallet started from a private key has no seed. Imported keys still prove themselves.
+  let seed: Uint8Array | null = null;
+  try { seed = await sessionSeed(); }
+  catch { seed = null; }
   const rows: SignerRow[] = [];
   const scratch: Uint8Array[] = [];
   try {
@@ -82,6 +85,7 @@ export async function buildHolderProof(importedSecret: Uint8Array | null, now = 
       rows.push(row);
     };
     for (const account of accounts) {
+      if (!seed || account.origin === "imported-solana") continue;
       const rec = vaults[account.id] ?? { identityIndex: account.keyIndex, signingIndex: account.keyIndex };
       const idEd = solanaEd25519(seed, rec.identityIndex);
       scratch.push(idEd.secretKey);
@@ -102,6 +106,14 @@ export async function buildHolderProof(importedSecret: Uint8Array | null, now = 
       try { address = publicFromSecret(importedSecret); }
       catch { address = ""; }
       if (address) push({ address, secret: importedSecret.slice(0, 32), vault: false });
+    }
+    for (const row of await listImportedSecrets()) {
+      try {
+        const address = publicFromSecret(row.secret);
+        if (address) push({ address, secret: row.secret.slice(0, 32), vault: false });
+      } finally {
+        row.secret.fill(0);
+      }
     }
     if (!rows.length) return null;
     rows.sort((a, b) => Number(b.vault) - Number(a.vault) || (a.address < b.address ? -1 : 1));

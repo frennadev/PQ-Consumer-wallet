@@ -1,9 +1,12 @@
-// Encrypted vault for the BIP39 words (spec section 5, "Storage in the extension", Proposed).
+// Encrypted vault for the BIP39 words and any imported Solana secrets
+// (spec section 5, "Storage in the extension", Proposed).
 //   key   = scrypt(password, salt, N=2^16, r=8, p=1, 32 bytes)   memory-hard, ~64 MiB
-//   blob  = AES-256-GCM(key, iv, JSON({ mnemonic }), aad = "pq-vault/v1")
-// The words are the only secret; both keys of every account are re-derived from them.
-// While unlocked the words live in chrome.storage.session (memory only, cleared on browser
-// restart, not readable by content scripts) and derived keys in service-worker memory.
+//   blob  = AES-256-GCM(key, iv, JSON(secret), aad = "pq-vault/v1")
+// Existing vaults store JSON({ mnemonic }). A wallet that started from a private key
+// stores JSON({ imported }) with no words. Imported secrets sit in the same blob, under
+// the same password, so unlocking an older vault still works.
+// While unlocked the words and imported secrets live in chrome.storage.session (memory
+// only, cleared on browser restart, not readable by content scripts).
 import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
@@ -14,8 +17,18 @@ export interface VaultBlob {
   ct: string;
 }
 
+export type SigningScheme = "ed25519";
+
+export interface ImportedSecret {
+  /** Signing scheme for this account. Another scheme can be added later without a new blob version. */
+  scheme: SigningScheme;
+  /** Base64 of the 64-byte Ed25519 secret. Never written outside this encrypted blob and session memory. */
+  secret: string;
+}
+
 export interface VaultSecret {
-  mnemonic: string;
+  mnemonic?: string;
+  imported?: Record<string, ImportedSecret>;
 }
 
 const AAD = new TextEncoder().encode("pq-vault/v1");

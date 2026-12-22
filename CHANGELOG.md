@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Import an existing Solana wallet by private key or by 12 or 24 recovery words, and keep using the original address. The account is labelled Ed25519 and not post-quantum. The secret is stored only in the encrypted vault, unlocked into session memory, and wiped on lock. Words the user typed are kept as the wallet backup. A wallet started from a private key has no recovery words unless the user later creates them to open a vault.
+- Imported accounts send SOL and tokens, swap through Jupiter with the existing $AETHER holder tiers, and sign dApp messages and transactions with the imported Ed25519 key. They pay their own network fees. They are not routed through the vault relayer.
+- One tap moves an imported account into a post-quantum vault at a new address, without asking for the key again. The earlier one-time Phantom or Solflare move still keeps the key in memory only and does not save it.
+
 ## 0.3.0
 
 Solana is the primary chain in this release. Starknet accounts can be deployed and upgraded without STRK when a paymaster is configured. Nothing here is deployed to mainnet by this change.
