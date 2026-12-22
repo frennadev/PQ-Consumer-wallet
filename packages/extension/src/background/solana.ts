@@ -1884,6 +1884,11 @@ function rememberImport(secret: Uint8Array) {
   importedKey = { secret, at: Date.now() };
 }
 
+/** Hold a persisted imported key in memory for the existing protect path. Does not save a second copy. */
+export function armImportedProtect(secret: Uint8Array) {
+  rememberImport(secret.slice());
+}
+
 function currentImport(): Uint8Array {
   if (!importedKey || Date.now() - importedKey.at > 10 * 60 * 1000) {
     wipeImportedKey();

@@ -40,7 +40,7 @@ function Row({ item }: { item: ActivityItem }) {
           <span class="activity-row__badges">
             {item.badge
               ? <span class="badge badge--tiny badge--ours">{item.badge}</span>
-              : <span class="badge badge--tiny">{item.scheme}</span>}
+              : <span class="badge badge--tiny">{item.scheme === "Ed25519" ? "Ed25519. Not post-quantum." : item.scheme}</span>}
           </span>
         </span>
         <a
@@ -60,13 +60,14 @@ function Row({ item }: { item: ActivityItem }) {
 }
 
 export function ActivityScreen({
-  accountId, index, onBack,
+  accountId, index, onBack, solanaOnly = false,
 }: {
   accountId: string;
   index: number;
   onBack: () => void;
+  solanaOnly?: boolean;
 }) {
-  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const [filter, setFilter] = useState<ActivityFilter>(solanaOnly ? "solana" : "all");
   const [feed, setFeed] = useState<(ActivityFeedResult & { clusterLabel?: string }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -87,7 +88,7 @@ export function ActivityScreen({
     <main class="activity-screen">
       <Header title="Activity" onBack={onBack} />
       <div class="balance-pills activity-pills" role="tablist" aria-label="Activity by network">
-        {FILTERS.map((pill) => (
+        {FILTERS.filter((pill) => !solanaOnly || pill.id !== "starknet").map((pill) => (
           <button type="button" role="tab" aria-selected={filter === pill.id} key={pill.id} onClick={() => setFilter(pill.id)}>
             <span class="balance-pills__label"><Icon name={pill.icon} size={13} />{pill.label}</span>
           </button>
@@ -103,7 +104,7 @@ export function ActivityScreen({
         <div class="empty">
           <span class="empty__icon"><Icon name="history" size={22} /></span>
           <strong>No activity yet</strong>
-          <p>Sends, swaps, protects, and incoming transfers from Solana and Starknet show up here.</p>
+          <p>{solanaOnly ? "Sends, swaps, and incoming transfers from this Solana account show up here." : "Sends, swaps, protects, and incoming transfers from Solana and Starknet show up here."}</p>
         </div>
       )}
       {!!items.length && (

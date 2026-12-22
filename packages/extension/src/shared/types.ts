@@ -20,6 +20,12 @@ export interface StoredAccount {
   createdHere?: boolean;
   /** Unix milliseconds when this account became hybrid. Used so pre-upgrade history stays unbadged. */
   upgradedAt?: number;
+  /** imported-solana: original Ed25519 address, no Starknet side. Absent on vault accounts. */
+  origin?: "imported-solana";
+  /** Original Solana address of an imported account. Public. */
+  solanaAddress?: string;
+  /** Signing scheme. Ed25519 today. Another scheme can be stored later without a storage migration. */
+  signingScheme?: "ed25519";
 }
 
 export interface Settings {
@@ -137,6 +143,12 @@ export interface PublicState {
   connections: string[];
   /** Which chain each connected site last used. Absent entries are Starknet. */
   connectionChains?: Record<string, "solana" | "starknet">;
+  /** False when this wallet was started from a private key and has no recovery words. */
+  hasWords?: boolean;
+}
+
+export function isImportedAccount(account: { origin?: string } | null | undefined): boolean {
+  return account?.origin === "imported-solana";
 }
 
 /** Pending dapp request shown in the approval window. */

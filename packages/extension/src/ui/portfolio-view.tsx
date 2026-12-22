@@ -31,7 +31,7 @@ function headSize(text: string): string {
 }
 
 export function PortfolioHero({
-  seed, totals, filter, onFilter, status, caption, address, testnetHero, lights = "two",
+  seed, totals, filter, onFilter, status, caption, address, testnetHero, lights = "two", solanaOnly = false,
 }: {
   seed: string;
   /** Which signature discs the panel lights: the protection of what this view shows. */
@@ -44,6 +44,8 @@ export function PortfolioHero({
   address?: ComponentChildren;
   /** A testnet SOL figure. Shown as the hero only when nothing on mainnet can be priced. */
   testnetHero?: { amount: string; unit: string; label: string } | null;
+  /** Imported Solana accounts have no Starknet side. */
+  solanaOnly?: boolean;
 }) {
   const testnetOnly = totals.totalUsd == null && !totals.partial && !!testnetHero
     && totals.solana.network === "testnet" && totals.starknet.network === "testnet";
@@ -62,7 +64,7 @@ export function PortfolioHero({
         ) : waiting ? <b class="num"><Skeleton w="7ch" /></b> : <b class={`num${headSize(text || "—")}`}>{text || "—"}</b>}
       </div>
       <div class="balance-pills" role="tablist" aria-label="Balance by network">
-        {PILLS.map((pill) => {
+        {(solanaOnly ? PILLS.filter((pill) => pill.id === "solana") : PILLS).map((pill) => {
           const detail = pill.id === "all"
             ? allDetail(totals)
             : chainPillDetail(pill.id === "solana" ? totals.solana : totals.starknet, pill.id === "solana" ? totals.solanaUsd : totals.starknetUsd);

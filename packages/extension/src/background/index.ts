@@ -15,6 +15,8 @@ import * as solana from "./solana.js";
 import * as edgenet from "./edgenet.js";
 import * as vector from "./vector.js";
 import * as activity from "./activity.js";
+import * as imported from "./imported.js";
+import { isImportedAccount } from "../shared/types.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
 
@@ -35,11 +37,17 @@ chrome.notifications?.onClicked.addListener((id) => {
   if (id.startsWith("emergency:")) chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") });
 });
 
-chrome.runtime.onStartup.addListener(() => { wallet.lock(); startEmergencyChecks(); });
+async function lockAndWipe() {
+  solana.wipeImportedKey();
+  await imported.wipeImportedSecretsFromMemory();
+  await wallet.lock();
+}
+
+chrome.runtime.onStartup.addListener(() => { void lockAndWipe(); startEmergencyChecks(); });
 chrome.runtime.onInstalled.addListener(() => { startEmergencyChecks(); });
 chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name === "autolock") {
-    await wallet.lock();
+    await lockAndWipe();
     await dapp.broadcastAccounts();
   }
   if (a.name === EMERGENCY_ALARM) await wallet.checkEmergencies();
@@ -62,20 +70,51 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   generateWords: () => wallet.generateWords(),
   initVault: ({ words, password, createAccount }) => wallet.initVault(words, password, createAccount),
   unlock: async ({ password }) => { await wallet.unlock(password); await dapp.broadcastAccounts(); },
-  lock: async () => { solana.wipeImportedKey(); await wallet.lock(); await dapp.broadcastAccounts(); },
-  reset: () => wallet.resetWallet(),
+  lock: async () => { await lockAndWipe(); await dapp.broadcastAccounts(); },
+  reset: async () => { await lockAndWipe(); await wallet.resetWallet(); },
   createAccount: () => wallet.createNewAccount(),
   importAccount: ({ address, profile, label }) => wallet.importAccount(address, profile, label),
   discover: () => wallet.discoverCreatedAccounts(),
   select: async ({ id }) => { await store.setLocal("selectedId", id); await dapp.broadcastAccounts(); },
   rename: ({ id, label }) => store.updateAccount(id, { label: String(label).slice(0, 40) }),
-  removeAccount: async ({ id }) => {
+  removeAccount: async ({ id, password }) => {
+    const accounts = await store.getAccounts();
+    const target = accounts.find((a) => a.id === id);
+    if (target && isImportedAccount(target)) {
+      if (!password) throw new Error("Enter your password to remove this imported account. You need your own backup of the key.");
+      await wallet.removeImportedSecret(String(id), String(password));
+    }
     // Only from this wallet's list: the account stays on chain and can be added again from the words.
     const rest = (await store.getAccounts()).filter((a) => a.id !== id);
     await store.setAccounts(rest);
     if ((await store.getLocal("selectedId")) === id) await store.setLocal("selectedId", rest[0]?.id ?? null);
     await store.dropBalances(String(id)).catch(() => {});
     await dapp.broadcastAccounts();
+  },
+  importPreviewKey: ({ privateKey }) => imported.previewImportKey(String(privateKey ?? "")),
+  importPreviewWords: ({ mnemonic }) => imported.previewImportWords(String(mnemonic ?? "")),
+  importSave: ({ password, privateKey, mnemonic, kind, index, label, fromWelcome }) => imported.saveImportedAccount({
+    password: String(password ?? ""),
+    privateKey: String(privateKey ?? ""),
+    mnemonic: String(mnemonic ?? ""),
+    kind: kind === "solflare" ? "solflare" : "phantom",
+    index: Number(index) || 0,
+    label: String(label ?? ""),
+    fromWelcome: fromWelcome === true,
+  }),
+  attachWords: ({ words, password }) => wallet.attachRecoveryWords(String(words ?? ""), String(password ?? "")),
+  importMoveArm: async ({ accountId, vaultAccountId }) => {
+    const secret = await imported.loadPersistedImport(String(accountId ?? ""));
+    try {
+      solana.armImportedProtect(secret);
+      const from = (await store.getAccounts()).find((row) => row.id === accountId)?.solanaAddress ?? "";
+      const vaultId = String(vaultAccountId || "");
+      const vaultAcc = (await store.getAccounts()).find((row) => row.id === vaultId && row.origin !== "imported-solana");
+      const overview = vaultAcc ? await solana.solanaOverview(vaultAcc.keyIndex, vaultAcc.id) : { address: "", exists: false };
+      return { from, vault: overview.address, vaultReady: !!overview.exists, vaultAccountId: vaultAcc?.id ?? "" };
+    } finally {
+      secret.fill(0);
+    }
   },
   inspect: ({ id }) => wallet.inspect(id),
   balancesOf: ({ address }) => wallet.balancesOf(String(address)),
@@ -193,14 +232,33 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return s;
   },
   disconnect: ({ origin }) => dapp.disconnect(origin),
-  solanaOverview: ({ index, accountId }) => solana.solanaOverview(Number(index) || 0, String(accountId ?? "")),
-  solanaPrepare: ({ index, to, sol, accountId, mint }) => solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? ""), String(mint ?? "")),
+  solanaOverview: async ({ index, accountId }) => {
+    if (await imported.importedAccount(String(accountId ?? ""))) return imported.importedOverview(String(accountId ?? ""));
+    return solana.solanaOverview(Number(index) || 0, String(accountId ?? ""));
+  },
+  solanaPrepare: async ({ index, to, sol, accountId, mint }) => {
+    if (await imported.importedAccount(String(accountId ?? ""))) return imported.prepareImportedTransfer(String(accountId ?? ""), String(to ?? ""), String(sol ?? ""), String(mint ?? ""));
+    return solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? ""), String(mint ?? ""));
+  },
   solanaCreate: ({ index, accountId, scheme }) => solana.createVault(Number(index) || 0, String(accountId ?? ""), scheme === "mldsa" ? "mldsa" : "falcon"),
-  solanaSend: ({ holdId }) => solana.sendHeld(String(holdId ?? "")),
-  solanaDrop: ({ holdId }) => solana.dropHeld(String(holdId ?? "")),
-  solanaPrepareSwap: ({ index, accountId, sol, slippageBps, quote, inputMint, outputMint }) => solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50, quote, String(inputMint ?? ""), String(outputMint ?? "")),
-  solanaRecover: ({ index, accountId }) => solana.recoverSignerLeftover(Number(index) || 0, String(accountId ?? "")),
-  solanaKeyState: ({ accountId, index }) => solana.solanaKeyState(String(accountId ?? ""), Number(index) || 0),
+  solanaSend: async ({ holdId }) => {
+    if (imported.isImportedHold(String(holdId ?? ""))) return imported.sendImportedHold(String(holdId ?? ""));
+    return solana.sendHeld(String(holdId ?? ""));
+  },
+  solanaDrop: ({ holdId }) => { imported.dropImportedHold(String(holdId ?? "")); solana.dropHeld(String(holdId ?? "")); },
+  solanaPrepareSwap: async ({ index, accountId, sol, slippageBps, quote, inputMint, outputMint }) => {
+    if (await imported.importedAccount(String(accountId ?? ""))) return imported.prepareImportedSwap(String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50, quote, String(inputMint ?? ""), String(outputMint ?? ""));
+    return solana.prepareSolSwap(Number(index) || 0, String(accountId ?? ""), String(sol ?? ""), Number(slippageBps) || 50, quote, String(inputMint ?? ""), String(outputMint ?? ""));
+  },
+  solanaRecover: async ({ index, accountId }) => {
+    if (await imported.importedAccount(String(accountId ?? ""))) return { swept: false };
+    return solana.recoverSignerLeftover(Number(index) || 0, String(accountId ?? ""));
+  },
+  solanaKeyState: async ({ accountId, index }) => {
+    const acc = await imported.importedAccount(String(accountId ?? ""));
+    if (acc) return { address: acc.solanaAddress ?? "", identityIndex: 0, signingIndex: 0, recoveryIndex: null, pending: null, nextIndex: 1 };
+    return solana.solanaKeyState(String(accountId ?? ""), Number(index) || 0);
+  },
   solanaPrepareKey: ({ accountId, index, step }) => solana.prepareSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
   solanaRememberKey: ({ accountId, index, step }) => solana.rememberSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
   suggestedChain: async () => {
@@ -232,7 +290,10 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   vectorMigratePrepare: ({ index }) => vector.vectorMigratePrepare(Number(index) || 0),
   vectorMigrateSend: ({ holdId }) => vector.vectorMigrateSend(String(holdId ?? "")),
   vectorMigrateDrop: ({ holdId }) => { vector.vectorMigrateDrop(String(holdId ?? "")); return true; },
-  solanaHistory: ({ accountId, index }) => solana.vaultHistory(String(accountId ?? ""), Number(index) || 0),
+  solanaHistory: async ({ accountId, index }) => {
+    if (await imported.importedAccount(String(accountId ?? ""))) return imported.importedHistory(String(accountId ?? ""));
+    return solana.vaultHistory(String(accountId ?? ""), Number(index) || 0);
+  },
   activityFeed: ({ accountId, index, filter }) => activity.activityFeed(String(accountId ?? ""), Number(index) || 0, filter === "solana" || filter === "starknet" ? filter : "all"),
   solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken(Number(index) || 0, String(accountId ?? ""), String(mint ?? "")),
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
@@ -246,10 +307,14 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaProtectDefer: ({ accountId, index, from, vault }) => solana.deferProtect(String(accountId ?? ""), Number(index) || 0, String(from ?? ""), String(vault ?? "")),
   solanaProtectReminder: ({ accountId }) => solana.protectReminder(String(accountId ?? "")),
   solanaProtectDismiss: ({ accountId }) => solana.dismissProtect(String(accountId ?? "")),
-  solanaPrepareDapp: ({ accountId, index, transactions }) => solana.prepareDappTransactions(String(accountId ?? ""), Number(index) || 0, Array.isArray(transactions) ? transactions.map(String) : []),
-  solanaTxPreview: ({ id }) => {
+  solanaPrepareDapp: async ({ accountId, index, transactions }) => {
+    if (await imported.importedAccount(String(accountId ?? ""))) return imported.prepareImportedDapp(String(accountId ?? ""), Array.isArray(transactions) ? transactions.map(String) : []);
+    return solana.prepareDappTransactions(String(accountId ?? ""), Number(index) || 0, Array.isArray(transactions) ? transactions.map(String) : []);
+  },
+  solanaTxPreview: async ({ id }) => {
     const req = dapp.getApproval(String(id ?? ""));
     if (!req || req.kind !== "solanaTx") throw new Error("no such request");
+    if (req.holdId && imported.isImportedHold(req.holdId)) return imported.previewImportedHold(req.holdId, req.vault || "");
     return solana.previewSolanaSign(req.holdId || "", req.vault || "", req.transactions ?? []);
   },
   solanaSignHeld: ({ holdId }) => solana.signHeld(String(holdId ?? "")),
@@ -274,7 +339,9 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     if (req.kind === "connect" || req.kind === "solanaConnect") await dapp.confirmConnect(id, accountId);
     else if (req.kind === "solanaMessage") {
       const raw = Uint8Array.from(atob(req.message), (c) => c.charCodeAt(0));
-      const sig = await solana.signSolanaMessage(req.keyIndex, raw, req.accountId);
+      const sig = (await imported.importedAccount(req.accountId))
+        ? await imported.signImportedMessage(req.accountId, raw)
+        : await solana.signSolanaMessage(req.keyIndex, raw, req.accountId);
       let text = "";
       for (const b of sig) text += String.fromCharCode(b);
       dapp.settleApproval(id, true, btoa(text));
@@ -285,7 +352,10 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
       const job = (async () => {
         try {
           if (!req.holdId) throw new Error(req.note || "This transaction cannot be signed.");
-          if (req.send === false) {
+          if (imported.isImportedHold(req.holdId)) {
+            const signed = await imported.signImportedHold(req.holdId, req.send !== false);
+            dapp.settleApproval(id, true, req.send === false ? { transactions: [signed.transaction], signatures: [signed.signature] } : { transactions: [""], signatures: [signed.signature] });
+          } else if (req.send === false) {
             const signed = await solana.signHeldChain(req.holdId);
             dapp.settleApproval(id, true, signed);
           } else {
@@ -327,7 +397,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
 
 /** Background reads a screen makes on its own (live quotes, token search): they do not count as activity for auto-lock. */
 const NO_TOUCH = new Set(["quoteSwap", "findTokens"]);
-const LOCKED_OK = new Set(["ping", "state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress", "usdPrices", "balancesOf"]);
+const LOCKED_OK = new Set(["ping", "state", "generateWords", "initVault", "unlock", "lock", "reset", "getApproval", "approvalReject", "migrationProgress", "clearMigrationProgress", "usdPrices", "balancesOf", "importPreviewKey", "importPreviewWords", "importSave"]);
 
 /** One broadcast per approval. A second click on Sign waits for that broadcast. */
 const solanaSigning = new Map<string, Promise<void>>();

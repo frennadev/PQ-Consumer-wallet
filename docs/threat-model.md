@@ -22,6 +22,7 @@ transaction needs a STARK-curve ECDSA signature AND a Falcon-512 signature over 
 | Asset | Where | Worst outcome |
 |-------|-------|---------------|
 | 24 words | Vault (scrypt + AES-GCM) in the extension origin's IndexedDB; in `chrome.storage.session` while unlocked; user's paper backup | Full, permanent loss of every account |
+| Imported Solana Ed25519 secret | Same vault blob as the words, encrypted under the wallet password; in `chrome.storage.session` only while unlocked; user's own backup of the key or the original words | Spend of that imported address. The key is ordinary Ed25519, not post-quantum |
 | Falcon secret key, ECDSA private key | Derived in service-worker memory while unlocked | Same |
 | Password | Typed by the user; never stored | Unlocks the vault if the disk copy is taken |
 | Pinned class hashes | `packages/kit/src/release.ts` | Wallet installs a hostile verifier or class |
@@ -65,13 +66,14 @@ transaction needs a STARK-curve ECDSA signature AND a Falcon-512 signature over 
 |---|--------|-----------|--------|
 | K1 | Disk copy of the vault (A3, locked) brute-forced | scrypt N=2^16, r=8 (about 64 MiB); password at least 8 characters | done. OPEN: benchmark on low-end hardware; strength meter |
 | K2 | Attacker edits the stored KDF parameters | Changing them changes the derived key, so decryption fails; re-encryption always uses fresh default parameters, never the stored ones | done (by construction) |
-| K3 | Secrets written to disk or logs | Only ciphertext on disk; words in session storage while unlocked; the extension has no console logging at all | done (`hygiene.test.ts` fails if a `console.` call is added). Crash reports not checked |
+| K3 | Secrets written to disk or logs | Only ciphertext on disk; words and imported Solana secrets in session storage while unlocked; imported secrets never go to `chrome.storage.local`, logs, dApp messages, activity records, or analytics; the extension has no console logging at all | done (`hygiene.test.ts` fails if a `console.` call is added; `solana-import-account.test.ts` checks the imported secret stays out of local storage and public state). Crash reports not checked |
 | K4 | Device access while unlocked (A3) | Auto-lock (default 15 min), lock on browser restart, `revealWords` needs the password again | done |
 | K5 | Session storage read by a content script | `chrome.storage.session` default access level (trusted contexts only) | done (`e2e/session-isolation.mjs`, real extension in Chromium). Content scripts CAN read `chrome.storage.local` and Chrome has no access level for it, so the encrypted vault now lives in the extension origin's IndexedDB, which pages and content scripts cannot open. Older vaults move over on first read (`store.test.ts`; `e2e/emergency.mjs` checks the real extension) |
 | K6 | Falcon signing leaks the key via timing (A6) | Keygen and signing use PQClean's Falcon-512 (integer-emulated floating point, designed constant-time) compiled to WebAssembly; every signature is verified by noble before use (fault leaks); the module's stack is wiped after each call | done (`kit/test/wasm.test.ts`; full extension e2e on devnet). Remaining: WebAssembly gives no constant-time guarantee and no timing measurement was made; include in the audit |
 | K7 | Derivation changes and backups stop restoring (A7) | Published vectors (`packages/kit/test/fixtures/vectors-v0.1.json`, 42 key + 6 signature vectors); a second implementation (Python + Falcon reference C) reproduces them and matches the kit on random input | done (gate 6, `npm run test:independent`). Do not change the PQClean commit or `@noble/post-quantum` without re-running both |
 | K8 | Braavos users' words do not give their key | Derivation unconfirmed against real Braavos wallets | OPEN |
-| K9 | JS strings with secrets stay in memory | Unavoidable for words and password | accepted limit |
+| K9 | JS strings with secrets stay in memory | Unavoidable for words, password, and the base64 form of an imported secret while unlocked | accepted limit |
+| K10 | Imported Ed25519 key spent by a quantum adversary, or kept after the account is removed | The account is labelled not post-quantum. Move to a vault is a new address. Removing the account deletes the secret from the vault after a password check. Reset clears the vault. A wallet started from a private key has no invented recovery words | done (`solana-import-account.test.ts`) |
 
 ### Extension, dapps, network
 
@@ -89,7 +91,7 @@ transaction needs a STARK-curve ECDSA signature AND a Falcon-512 signature over 
 ## 5. Assumptions
 
 - The browser and OS are not compromised while the wallet is unlocked.
-- Users keep their 24 words offline.
+- Users keep their 24 words offline. A wallet started from imported recovery words keeps those words in the same encrypted vault. A wallet started from an imported Solana key has no recovery words of its own; the user keeps that key.
 - Pinned classes match the audited source (`release.ts` is tested against the upstream manifest).
 
 ## 6. Review

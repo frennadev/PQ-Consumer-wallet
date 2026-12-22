@@ -6,6 +6,8 @@ import { Addr, Btn, CallsList, Err, FeeBox, Field, GlassArt, Header, LightBars, 
 import { CONNECT_CLASSICAL, HOLD_APPROVE, REGISTER_FIRST, ecdsaOnlyLabel, signingGate, upgradedDuringReview } from "../shared/signing-policy.js";
 import { Icon } from "./icons.js";
 import type { ApprovalRequest, FeeQuote, PublicState } from "../shared/types.js";
+import { isImportedAccount } from "../shared/types.js";
+import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
 import { shortAddr } from "../shared/format.js";
 import { friendlyError } from "../shared/errors.js";
 import { shortString } from "starknet";
@@ -126,6 +128,7 @@ function App() {
   };
   const blocked = gate?.kind === "hold-upgrading" || gate?.kind === "register-keys";
   const solanaKind = req.kind === "solanaConnect" || req.kind === "solanaMessage" || req.kind === "solanaTx";
+  const imported = isImportedAccount(selected);
   const vault = (solanaKind && "vault" in req ? req.vault || "" : "") || vaultLookup;
 
   return (
@@ -141,8 +144,8 @@ function App() {
       )}
       {solanaKind && (
         <div class="signer">
-          <span class="signer__name">Solana vault<small><code title={vault}>{vault ? shortAddr(vault) : "Address unavailable"}</code></small></span>
-          <span class="signer__status">Solana</span>
+          <span class="signer__name">{imported ? "Solana account" : "Solana vault"}<small><code title={vault}>{vault ? shortAddr(vault) : "Address unavailable"}</code></small></span>
+          <span class="signer__status">{imported ? NOT_POST_QUANTUM : "Solana"}</span>
         </div>
       )}
       {solanaKind && vault && <code class="addr-full" aria-label={vault}>{vault}</code>}
@@ -190,7 +193,7 @@ function App() {
       )}
       {req.kind === "solanaConnect" && (
         <section class="stack">
-          <p class="lede">Let this site see your Solana vault address? It can ask you to approve things, but it can never move money without both of your keys signing here.</p>
+          <p class="lede">{imported ? `Let this site see this Solana address? It can ask you to approve things. This account is ${NOT_POST_QUANTUM}` : "Let this site see your Solana vault address? It can ask you to approve things, but it can never move money without both of your keys signing here."}</p>
           <div class="action-bar">
             <Btn kind="ghost" onClick={reject}>Reject</Btn>
             <Btn onClick={() => approve({ accountId: selected?.id })}>Connect</Btn>
@@ -199,7 +202,7 @@ function App() {
       )}
       {req.kind === "solanaMessage" && (
         <section class="stack">
-          <p class="lede">This site wants a signature on a message. It is not a transaction and it cannot move funds.</p>
+          <p class="lede">{imported ? `This site wants a signature on a message. It is not a transaction and it cannot move funds. ${NOT_POST_QUANTUM}` : "This site wants a signature on a message. It is not a transaction and it cannot move funds."}</p>
           <pre class="typed">{req.message}</pre>
           <Err msg={err} />
           <div class="action-bar">
@@ -211,7 +214,7 @@ function App() {
       {req.kind === "solanaTx" && (
         <section class="stack">
           <SolanaSignCard preview={signPreview} loading={!signReady} swapFee={req.lines?.find((line) => line.label.startsWith("Aetherbase fee"))} />
-          <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? "Both signatures. The relayer pays the fee." : friendlyError(req.note).text}</span></div>
+          <div class={`sim sim--${req.holdId ? "ok" : "unknown"}`}><Icon name={req.holdId ? "simOk" : "simUnknown"} size={16} /><span>{req.holdId ? (imported ? `${NOT_POST_QUANTUM} This account pays the network fee.` : "Both signatures. The relayer pays the fee.") : friendlyError(req.note).text}</span></div>
           {req.lines?.length ? (
             <More summary="Wallet details">
               {req.lines.map((line) => (

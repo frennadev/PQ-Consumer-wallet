@@ -31,6 +31,14 @@ describe("vault encryption", () => {
   it("refuses short passwords", async () => {
     await expect(encryptVault("short", { mnemonic: WORDS }, FAST)).rejects.toThrow(/at least/);
   });
+
+  it("opens a vault that stores imported secrets next to optional words", async () => {
+    const blob = await encryptVault("correct horse", { imported: { acc: { scheme: "ed25519", secret: "AQID" } } }, FAST);
+    expect(blob.ct).not.toContain("AQID");
+    const opened = await decryptVault("correct horse", blob);
+    expect(opened.mnemonic).toBeUndefined();
+    expect(opened.imported?.acc.secret).toBe("AQID");
+  });
 });
 
 describe("amount formatting", () => {

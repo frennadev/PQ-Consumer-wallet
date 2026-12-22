@@ -4,7 +4,7 @@ import { rpc } from "./rpc.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { WSOL } from "../shared/solana-net.js";
 import { homepagePriceMints } from "../shared/solana-prices.js";
-import { IS_MAINNET, type AccountView, type TokenBalance } from "../shared/types.js";
+import { IS_MAINNET, isImportedAccount, type AccountView, type TokenBalance } from "../shared/types.js";
 import {
   combinePortfolio, solanaHoldings, starknetHoldings, visibleAssets,
   type ChainNetwork, type ChainPhase, type ChainSnapshot, type PortfolioAsset, type PortfolioFilter, type PortfolioTotals, type PricePhase,
@@ -49,7 +49,7 @@ export function useHomePortfolio(opts: {
 
   const [others, setOthers] = useState<{ id: string; rows: TokenBalance[] | null; loading: boolean } | null>(null);
   useEffect(() => {
-    if (!account || account.status === "undeployed") {
+    if (!account || account.status === "undeployed" || isImportedAccount(account)) {
       setOthers(account ? { id: account.id, rows: [], loading: false } : null);
       return;
     }
@@ -72,11 +72,19 @@ export function useHomePortfolio(opts: {
       prices: solanaNetwork !== "mainnet" ? "unavailable" : solanaPhase === "ready" ? solPrices.phase : "loading",
       assets: solanaPhase === "ready" ? solanaHoldings({ lamports, tokens, prices: solPrices.prices, network: solanaNetwork, wsol: WSOL }) : [],
     };
-    const phase: ChainPhase = !account ? "loading" : account.balances ? "ready" : account.balancesError ? "error" : "loading";
+    const imported = isImportedAccount(account);
+    const phase: ChainPhase = imported ? "ready" : !account ? "loading" : account.balances ? "ready" : account.balancesError ? "error" : "loading";
     const mine = account && others?.id === account.id ? others : null;
     const waitingExtras = !!account && account.status !== "undeployed" && phase === "ready" && IS_MAINNET && (!mine || (mine.loading && !mine.rows));
     const starknetPrices: PricePhase = !IS_MAINNET ? "unavailable" : phase !== "ready" ? "loading" : core === undefined ? "loading" : core === null ? "unavailable" : "ready";
-    const starknet: ChainSnapshot = {
+    // An imported Solana account has no Starknet side. Keep that chain out of the total.
+    const starknet: ChainSnapshot = imported ? {
+      chain: "starknet",
+      network: "testnet",
+      phase: "ready",
+      prices: "unavailable",
+      assets: [],
+    } : {
       chain: "starknet",
       network: IS_MAINNET ? "mainnet" : "testnet",
       phase,

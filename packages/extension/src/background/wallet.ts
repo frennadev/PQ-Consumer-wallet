@@ -16,6 +16,9 @@ import {
 import { WrongPasswordError, decryptVault, encryptVault } from "./vault.js";
 import * as store from "./store.js";
 import type { AccountView, FeeQuote, TokenAllowance, TokenBalance, TokenChange, TokenInfo, HistoryItem, HistoryPage, MigrationProgress, PublicState, RecentRecipient, RecipientCheck, StoredAccount, TxNote } from "../shared/types.js";
+import { isImportedAccount } from "../shared/types.js";
+import { secretFromBase64, secretToBase64 } from "../shared/solana-import.js";
+import type { VaultSecret } from "./vault.js";
 import { formatUnits, isAddress } from "../shared/format.js";
 import { addrKey } from "../shared/calls.js";
 import { NOTE_FAILED_MS, NOTE_PENDING_MS, TRANSFER_KEY, labelFromTx, movesFromReceipt, normHash, parseTransfer, pendingFromNotes, summarize, type RawEvent, type ReceiptInfo } from "./history.js";
@@ -37,6 +40,10 @@ let lockEpoch = 0;
 const lockedError = () => new Error("locked");
 
 export async function isUnlocked() {
+  return store.getSessionUnlocked();
+}
+
+export async function hasRecoveryWords(): Promise<boolean> {
   return (await store.getSessionMnemonic()) !== null;
 }
 
@@ -104,14 +111,14 @@ export function passwordDelayMs(failures: number): number {
   return Math.min(PW_THROTTLE.capMs, PW_THROTTLE.baseMs * 2 ** (failures - PW_THROTTLE.free));
 }
 let pwQueue: Promise<unknown> = Promise.resolve();
-function withPassword<T>(password: string, fn: (secret: { mnemonic: string }) => Promise<T>): Promise<T> {
+function withPassword<T>(password: string, fn: (secret: VaultSecret) => Promise<T>): Promise<T> {
   const run = pwQueue.then(async () => {
     const blob = await store.getVault();
     if (!blob) throw new Error("no vault");
     const f = (await store.getLocal("pwFailures")) ?? { count: 0, at: 0 };
     const wait = f.at + passwordDelayMs(f.count) - Date.now();
     if (wait > 0) throw new Error(`Too many wrong passwords. Try again in ${Math.ceil(wait / 1000)} s.`);
-    let secret: { mnemonic: string };
+    let secret: VaultSecret;
     try {
       secret = await decryptVault(password, blob);
     } catch (e) {
@@ -125,9 +132,19 @@ function withPassword<T>(password: string, fn: (secret: { mnemonic: string }) =>
   return run;
 }
 
+async function openSession(secret: VaultSecret) {
+  if (secret.mnemonic) await store.setSessionMnemonic(secret.mnemonic);
+  else await store.setSessionUnlocked();
+  const imported: Record<string, string> = {};
+  for (const [id, row] of Object.entries(secret.imported ?? {})) {
+    if (row?.scheme === "ed25519" && typeof row.secret === "string") imported[id] = row.secret;
+  }
+  await store.setSessionImported(imported);
+}
+
 export async function unlock(password: string) {
-  await withPassword(password, async ({ mnemonic }) => {
-    await store.setSessionMnemonic(mnemonic);
+  await withPassword(password, async (secret) => {
+    await openSession(secret);
   });
   await touchAutoLock();
   resumeKeyChanges().catch(() => {});
@@ -138,7 +155,32 @@ function checkPassword(password: string) {
 }
 
 export async function revealWords(password: string) {
-  return (await checkPassword(password)).mnemonic;
+  const secret = await checkPassword(password);
+  if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
+  return secret.mnemonic;
+}
+
+/** Re-encrypt the vault with the same password after imported secrets change. */
+export async function rewriteVault(password: string, patch: (secret: VaultSecret) => VaultSecret): Promise<void> {
+  await withPassword(password, async (secret) => {
+    const next = patch(secret);
+    await store.setVault(await encryptVault(password, next));
+    await openSession(next);
+  });
+}
+
+export async function importedSecretFor(accountId: string): Promise<Uint8Array> {
+  if (!(await isUnlocked())) throw new Error("locked");
+  const all = await store.getSessionImported();
+  const packed = all[accountId];
+  if (!packed) throw new Error("This imported account is not available.");
+  return secretFromBase64(packed);
+}
+
+export async function listImportedSecrets(): Promise<{ id: string; secret: Uint8Array }[]> {
+  if (!(await isUnlocked())) return [];
+  const all = await store.getSessionImported();
+  return Object.entries(all).map(([id, packed]) => ({ id, secret: secretFromBase64(packed) }));
 }
 
 // ---------------------------------------------------------------- RPC with failover
@@ -338,15 +380,59 @@ async function setUpVault(words: string, password: string, createAccount: boolea
   if (!isValidMnemonic(mnemonic)) throw new Error("invalid recovery words");
   await store.setVault(await encryptVault(password, { mnemonic }));
   await store.setSessionMnemonic(mnemonic);
+  await store.setSessionImported({});
   await store.setAccounts([]);
   await touchAutoLock();
   if (createAccount) await createNewAccount();
+}
+
+/** First run from a Solana private key or recovery words that stay as an imported account. Words are kept only when the user typed them. */
+export function initImportedVault(password: string, account: StoredAccount, secretKey: Uint8Array, mnemonic?: string): Promise<void> {
+  const run = initQueue.then(() => setUpImportedVault(password, account, secretKey, mnemonic));
+  initQueue = run.catch(() => {});
+  return run;
+}
+
+async function setUpImportedVault(password: string, account: StoredAccount, secretKey: Uint8Array, mnemonic?: string) {
+  if (await store.getVault()) throw new Error("vault already exists");
+  if (secretKey.length !== 64) throw new Error("missing key");
+  const packed = secretToBase64(secretKey);
+  const words = mnemonic?.trim() ? normalizeMnemonic(mnemonic) : "";
+  if (words && !isValidMnemonic(words)) throw new Error("invalid recovery words");
+  await store.setVault(await encryptVault(password, {
+    ...(words ? { mnemonic: words } : {}),
+    imported: { [account.id]: { scheme: "ed25519", secret: packed } },
+  }));
+  if (words) await store.setSessionMnemonic(words);
+  else await store.setSessionUnlocked();
+  await store.setSessionImported({ [account.id]: packed });
+  await store.setAccounts([account]);
+  await store.setLocal("selectedId", account.id);
+  await touchAutoLock();
 }
 
 export async function resetWallet() {
   await lock();
   await store.clearVault();
   await chrome.storage.local.clear();
+}
+
+export async function removeImportedSecret(accountId: string, password: string): Promise<void> {
+  await rewriteVault(password, (secret) => {
+    const imported = { ...(secret.imported ?? {}) };
+    delete imported[accountId];
+    return { ...secret, imported };
+  });
+}
+
+/** Add recovery words to a wallet that started from a private key. The imported secrets stay. */
+export async function attachRecoveryWords(words: string, password: string): Promise<void> {
+  const mnemonic = normalizeMnemonic(words);
+  if (!isValidMnemonic(mnemonic)) throw new Error("invalid recovery words");
+  await rewriteVault(password, (secret) => {
+    if (secret.mnemonic) throw new Error("This wallet already has recovery words.");
+    return { ...secret, mnemonic };
+  });
 }
 
 /** Create and the restore scan both write the account list. One runs at a time so neither overwrites the other. */
@@ -367,6 +453,7 @@ function withAccountWrites<T>(fn: () => Promise<T>): Promise<T> {
  */
 export function createNewAccount() {
   return once("create-account", () => withAccountWrites(async () => {
+    if (!(await hasRecoveryWords())) throw new Error("This wallet has no recovery words. Create them before adding a vault account.");
     const used = await usedKeyIndices("pq");
     for (let index = 0; index < KEY_INDEX_LIMIT; index++) {
       if (used.has(index)) continue;
@@ -729,6 +816,7 @@ async function upgradeFlag(accountId: string) {
 export async function refreshAccount(acc: StoredAccount): Promise<AccountView> {
   const upgrade = await upgradeFlag(acc.id);
   const view: AccountView = { ...acc, problems: [], ...(upgrade ? { upgrade } : {}) };
+  if (isImportedAccount(acc)) return view;
   const startedAt = Date.now();
   try {
     await withProvider(async (p) => {
@@ -788,6 +876,7 @@ async function withCachedBalances(accounts: StoredAccount[]): Promise<AccountVie
   };
   if (!(await isUnlocked())) return accounts.map(withUpgrade);
   return Promise.all(accounts.map(async (a) => {
+    if (isImportedAccount(a) || !a.address) return withUpgrade(a);
     const c = await store.cachedBalances(a.id, a.address).catch(() => null);
     const base = c ? { ...a, balances: { STRK: c.STRK, ETH: c.ETH }, balancesCachedAt: c.at } : a;
     return withUpgrade(base);
@@ -807,6 +896,7 @@ export async function publicState(withBalances: boolean): Promise<PublicState> {
     settings: await store.getSettings(),
     connections: Object.keys(await store.getConnections()),
     connectionChains: (await store.getLocal("dappChains")) ?? {},
+    hasWords: unlocked ? !!(await store.getSessionMnemonic()) : undefined,
   };
 }
 
