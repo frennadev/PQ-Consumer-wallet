@@ -299,6 +299,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
   solanaChart: ({ mint }) => solana.tokenChart(String(mint ?? "")),
   solanaAddMint: ({ accountId, mint }) => solana.addCustomMint(String(accountId ?? ""), String(mint ?? "")),
+  solanaTokenSearch: ({ query }) => solana.searchSolanaTokens(String(query ?? "")),
   solanaImportPreview: ({ accountId, index, mnemonic, privateKey }) => solana.previewImport(String(accountId ?? ""), Number(index) || 0, String(mnemonic ?? ""), String(privateKey ?? "")),
   solanaImportRun: ({ accountId, index }) => solana.runImport(String(accountId ?? ""), Number(index) || 0),
   solanaImportCancel: () => { solana.wipeImportedKey(); return true; },

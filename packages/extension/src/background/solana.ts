@@ -2555,6 +2555,36 @@ export async function tokenChart(mint: string): Promise<number[]> {
   }
 }
 
+export interface SolanaTokenHit { mint: string; symbol: string; name: string; decimals: number; logo?: string }
+
+/** Token search on the Jupiter host the extension already uses for quotes and prices. */
+export async function searchSolanaTokens(query: string): Promise<SolanaTokenHit[]> {
+  const needle = query.trim().slice(0, 64);
+  if (!needle) return [];
+  const base = SOLANA_CLUSTERS[await cluster()].jupiter;
+  if (!base) return [];
+  try {
+    const res = await fetch(`${base}/tokens/v2/search?query=${encodeURIComponent(needle)}`);
+    if (!res.ok) return [];
+    const list = await res.json() as { id?: string; symbol?: string; name?: string; decimals?: number; icon?: string }[];
+    if (!Array.isArray(list)) return [];
+    const out: SolanaTokenHit[] = [];
+    for (const row of list) {
+      if (!row.id || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(row.id)) continue;
+      const decimals = Number(row.decimals);
+      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) continue;
+      const symbol = (row.symbol || row.id.slice(0, 4)).slice(0, 16);
+      const name = (row.name || symbol).slice(0, 40);
+      const logo = typeof row.icon === "string" && row.icon.startsWith("https://") ? row.icon : undefined;
+      out.push({ mint: row.id, symbol, name, decimals, logo });
+      if (out.length >= 20) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export async function addCustomMint(accountId: string, mint: string): Promise<{ mint: string; symbol: string; decimals: number; program: string }> {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) throw new Error("That is not a mint address.");
   const info = await rpc<{ value: { owner?: string; data?: [string, string] } | null }>("getAccountInfo", [mint, { encoding: "base64" }]);

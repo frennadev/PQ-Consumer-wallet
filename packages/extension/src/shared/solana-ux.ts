@@ -296,6 +296,32 @@ export function swapSideMint(side: SwapPickerSide, mint: string, wsol = WSOL): s
   return pickerMint(side, mint, wsol);
 }
 
+const DEVNET_USDC = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
+
+/** Tokens the swap sheet treats as known. Everything else is unverified. */
+export function swapTokenVerified(mint: string, usdc: string, wsol = WSOL): boolean {
+  return mint === "SOL" || mint === wsol || mint === usdc || mint === DEVNET_USDC || mint === USDT_MINT || mint === AETHER_MINT;
+}
+
+/** Held tokens plus quick picks, so search can reach a popular token the wallet does not hold. */
+export function swapPickerCatalog(holdings: SwapPickerToken[], chips: PopularMint[]): SwapPickerToken[] {
+  const rows = [...holdings];
+  const seen = new Set(holdings.flatMap((row) => row.symbol === "SOL" || row.mint === "SOL" ? [row.mint, "SOL", WSOL] : [row.mint]));
+  for (const chip of chips) {
+    if (seen.has(chip.mint)) continue;
+    seen.add(chip.mint);
+    rows.push({ ...chip, amount: "0", usd: null });
+  }
+  return rows;
+}
+
+/** Case-insensitive symbol or name match. An empty query returns the list unchanged. */
+export function filterSwapPicker(query: string, rows: SwapPickerToken[]): SwapPickerToken[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return rows;
+  return rows.filter((row) => row.symbol.toLowerCase().includes(needle) || row.name.toLowerCase().includes(needle));
+}
+
 export type SwapTokenAddressParse =
   | { kind: "empty" }
   | { kind: "invalid"; error: "That is not a token address." }

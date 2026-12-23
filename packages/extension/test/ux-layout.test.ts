@@ -25,8 +25,13 @@ describe("pre-vault swap and empty SOL wording", () => {
     expect(ui).not.toContain("Not enough SOL. Keep a little in the vault for network rent.");
   });
 
-  it("keeps the Pay paste hint clear of the flip button", () => {
-    expect(styles).toContain(".swp__card:has(.swp__ca):not(.swp__card--get) { padding-bottom: 128px; }");
+  it("keeps token search in the sheet and the unverified line on the swap card", () => {
+    expect(ui).toContain('placeholder="Search token or paste address"');
+    expect(ui).toContain("No tokens found");
+    expect(ui).toContain("Unverified token, check the address before you swap.");
+    expect(styles).not.toContain("padding-bottom: 128px");
+    expect(styles).not.toContain(".swp__ca {");
+    expect(ui).not.toContain("Paste CA");
   });
 });
 
