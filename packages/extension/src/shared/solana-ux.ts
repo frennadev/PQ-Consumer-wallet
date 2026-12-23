@@ -286,29 +286,27 @@ export function swapPickerHoldings(args: {
   return sortHoldings(rows);
 }
 
-/** Popular tokens that are not already listed under Your tokens. */
-export function swapPickerPopular(args: {
-  side: SwapPickerSide;
-  holdings: SwapPickerToken[];
-  sol: string;
-  tokens: { mint: string; amount: string; decimals: number; symbol: string }[];
-  prices?: Record<string, number> | null;
-  usdc: string;
-  wsol?: string;
-}): SwapPickerToken[] {
-  const wsol = args.wsol ?? WSOL;
-  const shown = new Set(args.holdings.map((row) => (row.mint === wsol || row.symbol === "SOL" ? "SOL" : row.mint)));
-  const heldAmount = (mint: string) => {
-    if (mint === "SOL" || mint === wsol) return args.sol || "0";
-    return args.tokens.find((row) => row.mint === mint)?.amount || "0";
-  };
-  const out: SwapPickerToken[] = [];
-  for (const row of popularMints(args.usdc)) {
-    if (shown.has(row.mint)) continue;
-    const mint = pickerMint(args.side, row.mint, wsol);
-    out.push(withUsd({ ...row, mint }, heldAmount(row.mint), args.prices ?? null, wsol));
-  }
-  return out;
+/** Quick-pick chips for the swap sheet. SOL is native on Pay and wrapped SOL on Receive. */
+export function swapPickerChips(side: SwapPickerSide, usdc: string, wsol = WSOL): PopularMint[] {
+  return popularMints(usdc).map((row) => ({ ...row, mint: pickerMint(side, row.mint, wsol) }));
+}
+
+/** Map a pasted wrapped-SOL address onto the mint this swap side uses. */
+export function swapSideMint(side: SwapPickerSide, mint: string, wsol = WSOL): string {
+  return pickerMint(side, mint, wsol);
+}
+
+export type SwapTokenAddressParse =
+  | { kind: "empty" }
+  | { kind: "invalid"; error: "That is not a token address." }
+  | { kind: "address"; address: string };
+
+/** Paste CA: a Solana token address, never a .sol name. */
+export function parseSwapTokenAddress(raw: string): SwapTokenAddressParse {
+  const parsed = classifyRecipient(raw);
+  if (parsed.kind === "empty") return { kind: "empty" };
+  if (parsed.kind === "address") return { kind: "address", address: parsed.address };
+  return { kind: "invalid", error: "That is not a token address." };
 }
 
 function mergeChoices(base: MintChoice[], held: MintChoice[], added: MintChoice[]): MintChoice[] {

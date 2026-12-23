@@ -1254,7 +1254,16 @@ input.swp__amount:focus { outline: none; box-shadow: none; }
 .swp__token:hover { background: var(--raised-hover, #24262b); }
 .swp__token:focus-visible { box-shadow: inset 0 0 0 1px var(--focus); outline: none; }
 .swp__token .ico { color: var(--muted); transform: rotate(0deg); }
-.swp-pick { display: grid; gap: 8px; padding-top: 4px; }
+.swp__paste { padding: 3px 8px; border: 0; border-radius: var(--r-pill); background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.swp__paste:hover, .swp__paste.is-on { background: var(--violet-soft); color: var(--focus); box-shadow: none; }
+.swp__row:has(.swp__ca) .swp__amount { flex: 0 1 3.2ch; font-size: 28px; }
+.swp__card:has(.swp__ca):not(.swp__card--get) { padding-bottom: 128px; }
+.swp__card--get:has(.swp__ca) .swp__row { margin-top: 18px; }
+.swp__ca { flex: 1 1 auto; min-width: 0; height: 40px; padding: 0 10px; border: 0; border-radius: var(--r-md); background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--text); font: inherit; font-size: 12px; font-family: var(--font-mono); }
+.swp__ca:focus { outline: none; box-shadow: inset 0 0 0 1px var(--focus); }
+.swp__chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 4px; }
+.swp__chip { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px 0 6px; border: 1px solid var(--line); border-radius: var(--r-pill); background: transparent; color: var(--text); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.swp__chip.is-on { background: var(--primary-bg); color: var(--primary-text); border-color: transparent; }
 .swp__flip { position: absolute; left: 50%; top: 50%; z-index: 1; display: grid; place-items: center; width: 38px; height: 38px; margin: -19px 0 0 -19px; border: 0; border-radius: var(--r-md); background: var(--raised); box-shadow: 0 0 0 5px var(--ground), inset 0 0 0 1px var(--line-strong); color: var(--text); cursor: pointer; transition: transform var(--duration-ui) var(--ease-swap), background-color var(--duration-fast) var(--ease-out); }
 .swp__flip .ico { transform: rotate(90deg); }
 .swp__flip:hover:not(:disabled) { background: var(--raised-hover, #24262b); transform: rotate(180deg); }

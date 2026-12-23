@@ -5,7 +5,7 @@ import { PURSE_RENT, VAULT_RENT, b58decode, spendableVaultSol, splTransferAction
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, POPULAR_MINTS, TOKEN_ACCOUNT_RENT_LAMPORTS, USDT_MINT, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, popularMints, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapPickerHoldings, swapPickerPopular, swapQuoteCopy, swapShortMessage, tokenActivity, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, POPULAR_MINTS, TOKEN_ACCOUNT_RENT_LAMPORTS, USDT_MINT, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, parseSwapTokenAddress, popularMints, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapPickerChips, swapPickerHoldings, swapQuoteCopy, swapShortMessage, tokenActivity, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -188,13 +188,14 @@ describe("solana send and quote decisions", () => {
     expect(payHeld.find((row) => row.symbol === "SOL")?.usd).toBe(150);
     expect(payHeld.find((row) => row.symbol === "USDC")?.usd).toBe(2.5);
     expect(payHeld.some((row) => row.mint === WSOL)).toBe(false);
-    const payPopular = swapPickerPopular({ side: "pay", holdings: payHeld, sol: "1500000000", tokens, prices, usdc: USDC, wsol: WSOL });
-    expect(payPopular.map((row) => row.symbol)).toEqual(["USDT", "$AETHER"]);
+    expect(swapPickerChips("pay", USDC, WSOL).map((row) => row.mint)).toEqual(["SOL", USDC, USDT_MINT, "8bQ7KEn57YakeQbqU1R3BELCi2W7NcLoUQpgc6aopump"]);
+    expect(swapPickerChips("receive", USDC, WSOL).map((row) => [row.symbol, row.mint])).toEqual([["SOL", WSOL], ["USDC", USDC], ["USDT", USDT_MINT], ["$AETHER", "8bQ7KEn57YakeQbqU1R3BELCi2W7NcLoUQpgc6aopump"]]);
+    expect(parseSwapTokenAddress("")).toEqual({ kind: "empty" });
+    expect(parseSwapTokenAddress("not-a-real-address")).toEqual({ kind: "invalid", error: "That is not a token address." });
+    expect(parseSwapTokenAddress(USDC)).toEqual({ kind: "address", address: USDC });
     const receiveHeld = swapPickerHoldings({ side: "receive", sol: "1500000000", tokens, prices, usdc: USDC, wsol: WSOL });
     expect(receiveHeld.map((row) => row.symbol)).toEqual(["SOL", "USDC", "HELD", "USDT"]);
     expect(receiveHeld.find((row) => row.symbol === "SOL")?.mint).toBe(WSOL);
-    const receivePopular = swapPickerPopular({ side: "receive", holdings: receiveHeld, sol: "1500000000", tokens, prices, usdc: USDC, wsol: WSOL });
-    expect(receivePopular.map((row) => row.symbol)).toEqual(["$AETHER"]);
     const unpriced = swapPickerHoldings({
       side: "pay", sol: "0", tokens: [{ mint: heldMint, symbol: "HELD", amount: "5", decimals: 0 + 9 }], prices: {}, usdc: USDC,
     });
@@ -277,12 +278,18 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain("swapQuoteCopy");
     expect(ui).toContain("receiveMintChoices");
     expect(ui).toContain("Your tokens");
-    expect(ui).toContain("Popular");
+    expect(ui).toContain("Paste CA");
     expect(ui).toContain("Paste token address");
-    expect(ui).toContain("Token address");
+    expect(ui).toContain("Anyone can create a token with any name, check the address.");
+    expect(logic).toContain("That is not a token address.");
+    expect(ui).toContain("parseSwapTokenAddress");
+    expect(ui).toContain("swapPickerChips");
+    expect(ui).not.toContain("swapPickerPopular");
+    expect(ui).not.toContain('aria-label="Popular"');
     expect(ui).not.toContain("Mint address");
     expect(ui).not.toContain("Add a token by address");
     expect(ui).not.toContain("Add a mint");
+    expect(ui).not.toContain("paste-token");
     expect(ui).not.toContain("Receive USDC{solBalance");
     expect(ui).toContain("Try again");
     expect(ui).toContain("sendGate");
@@ -313,8 +320,8 @@ describe("solana send and quote decisions", () => {
     const components = readFileSync(resolve(__dirname, "../src/ui/components.tsx"), "utf8");
     expect(components).toContain("bundledTokenLogo(t.symbol)");
     expect(ui).toContain("TokenLogo t={{ symbol: row.symbol }}");
-    expect(ui).toContain("TokenLogo t={{ symbol: payToken.symbol }}");
-    expect(ui).toContain("TokenLogo t={{ symbol: receiveToken.symbol }}");
+    expect(ui).toContain("TokenLogo t={{ symbol: payToken.symbol");
+    expect(ui).toContain("TokenLogo t={{ symbol: receiveToken.symbol");
     expect(ui).toContain("recentTokenSymbols(item.kind, item.amount, item.symbol)");
     expect(ui).toContain("bundledSymbolsIn");
     expect(ui).toContain('class="asset__chain"');
