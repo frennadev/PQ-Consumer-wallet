@@ -8,6 +8,7 @@ const activity = readFileSync(resolve(__dirname, "../src/ui/activity-feed.tsx"),
 const popup = readFileSync(resolve(__dirname, "../src/ui/popup.tsx"), "utf8");
 const approve = readFileSync(resolve(__dirname, "../src/ui/approve.tsx"), "utf8");
 const polish = readFileSync(resolve(__dirname, "../static/tokens-polish.css"), "utf8");
+const styles = readFileSync(resolve(__dirname, "../static/styles.css"), "utf8");
 
 describe("pre-vault swap and empty SOL wording", () => {
   it("shows the same Create vault prompt as Send before the vault exists", () => {
@@ -22,6 +23,10 @@ describe("pre-vault swap and empty SOL wording", () => {
   it("uses the empty-balance swap message instead of the rent reserve line", () => {
     expect(ui).toContain("swapShortMessage(pay, payBalance, payToken.symbol)");
     expect(ui).not.toContain("Not enough SOL. Keep a little in the vault for network rent.");
+  });
+
+  it("keeps the Pay paste hint clear of the flip button", () => {
+    expect(styles).toContain(".swp__card:has(.swp__ca):not(.swp__card--get) { padding-bottom: 128px; }");
   });
 });
 
