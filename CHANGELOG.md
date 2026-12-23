@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.3
 
-- Import an existing Solana wallet by private key or by 12 or 24 recovery words, and keep using the original address. The account is labelled Ed25519 and not post-quantum. The secret is stored only in the encrypted vault, unlocked into session memory, and wiped on lock. Words the user typed are kept as the wallet backup. A wallet started from a private key has no recovery words unless the user later creates them to open a vault.
-- Imported accounts send SOL and tokens, swap through Jupiter with the existing $AETHER holder tiers, and sign dApp messages and transactions with the imported Ed25519 key. They pay their own network fees. They are not routed through the vault relayer.
-- One tap moves an imported account into a post-quantum vault at a new address, without asking for the key again. The earlier one-time Phantom or Solflare move still keeps the key in memory only and does not save it.
-- Imported swaps and dApp transactions load address lookup tables before the preview and the signature. A request with more than one transaction is refused. A locked wallet says it is locked.
+- The wallet has a new Glass Lattice look. Home, Send, Swap, vault review, and Activity are easier to read, and Swap asks you to turn on protection first when the vault is not created yet.
+- On Solana Edgenet you can move a wallet to ML-DSA-44 in one step. Activity and explorer links follow those test-network transactions.
+- On the Vector prototype on Devnet you can upgrade an account to ML-DSA-44 and keep the same address. The review screen shows when a request expires, and it warns if a transaction does not expire.
+- Solana swaps open from the home screen. The quote shows the Aetherbase fee. Holding $AETHER can lower that fee, and a large enough hold can waive it.
+- You can import an existing Solana wallet by private key or by 12 or 24 recovery words and keep using the original address. The account is labelled Ed25519 and not post-quantum. You can later move the funds into a post-quantum vault at a new address.
 
 ## 0.3.0
 
