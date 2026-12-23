@@ -3,7 +3,11 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL } from "./solana-net.js";
 import { AETHER_DECIMALS, AETHER_MINT } from "../../../relayer/src/tiers.js";
+import { tokenUsd } from "./portfolio.js";
 import { VAULT_RENT, b58decode, b58encode, findProgramAddress, onCurve } from "./solana-vault.js";
+
+/** Mainnet USDT. Kept here so the swap picker does not import the quote module. */
+export const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 
 /** SPL Name Service program. The name account is read with getAccountInfo. */
 export const SNS_NAME_PROGRAM = "namesLPneVptA9Z5rqUDD9tMTWEJwofgaYwp8cawRkX";
@@ -171,13 +175,144 @@ export interface MintChoice {
   decimals: number;
 }
 
-/** Pay list: SOL, USDC, $AETHER, tokens the vault holds, then a mint the user added by address. */
-export function payMintChoices(usdc: string, held: MintChoice[], added: MintChoice[]): MintChoice[] {
-  const out: MintChoice[] = [
-    { mint: "SOL", symbol: "SOL", decimals: 9 },
-    { mint: usdc, symbol: "USDC", decimals: 6 },
-    { mint: AETHER_MINT, symbol: "$AETHER", decimals: AETHER_DECIMALS },
+export interface PopularMint extends MintChoice {
+  name: string;
+}
+
+export interface SwapPickerToken extends PopularMint {
+  amount: string;
+  usd: number | null;
+}
+
+export type SwapPickerSide = "pay" | "receive";
+
+/** Static popular symbols for the Solana swap picker. */
+export const POPULAR_MINTS = ["SOL", "USDC", "USDT", "$AETHER"] as const;
+
+/** Fixed popular list for the Solana swap picker. Offline; no trending feed. */
+export function popularMints(usdc: string): PopularMint[] {
+  return [
+    { mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 },
+    { mint: usdc, symbol: "USDC", name: "USD Coin", decimals: 6 },
+    { mint: USDT_MINT, symbol: "USDT", name: "Tether", decimals: 6 },
+    { mint: AETHER_MINT, symbol: "$AETHER", name: "Aetherbase", decimals: AETHER_DECIMALS },
   ];
+}
+
+function popularByMint(usdc: string): Map<string, PopularMint> {
+  const map = new Map<string, PopularMint>();
+  for (const row of popularMints(usdc)) map.set(row.mint, row);
+  map.set(WSOL, { mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 });
+  return map;
+}
+
+function pickerMint(side: SwapPickerSide, mint: string, wsol: string): string {
+  if (mint === "SOL" || mint === wsol) return side === "pay" ? "SOL" : wsol;
+  return mint;
+}
+
+function priceKey(mint: string, wsol: string): string {
+  return mint === "SOL" ? wsol : mint;
+}
+
+function amountOf(raw: string | undefined): bigint {
+  try { return BigInt(raw || "0"); } catch { return 0n; }
+}
+
+function knownToken(mint: string, symbol: string, decimals: number, usdc: string): PopularMint {
+  const known = popularByMint(usdc).get(mint);
+  if (known) return { mint: known.mint === "SOL" ? mint : known.mint, symbol: known.symbol, name: known.name, decimals: known.decimals };
+  return { mint, symbol: symbol || mint.slice(0, 4), name: symbol || "Token", decimals };
+}
+
+function withUsd(row: PopularMint, amount: string, prices: Record<string, number> | null | undefined, wsol: string): SwapPickerToken {
+  const price = prices?.[priceKey(row.mint, wsol)];
+  return { ...row, amount, usd: tokenUsd(amount || "0", row.decimals, price) };
+}
+
+function sortHoldings(rows: SwapPickerToken[]): SwapPickerToken[] {
+  return [...rows].sort((a, b) => {
+    const usdA = a.usd ?? -1;
+    const usdB = b.usd ?? -1;
+    if (usdA !== usdB) return usdB - usdA;
+    const amtA = amountOf(a.amount);
+    const amtB = amountOf(b.amount);
+    if (amtA !== amtB) return amtA > amtB ? -1 : 1;
+    return a.symbol.localeCompare(b.symbol);
+  });
+}
+
+/**
+ * Holdings for the swap picker. Same source as home: SOL plus overview tokens.
+ * Pay lists SOL and tokens with a positive balance. Receive keeps zero balances
+ * so a pair can be flipped. Wrapped SOL is shown as SOL.
+ */
+export function swapPickerHoldings(args: {
+  side: SwapPickerSide;
+  sol: string;
+  tokens: { mint: string; amount: string; decimals: number; symbol: string }[];
+  added?: MintChoice[];
+  prices?: Record<string, number> | null;
+  usdc: string;
+  wsol?: string;
+}): SwapPickerToken[] {
+  const wsol = args.wsol ?? WSOL;
+  const prices = args.prices ?? null;
+  const rows: SwapPickerToken[] = [];
+  const seen = new Set<string>();
+  const solMint = pickerMint(args.side, "SOL", wsol);
+  rows.push(withUsd({ mint: solMint, symbol: "SOL", name: "Solana", decimals: 9 }, args.sol || "0", prices, wsol));
+  seen.add("SOL");
+  seen.add(wsol);
+  for (const token of args.tokens) {
+    if (!token.mint || token.decimals <= 0) continue;
+    if (token.mint === wsol || token.mint === "SOL") continue;
+    if (seen.has(token.mint)) continue;
+    const amount = token.amount || "0";
+    if (args.side === "pay" && amountOf(amount) <= 0n) continue;
+    seen.add(token.mint);
+    const meta = knownToken(token.mint, token.symbol, token.decimals, args.usdc);
+    rows.push(withUsd({ ...meta, mint: token.mint }, amount, prices, wsol));
+  }
+  for (const token of args.added ?? []) {
+    if (!token.mint || seen.has(token.mint) || token.mint === wsol) continue;
+    const held = args.tokens.find((row) => row.mint === token.mint);
+    const amount = held?.amount || "0";
+    if (args.side === "pay" && amountOf(amount) <= 0n) continue;
+    seen.add(token.mint);
+    const meta = knownToken(token.mint, token.symbol, token.decimals, args.usdc);
+    rows.push(withUsd({ ...meta, mint: token.mint, decimals: token.decimals }, amount, prices, wsol));
+  }
+  return sortHoldings(rows);
+}
+
+/** Popular tokens that are not already listed under Your tokens. */
+export function swapPickerPopular(args: {
+  side: SwapPickerSide;
+  holdings: SwapPickerToken[];
+  sol: string;
+  tokens: { mint: string; amount: string; decimals: number; symbol: string }[];
+  prices?: Record<string, number> | null;
+  usdc: string;
+  wsol?: string;
+}): SwapPickerToken[] {
+  const wsol = args.wsol ?? WSOL;
+  const shown = new Set(args.holdings.map((row) => (row.mint === wsol || row.symbol === "SOL" ? "SOL" : row.mint)));
+  const heldAmount = (mint: string) => {
+    if (mint === "SOL" || mint === wsol) return args.sol || "0";
+    return args.tokens.find((row) => row.mint === mint)?.amount || "0";
+  };
+  const out: SwapPickerToken[] = [];
+  for (const row of popularMints(args.usdc)) {
+    if (shown.has(row.mint)) continue;
+    const mint = pickerMint(args.side, row.mint, wsol);
+    out.push(withUsd({ ...row, mint }, heldAmount(row.mint), args.prices ?? null, wsol));
+  }
+  return out;
+}
+
+function mergeChoices(base: MintChoice[], held: MintChoice[], added: MintChoice[]): MintChoice[] {
+  const out = [...base];
   const seen = new Set(out.map((row) => row.mint));
   for (const row of [...held, ...added]) {
     if (!row.mint || seen.has(row.mint)) continue;
@@ -187,20 +322,19 @@ export function payMintChoices(usdc: string, held: MintChoice[], added: MintChoi
   return out;
 }
 
-/** Receive list: USDC, SOL, tokens the vault holds, then a mint the user added by address. */
+/** Pay list: popular tokens, tokens the vault holds, then a token the user added by address. */
+export function payMintChoices(usdc: string, held: MintChoice[], added: MintChoice[]): MintChoice[] {
+  return mergeChoices(popularMints(usdc).map(({ mint, symbol, decimals }) => ({ mint, symbol, decimals })), held, added);
+}
+
+/** Receive list: popular tokens (SOL as wrapped SOL), holdings, then a token added by address. */
 export function receiveMintChoices(usdc: string, wsol: string, held: MintChoice[], added: MintChoice[]): MintChoice[] {
-  const out: MintChoice[] = [
-    { mint: usdc, symbol: "USDC", decimals: 6 },
-    { mint: wsol, symbol: "SOL", decimals: 9 },
-    { mint: AETHER_MINT, symbol: "$AETHER", decimals: AETHER_DECIMALS },
-  ];
-  const seen = new Set(out.map((row) => row.mint));
-  for (const row of [...held, ...added]) {
-    if (!row.mint || seen.has(row.mint)) continue;
-    seen.add(row.mint);
-    out.push({ mint: row.mint, symbol: row.symbol, decimals: row.decimals });
-  }
-  return out;
+  const popular = popularMints(usdc).map((row) => ({
+    mint: row.mint === "SOL" ? wsol : row.mint,
+    symbol: row.symbol,
+    decimals: row.decimals,
+  }));
+  return mergeChoices(popular, held, added);
 }
 
 /** Quote rows in the pay and receive mints. Decimals follow those mints, not SOL and USDC. */

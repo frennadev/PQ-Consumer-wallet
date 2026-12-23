@@ -134,7 +134,7 @@ describe("Jupiter swap quote, fee, preview, and errors", () => {
     ], [
       { mint: "MintCustom11111111111111111111111111111111", symbol: "CUST", decimals: 8 },
     ]);
-    expect(choices.map((row) => row.symbol)).toEqual(["SOL", "USDC", "$AETHER", "HELD", "CUST"]);
+    expect(choices.map((row) => row.symbol)).toEqual(["SOL", "USDC", "USDT", "$AETHER", "HELD", "CUST"]);
     expect(choices.find((row) => row.symbol === "$AETHER")?.mint).toBe(AETHER);
   });
 
