@@ -957,7 +957,7 @@ export function displayedSwapFee(
   actionsFree: boolean,
   fee?: { amount: string; decimals: number; symbol: string; bps?: number } | null,
 ): { label: string; value: string } | null {
-  if (actionsFree) return { label: HOLDER_COPY.freeFee, value: "FREE" };
+  if (actionsFree) return { label: "Aetherbase fee", value: "Free" };
   if (!fee) return null;
   return aetherFeeLine(fee.amount, fee.decimals, fee.symbol, fee.bps);
 }

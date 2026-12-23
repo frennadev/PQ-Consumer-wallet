@@ -36,8 +36,8 @@ describe("tier math", () => {
     expect(tierForBalance(rawTokens(1_000_000n) - 1n, SUPPLY).id).toBe("standard");
     expect(tierForBalance(rawTokens(1_000_000n), SUPPLY).swapFeeBps).toBe(50);
     expect(tierForBalance(rawTokens(5_000_000n) - 1n, SUPPLY).swapFeeBps).toBe(50);
-    expect(tierForBalance(rawTokens(5_000_000n), SUPPLY).swapFeeBps).toBe(25);
-    expect(tierForBalance(rawTokens(10_000_000n) - 1n, SUPPLY).swapFeeBps).toBe(25);
+    expect(tierForBalance(rawTokens(5_000_000n), SUPPLY).swapFeeBps).toBe(0);
+    expect(tierForBalance(rawTokens(10_000_000n) - 1n, SUPPLY).swapFeeBps).toBe(0);
     expect(tierForBalance(rawTokens(10_000_000n), SUPPLY).swapFeeBps).toBe(0);
     expect(tierForBalance(0n, SUPPLY).dailySponsored).toBe(20);
     expect(tierForBalance(rawTokens(1_000_000n), SUPPLY).dailySponsored).toBeNull();
@@ -71,45 +71,56 @@ describe("tier math", () => {
     expect(formatRaw(rawTokens(1_000_000n))).toBe("1,000,000");
     const catalog = holderCopyCatalog(SUPPLY);
     expect(catalog).toContain("0.1% tier. Swap fee 0.5%. Unlimited sponsored transactions.");
-    expect(catalog).toContain("0.5% tier. Swap fee 0.25%. Unlimited sponsored transactions.");
+    expect(catalog).toContain("0.5% tier. Swap fee 0%. Unlimited sponsored transactions.");
     expect(catalog).toContain("1% tier. Swap fee 0%. Unlimited sponsored transactions.");
-    expect(catalog).toContain("Hold 5,000,000 $AETHER for a 0.25% swap fee.");
-    expect(catalog).toContain("Hold 10,000,000 $AETHER for a 0% swap fee.");
+    expect(catalog).toContain("Hold 5,000,000 $AETHER and every swap and transaction is free.");
+    expect(catalog).toContain("Hold 0.5% of $AETHER and every swap and transaction is free.");
+    expect(catalog.join("\n")).not.toMatch(/0\.25%/);
+    expect(catalog.join("\n")).not.toMatch(/More than 0\.5%/);
+    expect(catalog.join("\n")).not.toMatch(/\u2014/);
+    expect(catalog.join("\n")).not.toMatch(/\bmint\b/i);
     expect(catalog).toContain("20 of 20 sponsored transactions left today.");
     expect(new Set(catalog).size).toBe(catalog.length);
     expect(catalog).toContain(freeHoldText(SUPPLY));
     expect(catalog).toContain(HOLDER_COPY.freeFee);
     expect(catalog).toContain(HOLDER_COPY.supplyFallback);
+    expect(nextLine(HOLDER_TIERS[1]!, SUPPLY)).toBe(HOLDER_COPY.highest);
   });
 
-  it("waives every wallet action only when the hold is strictly above 0.5% of supply", () => {
-    const below = SUPPLY * 49n / 10_000n;
-    const exact = SUPPLY * 50n / 10_000n;
-    const above = SUPPLY * 5001n / 1_000_000n;
-    expect(below * 10_000n < SUPPLY * 50n).toBe(true);
+  it("waives every wallet action at exactly 0.5% of supply, and not one raw unit below", () => {
+    const justUnder = rawTokens(5_000_000n) - 1n;
+    const exact = rawTokens(5_000_000n);
+    const above = rawTokens(5_000_000n) + 1n;
+    expect(justUnder * 10_000n < SUPPLY * 50n).toBe(true);
     expect(exact * 10_000n === SUPPLY * 50n).toBe(true);
     expect(above * 10_000n > SUPPLY * 50n).toBe(true);
-    expect(actionsCompletelyFree(below, SUPPLY)).toBe(false);
-    expect(actionsCompletelyFree(exact, SUPPLY)).toBe(false);
-    expect(actionsCompletelyFree(exact + 1n, SUPPLY)).toBe(true);
+    expect(actionsCompletelyFree(justUnder, SUPPLY)).toBe(false);
+    expect(actionsCompletelyFree(exact, SUPPLY)).toBe(true);
     expect(actionsCompletelyFree(above, SUPPLY)).toBe(true);
     expect(actionsCompletelyFree(above, 0n)).toBe(false);
     expect(actionsCompletelyFree(0n, SUPPLY)).toBe(false);
     for (const action of WALLET_ACTIONS) {
-      expect(chargeForAction(action, below, SUPPLY).waived).toBe(false);
-      expect(chargeForAction(action, exact, SUPPLY).waived).toBe(false);
+      expect(chargeForAction(action, justUnder, SUPPLY).waived).toBe(false);
+      const atExact = chargeForAction(action, exact, SUPPLY);
+      expect(atExact.waived).toBe(true);
+      expect(atExact.aetherbaseFeeBps).toBe(0);
+      expect(atExact.dailySponsored).toBeNull();
       const free = chargeForAction(action, above, SUPPLY);
       expect(free.waived).toBe(true);
       expect(free.aetherbaseFeeBps).toBe(0);
       expect(free.dailySponsored).toBeNull();
       expect(chargeForAction(action, above, 0n).waived).toBe(false);
     }
-    expect(chargeForAction("swap", below, SUPPLY).aetherbaseFeeBps).toBe(50);
-    expect(chargeForAction("swap", exact, SUPPLY).aetherbaseFeeBps).toBe(25);
-    expect(chargeForAction("send", below, SUPPLY).aetherbaseFeeBps).toBe(0);
+    expect(chargeForAction("swap", justUnder, SUPPLY).aetherbaseFeeBps).toBe(50);
+    expect(chargeForAction("swap", exact, SUPPLY).aetherbaseFeeBps).toBe(0);
+    expect(chargeForAction("swap", above, SUPPLY).aetherbaseFeeBps).toBe(0);
+    expect(chargeForAction("send", justUnder, SUPPLY).aetherbaseFeeBps).toBe(0);
+    expect(chargeForAction("send", justUnder, SUPPLY).dailySponsored).toBeNull();
+    expect(pricedTier(justUnder, SUPPLY).swapFeeBps).toBe(50);
+    expect(pricedTier(exact, SUPPLY).swapFeeBps).toBe(0);
     expect(pricedTier(above, SUPPLY).swapFeeBps).toBe(0);
-    expect(pricedTier(exact, SUPPLY).swapFeeBps).toBe(25);
     expect(freeHoldText(0n)).toBe(HOLDER_COPY.supplyFallback);
+    expect(freeHoldText(SUPPLY)).toBe("Hold 5,000,000 $AETHER (0.5% of supply) and every swap and transaction is free.");
   });
 });
 
@@ -242,7 +253,7 @@ describe("holder proof and fee", () => {
     expect(view.swapFeeBps).toBe(50);
     expect(view.balance).toBe(rawTokens(1_000_000n).toString());
     expect(view.statusLine).toBe("0.1% tier. Swap fee 0.5%. Unlimited sponsored transactions.");
-    expect(view.nextLine).toBe("Hold 5,000,000 $AETHER for a 0.25% swap fee.");
+    expect(view.nextLine).toBe("Hold 5,000,000 $AETHER and every swap and transaction is free.");
     expect(view.actionsFree).toBe(false);
     expect(view.supplyKnown).toBe(true);
     const after = reads;
@@ -325,15 +336,17 @@ describe("holder proof and fee", () => {
     expect(readJupiterFee(found[0]!)?.feeAccount?.equals(fee)).toBe(true);
   });
 
-  it("sponsors a 0% swap only above 0.5% and keeps the standard fee when supply cannot be read", async () => {
+  it("sponsors a 0% swap at exactly 0.5% and above, and keeps the standard fee when supply cannot be read", async () => {
     const now = Date.parse("2026-12-17T12:00:00.000Z");
     const payer = Keypair.generate();
     const user = Keypair.generate();
+    const justUnder = Keypair.generate();
     const exact = Keypair.generate();
     const above = Keypair.generate();
     const book = new Map<string, bigint>([
-      [exact.publicKey.toBase58(), SUPPLY * 50n / 10_000n],
-      [above.publicKey.toBase58(), SUPPLY * 5001n / 1_000_000n],
+      [justUnder.publicKey.toBase58(), rawTokens(5_000_000n) - 1n],
+      [exact.publicKey.toBase58(), rawTokens(5_000_000n)],
+      [above.publicKey.toBase58(), rawTokens(5_000_000n) + 1n],
     ]);
     let supply: bigint | null = SUPPLY;
     const holder = new HolderService({
@@ -346,18 +359,31 @@ describe("holder proof and fee", () => {
         return { amounts: owners.map((owner) => book.get(owner) ?? 0n), supply };
       },
     });
-    const exactView = await holder.status(prove(Math.floor(now / 1000) + 120, [exact]));
-    expect(exactView.actionsFree).toBe(false);
-    expect(exactView.swapFeeBps).toBe(25);
+    const underView = await holder.status(prove(Math.floor(now / 1000) + 120, [justUnder]));
+    expect(underView.actionsFree).toBe(false);
+    expect(underView.swapFeeBps).toBe(50);
+    expect(underView.dailySponsored).toBeNull();
     await expect(holder.admit({
-      proof: prove(Math.floor(now / 1000) + 120, [exact]),
-      vaults: [exact.publicKey.toBase58()],
-      bytes: splitSwap(payer, user, exact.publicKey, 0),
+      proof: prove(Math.floor(now / 1000) + 120, [justUnder]),
+      vaults: [justUnder.publicKey.toBase58()],
+      bytes: splitSwap(payer, user, justUnder.publicKey, 0),
     })).rejects.toThrow(HOLDER_COPY.feeMismatch);
     await holder.admit({
-      proof: prove(Math.floor(now / 1000) + 120, [exact]),
+      proof: prove(Math.floor(now / 1000) + 120, [justUnder]),
+      vaults: [justUnder.publicKey.toBase58()],
+      bytes: splitSwap(payer, user, justUnder.publicKey, 50),
+    });
+
+    const exactView = await holder.status(prove(Math.floor(now / 1000) + 150, [exact]));
+    expect(exactView.actionsFree).toBe(true);
+    expect(exactView.swapFeeBps).toBe(0);
+    expect(exactView.feeLabel).toBe(HOLDER_COPY.freeFee);
+    expect(exactView.dailySponsored).toBeNull();
+    expect(exactView.tierShort).toBe("0.5% · Free");
+    await holder.admit({
+      proof: prove(Math.floor(now / 1000) + 150, [exact]),
       vaults: [exact.publicKey.toBase58()],
-      bytes: splitSwap(payer, user, exact.publicKey, 25),
+      bytes: splitSwap(payer, user, exact.publicKey, 0),
     });
 
     const freeView = await holder.status(prove(Math.floor(now / 1000) + 180, [above]));

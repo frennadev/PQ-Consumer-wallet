@@ -31,7 +31,7 @@ export interface TierSpec {
 /** Highest share first. The first tier whose share the balance meets is the one that applies. */
 export const HOLDER_TIERS: readonly TierSpec[] = [
   { id: "patron", name: "1%", minShareBps: 100, swapFeeBps: 0, dailySponsored: null },
-  { id: "advocate", name: "0.5%", minShareBps: 50, swapFeeBps: 25, dailySponsored: null },
+  { id: "advocate", name: "0.5%", minShareBps: 50, swapFeeBps: 0, dailySponsored: null },
   { id: "holder", name: "0.1%", minShareBps: 10, swapFeeBps: 50, dailySponsored: null },
   { id: "standard", name: "Standard", minShareBps: 0, swapFeeBps: 80, dailySponsored: 20 },
 ];
@@ -46,15 +46,15 @@ export const HOLDER_COPY = {
   feeUnchecked: "This swap fee could not be checked. Review it again.",
   expired: "This $AETHER check expired. Review it again.",
   perksTitle: "Holder perks",
-  freeUnlocked: "Wallet actions are free at this hold.",
-  freeFee: "Aetherbase fee 0% · FREE",
+  freeUnlocked: "Every swap and transaction is free at this hold.",
+  freeFee: "Aetherbase fee: Free",
   supplyFallback: "Couldn't read the $AETHER supply. Wallet actions keep the standard Aetherbase fee until the supply can be read.",
   chainFee: "The chain still charges its own network fee. Aetherbase is not paying it.",
   relayerPays: "The relayer pays the network fee.",
   starknetFee: "Starknet still charges its own STRK network fee.",
 } as const;
 
-/** Strictly above this share of total supply, every Aetherbase fee is waived. 50 = 0.5%. */
+/** At or above this share of total supply, every Aetherbase fee is waived. 50 = 0.5%. */
 export const FREE_ACTIONS_SHARE_BPS = 50;
 
 export const WALLET_ACTIONS = ["send", "vault", "swap", "starknet"] as const;
@@ -66,7 +66,7 @@ export interface ActionCharge {
   aetherbaseFeeBps: number;
   /** Sponsored transactions per UTC day. Null means the relayer cap does not apply. */
   dailySponsored: number | null;
-  /** True only when the hold is strictly above 0.5% of supply. */
+  /** True when the hold is at least 0.5% of supply. */
   waived: boolean;
 }
 
@@ -124,15 +124,15 @@ export function tierForBalance(balanceRaw: bigint, supplyRaw: bigint): TierSpec 
 }
 
 /**
- * True when `balanceRaw / supplyRaw` is strictly greater than 0.5%.
- * Exactly 0.5% is not free. A missing or zero supply is not free.
+ * True when `balanceRaw / supplyRaw` is at least 0.5%.
+ * Exactly 0.5% is free. A missing or zero supply is not free.
  */
 export function actionsCompletelyFree(balanceRaw: bigint, supplyRaw: bigint): boolean {
   if (balanceRaw <= 0n || supplyRaw <= 0n) return false;
-  return balanceRaw * 10_000n > supplyRaw * BigInt(FREE_ACTIONS_SHARE_BPS);
+  return balanceRaw * 10_000n >= supplyRaw * BigInt(FREE_ACTIONS_SHARE_BPS);
 }
 
-/** Tier fees the relayer and the wallet actually charge. Above 0.5% the fees are waived. */
+/** Tier fees the relayer and the wallet actually charge. At 0.5% and above the fees are waived. */
 export function pricedTier(balanceRaw: bigint, supplyRaw: bigint): TierSpec {
   const tier = tierForBalance(balanceRaw, supplyRaw);
   if (!actionsCompletelyFree(balanceRaw, supplyRaw)) return tier;
@@ -152,18 +152,18 @@ export function chargeForAction(action: WalletAction, balanceRaw: bigint, supply
 }
 
 export function freeStatusLine(): string {
-  return `More than 0.5% of ${HOLDER_COPY.symbol}. ${HOLDER_COPY.freeFee} on sends, vault actions, swaps, and Starknet.`;
+  return `Hold 0.5% of ${HOLDER_COPY.symbol} and every swap and transaction is free.`;
 }
 
 export function freeTierShort(): string {
-  return "More than 0.5% · FREE";
+  return "0.5% · Free";
 }
 
-/** The hold that unlocks free actions: one raw unit above exactly 0.5% of supply. */
+/** The hold that unlocks free actions: exactly 0.5% of supply, inclusive. */
 export function freeHoldText(supplyRaw: bigint): string {
   if (supplyRaw <= 0n) return HOLDER_COPY.supplyFallback;
   const exact = rawForShare(supplyRaw, FREE_ACTIONS_SHARE_BPS);
-  return `Hold more than ${formatRaw(exact)} ${HOLDER_COPY.symbol} (more than 0.5% of supply). ${formatRaw(exact + 1n)} unlocks 0% · FREE on every wallet action. Exactly 0.5% does not.`;
+  return `Hold ${formatRaw(exact)} ${HOLDER_COPY.symbol} (0.5% of supply) and every swap and transaction is free.`;
 }
 
 export function nextTier(tier: TierSpec): TierSpec | null {
@@ -172,10 +172,22 @@ export function nextTier(tier: TierSpec): TierSpec | null {
   return HOLDER_TIERS[index - 1] ?? null;
 }
 
+/** Next named tier that actually improves the fee or the sponsorship cap. */
+export function nextBetterTier(tier: TierSpec): TierSpec | null {
+  let cursor = nextTier(tier);
+  while (cursor && cursor.swapFeeBps === tier.swapFeeBps && cursor.dailySponsored === tier.dailySponsored) {
+    cursor = nextTier(cursor);
+  }
+  return cursor;
+}
+
 export function nextLine(current: TierSpec, supplyRaw: bigint): string {
-  const next = nextTier(current);
+  const next = nextBetterTier(current);
   if (!next || supplyRaw <= 0n) return HOLDER_COPY.highest;
   const amount = formatRaw(rawForShare(supplyRaw, next.minShareBps));
+  if (next.swapFeeBps === 0 && next.dailySponsored == null) {
+    return `Hold ${amount} ${HOLDER_COPY.symbol} and every swap and transaction is free.`;
+  }
   const fee = feePercent(next.swapFeeBps);
   if (current.dailySponsored != null && next.dailySponsored == null) {
     return `Hold ${amount} ${HOLDER_COPY.symbol} for a ${fee} swap fee and unlimited sponsored transactions.`;

@@ -14,19 +14,24 @@ const SUPPLY = 1_000_000_000n * ONE;
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const AETHER = "8bQ7KEn57YakeQbqU1R3BELCi2W7NcLoUQpgc6aopump";
 
-describe("free actions above 0.5% of $AETHER", () => {
-  const below = SUPPLY * 49n / 10_000n;
-  const exact = SUPPLY * 50n / 10_000n;
-  const above = SUPPLY * 5001n / 1_000_000n;
+describe("free actions at 0.5% of $AETHER", () => {
+  const justUnder = 5_000_000n * ONE - 1n;
+  const exact = 5_000_000n * ONE;
+  const above = 5_000_000n * ONE + 1n;
 
-  it("treats 0.49% and exact 0.50% as not free, and 0.5001% as free on every action", () => {
-    expect(actionsCompletelyFree(below, SUPPLY)).toBe(false);
-    expect(actionsCompletelyFree(exact, SUPPLY)).toBe(false);
+  it("treats just under 0.5% as not free, and exactly 0.5% and above as free on every action", () => {
+    expect(actionsCompletelyFree(justUnder, SUPPLY)).toBe(false);
+    expect(actionsCompletelyFree(exact, SUPPLY)).toBe(true);
     expect(actionsCompletelyFree(above, SUPPLY)).toBe(true);
     expect(actionsCompletelyFree(above, 0n)).toBe(false);
     for (const action of WALLET_ACTIONS) {
-      expect(chargeForAction(action, below, SUPPLY)).toMatchObject({ waived: false, action });
-      expect(chargeForAction(action, exact, SUPPLY)).toMatchObject({ waived: false, action });
+      expect(chargeForAction(action, justUnder, SUPPLY)).toMatchObject({ waived: false, action });
+      expect(chargeForAction(action, exact, SUPPLY)).toEqual({
+        action,
+        aetherbaseFeeBps: 0,
+        dailySponsored: null,
+        waived: true,
+      });
       expect(chargeForAction(action, above, SUPPLY)).toEqual({
         action,
         aetherbaseFeeBps: 0,
@@ -34,12 +39,15 @@ describe("free actions above 0.5% of $AETHER", () => {
         waived: true,
       });
     }
-    expect(chargeForAction("swap", below, SUPPLY).aetherbaseFeeBps).toBe(50);
-    expect(chargeForAction("swap", exact, SUPPLY).aetherbaseFeeBps).toBe(25);
-    expect(chargeForAction("send", exact, SUPPLY).dailySponsored).toBeNull();
-    expect(chargeForAction("vault", below, SUPPLY).waived).toBe(false);
-    expect(chargeForAction("starknet", exact, SUPPLY).waived).toBe(false);
+    expect(chargeForAction("swap", justUnder, SUPPLY).aetherbaseFeeBps).toBe(50);
+    expect(chargeForAction("swap", exact, SUPPLY).aetherbaseFeeBps).toBe(0);
+    expect(chargeForAction("send", justUnder, SUPPLY).dailySponsored).toBeNull();
+    expect(chargeForAction("vault", justUnder, SUPPLY).waived).toBe(false);
+    expect(chargeForAction("starknet", justUnder, SUPPLY).waived).toBe(false);
+    expect(chargeForAction("starknet", exact, SUPPLY).waived).toBe(true);
     expect(freeHoldText(0n)).toBe(HOLDER_COPY.supplyFallback);
+    expect(freeHoldText(SUPPLY)).toContain("0.5% of supply");
+    expect(HOLDER_COPY.freeFee).toBe("Aetherbase fee: Free");
   });
 });
 
@@ -62,8 +70,8 @@ describe("Jupiter swap quote, fee, preview, and errors", () => {
       inAmount: "1000000000",
       outAmount: "150000000",
     });
-    expect(free.feeLabel).toBe(HOLDER_COPY.freeFee);
-    expect(free.feeValue).toBe("FREE");
+    expect(free.feeLabel).toBe("Aetherbase fee");
+    expect(free.feeValue).toBe("Free");
     expect(free.platformFeeBps).toBe(0);
     expect(free.route).toBe("BisonFi");
     expect(free.inAmount).toBe("1000000000");
@@ -97,8 +105,8 @@ describe("Jupiter swap quote, fee, preview, and errors", () => {
       warnings: [{ text: "Price impact is high." }],
     });
     expect(free).toEqual({
-      feeLabel: HOLDER_COPY.freeFee,
-      feeValue: "FREE",
+      feeLabel: "Aetherbase fee",
+      feeValue: "Free",
       chainNote: HOLDER_COPY.relayerPays,
       balanceChanges: 2,
       warnings: 1,
