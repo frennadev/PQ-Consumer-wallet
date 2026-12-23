@@ -1,7 +1,7 @@
 # Chrome Web Store listing (mainnet build)
 
 Package: `node scripts/package-extension.mjs` builds `packages/extension/dist-mainnet` and writes
-`store/out/aetherbase-<version>.zip` plus its SHA-256. Version 0.3.3.
+`store/out/aetherbase-<version>.zip` plus its SHA-256. Version 0.3.4.
 Solana mainnet reads go through `https://aether-relayer.onrender.com/v1/rpc`. The node URL
 stays on the relayer and is not in the package. Images: save popup screenshots from
 the real mainnet extension in `store/shots/` (home.png, approve.png, connect.png, upgrade.png,

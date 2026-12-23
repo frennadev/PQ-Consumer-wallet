@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.4
+
+- Solana Swap has a new token picker. Open a token button to search by name, or paste a token address in the search box inside the dropdown.
+- Quick-pick chips choose SOL, USDC, USDT, or $AETHER. Your tokens shows each balance and its USD value.
+- Search can also show tokens from Jupiter. A token that is not on the known list is marked Unverified. Hover or tap that label to read: Unverified token, check the address before you swap.
+- The old token address field under Advanced is removed.
+
 ## 0.3.3
 
 - The wallet has a new Glass Lattice look. Home, Send, Swap, vault review, and Activity are easier to read, and Swap asks you to turn on protection first when the vault is not created yet.
