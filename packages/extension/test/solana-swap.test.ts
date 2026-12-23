@@ -5,7 +5,7 @@ import {
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaRpcFromBuild } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, b58encode, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -474,5 +474,29 @@ describe("Solana swap transaction", () => {
     data.set([9], OFF_RENT_PAYER);
     expect(readRentPayer(data)[0]).toBe(9);
     expect(describeAction(CLOSE_VAULT)[0]?.value).toBe("Close the vault and return its rent");
+  });
+});
+
+describe("jupiterOrderIsOurs", () => {
+  const VAULT = "Vau1tAddress1111111111111111111111111111111";
+  const PHANTOM = "Phant0mAddress11111111111111111111111111111";
+  const order = (taker?: string) =>
+    `https://jup.ag/api/ultra/v1/order?inputMint=${USDC_MINT}&outputMint=${WSOL}&amount=100000${taker ? `&taker=${taker}` : ""}`;
+
+  it("lets every order through when Aetherbase is not connected on the page", () => {
+    expect(jupiterOrderIsOurs(order(PHANTOM), "", null)).toBe(false);
+    expect(jupiterOrderIsOurs(order(), "", null)).toBe(false);
+    expect(jupiterOrderIsOurs(order(VAULT), "", null)).toBe(false);
+  });
+
+  it("lets another wallet's order through while Aetherbase is connected", () => {
+    expect(jupiterOrderIsOurs(order(PHANTOM), "", VAULT)).toBe(false);
+    expect(jupiterOrderIsOurs("https://jup.ag/api/ultra/v1/order", JSON.stringify({ inputMint: USDC_MINT, outputMint: WSOL, amount: "1", taker: PHANTOM }), VAULT)).toBe(false);
+  });
+
+  it("rebuilds the vault's own order, and one with no taker or one it cannot read", () => {
+    expect(jupiterOrderIsOurs(order(VAULT), "", VAULT)).toBe(true);
+    expect(jupiterOrderIsOurs(order(), "", VAULT)).toBe(true);
+    expect(jupiterOrderIsOurs("https://jup.ag/api/ultra/v1/order", "", VAULT)).toBe(true);
   });
 });

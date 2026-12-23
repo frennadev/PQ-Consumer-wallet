@@ -706,6 +706,19 @@ export function jupiterOrderQuery(url: string, body?: string): JupiterOrderQuery
 }
 
 /**
+ * Whether the wallet should rebuild a jup.ag `/order` instead of letting it through.
+ * Only when this wallet is connected on the page and the order is not for another
+ * wallet's address. Otherwise jup.ag breaks for people swapping with Phantom or Solflare
+ * while Aetherbase is installed. An order with no taker, or one that cannot be read,
+ * is still rebuilt while connected, so the vault never receives a JupiterZ order.
+ */
+export function jupiterOrderIsOurs(url: string, body: string, connected: string | null): boolean {
+  if (!connected) return false;
+  const taker = jupiterOrderQuery(url, body)?.taker ?? "";
+  return taker === "" || taker === connected;
+}
+
+/**
  * Unsigned swap the jup.ag page hands back to the wallet. The vault is the
  * fee payer and the only signer. The wallet then wraps these instructions.
  */

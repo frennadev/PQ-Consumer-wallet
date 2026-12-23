@@ -8,7 +8,7 @@
 // Signatures are 62 felts (hybrid ECDSA + Falcon-512), not 2.
 import { CHAIN_ID, CHANNEL_IN, CHANNEL_OUT, WALLET_ID, WALLET_NAME } from "./shared/network.js";
 import { SOLANA_ACCOUNT_FEATURES, SOLANA_TX_VERSIONS, raydiumCheckPass, rpcStandIn, stampFirstSignature, transactionMessage } from "./shared/solana-dapp.js";
-import { jupiterOrderIsBlocked, jupiterWillAcceptSignedBytes } from "./shared/solana-swap.js";
+import { jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterWillAcceptSignedBytes } from "./shared/solana-swap.js";
 // The AetherBase mark, inlined at build time (dapps show it in their wallet list).
 import ICON from "../static/icons/128.png";
 
@@ -407,6 +407,13 @@ function jupApiPath(url: string, part: "/order" | "/execute"): boolean {
   }
 }
 
+/** Rebuild this order only when Aetherbase is the wallet jup.ag is swapping with. */
+function ownsJupiterOrder(url: string, body: string): boolean {
+  let absolute = url;
+  try { absolute = new URL(url, window.location.href).href; } catch { /* keep as given */ }
+  return jupiterOrderIsOurs(absolute, body, solanaAccount?.address ?? null);
+}
+
 // jup.ag's order API returns 400 for a vault taker, or a JupiterZ route the
 // vault cannot sign. Rebuild that order from the lite quote API instead.
 if (typeof window.fetch === "function") {
@@ -415,9 +422,9 @@ if (typeof window.fetch === "function") {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const raydiumCheck = onRaydium() ? raydiumCheckPass(url, pageSent.length) : null;
     if (raydiumCheck) return new Response(raydiumCheck, { status: 200, headers: { "content-type": "application/json" } });
-    if (onJupiter() && jupApiPath(url, "/order")) {
-      let body = "";
-      if (typeof init?.body === "string") body = init.body;
+    const orderBody = typeof init?.body === "string" ? init.body : "";
+    if (onJupiter() && jupApiPath(url, "/order") && ownsJupiterOrder(url, orderBody)) {
+      const body = orderBody;
       const answered = await jupiterOrderStandIn(url, body);
       return new Response(answered.body, { status: answered.status, headers: { "content-type": "application/json" } });
     }
@@ -468,7 +475,7 @@ if (typeof XMLHttpRequest !== "undefined") {
       answerXhr(this, JSON.stringify({ status: "Success", signature, code: 0 }));
       return;
     }
-    if (onJupiter() && jupApiPath(url, "/order")) {
+    if (onJupiter() && jupApiPath(url, "/order") && ownsJupiterOrder(url, typeof body === "string" ? body : "")) {
       const text = typeof body === "string" ? body : "";
       const xhr = this;
       void jupiterOrderStandIn(url, text).then((answered) => answerXhr(xhr, answered.body, answered.status));
