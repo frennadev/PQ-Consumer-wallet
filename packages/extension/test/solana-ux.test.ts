@@ -5,7 +5,7 @@ import { PURSE_RENT, VAULT_RENT, b58decode, spendableVaultSol, splTransferAction
 import { jupiterQuotePath } from "../src/shared/solana-swap.js";
 import { WSOL } from "../src/shared/solana-net.js";
 import {
-  ACCOUNT_RENT_LAMPORTS, TOKEN_ACCOUNT_RENT_LAMPORTS, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapQuoteCopy, swapShortMessage, tokenActivity, usdToRaw, vaultKeepLine,
+  ACCOUNT_RENT_LAMPORTS, POPULAR_MINTS, TOKEN_ACCOUNT_RENT_LAMPORTS, USDT_MINT, accountKind, activityTitle, bundledSymbolsIn, bundledTokenLogo, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, heldAmount, historyForToken, isExpiredSpend, isOffCurve, maxUsdText, parseDecimal, popularMints, priceImpactLevel, quoteFresh, quoteMatchesSpend, receiveMintChoices, recentTokenSymbols, registryOwner, routeLabel, sendGate, slippageBpsOf, snsNameAccount, solscanToken, spendableLamports, submitWithFreshSignature, swapActivityText, swapPickerHoldings, swapPickerPopular, swapQuoteCopy, swapShortMessage, tokenActivity, usdToRaw, vaultKeepLine,
 } from "../src/shared/solana-ux.js";
 
 const BONFIDA = "Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb";
@@ -169,7 +169,36 @@ describe("solana send and quote decisions", () => {
     expect(copy.minimum).toBe("0.494 USDT");
     expect(copy.rate).toBe("1 USDC ≈ 0.9932 USDT");
     const choices = receiveMintChoices(USDC, WSOL, [], [{ mint: usdt, symbol: "USDT", decimals: 6 }]);
-    expect(choices.map((row) => row.symbol)).toEqual(["USDC", "SOL", "$AETHER", "USDT"]);
+    expect(choices.map((row) => row.symbol)).toEqual(["SOL", "USDC", "USDT", "$AETHER"]);
+  });
+
+  it("merges held tokens with the static popular list for the swap picker", () => {
+    const heldMint = "MintHeld1111111111111111111111111111111111";
+    expect(POPULAR_MINTS).toEqual(["SOL", "USDC", "USDT", "$AETHER"]);
+    expect(popularMints(USDC).map((row) => row.symbol)).toEqual([...POPULAR_MINTS]);
+    const tokens = [
+      { mint: USDC, symbol: "USDC", amount: "2500000", decimals: 6 },
+      { mint: heldMint, symbol: "HELD", amount: "1000000000", decimals: 9 },
+      { mint: WSOL, symbol: "Wrapped SOL", amount: "1", decimals: 9 },
+      { mint: USDT_MINT, symbol: "USDT", amount: "0", decimals: 6 },
+    ];
+    const prices = { [WSOL]: 100, [USDC]: 1, [heldMint]: 2, [USDT_MINT]: 1 };
+    const payHeld = swapPickerHoldings({ side: "pay", sol: "1500000000", tokens, prices, usdc: USDC, wsol: WSOL });
+    expect(payHeld.map((row) => row.symbol)).toEqual(["SOL", "USDC", "HELD"]);
+    expect(payHeld.find((row) => row.symbol === "SOL")?.usd).toBe(150);
+    expect(payHeld.find((row) => row.symbol === "USDC")?.usd).toBe(2.5);
+    expect(payHeld.some((row) => row.mint === WSOL)).toBe(false);
+    const payPopular = swapPickerPopular({ side: "pay", holdings: payHeld, sol: "1500000000", tokens, prices, usdc: USDC, wsol: WSOL });
+    expect(payPopular.map((row) => row.symbol)).toEqual(["USDT", "$AETHER"]);
+    const receiveHeld = swapPickerHoldings({ side: "receive", sol: "1500000000", tokens, prices, usdc: USDC, wsol: WSOL });
+    expect(receiveHeld.map((row) => row.symbol)).toEqual(["SOL", "USDC", "HELD", "USDT"]);
+    expect(receiveHeld.find((row) => row.symbol === "SOL")?.mint).toBe(WSOL);
+    const receivePopular = swapPickerPopular({ side: "receive", holdings: receiveHeld, sol: "1500000000", tokens, prices, usdc: USDC, wsol: WSOL });
+    expect(receivePopular.map((row) => row.symbol)).toEqual(["$AETHER"]);
+    const unpriced = swapPickerHoldings({
+      side: "pay", sol: "0", tokens: [{ mint: heldMint, symbol: "HELD", amount: "5", decimals: 0 + 9 }], prices: {}, usdc: USDC,
+    });
+    expect(unpriced.find((row) => row.symbol === "HELD")?.usd).toBeNull();
   });
 
   it("reads a price impact and keeps the default slippage at 0.5%", () => {
@@ -247,6 +276,13 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain("activityTitle(item.kind, item.amount)");
     expect(ui).toContain("swapQuoteCopy");
     expect(ui).toContain("receiveMintChoices");
+    expect(ui).toContain("Your tokens");
+    expect(ui).toContain("Popular");
+    expect(ui).toContain("Paste token address");
+    expect(ui).toContain("Token address");
+    expect(ui).not.toContain("Mint address");
+    expect(ui).not.toContain("Add a token by address");
+    expect(ui).not.toContain("Add a mint");
     expect(ui).not.toContain("Receive USDC{solBalance");
     expect(ui).toContain("Try again");
     expect(ui).toContain("sendGate");

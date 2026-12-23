@@ -22,7 +22,7 @@ import { AETHER_MINT, HOLDER_COPY, formatRaw, freeHoldText, freeStatusLine } fro
 import { SolanaSignCard } from "./sign-preview.js";
 import type { SignPreviewJson } from "../shared/solana-preview.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, type MintChoice, type RecipientCheck, type SolanaActivity, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, payMintChoices, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapFlowError, swapQuoteCopy, swapShortMessage, tokenActivity, usdText, usdToRaw,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, USDT_MINT, type MintChoice, type RecipientCheck, type SolanaActivity, type SwapPickerSide, type SwapPickerToken, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, payMintChoices, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapFlowError, swapPickerHoldings, swapPickerPopular, swapQuoteCopy, swapShortMessage, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, isImportedAccount, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
@@ -1542,6 +1542,92 @@ function HolderPerks({ holder, onBack, onSwap }: { holder: HolderCard | { error:
   );
 }
 
+function pickerUsdLabel(row: SwapPickerToken, prices: Record<string, number>): string | null {
+  const key = row.mint === "SOL" || row.symbol === "SOL" ? WSOL : row.mint;
+  const price = prices[key];
+  if (price == null) return null;
+  try { return usdText(BigInt(row.amount || "0"), row.decimals, price); }
+  catch { return null; }
+}
+
+function tokenAddressError(message: string): string {
+  return message.replace(/mint address/gi, "token address").replace(/\bmints?\b/gi, "token");
+}
+
+function SwapPickerRow({ row, prices, current, detail, onPick }: { row: SwapPickerToken; prices: Record<string, number>; current: string; detail: "mint" | "name"; onPick: (mint: string) => void }) {
+  const held = (() => { try { return BigInt(row.amount || "0") > 0n; } catch { return false; } })();
+  const usd = pickerUsdLabel(row, prices);
+  const selected = current === row.mint || (row.symbol === "SOL" && (current === "SOL" || current === WSOL));
+  const subtitle = detail === "name" || row.mint === "SOL" || row.mint === WSOL ? row.name : shortAddr(row.mint);
+  const showBalance = detail === "mint" || held;
+  return (
+    <li class="asset">
+      <button type="button" class={`asset__pick${selected ? " is-current" : ""}`} onClick={() => onPick(row.mint)}>
+        <TokenLogo t={{ symbol: row.symbol, logo: row.mint === AETHER_MINT ? "brand/mark.png" : undefined }} size={36} />
+        <span class="asset__name">{row.symbol}<small>{subtitle}</small></span>
+        {showBalance && (
+          <span class="asset__value">
+            <b class="num">{formatToken(BigInt(row.amount || "0"), row.decimals)}</b>
+            {usd ? <small class="num">{usd}</small> : null}
+          </span>
+        )}
+      </button>
+    </li>
+  );
+}
+
+function SolanaTokenPicker({
+  side, current, holdings, popular, prices, custom, pasteErr, pasting, onCustom, onPaste, onPick, onClose,
+}: {
+  side: SwapPickerSide;
+  current: string;
+  holdings: SwapPickerToken[];
+  popular: SwapPickerToken[];
+  prices: Record<string, number>;
+  custom: string;
+  pasteErr: string | null;
+  pasting: boolean;
+  onCustom: (value: string) => void;
+  onPaste: () => void;
+  onPick: (mint: string) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div class="tray" onClick={onClose}>
+      <div class="tray__sheet" role="dialog" aria-modal="true" aria-label={side === "pay" ? "Pay with" : "Receive"} onClick={(e) => e.stopPropagation()}>
+        <div class="tray__head">
+          <h2>{side === "pay" ? "Pay with" : "Receive"}</h2>
+          <button class="icon-btn" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
+        </div>
+        <h3 class="list-h">Your tokens</h3>
+        {holdings.length > 0
+          ? <ul class="assets" aria-label="Your tokens">{holdings.map((row) => <SwapPickerRow key={row.mint} row={row} prices={prices} current={current} detail="mint" onPick={onPick} />)}</ul>
+          : <p class="muted">No tokens with a balance yet.</p>}
+        {popular.length > 0 && (
+          <>
+            <h3 class="list-h">Popular</h3>
+            <ul class="assets" aria-label="Popular">{popular.map((row) => <SwapPickerRow key={row.mint} row={row} prices={prices} current={current} detail="name" onPick={onPick} />)}</ul>
+          </>
+        )}
+        <div class="swp-pick">
+          <label class="swp__label" for="paste-token">Paste token address</label>
+          <div class="addr-line">
+            <input id="paste-token" class="field input--mono" value={custom} placeholder="Token address" onInput={(e) => onCustom((e.target as HTMLInputElement).value)} />
+            <button type="button" class="btn btn--ghost" disabled={!custom.trim() || pasting} onClick={onPaste}>{pasting ? "…" : "Add"}</button>
+          </div>
+          <p class="muted small">Anyone can create a token with any name — check the address.</p>
+          {pasteErr && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{pasteErr}</span></p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPay, initialReceive }: { index: number; accountId?: string; onBack: () => void; onRefresh?: () => void; initialPay?: string; initialReceive?: string }) {
   const [amount, setAmount] = useState("");
   const [slip, setSlip] = useState(DEFAULT_SLIPPAGE_BPS);
@@ -1559,11 +1645,21 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   const [receive, setReceive] = useState(initialReceive || usdc);
   const [custom, setCustom] = useState("");
   const [added, setAdded] = useState<MintChoice[]>([]);
+  const [picking, setPicking] = useState<SwapPickerSide | null>(null);
+  const [prices, setPrices] = useState<Record<string, number>>({});
+  const [pasteErr, setPasteErr] = useState<string | null>(null);
+  const [pasting, setPasting] = useState(false);
   useEffect(() => {
     let live = true;
     rpc<SolanaOverview>("solanaOverview", { index, accountId }).then((row) => { if (live) setOverview(row); }).catch(() => {});
     return () => { live = false; };
   }, [index, accountId]);
+  useEffect(() => {
+    const mints = [WSOL, usdc, USDT_MINT, AETHER_MINT, ...(overview?.tokens ?? []).filter((row) => row.mint !== "SOL").map((row) => row.mint)];
+    let live = true;
+    rpc<Record<string, number>>("solanaPrices", { mints }).then((row) => { if (live) setPrices(row ?? {}); }).catch(() => {});
+    return () => { live = false; };
+  }, [overview?.tokens.map((row) => row.mint).join("|") ?? "", usdc]);
   useEffect(() => {
     if (!quote) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -1689,13 +1785,41 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
         : quote && !fresh ? "Price expired: refresh"
           : "Review swap";
   const ready = !!quote && fresh && !short && !quoting;
+  const holdings = picking ? swapPickerHoldings({
+    side: picking,
+    sol: overview?.sol ?? "0",
+    tokens: overview?.tokens ?? [],
+    added,
+    prices,
+    usdc,
+    wsol: WSOL,
+  }) : [];
+  const popular = picking ? swapPickerPopular({
+    side: picking,
+    holdings,
+    sol: overview?.sol ?? "0",
+    tokens: overview?.tokens ?? [],
+    prices,
+    usdc,
+    wsol: WSOL,
+  }) : [];
+  const closePicker = () => { setPicking(null); setPasteErr(null); setCustom(""); };
+  const pickToken = (mint: string) => {
+    if (picking === "pay") setPay(mint === WSOL ? "SOL" : mint);
+    else setReceive(mint === "SOL" ? WSOL : mint);
+    closePicker();
+  };
   const addMint = async () => {
+    setPasting(true); setPasteErr(null);
     try {
       const row = await rpc<MintChoice>("solanaAddMint", { accountId, mint: custom.trim() });
       setAdded((have) => have.some((item) => item.mint === row.mint) ? have : [...have, { mint: row.mint, symbol: row.symbol, decimals: row.decimals }]);
-      setReceive(row.mint);
+      if (picking === "pay") setPay(row.mint);
+      else setReceive(row.mint);
       setCustom("");
-    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+      setPicking(null);
+    } catch (e) { setPasteErr(tokenAddressError(e instanceof Error ? e.message : String(e))); }
+    finally { setPasting(false); }
   };
   return (
     <main class="swap-screen">
@@ -1712,14 +1836,11 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
             </div>
             <div class="swp__row">
               <input id="sol-swap" class="swp__amount" inputMode="decimal" autoComplete="off" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-              <label class="swp__token">
+              <button type="button" class="swp__token" aria-label="Token to pay with" aria-haspopup="dialog" aria-expanded={picking === "pay"} onClick={() => { setPasteErr(null); setPicking("pay"); }}>
                 <TokenLogo t={{ symbol: payToken.symbol }} size={22} />
                 <span>{payToken.symbol}</span>
                 <Icon name="chevron" size={14} />
-                <select aria-label="Token to pay with" value={pay} onChange={(e) => setPay((e.target as HTMLSelectElement).value)}>
-                  {payChoices.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
-                </select>
-              </label>
+              </button>
             </div>
           </section>
           <button type="button" class="swp__flip" aria-label="Swap the two tokens" disabled={!canFlip} onClick={flip}><Icon name="swap" size={16} /></button>
@@ -1727,14 +1848,11 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
             <div class="swp__top"><span class="swp__label">You receive</span>{quoting && <span class="swp__bal">Updating…</span>}</div>
             <div class="swp__row">
               <output class={`swp__amount swp__amount--out${copy && !short ? "" : " is-empty"}`}>{quoting && !quote ? <Skeleton w="5ch" /> : quote && !short ? formatToken(BigInt(quote.outAmount), receiveToken.decimals, receiveToken.decimals) : "0"}</output>
-              <label class="swp__token">
+              <button type="button" class="swp__token" aria-label="Token to receive" aria-haspopup="dialog" aria-expanded={picking === "receive"} onClick={() => { setPasteErr(null); setPicking("receive"); }}>
                 <TokenLogo t={{ symbol: receiveToken.symbol }} size={22} />
                 <span>{receiveToken.symbol}</span>
                 <Icon name="chevron" size={14} />
-                <select aria-label="Token to receive" value={receive} onChange={(e) => setReceive((e.target as HTMLSelectElement).value)}>
-                  {choices.map((row) => <option key={row.mint} value={row.mint}>{row.symbol}</option>)}
-                </select>
-              </label>
+              </button>
             </div>
           </section>
         </div>
@@ -1784,11 +1902,6 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
               }
             }} />
             {customSlipErr && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{customSlipErr}</span></p>}
-            <label class="swp__label" for="custom-mint">Add a token by address</label>
-            <div class="addr-line">
-              <input id="custom-mint" class="field input--mono" value={custom} placeholder="Mint address" onInput={(e) => setCustom((e.target as HTMLInputElement).value)} />
-              <button type="button" class="btn btn--ghost" disabled={!custom.trim()} onClick={addMint}>Add</button>
-            </div>
             {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Both of your keys (Ed25519 and Falcon-512) sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit."}</p>}
           </div>
         </More>
@@ -1796,6 +1909,22 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
       <div class="swap-dock swap-dock--one">
         <Btn disabled={!ready} onClick={reviewQuote}>{action}</Btn>
       </div>
+      {picking && (
+        <SolanaTokenPicker
+          side={picking}
+          current={picking === "pay" ? pay : receive}
+          holdings={holdings}
+          popular={popular}
+          prices={prices}
+          custom={custom}
+          pasteErr={pasteErr}
+          pasting={pasting}
+          onCustom={setCustom}
+          onPaste={() => { void addMint(); }}
+          onPick={pickToken}
+          onClose={closePicker}
+        />
+      )}
     </main>
   );
 }
