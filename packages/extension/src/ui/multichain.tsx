@@ -1550,6 +1550,25 @@ function pickerUsdLabel(row: SwapPickerToken, prices: Record<string, number>): s
   catch { return null; }
 }
 
+const UNVERIFIED_NOTE = "Unverified token, check the address before you swap.";
+
+function UnverifiedMark({ side }: { side: SwapPickerSide }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span class={`swp__unverified swp__unverified--${side}`}>
+      <button type="button" class="swp__unverified-btn" aria-label={UNVERIFIED_NOTE} aria-expanded={open}
+        onClick={() => setOpen(true)}
+        onMouseEnter={() => setOpen(true)}
+        onMouseLeave={() => setOpen(false)}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}>
+        ⚠ Unverified
+      </button>
+      {open && <span class="swp__tip" role="tooltip">{UNVERIFIED_NOTE}</span>}
+    </span>
+  );
+}
+
 function SwapPickerRow({ row, prices, current, detail, verified, logo, onPick }: { row: SwapPickerToken; prices: Record<string, number>; current: string; detail: "mint" | "name"; verified: boolean; logo?: string; onPick: (mint: string) => void }) {
   const held = (() => { try { return BigInt(row.amount || "0") > 0n; } catch { return false; } })();
   const usd = pickerUsdLabel(row, prices);
@@ -1903,13 +1922,15 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
             </div>
             <div class="swp__row">
               <input id="sol-swap" class="swp__amount" inputMode="decimal" autoComplete="off" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-              <button type="button" class="swp__token" aria-label="Token to pay with" aria-haspopup="dialog" aria-expanded={picking === "pay"} onClick={() => setPicking("pay")}>
-                <TokenLogo t={{ symbol: payToken.symbol, logo: pay === AETHER_MINT ? "brand/mark.png" : undefined }} size={22} />
-                <span>{payToken.symbol}</span>
-                <Icon name="chevron" size={14} />
-              </button>
+              <span class="swp__pick">
+                <button type="button" class="swp__token" aria-label="Token to pay with" aria-haspopup="dialog" aria-expanded={picking === "pay"} onClick={() => setPicking("pay")}>
+                  <TokenLogo t={{ symbol: payToken.symbol, logo: pay === AETHER_MINT ? "brand/mark.png" : undefined }} size={22} />
+                  <span>{payToken.symbol}</span>
+                  <Icon name="chevron" size={14} />
+                </button>
+                {!swapTokenVerified(pay, usdc) && <UnverifiedMark side="pay" />}
+              </span>
             </div>
-            {!swapTokenVerified(pay, usdc) && <p class="swp__unverified">Unverified token, check the address before you swap.</p>}
           </section>
           <button type="button" class="swp__flip" aria-label="Swap the two tokens" disabled={!canFlip} onClick={flip}><Icon name="swap" size={16} /></button>
           <section class="swp__card swp__card--get">
@@ -1921,13 +1942,15 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
             </div>
             <div class="swp__row">
               <output class={`swp__amount swp__amount--out${copy && !short ? "" : " is-empty"}`}>{quoting && !quote ? <Skeleton w="5ch" /> : quote && !short ? formatToken(BigInt(quote.outAmount), receiveToken.decimals, receiveToken.decimals) : "0"}</output>
-              <button type="button" class="swp__token" aria-label="Token to receive" aria-haspopup="dialog" aria-expanded={picking === "receive"} onClick={() => setPicking("receive")}>
-                <TokenLogo t={{ symbol: receiveToken.symbol, logo: receive === AETHER_MINT ? "brand/mark.png" : undefined }} size={22} />
-                <span>{receiveToken.symbol}</span>
-                <Icon name="chevron" size={14} />
-              </button>
+              <span class="swp__pick">
+                <button type="button" class="swp__token" aria-label="Token to receive" aria-haspopup="dialog" aria-expanded={picking === "receive"} onClick={() => setPicking("receive")}>
+                  <TokenLogo t={{ symbol: receiveToken.symbol, logo: receive === AETHER_MINT ? "brand/mark.png" : undefined }} size={22} />
+                  <span>{receiveToken.symbol}</span>
+                  <Icon name="chevron" size={14} />
+                </button>
+                {!swapTokenVerified(receive, usdc) && <UnverifiedMark side="receive" />}
+              </span>
             </div>
-            {!swapTokenVerified(receive, usdc) && <p class="swp__unverified">Unverified token, check the address before you swap.</p>}
           </section>
         </div>
         {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{swapShortMessage(pay, payBalance, payToken.symbol)}</span></p>}

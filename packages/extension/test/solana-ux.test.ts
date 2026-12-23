@@ -290,7 +290,9 @@ describe("solana send and quote decisions", () => {
     expect(ui).toContain("Search token or paste address");
     expect(ui).toContain("No tokens found");
     expect(ui).toContain("Unverified");
+    expect(ui).toContain("⚠ Unverified");
     expect(ui).toContain("Unverified token, check the address before you swap.");
+    expect(ui).toContain("UnverifiedMark");
     expect(ui).not.toContain("Paste CA");
     expect(ui).not.toContain("Paste token address");
     expect(ui).not.toContain("Anyone can create a token with any name, check the address.");

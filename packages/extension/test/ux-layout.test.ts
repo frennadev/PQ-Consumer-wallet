@@ -25,10 +25,14 @@ describe("pre-vault swap and empty SOL wording", () => {
     expect(ui).not.toContain("Not enough SOL. Keep a little in the vault for network rent.");
   });
 
-  it("keeps token search in the sheet and the unverified line on the swap card", () => {
+  it("keeps token search in the sheet and a compact unverified label under the token button", () => {
     expect(ui).toContain('placeholder="Search token or paste address"');
     expect(ui).toContain("No tokens found");
+    expect(ui).toContain("⚠ Unverified");
     expect(ui).toContain("Unverified token, check the address before you swap.");
+    expect(ui).toContain('class="swp__pick"');
+    expect(ui).not.toContain('class="swp__unverified">Unverified token');
+    expect(styles).toContain(".swp__pick");
     expect(styles).not.toContain("padding-bottom: 128px");
     expect(styles).not.toContain(".swp__ca {");
     expect(ui).not.toContain("Paste CA");
