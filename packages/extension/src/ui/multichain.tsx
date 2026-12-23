@@ -22,7 +22,7 @@ import { AETHER_MINT, HOLDER_COPY, formatRaw, freeHoldText, freeStatusLine } fro
 import { SolanaSignCard } from "./sign-preview.js";
 import type { SignPreviewJson } from "../shared/solana-preview.js";
 import {
-  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, USDT_MINT, type MintChoice, type RecipientCheck, type SolanaActivity, type SwapPickerSide, type SwapPickerToken, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, parseSwapTokenAddress, payMintChoices, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapFlowError, swapPickerChips, swapPickerHoldings, swapQuoteCopy, swapShortMessage, swapSideMint, tokenActivity, usdText, usdToRaw,
+  DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, USDT_MINT, type MintChoice, type RecipientCheck, type SolanaActivity, type SwapPickerSide, type SwapPickerToken, activityTitle, bundledSymbolsIn, canCloseTokenAccount, canSwapToken, classifyRecipient, filterSwapPicker, formatImpact, formatToken, historyForToken, maxUsdText, parseDecimal, parseSwapTokenAddress, payMintChoices, priceImpactLevel, quoteFresh, receiveMintChoices, recentTokenSymbols, routeLabel, sendGate, solscanToken, swapFlowError, swapPickerCatalog, swapPickerChips, swapPickerHoldings, swapQuoteCopy, swapShortMessage, swapSideMint, swapTokenVerified, tokenActivity, usdText, usdToRaw,
 } from "../shared/solana-ux.js";
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, isImportedAccount, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
@@ -1550,21 +1550,37 @@ function pickerUsdLabel(row: SwapPickerToken, prices: Record<string, number>): s
   catch { return null; }
 }
 
-function tokenAddressError(message: string): string {
-  return message.replace(/mint address/gi, "token address").replace(/\bmints?\b/gi, "token");
+const UNVERIFIED_NOTE = "Unverified token, check the address before you swap.";
+
+function UnverifiedMark({ side }: { side: SwapPickerSide }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span class={`swp__unverified swp__unverified--${side}`}>
+      <button type="button" class="swp__unverified-btn" aria-label={UNVERIFIED_NOTE} aria-expanded={open}
+        onClick={() => setOpen(true)}
+        onMouseEnter={() => setOpen(true)}
+        onMouseLeave={() => setOpen(false)}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}>
+        ⚠ Unverified
+      </button>
+      {open && <span class="swp__tip" role="tooltip">{UNVERIFIED_NOTE}</span>}
+    </span>
+  );
 }
 
-function SwapPickerRow({ row, prices, current, detail, onPick }: { row: SwapPickerToken; prices: Record<string, number>; current: string; detail: "mint" | "name"; onPick: (mint: string) => void }) {
+function SwapPickerRow({ row, prices, current, detail, verified, logo, onPick }: { row: SwapPickerToken; prices: Record<string, number>; current: string; detail: "mint" | "name"; verified: boolean; logo?: string; onPick: (mint: string) => void }) {
   const held = (() => { try { return BigInt(row.amount || "0") > 0n; } catch { return false; } })();
   const usd = pickerUsdLabel(row, prices);
   const selected = current === row.mint || (row.symbol === "SOL" && (current === "SOL" || current === WSOL));
-  const subtitle = detail === "name" || row.mint === "SOL" || row.mint === WSOL ? row.name : shortAddr(row.mint);
+  const subtitle = detail === "name" ? `${row.name} · ${row.mint === "SOL" || row.mint === WSOL ? "Solana" : shortAddr(row.mint)}` : row.mint === "SOL" || row.mint === WSOL ? row.name : shortAddr(row.mint);
   const showBalance = detail === "mint" || held;
+  const mark = logo || (row.mint === AETHER_MINT ? "brand/mark.png" : undefined);
   return (
     <li class="asset">
       <button type="button" class={`asset__pick${selected ? " is-current" : ""}`} onClick={() => onPick(row.mint)}>
-        <TokenLogo t={{ symbol: row.symbol, logo: row.mint === AETHER_MINT ? "brand/mark.png" : undefined }} size={36} />
-        <span class="asset__name">{row.symbol}<small>{subtitle}</small></span>
+        <TokenLogo t={{ symbol: row.symbol, logo: mark }} size={36} />
+        <span class="asset__name">{row.symbol}{verified ? null : <span class="swp__tag">Unverified</span>}<small>{subtitle}</small></span>
         {showBalance && (
           <span class="asset__value">
             <b class="num">{formatToken(BigInt(row.amount || "0"), row.decimals)}</b>
@@ -1581,50 +1597,139 @@ async function readClipboardText(): Promise<string | null> {
   catch { return null; }
 }
 
-function PasteCaToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
-  return (
-    <button type="button" class={`swp__paste${on ? " is-on" : ""}`} aria-pressed={on} onClick={onToggle}>Paste CA</button>
-  );
-}
-
 function SolanaTokenPicker({
-  side, current, chips, holdings, prices, onPick, onClose,
+  side, current, chips, holdings, prices, usdc, accountId, onPick, onClose,
 }: {
   side: SwapPickerSide;
   current: string;
-  chips: { mint: string; symbol: string }[];
+  chips: { mint: string; symbol: string; name: string; decimals: number }[];
   holdings: SwapPickerToken[];
   prices: Record<string, number>;
-  onPick: (mint: string) => void;
+  usdc: string;
+  accountId: string;
+  onPick: (row: { mint: string; symbol: string; decimals: number; name: string; logo?: string }) => void;
   onClose: () => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [remote, setRemote] = useState<SwapPickerToken[]>([]);
+  const [logos, setLogos] = useState<Record<string, string>>({});
+  const [resolved, setResolved] = useState<SwapPickerToken | null>(null);
+  const [looking, setLooking] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const seq = useRef(0);
+  const catalog = swapPickerCatalog(holdings, chips);
+  const parsed = parseSwapTokenAddress(query);
+  const local = parsed.kind === "address" ? [] : filterSwapPicker(query, catalog);
+  const results = (() => {
+    const seen = new Set(local.map((row) => row.mint));
+    const extra = remote.filter((row) => !seen.has(row.mint) && !(row.mint === WSOL && seen.has("SOL")));
+    return [...local, ...extra];
+  })();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } };
     document.addEventListener("keydown", onKey);
+    searchRef.current?.focus();
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+  useEffect(() => {
+    const id = ++seq.current;
+    setResolved(null);
+    setRemote([]);
+    setSearched(false);
+    if (parsed.kind === "empty") { setLooking(false); return; }
+    if (parsed.kind !== "address") {
+      const needle = query.trim();
+      if (needle.length < 2) { setLooking(false); setSearched(true); return; }
+      setLooking(true);
+      const timer = window.setTimeout(() => {
+        void rpc<{ mint: string; symbol: string; name: string; decimals: number; logo?: string }[]>("solanaTokenSearch", { query: needle }).then((rows) => {
+          if (id !== seq.current) return;
+          const next = (rows ?? []).map((row) => ({ mint: swapSideMint(side, row.mint === WSOL ? "SOL" : row.mint, WSOL), symbol: row.symbol, name: row.name, decimals: row.decimals, amount: "0", usd: null }));
+          setRemote(next);
+          setLogos((have) => {
+            const copy = { ...have };
+            for (const row of rows ?? []) if (row.logo) copy[row.mint] = row.logo;
+            return copy;
+          });
+          setLooking(false);
+          setSearched(true);
+        }).catch(() => { if (id === seq.current) { setRemote([]); setLooking(false); setSearched(true); } });
+      }, 220);
+      return () => window.clearTimeout(timer);
+    }
+    const address = parsed.address;
+    const known = catalog.find((row) => row.mint === address || (address === WSOL && (row.mint === "SOL" || row.mint === WSOL)) || (address === "SOL" && row.symbol === "SOL"));
+    if (known) {
+      setResolved(known);
+      setLooking(false);
+      setSearched(true);
+      return;
+    }
+    setLooking(true);
+    void rpc<MintChoice>("solanaAddMint", { accountId, mint: address }).then(async (row) => {
+      if (id !== seq.current) return;
+      let name = row.symbol;
+      try {
+        const hits = await rpc<{ mint: string; name: string; logo?: string }[]>("solanaTokenSearch", { query: address });
+        const hit = hits.find((item) => item.mint === address);
+        if (hit?.name) name = hit.name;
+        if (hit?.logo) setLogos((have) => ({ ...have, [row.mint]: hit.logo! }));
+      } catch { /* the symbol is enough */ }
+      if (id !== seq.current) return;
+      setResolved({ mint: swapSideMint(side, row.mint === WSOL ? "SOL" : row.mint, WSOL), symbol: row.symbol, name, decimals: row.decimals, amount: "0", usd: null });
+      setLooking(false);
+      setSearched(true);
+    }).catch(() => {
+      if (id !== seq.current) return;
+      setResolved(null);
+      setLooking(false);
+      setSearched(true);
+    });
+  }, [query, side, accountId]);
+  const pick = (row: SwapPickerToken) => onPick({ mint: row.mint, symbol: row.symbol, decimals: row.decimals, name: row.name, logo: logos[row.mint] });
+  const searching = query.trim() !== "";
+  const addressMiss = parsed.kind === "address" && searched && !looking && !resolved;
+  const textMiss = parsed.kind !== "address" && searching && searched && !looking && results.length === 0;
   return (
     <div class="tray" onClick={onClose}>
-      <div class="tray__sheet" role="dialog" aria-modal="true" aria-label={side === "pay" ? "Pay with" : "Receive"} onClick={(e) => e.stopPropagation()}>
+      <div class="tray__sheet" role="dialog" aria-modal="true" aria-label="Select token" onClick={(e) => e.stopPropagation()}>
+        <div class="swp__search">
+          <input ref={searchRef} value={query} placeholder="Search token or paste address" spellcheck={false} autoCapitalize="off" autoComplete="off" aria-label="Search token or paste address"
+            onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
+          {query && <button type="button" class="swp__clear" aria-label="Clear search" onClick={() => { setQuery(""); searchRef.current?.focus(); }}><Icon name="x" size={14} /></button>}
+        </div>
         <div class="tray__head">
-          <h2>{side === "pay" ? "Pay with" : "Receive"}</h2>
+          <h2>Select token</h2>
           <button class="icon-btn" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
         </div>
-        <div class="swp__chips" role="list" aria-label="Quick picks">
-          {chips.map((row) => {
-            const selected = current === row.mint || (row.symbol === "SOL" && (current === "SOL" || current === WSOL));
-            return (
-              <button type="button" key={row.mint} class={`swp__chip${selected ? " is-on" : ""}`} onClick={() => onPick(row.mint)}>
-                <TokenLogo t={{ symbol: row.symbol, logo: row.symbol === "$AETHER" ? "brand/mark.png" : undefined }} size={18} />
-                {row.symbol}
-              </button>
-            );
-          })}
-        </div>
-        <h3 class="list-h">Your tokens</h3>
-        {holdings.length > 0
-          ? <ul class="assets" aria-label="Your tokens">{holdings.map((row) => <SwapPickerRow key={row.mint} row={row} prices={prices} current={current} detail="mint" onPick={onPick} />)}</ul>
-          : <p class="muted">No tokens with a balance yet.</p>}
+        {!searching && (
+          <div class="swp__chips" role="list" aria-label="Quick picks">
+            {chips.map((row) => {
+              const selected = current === row.mint || (row.symbol === "SOL" && (current === "SOL" || current === WSOL));
+              return (
+                <button type="button" key={row.mint} class={`swp__chip${selected ? " is-on" : ""}`} onClick={() => pick({ ...row, amount: "0", usd: null })}>
+                  <TokenLogo t={{ symbol: row.symbol, logo: row.symbol === "$AETHER" ? "brand/mark.png" : undefined }} size={18} />
+                  {row.symbol}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {!searching && <h3 class="list-h">Your tokens</h3>}
+        {!searching && (holdings.length > 0
+          ? <ul class="assets" aria-label="Your tokens">{holdings.map((row) => <SwapPickerRow key={row.mint} row={row} prices={prices} current={current} detail="mint" verified={swapTokenVerified(row.mint, usdc)} logo={logos[row.mint]} onPick={(mint) => { const row = holdings.find((item) => item.mint === mint); if (row) pick(row); }} />)}</ul>
+          : <p class="muted">No tokens with a balance yet.</p>)}
+        {searching && resolved && (
+          <ul class="assets" aria-label="Search results">
+            <SwapPickerRow row={resolved} prices={prices} current={current} detail="name" verified={swapTokenVerified(resolved.mint, usdc)} logo={logos[resolved.mint]} onPick={() => pick(resolved)} />
+          </ul>
+        )}
+        {searching && parsed.kind !== "address" && results.length > 0 && (
+          <ul class="assets" aria-label="Search results">{results.map((row) => <SwapPickerRow key={row.mint} row={row} prices={prices} current={current} detail="name" verified={swapTokenVerified(row.mint, usdc)} logo={logos[row.mint] || logos[row.symbol === "SOL" ? WSOL : row.mint]} onPick={() => pick(row)} />)}</ul>
+        )}
+        {searching && looking && results.length === 0 && !resolved && <p class="muted small">Looking up token…</p>}
+        {(addressMiss || textMiss) && <p class="swp__empty">No tokens found</p>}
       </div>
     </div>
   );
@@ -1648,13 +1753,6 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   const [added, setAdded] = useState<MintChoice[]>([]);
   const [picking, setPicking] = useState<SwapPickerSide | null>(null);
   const [prices, setPrices] = useState<Record<string, number>>({});
-  const [pasteCa, setPasteCa] = useState<SwapPickerSide | null>(null);
-  const [pasteText, setPasteText] = useState("");
-  const [pasteErr, setPasteErr] = useState<string | null>(null);
-  const [pasteHint, setPasteHint] = useState<string | null>(null);
-  const [pasting, setPasting] = useState(false);
-  const pasteSeq = useRef(0);
-  const pasteTimer = useRef<number | null>(null);
   useEffect(() => {
     let live = true;
     rpc<SolanaOverview>("solanaOverview", { index, accountId }).then((row) => { if (live) setOverview(row); }).catch(() => {});
@@ -1780,11 +1878,6 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   const canFlip = payable(flipPay);
   const flip = () => {
     if (!canFlip) return;
-    if (pasteTimer.current != null) { clearTimeout(pasteTimer.current); pasteTimer.current = null; }
-    setPasteCa(null);
-    setPasteText("");
-    setPasteErr(null);
-    setPasteHint(null);
     setReceive(pay === "SOL" ? WSOL : pay);
     setPay(flipPay);
     setAmount("");
@@ -1807,69 +1900,12 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
   }) : [];
   const chips = picking ? swapPickerChips(picking, usdc, WSOL) : [];
   const closePicker = () => { setPicking(null); };
-  const stopPaste = () => {
-    if (pasteTimer.current != null) { clearTimeout(pasteTimer.current); pasteTimer.current = null; }
-    setPasteCa(null); setPasteText(""); setPasteErr(null); setPasteHint(null);
-  };
-  const pickToken = (mint: string) => {
+  const pickToken = (row: { mint: string; symbol: string; decimals: number }) => {
+    const mint = row.mint === WSOL && picking === "pay" ? "SOL" : row.mint;
+    setAdded((have) => have.some((item) => item.mint === row.mint || item.mint === mint) ? have : [...have, { mint: mint === "SOL" ? WSOL : mint, symbol: row.symbol, decimals: row.decimals }]);
     if (picking === "pay") setPay(swapSideMint("pay", mint, WSOL));
-    else setReceive(swapSideMint("receive", mint, WSOL));
+    else setReceive(swapSideMint("receive", mint === "SOL" ? WSOL : mint, WSOL));
     closePicker();
-  };
-  const applyPaste = async (side: SwapPickerSide, raw: string) => {
-    const parsed = parseSwapTokenAddress(raw);
-    if (parsed.kind === "empty") { setPasteErr(null); return; }
-    if (parsed.kind === "invalid") { setPasteErr(parsed.error); return; }
-    const id = ++pasteSeq.current;
-    setPasting(true); setPasteErr(null); setPasteHint(null);
-    try {
-      const known = [...payMintChoices(usdc, overview?.tokens ?? [], added), ...receiveMintChoices(usdc, WSOL, overview?.tokens ?? [], added)]
-        .find((row) => row.mint === parsed.address || (parsed.address === WSOL && (row.mint === "SOL" || row.mint === WSOL)));
-      const row = known ?? await rpc<MintChoice>("solanaAddMint", { accountId, mint: parsed.address });
-      if (id !== pasteSeq.current) return;
-      setAdded((have) => have.some((item) => item.mint === row.mint) ? have : [...have, { mint: row.mint, symbol: row.symbol, decimals: row.decimals }]);
-      if (side === "pay") setPay(swapSideMint("pay", row.mint === WSOL ? "SOL" : row.mint, WSOL));
-      else setReceive(swapSideMint("receive", row.mint === "SOL" ? WSOL : row.mint, WSOL));
-      stopPaste();
-    } catch (e) {
-      if (id !== pasteSeq.current) return;
-      setPasteErr(tokenAddressError(e instanceof Error ? e.message : String(e)));
-    } finally {
-      if (id === pasteSeq.current) setPasting(false);
-    }
-  };
-  const startPaste = async (side: SwapPickerSide) => {
-    if (pasteCa === side) { stopPaste(); return; }
-    setPicking(null);
-    setPasteCa(side);
-    setPasteText("");
-    setPasteErr(null);
-    setPasteHint(null);
-    const clip = await readClipboardText();
-    if (clip == null) { setPasteHint("Paste with Ctrl+V"); return; }
-    if (!clip) return;
-    setPasteText(clip);
-    await applyPaste(side, clip);
-  };
-  const onPasteInput = (side: SwapPickerSide, value: string, fromPaste = false) => {
-    setPasteText(value);
-    setPasteHint(null);
-    if (pasteTimer.current != null) { clearTimeout(pasteTimer.current); pasteTimer.current = null; }
-    const parsed = parseSwapTokenAddress(value);
-    if (parsed.kind === "address") { setPasteErr(null); void applyPaste(side, value); return; }
-    if (parsed.kind !== "invalid") { setPasteErr(null); return; }
-    if (fromPaste) { setPasteErr(parsed.error); return; }
-    setPasteErr(null);
-    pasteTimer.current = window.setTimeout(() => {
-      pasteTimer.current = null;
-      const again = parseSwapTokenAddress(value);
-      if (again.kind === "invalid") setPasteErr(again.error);
-    }, 350);
-  };
-  const onPasteBlur = (value: string) => {
-    if (pasteTimer.current != null) { clearTimeout(pasteTimer.current); pasteTimer.current = null; }
-    const parsed = parseSwapTokenAddress(value);
-    if (parsed.kind === "invalid") setPasteErr(parsed.error);
   };
   return (
     <main class="swap-screen">
@@ -1882,28 +1918,19 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
               <span class="swp__bal">
                 {balanceText != null ? <>Balance {balanceText}</> : <Skeleton w="6ch" />}
                 {overview && payBalance > 0n && <button type="button" class="swp__max" onClick={() => setAmount(formatToken(payBalance, payToken.decimals, payToken.decimals).replace(/,/g, ""))}>Max</button>}
-                <PasteCaToggle on={pasteCa === "pay"} onToggle={() => { void startPaste("pay"); }} />
               </span>
             </div>
             <div class="swp__row">
               <input id="sol-swap" class="swp__amount" inputMode="decimal" autoComplete="off" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-              {pasteCa === "pay" ? (
-                <input class="swp__ca" value={pasteText} placeholder="Paste token address" spellcheck={false} autoCapitalize="off" autoComplete="off" autoFocus aria-label="Paste token address" disabled={pasting}
-                  onInput={(e) => onPasteInput("pay", (e.target as HTMLInputElement).value)}
-                  onBlur={(e) => onPasteBlur((e.target as HTMLInputElement).value)}
-                  onPaste={(e) => { const text = e.clipboardData?.getData("text") ?? ""; if (text) { e.preventDefault(); onPasteInput("pay", text.trim(), true); } }}
-                  onClick={() => { if (!pasteText) void readClipboardText().then((clip) => { if (clip) onPasteInput("pay", clip, true); else setPasteHint("Paste with Ctrl+V"); }); }} />
-              ) : (
-                <button type="button" class="swp__token" aria-label="Token to pay with" aria-haspopup="dialog" aria-expanded={picking === "pay"} onClick={() => { stopPaste(); setPicking("pay"); }}>
+              <span class="swp__pick">
+                <button type="button" class="swp__token" aria-label="Token to pay with" aria-haspopup="dialog" aria-expanded={picking === "pay"} onClick={() => setPicking("pay")}>
                   <TokenLogo t={{ symbol: payToken.symbol, logo: pay === AETHER_MINT ? "brand/mark.png" : undefined }} size={22} />
                   <span>{payToken.symbol}</span>
                   <Icon name="chevron" size={14} />
                 </button>
-              )}
+                {!swapTokenVerified(pay, usdc) && <UnverifiedMark side="pay" />}
+              </span>
             </div>
-            {pasteCa === "pay" && <p class="muted small">Anyone can create a token with any name, check the address.</p>}
-            {pasteCa === "pay" && pasteHint && <p class="muted small">{pasteHint}</p>}
-            {pasteCa === "pay" && pasteErr && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{pasteErr}</span></p>}
           </section>
           <button type="button" class="swp__flip" aria-label="Swap the two tokens" disabled={!canFlip} onClick={flip}><Icon name="swap" size={16} /></button>
           <section class="swp__card swp__card--get">
@@ -1911,28 +1938,19 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
               <span class="swp__label">You receive</span>
               <span class="swp__bal">
                 {quoting && <>Updating…</>}
-                <PasteCaToggle on={pasteCa === "receive"} onToggle={() => { void startPaste("receive"); }} />
               </span>
             </div>
             <div class="swp__row">
               <output class={`swp__amount swp__amount--out${copy && !short ? "" : " is-empty"}`}>{quoting && !quote ? <Skeleton w="5ch" /> : quote && !short ? formatToken(BigInt(quote.outAmount), receiveToken.decimals, receiveToken.decimals) : "0"}</output>
-              {pasteCa === "receive" ? (
-                <input class="swp__ca" value={pasteText} placeholder="Paste token address" spellcheck={false} autoCapitalize="off" autoComplete="off" autoFocus aria-label="Paste token address" disabled={pasting}
-                  onInput={(e) => onPasteInput("receive", (e.target as HTMLInputElement).value)}
-                  onBlur={(e) => onPasteBlur((e.target as HTMLInputElement).value)}
-                  onPaste={(e) => { const text = e.clipboardData?.getData("text") ?? ""; if (text) { e.preventDefault(); onPasteInput("receive", text.trim(), true); } }}
-                  onClick={() => { if (!pasteText) void readClipboardText().then((clip) => { if (clip) onPasteInput("receive", clip, true); else setPasteHint("Paste with Ctrl+V"); }); }} />
-              ) : (
-                <button type="button" class="swp__token" aria-label="Token to receive" aria-haspopup="dialog" aria-expanded={picking === "receive"} onClick={() => { stopPaste(); setPicking("receive"); }}>
+              <span class="swp__pick">
+                <button type="button" class="swp__token" aria-label="Token to receive" aria-haspopup="dialog" aria-expanded={picking === "receive"} onClick={() => setPicking("receive")}>
                   <TokenLogo t={{ symbol: receiveToken.symbol, logo: receive === AETHER_MINT ? "brand/mark.png" : undefined }} size={22} />
                   <span>{receiveToken.symbol}</span>
                   <Icon name="chevron" size={14} />
                 </button>
-              )}
+                {!swapTokenVerified(receive, usdc) && <UnverifiedMark side="receive" />}
+              </span>
             </div>
-            {pasteCa === "receive" && <p class="muted small">Anyone can create a token with any name, check the address.</p>}
-            {pasteCa === "receive" && pasteHint && <p class="muted small">{pasteHint}</p>}
-            {pasteCa === "receive" && pasteErr && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{pasteErr}</span></p>}
           </section>
         </div>
         {short && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{swapShortMessage(pay, payBalance, payToken.symbol)}</span></p>}
@@ -1995,6 +2013,8 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
           chips={chips}
           holdings={holdings}
           prices={prices}
+          usdc={usdc}
+          accountId={accountId}
           onPick={pickToken}
           onClose={closePicker}
         />
