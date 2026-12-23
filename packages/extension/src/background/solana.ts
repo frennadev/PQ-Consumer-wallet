@@ -1595,8 +1595,9 @@ async function finishHold(preview: SolanaPreview, bytesOrBuild: Uint8Array | (()
   preview.actionsFree = perk?.actionsFree === true;
   preview.supplyKnown = perk?.supplyKnown === true;
   preview.signPreview = await signPreviewOf(preview.address, reviewed.bytes);
-  if (preview.actionsFree && !preview.lines.some((line) => line.label === HOLDER_COPY.freeFee)) {
-    preview.lines.push({ label: HOLDER_COPY.freeFee, value: "FREE" });
+  const freeLine = displayedSwapFee(true, null);
+  if (preview.actionsFree && freeLine && !preview.lines.some((line) => line.label === freeLine.label && line.value === freeLine.value)) {
+    preview.lines.push(freeLine);
   }
   if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();

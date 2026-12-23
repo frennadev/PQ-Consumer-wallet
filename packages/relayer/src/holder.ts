@@ -75,7 +75,7 @@ export interface HolderView {
   sponsoredToday: number;
   sponsoredRemaining: number | null;
   remainingLine: string | null;
-  /** Strictly more than 0.5% of supply. Every Aetherbase fee on a wallet action is waived. */
+  /** At least 0.5% of supply. Every Aetherbase fee on a wallet action is waived. */
   actionsFree: boolean;
   /** False when the supply read failed and no cached supply is available. */
   supplyKnown: boolean;

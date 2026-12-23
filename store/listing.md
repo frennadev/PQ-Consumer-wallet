@@ -31,7 +31,7 @@ Key features:
 - Optional Solana test network modes for trying ML-DSA-44 signatures with test SOL.
 
 Fees and sponsorship:
-- Solana swaps include an AetherBase fee of 0.8%, paid to the AetherBase fee wallet (BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG). It drops to 0.5%, 0.25% or 0% if your wallet holds at least 0.1%, 0.5% or 1% of the $AETHER supply.
+- Solana swaps include an AetherBase fee of 0.8%, paid to the AetherBase fee wallet (BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG). It drops to 0.5% if your wallet holds at least 0.1% of the $AETHER supply. Hold 0.5% of $AETHER and every swap and transaction is free.
 - The fee applies to swaps made in the wallet and to swaps made on jup.ag while AetherBase is connected. In the wallet, the quote shows the fee percentage and amount. On jup.ag, the approval window shows the fee percentage. Both appear before you sign.
 - AetherBase adds no fee to Starknet swaps. AVNU, which runs them, takes its own fee, and it is shown in the quote.
 - AetherBase charges no fee to send or receive.
