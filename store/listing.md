@@ -25,6 +25,7 @@ AetherBase is a self-custodial post-quantum crypto wallet for Solana and Starkne
 
 Key features:
 - Solana post-quantum vaults secured by hybrid Ed25519 + Falcon-512 signatures, with SOL and SPL token sends, built-in swaps, and dApp connections. A vault is a new address that you move funds into.
+- Import an existing Solana wallet from its private key or 12 or 24 recovery words and keep its address. An imported wallet is not post-quantum and pays its own Solana network fees. You can move its funds into a vault at any time.
 - Starknet accounts with hybrid ECDSA + Falcon-512 signing. An existing account can be upgraded and keeps its address.
 - Unified Solana and Starknet portfolio balance on the home screen.
 - Pre-sign preview for Solana dApp transactions, showing simulated SOL and token balance changes before you approve. If a request cannot be simulated, the wallet tells you.
