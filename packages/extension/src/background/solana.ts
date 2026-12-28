@@ -29,7 +29,7 @@ import {
 } from "../shared/solana-ux.js";
 import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeInRequest, assembleHopInstructions, closeHopWsol, combinedPriceImpact, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, displayedSwapFee, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, hopRouteInstructions, hopSetupInstructions, hopSwapInstructions, hopVaultLegs, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDG_MINT, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeInRequest, assembleHopInstructions, closeHopWsol, combinedPriceImpact, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, displayedSwapFee, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, hopRouteInstructions, hopSetupInstructions, hopSwapInstructions, hopVaultLegs, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutRepeatedAtaCreates, withoutVaultAtaCreates, CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDG_MINT, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 import { HOLDER_COPY, cachedHolderProof, clearHolderCache, fetchHolderStatus, holderSwapFeeBps, type HolderView } from "./holder.js";
 import { priceMintBatches, readPriceBatch } from "../shared/solana-prices.js";
 
@@ -1594,7 +1594,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
       const close = openedWsol ? closeHopWsol(overview.address, overview.address) : null;
       const firstSetup = hopSetupInstructions(firstRoute);
       const firstSwap = hopSwapInstructions(firstRoute);
-      const secondSwap = hopRouteInstructions(secondRoute);
+      const secondSwap = withoutRepeatedAtaCreates([...firstSetup, ...firstSwap], hopRouteInstructions(secondRoute));
       inner = [...firstSetup, secondRoute.tokenLedgerInstruction, ...firstSwap, ...secondSwap, ...(close ? [close] : [])];
       hopLegs = hopVaultLegs(
         withoutVaultAtaCreates(overview.address, firstSetup),

@@ -102,16 +102,27 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
 
 const ATA_CREATE = new Set([0, 1]);
 
+function createdAta(ix: JupiterInstruction): string | null {
+  if (ix.programId !== ATA_PROGRAM) return null;
+  const data = fromB64(ix.data);
+  if (data.length !== 1 || !ATA_CREATE.has(data[0])) return null;
+  return ix.accounts[1]?.pubkey ?? null;
+}
+
 /** ATA creates inside a route whose payer is the vault. The vault account has data, so it cannot pay rent. */
 export function vaultPaidAtaOpens(vault: string, inner: JupiterInstruction[]): { ata: string; owner: string; mint: string; tokenProgram: string; idempotent: boolean }[] {
   const out: { ata: string; owner: string; mint: string; tokenProgram: string; idempotent: boolean }[] = [];
+  const seen = new Set<string>();
   for (const ix of inner) {
     if (ix.programId !== ATA_PROGRAM) continue;
     const data = fromB64(ix.data);
     if (data.length !== 1 || !ATA_CREATE.has(data[0])) continue;
     if (ix.accounts.length < 6 || ix.accounts[0]?.pubkey !== vault) continue;
+    const ata = ix.accounts[1].pubkey;
+    if (seen.has(ata)) continue;
+    seen.add(ata);
     out.push({
-      ata: ix.accounts[1].pubkey,
+      ata,
       owner: ix.accounts[2].pubkey,
       mint: ix.accounts[3].pubkey,
       tokenProgram: ix.accounts[5].pubkey,
@@ -119,6 +130,18 @@ export function vaultPaidAtaOpens(vault: string, inner: JupiterInstruction[]): {
     });
   }
   return out;
+}
+
+/** Drop a later create of an account an earlier instruction already opens. */
+export function withoutRepeatedAtaCreates(earlier: JupiterInstruction[], later: JupiterInstruction[]): JupiterInstruction[] {
+  const seen = new Set(earlier.map(createdAta).filter((ata): ata is string => !!ata));
+  return later.filter((ix) => {
+    const ata = createdAta(ix);
+    if (!ata) return true;
+    if (seen.has(ata)) return false;
+    seen.add(ata);
+    return true;
+  });
 }
 
 /** Drop a non-idempotent create that this transaction already ran. An idempotent create stays and no-ops. */
@@ -1026,11 +1049,12 @@ export function hopRouteInstructions(body: JupiterSwapInstructions): JupiterInst
  */
 export function assembleHopInstructions(first: JupiterSwapInstructions, second: JupiterSwapInstructions, close?: JupiterInstruction | null): JupiterInstruction[] {
   if (!second.tokenLedgerInstruction) throw new Error("Jupiter did not return a route for this pair.");
+  const firstSetup = hopSetupInstructions(first);
   const instructions = [
-    ...hopSetupInstructions(first),
+    ...firstSetup,
     second.tokenLedgerInstruction,
     ...hopSwapInstructions(first),
-    ...hopRouteInstructions(second),
+    ...withoutRepeatedAtaCreates(firstSetup, hopRouteInstructions(second)),
   ];
   if (close) instructions.push(close);
   return instructions;

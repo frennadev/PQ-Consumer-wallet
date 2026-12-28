@@ -5,7 +5,7 @@ import {
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaRpcFromBuild } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, b58encode, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDC_MINT, USDG_MINT, USDT_MINT, aetherFeeLine, assembleHopInstructions, combinedPriceImpact, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, hopSwapLegs, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDC_MINT, USDG_MINT, USDT_MINT, aetherFeeLine, assembleHopInstructions, combinedPriceImpact, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, hopSwapLegs, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutRepeatedAtaCreates, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -152,6 +152,36 @@ describe("Solana swap transaction", () => {
     expect(vaultPaidAtaOpens(vault.toBase58(), inner)[0]).toMatchObject({ ata: ata.toBase58(), idempotent: true });
     const destructive = [{ ...inner[0], data: Buffer.from([0]).toString("base64") }, inner[1]];
     expect(withoutVaultAtaCreates(vault.toBase58(), destructive)).toHaveLength(1);
+    const wsolAta = Keypair.generate().publicKey;
+    const outAta = Keypair.generate().publicKey;
+    const createAta = (ata: PublicKey, mint: PublicKey): JupiterInstruction => ({
+      programId: ATA_PROGRAM,
+      data: Buffer.from([1]).toString("base64"),
+      accounts: [
+        { pubkey: vault.toBase58(), isSigner: true, isWritable: true },
+        { pubkey: ata.toBase58(), isSigner: false, isWritable: true },
+        { pubkey: vault.toBase58(), isSigner: false, isWritable: false },
+        { pubkey: mint.toBase58(), isSigner: false, isWritable: false },
+        { pubkey: "11111111111111111111111111111111", isSigner: false, isWritable: false },
+        { pubkey: tokenProgram.toBase58(), isSigner: false, isWritable: false },
+      ],
+    });
+    const hopCreates = [
+      createAta(wsolAta, new PublicKey(WSOL)),
+      inner[1]!,
+      createAta(wsolAta, new PublicKey(WSOL)),
+      createAta(outAta, mint),
+      inner[1]!,
+    ];
+    expect(vaultPaidAtaOpens(vault.toBase58(), hopCreates).map((row) => row.ata)).toEqual([wsolAta.toBase58(), outAta.toBase58()]);
+    expect(withoutRepeatedAtaCreates(hopCreates.slice(0, 2), hopCreates.slice(2)).map((row) => row.accounts[1]?.pubkey ?? row.programId)).toEqual([
+      outAta.toBase58(),
+      inner[1]!.programId,
+    ]);
+    expect(assembleHopInstructions(
+      { setupInstructions: [createAta(wsolAta, new PublicKey(WSOL))], swapInstruction: inner[1]! },
+      { setupInstructions: [createAta(wsolAta, new PublicKey(WSOL)), createAta(outAta, mint)], swapInstruction: inner[1]!, tokenLedgerInstruction: inner[1]! },
+    ).filter((row) => row.programId === ATA_PROGRAM).map((row) => row.accounts[1]?.pubkey)).toEqual([wsolAta.toBase58(), outAta.toBase58()]);
     const action = swapCpiAction(vault.toBytes(), inner);
     const spend = new Uint8Array(747 + action.length);
     spend[0] = 1;
