@@ -29,7 +29,7 @@ import {
 } from "../shared/solana-ux.js";
 import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileFitting, compileV1 } from "../shared/solana-v1.js";
-import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeInRequest, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, displayedSwapFee, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, hopSwapLegs, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDG_MINT, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
+import { SWAP_LOADED_DATA, TOKEN_ACCOUNT_SIZE, USDT_MINT, aetherFeeInRequest, assembleHopInstructions, closeHopWsol, combinedPriceImpact, compileDappWrap, compileQuotedSwap, compileSignerSweep, compileSplitSwap, compileVaultSwap, displayedSwapFee, feeCharge, feeMintDisplay, feeMintForSwap, formatAmount, hopRouteInstructions, hopSetupInstructions, hopSwapInstructions, hopVaultLegs, innerSwapInstructions, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, loadedAccountsMessage, quotedCosts, quotedSwapInstructions, rentExemptLamports, rfqRouteMessage, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDG_MINT, type AtaOpen, type JupiterSwapInstructions } from "../shared/solana-swap.js";
 import { HOLDER_COPY, cachedHolderProof, clearHolderCache, fetchHolderStatus, holderSwapFeeBps, type HolderView } from "./holder.js";
 import { priceMintBatches, readPriceBatch } from "../shared/solana-prices.js";
 
@@ -1012,10 +1012,27 @@ function mintDecimals(data: MintAccountInfo["value"], fallback?: number): number
   return undefined;
 }
 
-/** Mint owner plus whether the fee wallet's ATA for that mint is already on chain. A failed read skips the fee. */
+const FEE_LOOKUP_FAILED = "Could not read the fee account. Try again.";
+const feeAccountCache = new Map<string, { tokenProgram: string; decimals?: number }>();
+
+async function rpcRetry<T>(method: string, params: unknown[]): Promise<T> {
+  let last: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { return await rpc<T>(method, params); }
+    catch (error) {
+      last = error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+    }
+  }
+  throw last instanceof Error ? last : new Error(FEE_LOOKUP_FAILED);
+}
+
+/** Mint owner plus whether the fee wallet's account for that token is already on chain. */
 async function feeAccountState(feeWallet: string, mint: string): Promise<{ tokenProgram: string; ataExists: boolean; decimals?: number }> {
+  const cached = feeAccountCache.get(`${feeWallet}:${mint}`);
+  if (cached) return { ...cached, ataExists: true };
   try {
-    const mintInfo = await rpc<MintAccountInfo>("getAccountInfo", [mint, { encoding: "jsonParsed" }]);
+    const mintInfo = await rpcRetry<MintAccountInfo>("getAccountInfo", [mint, { encoding: "jsonParsed" }]);
     const tokenProgram = mintInfo.value?.owner ?? "";
     const known = feeMintDisplay(mint);
     const decimals = mintDecimals(mintInfo.value, known?.decimals);
@@ -1023,10 +1040,12 @@ async function feeAccountState(feeWallet: string, mint: string): Promise<{ token
       return { tokenProgram, ataExists: false, decimals };
     }
     const account = swapFeeAccount(feeWallet, mint, tokenProgram);
-    const ata = await rpc<{ value: { owner?: string } | null }>("getAccountInfo", [account, { encoding: "base64" }]);
-    return { tokenProgram, ataExists: !!ata.value && ata.value.owner === tokenProgram, decimals };
+    const ata = await rpcRetry<{ value: { owner?: string } | null }>("getAccountInfo", [account, { encoding: "base64" }]);
+    const ataExists = !!ata.value && ata.value.owner === tokenProgram;
+    if (ataExists) feeAccountCache.set(`${feeWallet}:${mint}`, { tokenProgram, decimals });
+    return { tokenProgram, ataExists, decimals };
   } catch {
-    return { tokenProgram: "", ataExists: false };
+    throw new Error(FEE_LOOKUP_FAILED);
   }
 }
 
@@ -1056,6 +1075,7 @@ async function chargedFee(feeWallet: string, inputMint: string, outputMint: stri
   const looked = await feeAccountState(feeWallet, picked.mint);
   const charge = feeCharge({ inputMint, outputMint, feeWallet, tokenProgram: looked.tokenProgram, ataExists: looked.ataExists });
   const display = feeMintDisplay(picked.mint, looked.decimals);
+  if (!looked.ataExists) throw new Error(FEE_UNCOLLECTED);
   if (!charge || !display || bps <= 0) throw new Error(FEE_UNCOLLECTED);
   return { picked, looked, charge, display };
 }
@@ -1081,7 +1101,7 @@ export async function jupiterQuote(inputMint: string, outputMint: string, amount
       inAmount: first.inAmount,
       outAmount: second.outAmount,
       otherAmountThreshold: second.otherAmountThreshold,
-      priceImpactPct: second.priceImpactPct,
+      priceImpactPct: combinedPriceImpact(first.priceImpactPct, second.priceImpactPct),
       routePlan: [...(first.routePlan ?? []), ...(second.routePlan ?? [])],
       platformFee: first.platformFee,
       holderTier,
@@ -1168,20 +1188,28 @@ export async function jupiterLiteOrder(rawUrl: string, accountId: string, index:
         userPublicKey: taker,
         wrapAndUnwrapSol: false,
         dynamicComputeUnitLimit: false,
+        useTokenLedger: true,
       }),
     });
     if (!firstIx.ok || !secondIx.ok) return null;
     const firstRoute = await firstIx.json() as JupiterSwapInstructions;
     const secondRoute = await secondIx.json() as JupiterSwapInstructions;
-    instructions = [...quotedSwapInstructions(firstRoute), ...quotedSwapInstructions(secondRoute)];
+    const wsolAta = b58encode(associatedTokenAddress(b58decode(taker), b58decode(WSOL)));
+    const openedWsol = !(await accountExists(wsolAta));
+    instructions = assembleHopInstructions(firstRoute, secondRoute, openedWsol ? closeHopWsol(taker, taker) : null);
     quote = built;
+    const seen = new Set<string>();
     for (const key of [...(firstRoute.addressLookupTableAddresses ?? []), ...(secondRoute.addressLookupTableAddresses ?? [])]) {
+      if (seen.has(key)) continue;
+      seen.add(key);
       lookups.push({ key: b58decode(key), addresses: await lookupTableAddresses(b58decode(key)) });
     }
   } else {
     const feeWallet = tier.bps > 0 ? configuredSwapFeeWallet() : "";
     const picked = feeMintForSwap(query.inputMint, query.outputMint);
-    const looked = picked && feeWallet ? await feeAccountState(feeWallet, picked.mint) : null;
+    let looked: Awaited<ReturnType<typeof feeAccountState>> | null = null;
+    try { looked = picked && feeWallet ? await feeAccountState(feeWallet, picked.mint) : null; }
+    catch (error) { throw error instanceof Error ? error : new Error(FEE_LOOKUP_FAILED); }
     const charge = looked && feeWallet && picked
       ? feeCharge({ inputMint: query.inputMint, outputMint: query.outputMint, feeWallet, tokenProgram: looked.tokenProgram, ataExists: looked.ataExists })
       : null;
@@ -1257,6 +1285,15 @@ function usdOf(raw: string, decimals: number, price: number | undefined): number
 }
 
 const RENT_SYSVAR = "SysvarRent111111111111111111111111111111111";
+
+async function accountExists(address: string): Promise<boolean> {
+  try {
+    const info = await rpcRetry<{ value: unknown }>("getAccountInfo", [address, { encoding: "base64" }]);
+    return !!info.value;
+  } catch {
+    throw new Error("Could not read this account. Try again.");
+  }
+}
 
 async function accountSnapshot(address: string): Promise<{ exists: boolean; lamports: bigint; amount: bigint }> {
   const info = await rpc<{ value: { lamports: number; owner?: string; data: [string, string] } | null }>("getAccountInfo", [address, { encoding: "base64" }]).catch(() => ({ value: null }));
@@ -1550,9 +1587,26 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
         wrapAndUnwrapSol: false,
         dynamicComputeUnitLimit: false,
         skipUserAccountsRpcCalls: true,
+        useTokenLedger: true,
       });
-      hopLegs = hopSwapLegs(innerSwapInstructions(firstRoute), innerSwapInstructions(secondRoute));
-      inner = hopLegs.flat();
+      if (!secondRoute.tokenLedgerInstruction) throw new Error("Jupiter did not return a route for this pair.");
+      const openedWsol = !(await accountExists(b58encode(wsolAta)));
+      const close = openedWsol ? closeHopWsol(overview.address, overview.address) : null;
+      const firstSetup = hopSetupInstructions(firstRoute);
+      const firstSwap = hopSwapInstructions(firstRoute);
+      const secondSwap = hopRouteInstructions(secondRoute);
+      inner = [...firstSetup, secondRoute.tokenLedgerInstruction, ...firstSwap, ...secondSwap, ...(close ? [close] : [])];
+      hopLegs = hopVaultLegs(
+        withoutVaultAtaCreates(overview.address, firstSetup),
+        secondRoute.tokenLedgerInstruction,
+        withoutVaultAtaCreates(overview.address, firstSwap),
+        withoutVaultAtaCreates(overview.address, secondSwap),
+        close,
+      );
+      for (const leg of hopLegs) {
+        if (leg.length > 8) throw new Error("this route needs more than 8 instructions");
+        for (const ix of leg) if (ix.accounts.length > 32) throw new Error("this route uses more than 32 accounts in one instruction");
+      }
     } else {
       const ixBody: Record<string, unknown> = {
         quoteResponse,

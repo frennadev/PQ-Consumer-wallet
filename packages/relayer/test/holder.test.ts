@@ -166,20 +166,46 @@ function prove(expires: number, signers: Keypair[], identityFor = new Map<string
   };
 }
 
-function routeData(bps: number): Uint8Array {
+function routeData(bps: number, inAmount = 1_000n, quotedOut = 1_000n): Uint8Array {
   const disc = createHash("sha256").update("global:route").digest().subarray(0, 8);
-  const data = new Uint8Array(17);
+  const data = Buffer.alloc(31);
   data.set(disc);
+  data.writeBigUInt64LE(inAmount, 12);
+  data.writeBigUInt64LE(quotedOut, 20);
   data[data.length - 1] = bps;
   return data;
 }
 
-function sharedRouteData(bps: number): Uint8Array {
+function sharedRouteData(bps: number, inAmount = 1_000n, quotedOut = 1_000n): Uint8Array {
   const disc = createHash("sha256").update("global:shared_accounts_route").digest().subarray(0, 8);
-  const data = new Uint8Array(17);
+  const data = Buffer.alloc(32);
   data.set(disc);
+  data.writeBigUInt64LE(inAmount, 13);
+  data.writeBigUInt64LE(quotedOut, 21);
   data[data.length - 1] = bps;
   return data;
+}
+
+function ledgerRouteData(bps: number, quotedOut = 1_000n): Uint8Array {
+  const disc = createHash("sha256").update("global:shared_accounts_route_with_token_ledger").digest().subarray(0, 8);
+  const data = Buffer.alloc(24);
+  data.set(disc);
+  data.writeBigUInt64LE(quotedOut, 13);
+  data[data.length - 1] = bps;
+  return data;
+}
+
+function routeLedgerData(bps: number, quotedOut = 1_000n): Uint8Array {
+  const disc = createHash("sha256").update("global:route_with_token_ledger").digest().subarray(0, 8);
+  const data = Buffer.alloc(27);
+  data.set(disc);
+  data.writeBigUInt64LE(quotedOut, 16);
+  data[data.length - 1] = bps;
+  return data;
+}
+
+function setLedgerData(): Uint8Array {
+  return createHash("sha256").update("global:set_token_ledger").digest().subarray(0, 8);
 }
 
 function splitSwap(payer: Keypair, user: Keypair, vault: PublicKey, bps: number, feeAccount?: PublicKey): Uint8Array {
@@ -245,6 +271,7 @@ describe("holder proof and fee", () => {
       rpcUrl: null,
       programId: PROGRAM,
       now: () => now,
+      allowLegacySwapFees: false,
       balances: async (owners) => {
         reads += 1;
         return { amounts: owners.map((owner) => book.get(owner) ?? 0n), supply };
@@ -356,9 +383,10 @@ describe("holder proof and fee", () => {
     const holder = new HolderService({
       rpcUrl: null,
       programId: PROGRAM,
+      allowLegacySwapFees: false,
       balances: async () => ({ amounts: [], supply: SUPPLY }),
     });
-    const hop = (firstBps: number, secondBps: number) => {
+    const hop = (firstBps: number, secondBps: number, order: "paid-first" | "unpaid-first" = "paid-first", secondIn?: bigint, liveLedger = false) => {
       const withdraw = new Uint8Array(747 + 1 + 32 + 8);
       withdraw[0] = 1;
       withdraw[747] = 0;
@@ -367,39 +395,102 @@ describe("holder proof and fee", () => {
       const wsol = new PublicKey(WSOL);
       const fee = associatedTokenAddress(new PublicKey(DEFAULT_SWAP_FEE_WALLET), wsol, TOKEN);
       const source = Keypair.generate().publicKey;
-      const mid = Keypair.generate().publicKey;
+      const wsolAta = liveLedger ? associatedTokenAddress(user.publicKey, wsol, TOKEN) : Keypair.generate().publicKey;
+      const ledger = Keypair.generate().publicKey;
       const pool = Keypair.generate().publicKey;
       const event = Keypair.generate().publicKey;
       const out = new PublicKey(bonk);
+      const paid = {
+        program: JUPITER.toBytes(),
+        accounts: [TOKEN.toBytes(), user.publicKey.toBytes(), source.toBytes(), wsolAta.toBytes(), wsolAta.toBytes(), wsol.toBytes(), fee.toBytes(), event.toBytes(), JUPITER.toBytes()],
+        data: routeData(firstBps, 1_000n, 1_000n),
+      };
+      const unpaid = secondIn != null
+        ? {
+          program: JUPITER.toBytes(),
+          accounts: [TOKEN.toBytes(), pool.toBytes(), user.publicKey.toBytes(), wsolAta.toBytes(), pool.toBytes(), pool.toBytes(), out.toBytes(), wsol.toBytes(), out.toBytes(), fee.toBytes()],
+          data: sharedRouteData(secondBps, secondIn, 1_000n),
+        }
+        : liveLedger
+          ? {
+            program: JUPITER.toBytes(),
+            accounts: [TOKEN.toBytes(), user.publicKey.toBytes(), wsolAta.toBytes(), out.toBytes(), wsolAta.toBytes(), out.toBytes(), fee.toBytes(), event.toBytes(), JUPITER.toBytes()],
+            data: routeLedgerData(secondBps),
+          }
+          : {
+            program: JUPITER.toBytes(),
+            accounts: [TOKEN.toBytes(), pool.toBytes(), user.publicKey.toBytes(), wsolAta.toBytes(), pool.toBytes(), pool.toBytes(), out.toBytes(), wsol.toBytes(), out.toBytes(), fee.toBytes()],
+            data: ledgerRouteData(secondBps),
+          };
+      const ledgerIx = { program: JUPITER.toBytes(), accounts: [ledger.toBytes(), wsolAta.toBytes()], data: setLedgerData() };
+      const swaps = order === "paid-first" ? [ledgerIx, paid, unpaid] : [ledgerIx, unpaid, paid];
       return compileV1({
         signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
         writableUnsigned: [vault.toBytes()],
         readonlyUnsigned: [
           SystemProgram.programId.toBytes(), PROGRAM.toBytes(), JUPITER.toBytes(), TOKEN.toBytes(),
-          source.toBytes(), mid.toBytes(), pool.toBytes(), wsol.toBytes(), fee.toBytes(), event.toBytes(), out.toBytes(),
+          source.toBytes(), wsolAta.toBytes(), ledger.toBytes(), pool.toBytes(), wsol.toBytes(), fee.toBytes(), event.toBytes(), out.toBytes(),
         ],
         blockhash: Keypair.generate().publicKey.toBytes(),
         instructions: [
           { program: PROGRAM.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: withdraw },
-          {
-            program: JUPITER.toBytes(),
-            accounts: [TOKEN.toBytes(), user.publicKey.toBytes(), source.toBytes(), mid.toBytes(), pool.toBytes(), wsol.toBytes(), fee.toBytes(), event.toBytes(), JUPITER.toBytes()],
-            data: routeData(firstBps),
-          },
-          {
-            program: JUPITER.toBytes(),
-            accounts: [TOKEN.toBytes(), pool.toBytes(), user.publicKey.toBytes(), source.toBytes(), mid.toBytes(), pool.toBytes(), event.toBytes(), wsol.toBytes(), out.toBytes(), fee.toBytes()],
-            data: sharedRouteData(secondBps),
-          },
+          ...swaps,
         ],
         computeUnitLimit: 1_400_000,
         loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
       });
     };
     await holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(80, 0) });
+    await holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(80, 0, "paid-first", undefined, true) });
     await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(0, 0) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
     await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(0, 80) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+    await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(80, 0, "unpaid-first") })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+    await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(80, 0, "paid-first", 1_001n) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+    await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(80, 0, "paid-first", 1_000n) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
     await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: splitSwap(payer, user, vault, 0) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+  });
+
+  it("still sponsors a 0.3.4 swap that pays no fee or pays the output token", async () => {
+    const payer = Keypair.generate();
+    const user = Keypair.generate();
+    const vault = Keypair.generate().publicKey;
+    const holder = new HolderService({
+      rpcUrl: null,
+      programId: PROGRAM,
+      balances: async () => ({ amounts: [], supply: SUPPLY }),
+    });
+    await holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: splitSwap(payer, user, vault, 0) });
+    const bonk = new PublicKey("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263");
+    const fee = associatedTokenAddress(new PublicKey(DEFAULT_SWAP_FEE_WALLET), bonk, TOKEN);
+    const source = Keypair.generate().publicKey;
+    const mid = Keypair.generate().publicKey;
+    const pool = Keypair.generate().publicKey;
+    const event = Keypair.generate().publicKey;
+    const withdraw = new Uint8Array(747 + 1 + 32 + 8);
+    withdraw[0] = 1;
+    withdraw[747] = 0;
+    withdraw.set(user.publicKey.toBytes(), 748);
+    new DataView(withdraw.buffer).setBigUint64(780, 1_000n, true);
+    const legacyOut = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes()],
+      readonlyUnsigned: [
+        SystemProgram.programId.toBytes(), PROGRAM.toBytes(), JUPITER.toBytes(), TOKEN.toBytes(),
+        source.toBytes(), mid.toBytes(), pool.toBytes(), bonk.toBytes(), fee.toBytes(), event.toBytes(),
+      ],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [
+        { program: PROGRAM.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: withdraw },
+        {
+          program: JUPITER.toBytes(),
+          accounts: [TOKEN.toBytes(), user.publicKey.toBytes(), source.toBytes(), mid.toBytes(), pool.toBytes(), bonk.toBytes(), fee.toBytes(), event.toBytes(), JUPITER.toBytes()],
+          data: routeData(80),
+        },
+      ],
+      computeUnitLimit: 1_400_000,
+      loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
+    });
+    await holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: legacyOut });
   });
 
   it("sponsors a 0% swap at exactly 0.5% and above, and keeps the standard fee when supply cannot be read", async () => {
@@ -419,6 +510,7 @@ describe("holder proof and fee", () => {
       rpcUrl: null,
       programId: PROGRAM,
       now: () => now,
+      allowLegacySwapFees: false,
       balances: async (owners) => {
         if (supply == null) throw new Error("supply rpc down");
         return { amounts: owners.map((owner) => book.get(owner) ?? 0n), supply };
@@ -489,6 +581,7 @@ describe("holder proof and fee", () => {
       rpcUrl: "http://127.0.0.1:9",
       programId: PROGRAM,
       now: () => Date.parse("2026-12-17T12:00:00.000Z"),
+      allowLegacySwapFees: false,
       balances: async (owners) => ({ amounts: owners.map((owner) => book.get(owner) ?? 0n), supply: SUPPLY }),
     });
     const server = createServer({

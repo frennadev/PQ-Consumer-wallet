@@ -673,6 +673,13 @@ export function hopSwapLegs(first: JupiterInstruction[], second: JupiterInstruct
   throw new Error("this route needs more than 8 instructions");
 }
 
+/** Vault hop legs. Setup opens WSOL, then the token ledger stays with the first swap. */
+export function hopVaultLegs(firstSetup: JupiterInstruction[], ledger: JupiterInstruction, firstSwap: JupiterInstruction[], second: JupiterInstruction[], close?: JupiterInstruction | null): JupiterInstruction[][] {
+  const head = [...firstSetup, ledger, ...firstSwap];
+  const tail = close ? [...second, close] : second;
+  return hopSwapLegs(head, tail);
+}
+
 /**
  * Imported-wallet swap the account signs itself. Lookup tables are tried first
  * so a two-leg hop can stay inside one packet. v1 is the fallback when the
@@ -987,6 +994,69 @@ export function quotedSwapInstructions(body: JupiterSwapInstructions): JupiterIn
     body.cleanupInstruction ?? undefined,
     body.tokenLedgerInstruction ?? undefined,
   ].filter((ix): ix is JupiterInstruction => !!ix);
+}
+
+function hopKept(ix: JupiterInstruction | null | undefined): ix is JupiterInstruction {
+  return !!ix && ix.programId !== COMPUTE_BUDGET_PROGRAM;
+}
+
+/** First-leg setup, including a wrapped-SOL account create the ledger then reads. */
+export function hopSetupInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return (body.setupInstructions ?? []).filter(hopKept);
+}
+
+/** Swap, other, and cleanup instructions, without setup or the token ledger. */
+export function hopSwapInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return [
+    body.swapInstruction,
+    ...(body.otherInstructions ?? []),
+    body.cleanupInstruction ?? undefined,
+  ].filter(hopKept);
+}
+
+/** Route instructions without the token ledger, which a hop places after first-leg setup. */
+export function hopRouteInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return [...hopSetupInstructions(body), ...hopSwapInstructions(body)];
+}
+
+/**
+ * First-leg setup, ledger, first swap, second swap. Setup opens the WSOL
+ * account when needed. The ledger then records that balance, so the second
+ * leg spends only what the first leg produced.
+ */
+export function assembleHopInstructions(first: JupiterSwapInstructions, second: JupiterSwapInstructions, close?: JupiterInstruction | null): JupiterInstruction[] {
+  if (!second.tokenLedgerInstruction) throw new Error("Jupiter did not return a route for this pair.");
+  const instructions = [
+    ...hopSetupInstructions(first),
+    second.tokenLedgerInstruction,
+    ...hopSwapInstructions(first),
+    ...hopRouteInstructions(second),
+  ];
+  if (close) instructions.push(close);
+  return instructions;
+}
+
+/** Close a wrapped-SOL account this hop opened, returning rent and leftover SOL to `dest`. */
+export function closeHopWsol(owner: string, dest: string): JupiterInstruction {
+  const ata = b58encode(associatedTokenAddress(b58decode(owner), b58decode(WSOL)));
+  return {
+    programId: TOKEN_PROGRAM,
+    data: btoa(String.fromCharCode(9)),
+    accounts: [
+      { pubkey: ata, isSigner: false, isWritable: true },
+      { pubkey: dest, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: true, isWritable: false },
+    ],
+  };
+}
+
+/** Compound the two hop legs. Jupiter's priceImpactPct is a fraction. */
+export function combinedPriceImpact(first?: string | number, second?: string | number): string {
+  const a = Number(first ?? 0);
+  const b = Number(second ?? 0);
+  const left = Number.isFinite(a) ? a : 0;
+  const right = Number.isFinite(b) ? b : 0;
+  return String(1 - (1 - left) * (1 - right));
 }
 
 /** Simulation text for a route whose programs exceed the loaded-accounts cap. */

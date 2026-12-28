@@ -5,7 +5,7 @@ import {
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaRpcFromBuild } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, b58encode, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDC_MINT, USDG_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, hopSwapLegs, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDC_MINT, USDG_MINT, USDT_MINT, aetherFeeLine, assembleHopInstructions, combinedPriceImpact, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, hopSwapLegs, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -487,6 +487,11 @@ describe("Solana swap transaction", () => {
     });
     expect(hopSwapLegs([ix(1), ix(2)], [ix(3)])).toHaveLength(1);
     expect(hopSwapLegs([ix(1), ix(2), ix(3), ix(4), ix(5)], [ix(6), ix(7), ix(8), ix(9)])).toHaveLength(2);
+    expect(combinedPriceImpact("0.01", "0.02")).toBe(String(1 - 0.99 * 0.98));
+    expect(assembleHopInstructions(
+      { setupInstructions: [ix(4)], swapInstruction: ix(1) },
+      { swapInstruction: ix(2), tokenLedgerInstruction: ix(3) },
+    ).map((row) => row.data)).toEqual([ix(4).data, ix(3).data, ix(1).data, ix(2).data]);
     const wide = ix(10);
     wide.accounts = Array.from({ length: 33 }, () => ({ pubkey: Keypair.generate().publicKey.toBase58(), isSigner: false, isWritable: true }));
     expect(() => hopSwapLegs([wide], [ix(11)])).toThrow(/8 instructions/);

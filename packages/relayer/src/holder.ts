@@ -37,18 +37,19 @@ const MLDSA_SPEND = 1 + 8 + 8 + 64 + 2420;
  * index is the fixed account of that name in jup-ag/jupiter-cpi idl.json.
  * Remaining accounts follow those, so the index does not move.
  */
-const SWAP_LAYOUTS: { name: string; feeAccount: number; destMint: number; sourceMint: number | null; user: number; sourceToken: number }[] = [
-  { name: "route", feeAccount: 6, destMint: 5, sourceMint: null, user: 1, sourceToken: 2 },
-  { name: "route_with_token_ledger", feeAccount: 6, destMint: 5, sourceMint: null, user: 1, sourceToken: 2 },
-  { name: "shared_accounts_route", feeAccount: 9, destMint: 8, sourceMint: 7, user: 2, sourceToken: 3 },
-  { name: "shared_accounts_route_with_token_ledger", feeAccount: 9, destMint: 8, sourceMint: 7, user: 2, sourceToken: 3 },
-  { name: "shared_accounts_exact_out_route", feeAccount: 9, destMint: 8, sourceMint: 7, user: 2, sourceToken: 3 },
+const SWAP_LAYOUTS: { name: string; feeAccount: number; destMint: number; destToken: number; sourceMint: number | null; user: number; sourceToken: number; ledger: boolean }[] = [
+  { name: "route", feeAccount: 6, destMint: 5, destToken: 3, sourceMint: null, user: 1, sourceToken: 2, ledger: false },
+  { name: "route_with_token_ledger", feeAccount: 6, destMint: 5, destToken: 3, sourceMint: null, user: 1, sourceToken: 2, ledger: true },
+  { name: "shared_accounts_route", feeAccount: 9, destMint: 8, destToken: 6, sourceMint: 7, user: 2, sourceToken: 3, ledger: false },
+  { name: "shared_accounts_route_with_token_ledger", feeAccount: 9, destMint: 8, destToken: 6, sourceMint: 7, user: 2, sourceToken: 3, ledger: true },
+  { name: "shared_accounts_exact_out_route", feeAccount: 9, destMint: 8, destToken: 6, sourceMint: 7, user: 2, sourceToken: 3, ledger: false },
 ];
 
 function anchorDisc(name: string): string {
   return createHash("sha256").update(`global:${name}`).digest().subarray(0, 8).toString("hex");
 }
 
+const SET_TOKEN_LEDGER = anchorDisc("set_token_ledger");
 const LAYOUT_BY_DISC = new Map(SWAP_LAYOUTS.map((row) => [anchorDisc(row.name), row]));
 
 export interface HolderProofAccount {
@@ -98,6 +99,11 @@ export interface HolderOptions {
   programId: PublicKey;
   now?: () => number;
   balances?: (owners: string[]) => Promise<BalanceRead>;
+  /**
+   * Published 0.3.4 still sends token-to-token swaps with no fee, or with the
+   * fee in the output token. Default true so a relayer deploy keeps sponsoring those.
+   */
+  allowLegacySwapFees?: boolean;
 }
 
 function b58decode(text: string): Uint8Array {
@@ -190,6 +196,12 @@ export interface ParsedSwapFee {
   sourceMint: string | null;
   destMint: string | null;
   tokenProgram: PublicKey | null;
+  user: PublicKey | null;
+  sourceToken: PublicKey | null;
+  destToken: PublicKey | null;
+  inAmount: bigint | null;
+  quotedOut: bigint | null;
+  ledger: boolean;
 }
 
 function preferredMintOn(owner: PublicKey | undefined, tokenAccount: PublicKey | undefined): string | null {
@@ -215,13 +227,36 @@ export function readJupiterFee(ix: JupiterIx): ParsedSwapFee | null {
     ?? preferredMintOn(ix.accounts[layout.user], ix.accounts[layout.sourceToken]);
   const feeAccount = bps > 0 ? ix.accounts[layout.feeAccount] ?? null : null;
   const tokenProgram = ix.accounts[0] ?? null;
+  const amounts = swapAmounts(ix.data, layout.ledger);
   return {
     bps,
     feeAccount,
     sourceMint,
     destMint: dest ? dest.toBase58() : null,
     tokenProgram,
+    user: ix.accounts[layout.user] ?? null,
+    sourceToken: ix.accounts[layout.sourceToken] ?? null,
+    destToken: ix.accounts[layout.destToken] ?? null,
+    inAmount: amounts?.inAmount ?? null,
+    quotedOut: amounts?.quotedOut ?? null,
+    ledger: layout.ledger,
   };
+}
+
+/** Amounts sit at the end of a Jupiter route: optional in-amount, quoted out, slippage, fee bps. */
+function swapAmounts(data: Uint8Array, ledger: boolean): { inAmount: bigint | null; quotedOut: bigint } | null {
+  const need = ledger ? 19 : 27;
+  if (data.length < need) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const quotedOut = view.getBigUint64(data.length - 11, true);
+  const inAmount = ledger ? null : view.getBigUint64(data.length - 19, true);
+  return { inAmount, quotedOut };
+}
+
+function ledgerTokenAccount(ix: JupiterIx): PublicKey | null {
+  if (ix.data.length < 8) return null;
+  if (Buffer.from(ix.data.subarray(0, 8)).toString("hex") !== SET_TOKEN_LEDGER) return null;
+  return ix.accounts[1] ?? null;
 }
 
 /** Jupiter instruction payloads inside a vault CPI action, and top-level Jupiter instructions. */
@@ -334,6 +369,7 @@ export class HolderService {
   private quota: SponsoredQuota;
   private now: () => number;
   private feeWallet: PublicKey;
+  private allowLegacySwapFees: boolean;
   private perOwner = new Map<string, { at: number; amount: bigint }>();
   private supplyCache: { at: number; raw: bigint } | null = null;
   constructor(private opts: HolderOptions) {
@@ -341,6 +377,7 @@ export class HolderService {
     this.quota = new SponsoredQuota(this.now);
     const wallet = opts.feeWallet?.trim() || DEFAULT_SWAP_FEE_WALLET;
     this.feeWallet = new PublicKey(wallet);
+    this.allowLegacySwapFees = opts.allowLegacySwapFees !== false;
   }
 
   async status(proof: HolderProof | null): Promise<HolderView> {
@@ -446,11 +483,17 @@ export class HolderService {
     return amount;
   }
 
-  private async requireFee(swaps: JupiterIx[], requiredBps: number) {
-    let paid = false;
-    let paidIntoSol = false;
-    let hopFollows = 0;
-    for (const ix of swaps) {
+  private async requireFee(ixs: JupiterIx[], requiredBps: number) {
+    const swaps: { ix: JupiterIx; fee: ParsedSwapFee }[] = [];
+    let ledgerAccount: PublicKey | null = null;
+    let sawSwap = false;
+    for (const ix of ixs) {
+      const ledger = ledgerTokenAccount(ix);
+      if (ledger) {
+        if (sawSwap || ledgerAccount) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+        ledgerAccount = ledger;
+        continue;
+      }
       const fee = readJupiterFee(ix);
       // A 0% tier may use a Jupiter instruction this build does not decode.
       // Any lower tier has to be a known swap whose last byte is the platform fee.
@@ -458,29 +501,50 @@ export class HolderService {
         if (requiredBps > 0) throw new RelayRefuse(HOLDER_COPY.feeUnchecked);
         continue;
       }
-      if (fee.bps > 0) {
-        if (fee.bps < requiredBps) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
-        if (!(await this.feeAccountMatches(fee))) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
-        paid = true;
-        if (fee.destMint === WSOL) paidIntoSol = true;
-        continue;
-      }
-      if (requiredBps === 0) continue;
-      // The second leg of a SOL hop spends the wrapped SOL from the first leg.
-      if (fee.sourceMint === WSOL) {
-        hopFollows += 1;
-        continue;
-      }
-      throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+      sawSwap = true;
+      swaps.push({ ix, fee });
     }
-    if (requiredBps > 0 && !paid) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
-    if (hopFollows > 1 || (hopFollows === 1 && !paidIntoSol)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (requiredBps === 0) return;
+    if (swaps.length === 2) {
+      await this.requireHop(swaps[0]!.fee, swaps[1]!.fee, ledgerAccount, requiredBps);
+      return;
+    }
+    if (swaps.length !== 1) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    const fee = swaps[0]!.fee;
+    if (this.allowLegacySwapFees && fee.bps === 0) return;
+    if (fee.bps < requiredBps) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (await this.feeAccountMatches(fee)) return;
+    if (this.allowLegacySwapFees && await this.legacyFeeAccountMatches(fee)) return;
+    throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+  }
+
+  /** One paid swap into WSOL, then one unpaid ledger swap out of the same WSOL account. */
+  private async requireHop(first: ParsedSwapFee, second: ParsedSwapFee, ledgerAccount: PublicKey | null, requiredBps: number) {
+    if (first.bps < requiredBps || first.destMint !== WSOL) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!(await this.feeAccountMatches(first))) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (second.bps !== 0 || second.sourceMint !== WSOL || !second.ledger) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!first.user || !second.user || !first.user.equals(second.user)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!first.destToken || !second.sourceToken || !first.destToken.equals(second.sourceToken)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!ledgerAccount || !ledgerAccount.equals(first.destToken)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (first.quotedOut == null || first.quotedOut <= 0n) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (second.inAmount != null && second.inAmount > first.quotedOut) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
   }
 
   private async feeAccountMatches(fee: ParsedSwapFee): Promise<boolean> {
     if (!fee.feeAccount) return false;
     const mintText = feeMintFor(fee.sourceMint, fee.destMint);
     if (!mintText) return false;
+    return this.feeAccountForMint(fee, mintText);
+  }
+
+  /** 0.3.4 charged the output token when neither side was SOL, USDC, or USDT. */
+  private async legacyFeeAccountMatches(fee: ParsedSwapFee): Promise<boolean> {
+    if (!fee.feeAccount || !fee.destMint) return false;
+    return this.feeAccountForMint(fee, fee.destMint);
+  }
+
+  private feeAccountForMint(fee: ParsedSwapFee, mintText: string): boolean {
+    if (!fee.feeAccount) return false;
     let mint: PublicKey;
     try { mint = new PublicKey(mintText); }
     catch { return false; }
