@@ -102,16 +102,27 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
 
 const ATA_CREATE = new Set([0, 1]);
 
+function createdAta(ix: JupiterInstruction): string | null {
+  if (ix.programId !== ATA_PROGRAM) return null;
+  const data = fromB64(ix.data);
+  if (data.length !== 1 || !ATA_CREATE.has(data[0])) return null;
+  return ix.accounts[1]?.pubkey ?? null;
+}
+
 /** ATA creates inside a route whose payer is the vault. The vault account has data, so it cannot pay rent. */
 export function vaultPaidAtaOpens(vault: string, inner: JupiterInstruction[]): { ata: string; owner: string; mint: string; tokenProgram: string; idempotent: boolean }[] {
   const out: { ata: string; owner: string; mint: string; tokenProgram: string; idempotent: boolean }[] = [];
+  const seen = new Set<string>();
   for (const ix of inner) {
     if (ix.programId !== ATA_PROGRAM) continue;
     const data = fromB64(ix.data);
     if (data.length !== 1 || !ATA_CREATE.has(data[0])) continue;
     if (ix.accounts.length < 6 || ix.accounts[0]?.pubkey !== vault) continue;
+    const ata = ix.accounts[1].pubkey;
+    if (seen.has(ata)) continue;
+    seen.add(ata);
     out.push({
-      ata: ix.accounts[1].pubkey,
+      ata,
       owner: ix.accounts[2].pubkey,
       mint: ix.accounts[3].pubkey,
       tokenProgram: ix.accounts[5].pubkey,
@@ -119,6 +130,18 @@ export function vaultPaidAtaOpens(vault: string, inner: JupiterInstruction[]): {
     });
   }
   return out;
+}
+
+/** Drop a later create of an account an earlier instruction already opens. */
+export function withoutRepeatedAtaCreates(earlier: JupiterInstruction[], later: JupiterInstruction[]): JupiterInstruction[] {
+  const seen = new Set(earlier.map(createdAta).filter((ata): ata is string => !!ata));
+  return later.filter((ix) => {
+    const ata = createdAta(ix);
+    if (!ata) return true;
+    if (seen.has(ata)) return false;
+    seen.add(ata);
+    return true;
+  });
 }
 
 /** Drop a non-idempotent create that this transaction already ran. An idempotent create stays and no-ops. */
@@ -241,6 +264,8 @@ export function compileVaultSwap(args: {
   purse?: Uint8Array;
   /** A zero transfer that moves the vault's extra SOL onto the purse first. */
   sweepData?: Uint8Array;
+  /** Second vault route, used when a SOL hop does not fit in one CPI. */
+  follow?: { spendData: Uint8Array; inner: JupiterInstruction[] };
 }): Uint8Array {
   void args.lookups;
   const action = swapCpiAction(args.vault, args.inner);
@@ -283,6 +308,22 @@ export function compileVaultSwap(args: {
     }
   }
   instructions.push({ program, accounts: order, data: args.spendData });
+  const follow = args.follow;
+  let followOrder: Uint8Array[] = [];
+  if (follow) {
+    const followAction = swapCpiAction(args.vault, follow.inner);
+    if (followAction[0] !== 2) throw new Error("bad swap action");
+    followOrder = [args.vault];
+    const pushFollow = (key: Uint8Array) => { if (!followOrder.some((have) => same(have, key))) followOrder.push(key); };
+    for (const ix of follow.inner) {
+      pushFollow(b58decode(ix.programId));
+      for (const account of ix.accounts) {
+        if (account.isWritable) writable.add(account.pubkey);
+        pushFollow(b58decode(account.pubkey));
+      }
+    }
+    instructions.push({ program, accounts: followOrder, data: follow.spendData });
+  }
   const signers = opens.length && args.user && !same(args.user, args.feePayer) ? [args.feePayer, args.user] : [args.feePayer];
   const signerIds = new Set(signers.map((key) => b58encode(key)));
   const writableUnsigned: Uint8Array[] = [];
@@ -299,6 +340,7 @@ export function compileVaultSwap(args: {
     for (const account of ix.accounts) place(account);
   }
   for (const key of order) place(key);
+  for (const key of followOrder) place(key);
   place(program);
   return compileV1({
     signers,
@@ -590,31 +632,142 @@ export function compileSignerSweep(args: {
   return bytes;
 }
 
-/** Mainnet mints Jupiter may charge, in the order the wallet prefers. */
+/** Mainnet tokens Jupiter may charge, in the order the wallet prefers. */
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
-const FEE_MINTS = [WSOL, USDC_MINT, USDT_MINT] as const;
+/** Token-2022. The default fee wallet already holds this account on mainnet. */
+export const PYUSD_MINT = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
+/** Token-2022. The default fee wallet already holds this account on mainnet. */
+export const CASH_MINT = "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH";
+export const JUPUSD_MINT = "JuprjznTrTSp2UFa3ZBUFgwdAmtZCq4MQCwysN55USD";
+/** Token-2022 Global Dollar. The default fee wallet already holds this account on mainnet. */
+export const USDG_MINT = "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH";
+export const FEE_MINTS = [WSOL, USDC_MINT, USDT_MINT, PYUSD_MINT, CASH_MINT, JUPUSD_MINT, USDG_MINT] as const;
+const BASE_FEE_DISPLAY: Record<string, { symbol: string; decimals: number }> = {
+  [WSOL]: { symbol: "SOL", decimals: 9 },
+  [USDC_MINT]: { symbol: "USDC", decimals: 6 },
+  [USDT_MINT]: { symbol: "USDT", decimals: 6 },
+  [PYUSD_MINT]: { symbol: "PYUSD", decimals: 6 },
+  [CASH_MINT]: { symbol: "CASH", decimals: 6 },
+  [JUPUSD_MINT]: { symbol: "JupUSD", decimals: 6 },
+  [USDG_MINT]: { symbol: "USDG", decimals: 6 },
+};
 
 export type FeeSide = "input" | "output";
 
+export function isBaseFeeToken(mint: string): boolean {
+  return (FEE_MINTS as readonly string[]).includes(mint);
+}
+
+/** True when a fee-bearing swap has no base token on either side and must hop through SOL. */
+export function swapNeedsSolHop(inputMint: string, outputMint: string): boolean {
+  return !isBaseFeeToken(inputMint) && !isBaseFeeToken(outputMint);
+}
+
 /**
- * Which mint pays the 0.8% fee. Wrapped SOL wins, then USDC, then USDT, on
- * whichever side of the pair that mint is. Anything else uses the output mint.
+ * Which token pays the fee. Wrapped SOL wins, then USDC, then USDT, then the
+ * other base tokens the fee wallet already holds, on whichever side of the pair
+ * that token is. A pair with no base token returns null: the swap hops through SOL.
  */
-export function feeMintForSwap(inputMint: string, outputMint: string): { mint: string; side: FeeSide } {
+export function feeMintForSwap(inputMint: string, outputMint: string): { mint: string; side: FeeSide } | null {
   for (const mint of FEE_MINTS) {
     if (inputMint === mint) return { mint, side: "input" };
     if (outputMint === mint) return { mint, side: "output" };
   }
-  return { mint: outputMint, side: "output" };
+  return null;
 }
 
 export function feeMintDisplay(mint: string, decimals?: number): { symbol: string; decimals: number } | null {
-  if (mint === WSOL) return { symbol: "SOL", decimals: 9 };
-  if (mint === USDC_MINT) return { symbol: "USDC", decimals: 6 };
-  if (mint === USDT_MINT) return { symbol: "USDT", decimals: 6 };
+  const known = BASE_FEE_DISPLAY[mint];
+  if (known) return known;
   if (typeof decimals === "number" && decimals >= 0 && decimals <= 18) return { symbol: "token", decimals };
   return null;
+}
+
+/**
+ * One CPI when both hop legs fit in 8 instructions. Otherwise two vault routes
+ * in the same transaction, so both legs still succeed or fail together.
+ */
+export function hopSwapLegs(first: JupiterInstruction[], second: JupiterInstruction[]): JupiterInstruction[][] {
+  const combined = [...first, ...second];
+  const fits = (legs: JupiterInstruction[]) => legs.length >= 1 && legs.length <= 8 && legs.every((ix) => ix.accounts.length <= 32);
+  if (fits(combined)) return [combined];
+  if (fits(first) && fits(second)) return [first, second];
+  throw new Error("this route needs more than 8 instructions");
+}
+
+/** Vault hop legs. Setup opens WSOL, then the token ledger stays with the first swap. */
+export function hopVaultLegs(firstSetup: JupiterInstruction[], ledger: JupiterInstruction, firstSwap: JupiterInstruction[], second: JupiterInstruction[], close?: JupiterInstruction | null): JupiterInstruction[][] {
+  const head = [...firstSetup, ledger, ...firstSwap];
+  const tail = close ? [...second, close] : second;
+  return hopSwapLegs(head, tail);
+}
+
+/**
+ * Imported-wallet swap the account signs itself. Lookup tables are tried first
+ * so a two-leg hop can stay inside one packet. v1 is the fallback when the
+ * route does not fit in 1232 bytes. Both legs stay in that one transaction.
+ */
+export function compileImportedSwap(args: {
+  owner: Uint8Array;
+  blockhash: Uint8Array;
+  instructions: JupiterInstruction[];
+  lookups?: AddressLookup[];
+}): Uint8Array {
+  const ownerKey = b58encode(args.owner);
+  const writable = new Set<string>();
+  const mentioned: Uint8Array[] = [];
+  const push = (key: Uint8Array) => { if (!mentioned.some((have) => same(have, key))) mentioned.push(key); };
+  const instructions = args.instructions.filter((ix) => ix.programId !== COMPUTE_BUDGET_PROGRAM).map((ix) => {
+    const program = b58decode(ix.programId);
+    push(program);
+    const accounts = ix.accounts.map((account) => {
+      if (account.isSigner && account.pubkey !== ownerKey) throw new Error("the route asks another account to sign");
+      const key = b58decode(account.pubkey);
+      if (account.isWritable) writable.add(account.pubkey);
+      push(key);
+      return { key, isSigner: account.isSigner, isWritable: account.isWritable };
+    });
+    return { program, accounts, data: fromB64(ix.data) };
+  });
+  if (!instructions.length) throw new Error("Jupiter returned no swap instruction");
+  if (args.lookups?.length) {
+    const compute = b58decode(COMPUTE_BUDGET_PROGRAM);
+    try {
+      return compileV0({
+        payer: args.owner,
+        blockhash: args.blockhash,
+        lookups: args.lookups,
+        instructions: [
+          { programId: compute, keys: [], data: setComputeUnitLimit(SWAP_CU_LIMIT) },
+          { programId: compute, keys: [], data: setComputeUnitPrice(SWAP_CU_PRICE) },
+          ...instructions.map((ix) => ({
+            programId: ix.program,
+            data: ix.data,
+            keys: ix.accounts.map((account) => ({ pubkey: account.key, isSigner: account.isSigner, isWritable: account.isWritable })),
+          })),
+        ],
+      });
+    } catch (error) {
+      if (!(error instanceof Error) || !/1232|lookup|too many/i.test(error.message)) throw error;
+    }
+  }
+  const writableUnsigned: Uint8Array[] = [];
+  const readonlyUnsigned: Uint8Array[] = [];
+  for (const key of mentioned) {
+    if (same(key, args.owner)) continue;
+    (writable.has(b58encode(key)) ? writableUnsigned : readonlyUnsigned).push(key);
+  }
+  return compileV1({
+    signers: [args.owner],
+    writableUnsigned,
+    readonlyUnsigned,
+    blockhash: args.blockhash,
+    instructions: instructions.map((ix) => ({ program: ix.program, accounts: ix.accounts.map((account) => account.key), data: ix.data })),
+    computeUnitLimit: SWAP_CU_LIMIT,
+    loadedAccountsDataSizeLimit: SWAP_LOADED_DATA,
+    priorityFeeLamports: SWAP_PRIORITY_LAMPORTS,
+  });
 }
 
 /**
@@ -866,6 +1019,70 @@ export function quotedSwapInstructions(body: JupiterSwapInstructions): JupiterIn
   ].filter((ix): ix is JupiterInstruction => !!ix);
 }
 
+function hopKept(ix: JupiterInstruction | null | undefined): ix is JupiterInstruction {
+  return !!ix && ix.programId !== COMPUTE_BUDGET_PROGRAM;
+}
+
+/** First-leg setup, including a wrapped-SOL account create the ledger then reads. */
+export function hopSetupInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return (body.setupInstructions ?? []).filter(hopKept);
+}
+
+/** Swap, other, and cleanup instructions, without setup or the token ledger. */
+export function hopSwapInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return [
+    body.swapInstruction,
+    ...(body.otherInstructions ?? []),
+    body.cleanupInstruction ?? undefined,
+  ].filter(hopKept);
+}
+
+/** Route instructions without the token ledger, which a hop places after first-leg setup. */
+export function hopRouteInstructions(body: JupiterSwapInstructions): JupiterInstruction[] {
+  return [...hopSetupInstructions(body), ...hopSwapInstructions(body)];
+}
+
+/**
+ * First-leg setup, ledger, first swap, second swap. Setup opens the WSOL
+ * account when needed. The ledger then records that balance, so the second
+ * leg spends only what the first leg produced.
+ */
+export function assembleHopInstructions(first: JupiterSwapInstructions, second: JupiterSwapInstructions, close?: JupiterInstruction | null): JupiterInstruction[] {
+  if (!second.tokenLedgerInstruction) throw new Error("Jupiter did not return a route for this pair.");
+  const firstSetup = hopSetupInstructions(first);
+  const instructions = [
+    ...firstSetup,
+    second.tokenLedgerInstruction,
+    ...hopSwapInstructions(first),
+    ...withoutRepeatedAtaCreates(firstSetup, hopRouteInstructions(second)),
+  ];
+  if (close) instructions.push(close);
+  return instructions;
+}
+
+/** Close a wrapped-SOL account this hop opened, returning rent and leftover SOL to `dest`. */
+export function closeHopWsol(owner: string, dest: string): JupiterInstruction {
+  const ata = b58encode(associatedTokenAddress(b58decode(owner), b58decode(WSOL)));
+  return {
+    programId: TOKEN_PROGRAM,
+    data: btoa(String.fromCharCode(9)),
+    accounts: [
+      { pubkey: ata, isSigner: false, isWritable: true },
+      { pubkey: dest, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: true, isWritable: false },
+    ],
+  };
+}
+
+/** Compound the two hop legs. Jupiter's priceImpactPct is a fraction. */
+export function combinedPriceImpact(first?: string | number, second?: string | number): string {
+  const a = Number(first ?? 0);
+  const b = Number(second ?? 0);
+  const left = Number.isFinite(a) ? a : 0;
+  const right = Number.isFinite(b) ? b : 0;
+  return String(1 - (1 - left) * (1 - right));
+}
+
 /** Simulation text for a route whose programs exceed the loaded-accounts cap. */
 export function loadedAccountsMessage(error: unknown): string | null {
   const text = error instanceof Error ? error.message : typeof error === "string" ? error : JSON.stringify(error ?? "");
@@ -882,8 +1099,8 @@ export function swapFeeAccount(feeWallet: string, mint: string, tokenProgram = T
 
 /**
  * Charge the fee only when the derived account already exists and its program
- * is SPL Token or Token-2022. A missing account returns null so the swap can
- * proceed with no fee.
+ * is SPL Token or Token-2022. A missing account returns null. Callers that owe
+ * a fee must refuse the swap rather than continue with no fee.
  */
 export function feeCharge(args: {
   inputMint: string;
@@ -895,6 +1112,7 @@ export function feeCharge(args: {
   if (!args.feeWallet || !args.ataExists) return null;
   if (args.tokenProgram !== TOKEN_PROGRAM && args.tokenProgram !== TOKEN_2022_PROGRAM) return null;
   const picked = feeMintForSwap(args.inputMint, args.outputMint);
+  if (!picked) return null;
   return {
     mint: picked.mint,
     side: picked.side,

@@ -386,8 +386,9 @@ async function inspectSweep(
 
 /**
  * Token-input swap. The vault cannot pay rent, so it first withdraws the token-account
- * rent to the signing key. That key opens the output account, then one vault instruction
- * runs the route as CPI. Same bounds as a single-signer spend: one vault, the relayer's
+ * rent to the signing key. That key opens the output account, then one or two vault
+ * instructions run the route as CPI. A SOL hop uses the second route when both legs
+ * do not fit in one CPI. Same bounds as a single-signer spend: one vault, the relayer's
  * SOL is not touched, and the withdraw can only be rent.
  */
 function inspectOpeningSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKey, programId: PublicKey): Inspected {
@@ -417,7 +418,7 @@ function inspectOpeningSwap(parsed: ReturnType<typeof parseV1>, feePayer: Public
           rent += 1;
         }
       } else if (kind === 2) {
-        if (swaps) throw new RelayRefuse("a swap may run one route");
+        if (swaps >= 2) throw new RelayRefuse("a swap may run two routes");
         swaps += 1;
       } else {
         throw new RelayRefuse("a token send has an unknown vault action");
@@ -433,7 +434,7 @@ function inspectOpeningSwap(parsed: ReturnType<typeof parseV1>, feePayer: Public
       throw new RelayRefuse("only the vault program is sponsored");
     }
   }
-  if (!vault || swaps !== 1 || rent !== 1) throw new RelayRefuse("nothing for the vault to do");
+  if (!vault || swaps < 1 || rent !== 1) throw new RelayRefuse("nothing for the vault to do");
   return { vaults: [vault], inits: [], initLamports: 0 };
 }
 

@@ -5,7 +5,7 @@ import {
 import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, DEFAULT_SWAP_FEE_WALLET, SOLANA_PROGRAM_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL, configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaRpcFromBuild } from "../src/shared/solana-net.js";
 import { CLOSE_VAULT, OFF_RENT_PAYER, STAGE_DOMAIN, VAULT_LEN, b58encode, describeAction, isVaultDomain, pendingHash, readRentPayer, stageMessage } from "../src/shared/solana-vault.js";
 import { compileV0, lookupAddresses, setComputeUnitLimit, setComputeUnitPrice } from "../src/shared/solana-tx.js";
-import { USDC_MINT, USDT_MINT, aetherFeeLine, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
+import { CASH_MINT, JUPUSD_MINT, PYUSD_MINT, USDC_MINT, USDG_MINT, USDT_MINT, aetherFeeLine, assembleHopInstructions, combinedPriceImpact, compileQuotedSwap, compileSplitSwap, compileVaultSwap, feeCharge, feeMintForSwap, formatAmount, guaranteedPrice, hopSwapLegs, innerSwapInstructions, isJupiterHost, jupiterOrderIsBlocked, jupiterOrderIsOurs, jupiterOrderQuery, jupiterOrderResponse, jupiterQuotePath, jupiterWillAcceptSignedBytes, loadedAccountsMessage, quotedCosts, rentExemptLamports, rfqRouteMessage, settledSwapInstructions, swapCpiAction, swapFeeAccount, swapFeeRaw, swapNeedsSolHop, swapPreviewLines, swapWithdrawLamports, unwrapVaultSol, vaultPaidAtaOpens, withSolUnwrap, withoutRepeatedAtaCreates, withoutVaultAtaCreates, JUPITERZ_MESSAGE, JUPITERZ_PROGRAM, type JupiterInstruction } from "../src/shared/solana-swap.js";
 
 describe("Solana swap transaction", () => {
   it("compiles a v0 transaction the same way as web3.js", () => {
@@ -152,6 +152,36 @@ describe("Solana swap transaction", () => {
     expect(vaultPaidAtaOpens(vault.toBase58(), inner)[0]).toMatchObject({ ata: ata.toBase58(), idempotent: true });
     const destructive = [{ ...inner[0], data: Buffer.from([0]).toString("base64") }, inner[1]];
     expect(withoutVaultAtaCreates(vault.toBase58(), destructive)).toHaveLength(1);
+    const wsolAta = Keypair.generate().publicKey;
+    const outAta = Keypair.generate().publicKey;
+    const createAta = (ata: PublicKey, mint: PublicKey): JupiterInstruction => ({
+      programId: ATA_PROGRAM,
+      data: Buffer.from([1]).toString("base64"),
+      accounts: [
+        { pubkey: vault.toBase58(), isSigner: true, isWritable: true },
+        { pubkey: ata.toBase58(), isSigner: false, isWritable: true },
+        { pubkey: vault.toBase58(), isSigner: false, isWritable: false },
+        { pubkey: mint.toBase58(), isSigner: false, isWritable: false },
+        { pubkey: "11111111111111111111111111111111", isSigner: false, isWritable: false },
+        { pubkey: tokenProgram.toBase58(), isSigner: false, isWritable: false },
+      ],
+    });
+    const hopCreates = [
+      createAta(wsolAta, new PublicKey(WSOL)),
+      inner[1]!,
+      createAta(wsolAta, new PublicKey(WSOL)),
+      createAta(outAta, mint),
+      inner[1]!,
+    ];
+    expect(vaultPaidAtaOpens(vault.toBase58(), hopCreates).map((row) => row.ata)).toEqual([wsolAta.toBase58(), outAta.toBase58()]);
+    expect(withoutRepeatedAtaCreates(hopCreates.slice(0, 2), hopCreates.slice(2)).map((row) => row.accounts[1]?.pubkey ?? row.programId)).toEqual([
+      outAta.toBase58(),
+      inner[1]!.programId,
+    ]);
+    expect(assembleHopInstructions(
+      { setupInstructions: [createAta(wsolAta, new PublicKey(WSOL))], swapInstruction: inner[1]! },
+      { setupInstructions: [createAta(wsolAta, new PublicKey(WSOL)), createAta(outAta, mint)], swapInstruction: inner[1]!, tokenLedgerInstruction: inner[1]! },
+    ).filter((row) => row.programId === ATA_PROGRAM).map((row) => row.accounts[1]?.pubkey)).toEqual([wsolAta.toBase58(), outAta.toBase58()]);
     const action = swapCpiAction(vault.toBytes(), inner);
     const spend = new Uint8Array(747 + action.length);
     spend[0] = 1;
@@ -401,9 +431,9 @@ describe("Solana swap transaction", () => {
     expect(swapFeeRaw("1000000000", "999", 80, "input")).toBe("8000000");
   });
 
-  it("charges SOL, then USDC, then USDT, and skips a missing fee account", () => {
+  it("charges SOL, then USDC, then USDT, then the other base tokens, and never a hop pair", () => {
     const other = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
-    const otherOut = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
+    const otherOut = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
     expect(feeMintForSwap(WSOL, USDC_MINT)).toEqual({ mint: WSOL, side: "input" });
     expect(feeMintForSwap(USDC_MINT, WSOL)).toEqual({ mint: WSOL, side: "output" });
     expect(feeMintForSwap(WSOL, USDT_MINT)).toEqual({ mint: WSOL, side: "input" });
@@ -411,10 +441,16 @@ describe("Solana swap transaction", () => {
     expect(feeMintForSwap(USDC_MINT, USDT_MINT)).toEqual({ mint: USDC_MINT, side: "input" });
     expect(feeMintForSwap(USDT_MINT, other)).toEqual({ mint: USDT_MINT, side: "input" });
     expect(feeMintForSwap(other, USDT_MINT)).toEqual({ mint: USDT_MINT, side: "output" });
-    expect(feeMintForSwap(other, otherOut)).toEqual({ mint: otherOut, side: "output" });
+    expect(feeMintForSwap(PYUSD_MINT, other)).toEqual({ mint: PYUSD_MINT, side: "input" });
+    expect(feeMintForSwap(other, CASH_MINT)).toEqual({ mint: CASH_MINT, side: "output" });
+    expect(feeMintForSwap(JUPUSD_MINT, USDG_MINT)).toEqual({ mint: JUPUSD_MINT, side: "input" });
+    expect(feeMintForSwap(other, otherOut)).toBeNull();
+    expect(swapNeedsSolHop(other, otherOut)).toBe(true);
+    expect(swapNeedsSolHop(other, USDC_MINT)).toBe(false);
+    expect(swapNeedsSolHop(PYUSD_MINT, other)).toBe(false);
 
     const wallet = Keypair.generate().publicKey;
-    const mint = new PublicKey(otherOut);
+    const mint = new PublicKey(PYUSD_MINT);
     const [token2022Ata] = PublicKey.findProgramAddressSync(
       [wallet.toBuffer(), new PublicKey(TOKEN_2022_PROGRAM).toBuffer(), mint.toBuffer()],
       new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"),
@@ -423,24 +459,31 @@ describe("Solana swap transaction", () => {
       [wallet.toBuffer(), new PublicKey(TOKEN_PROGRAM).toBuffer(), mint.toBuffer()],
       new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"),
     );
-    expect(swapFeeAccount(wallet.toBase58(), otherOut, TOKEN_2022_PROGRAM)).toBe(token2022Ata.toBase58());
-    expect(swapFeeAccount(wallet.toBase58(), otherOut)).toBe(classicAta.toBase58());
+    expect(swapFeeAccount(wallet.toBase58(), PYUSD_MINT, TOKEN_2022_PROGRAM)).toBe(token2022Ata.toBase58());
+    expect(swapFeeAccount(wallet.toBase58(), PYUSD_MINT)).toBe(classicAta.toBase58());
     expect(token2022Ata.toBase58()).not.toBe(classicAta.toBase58());
 
     const present = feeCharge({
       inputMint: other,
-      outputMint: otherOut,
+      outputMint: PYUSD_MINT,
       feeWallet: wallet.toBase58(),
       tokenProgram: TOKEN_2022_PROGRAM,
       ataExists: true,
     });
     expect(present).toMatchObject({
-      mint: otherOut,
+      mint: PYUSD_MINT,
       side: "output",
       account: token2022Ata.toBase58(),
       tokenProgram: TOKEN_2022_PROGRAM,
       instructionVersion: "V2",
     });
+    expect(feeCharge({
+      inputMint: other,
+      outputMint: otherOut,
+      feeWallet: wallet.toBase58(),
+      tokenProgram: TOKEN_PROGRAM,
+      ataExists: true,
+    })).toBeNull();
     expect(feeCharge({
       inputMint: WSOL,
       outputMint: USDC_MINT,
@@ -462,11 +505,26 @@ describe("Solana swap transaction", () => {
     })).toBeNull();
     expect(feeCharge({
       inputMint: other,
-      outputMint: otherOut,
+      outputMint: PYUSD_MINT,
       feeWallet: wallet.toBase58(),
       tokenProgram: "11111111111111111111111111111111",
       ataExists: true,
     })).toBeNull();
+    const ix = (n: number): JupiterInstruction => ({
+      programId: "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+      data: Buffer.from([n]).toString("base64"),
+      accounts: [{ pubkey: Keypair.generate().publicKey.toBase58(), isSigner: false, isWritable: true }],
+    });
+    expect(hopSwapLegs([ix(1), ix(2)], [ix(3)])).toHaveLength(1);
+    expect(hopSwapLegs([ix(1), ix(2), ix(3), ix(4), ix(5)], [ix(6), ix(7), ix(8), ix(9)])).toHaveLength(2);
+    expect(combinedPriceImpact("0.01", "0.02")).toBe(String(1 - 0.99 * 0.98));
+    expect(assembleHopInstructions(
+      { setupInstructions: [ix(4)], swapInstruction: ix(1) },
+      { swapInstruction: ix(2), tokenLedgerInstruction: ix(3) },
+    ).map((row) => row.data)).toEqual([ix(4).data, ix(3).data, ix(1).data, ix(2).data]);
+    const wide = ix(10);
+    wide.accounts = Array.from({ length: 33 }, () => ({ pubkey: Keypair.generate().publicKey.toBase58(), isSigner: false, isWritable: true }));
+    expect(() => hopSwapLegs([wide], [ix(11)])).toThrow(/8 instructions/);
   });
 
   it("reads the rent payer from the end of the vault and describes a close", () => {

@@ -21,6 +21,14 @@ const WORDS = "abandon abandon abandon abandon abandon abandon abandon abandon a
 const PHANTOM0 = "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk";
 const SOLFLARE0 = "GjJyeC1r2RgkuoCWMyPYkCWSGSGLcz266EaAkLA27AhL";
 const PASS = "correct horse";
+const WSOL = "So11111111111111111111111111111111111111112";
+const FEE_WSOL_ATA = "BtjezxYtPDFxmEbLBXRxZngLoSjw9rvq5MyEAc1KPcCH";
+
+function feeAccountRead(address: string | undefined) {
+  if (address === WSOL) return { value: { owner: TOKEN_PROGRAM, lamports: 1, data: { parsed: { info: { decimals: 9 } } } } };
+  if (address === FEE_WSOL_ATA) return { value: { owner: TOKEN_PROGRAM, lamports: 1, data: ["", "base64"] } };
+  return null;
+}
 
 const local: Record<string, any> = {};
 const session: Record<string, any> = {};
@@ -271,7 +279,7 @@ describe("wallet storage for imported accounts", () => {
           : method === "simulateTransaction" ? { value: { err: null } }
           : method === "sendTransaction" ? "5".repeat(64)
           : method === "getSignaturesForAddress" ? []
-          : method === "getAccountInfo" ? { value: null }
+          : method === "getAccountInfo" ? feeAccountRead(body.params?.[0])
           : null;
         return { ok: true, json: async () => ({ result }) };
       });
@@ -309,7 +317,7 @@ describe("wallet storage for imported accounts", () => {
           : method === "simulateTransaction" ? { value: { err: null } }
           : method === "getAccountInfo" && body.params?.[0] === b58encode(TABLE_KEY)
             ? { value: { lamports: 1, owner: "AddressLookupTab1e1111111111111111111111111", data: [tableData(route), "base64"] } }
-          : method === "getAccountInfo" ? { value: null }
+          : method === "getAccountInfo" ? feeAccountRead(body.params?.[0])
           : null;
         return { ok: true, json: async () => ({ result }) };
       });
@@ -391,7 +399,7 @@ describe("imported lookup tables, multi-transaction requests, and lock", () => {
         : method === "simulateTransaction" ? { value: { err: null } }
         : method === "getAccountInfo" && table === "ok" && body.params?.[0] === b58encode(TABLE_KEY)
           ? { value: { lamports: 1, owner: "AddressLookupTab1e1111111111111111111111111", data: [tableData(route), "base64"] } }
-        : method === "getAccountInfo" ? { value: null }
+        : method === "getAccountInfo" ? feeAccountRead(body.params?.[0])
         : method === "getMultipleAccounts" ? { value: (body.params?.[0] as string[]).map(() => null) }
         : null;
       return { ok: true, json: async () => ({ result }) };

@@ -264,6 +264,7 @@ A protect move (imported Phantom or Solflare key into an existing vault) also as
 | `VAULT_PROGRAM_ID` | Program the relayer will sponsor. Leave empty to use the default. | `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK` |
 | `SOLANA_RPC_URL` | HTTPS JSON-RPC the relayer uses to load lookup tables and token accounts | `https://mainnet.helius-rpc.com/?api-key=YOUR_KEY` |
 | `RELAYER_FEE_PAYER` | Secret key of the fee payer. The public key must be `D5661mMz9jxv93g22qDXLiELeCkf57EdgXfyYM2QaGpG`. Never commit this value. | a base58 64-byte secret, or a JSON array of 64 bytes such as `[1,2,3]` |
+| `AETHER_ALLOW_LEGACY_SWAP_FEES` | When unset, empty, or any value other than `0`, `false`, or `no`, the relayer still sponsors a published 0.3.4 token-to-token swap that pays no fee or pays the fee in the output token. Set `0` after those wallets are gone to require a base-token fee or a SOL hop. | `1` |
 
 4. The preview sites also take these. `PQ_RELAYER_URL` is filled from the relayer's public URL. Set the others in each site's environment before the next build.
 
@@ -275,15 +276,19 @@ A protect move (imported Phantom or Solflare key into an existing vault) also as
 | `PQ_VOYAGER_API_KEY` | Optional Voyager key for Starknet token lists | a single token string |
 | `AETHER_SWAP_FEE_WALLET` | Public key that receives the 0.8% swap fee. Empty uses the default below. Set another base58 address to override it. | `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG` |
 
-5. Jupiter's Swap API v1 charges the platform fee in the mint of `feeAccount`. On an exact-in quote that mint may be the input mint or the output mint ([Add fees](https://developers.jup.ag/docs/swap/v1/add-fees-to-swap), [swap-instructions](https://developers.jup.ag/docs/api-reference/swap/v1/swap-instructions)). The wallet picks wrapped SOL, then USDC, then USDT, on whichever side of the pair that mint is. When neither side is one of those, it uses the output mint. It reads the mint account's owner and derives the associated token account with that program, SPL Token or Token-2022. If the account is not on chain, the quote omits `platformFeeBps` and the swap still runs.
+5. Jupiter's Swap API v1 charges the platform fee in the token of `feeAccount`. On an exact-in quote that token may be the input or the output ([Add fees](https://developers.jup.ag/docs/swap/v1/add-fees-to-swap), [swap-instructions](https://developers.jup.ag/docs/api-reference/swap/v1/swap-instructions)). The wallet picks wrapped SOL, then USDC, then USDT, then PYUSD, CASH, JupUSD, and USDG, on whichever side of the pair that token is. When neither side is one of those, a fee-bearing swap goes input → SOL → output and the fee is taken in SOL. The second leg uses Jupiter's token ledger, so it spends only the wrapped SOL the first leg produced. If this transaction opened the wrapped-SOL account, that account is closed at the end and its rent returns to the user. A 0% holder swap does not hop. It reads the token account's owner and derives the associated token account with that program, SPL Token or Token-2022. If the fee account is not on chain, the swap is refused rather than sent with no fee. A failed fee-account read is retried and shown as a retryable error. `AETHER_ALLOW_LEGACY_SWAP_FEES` defaults to allowing published 0.3.4 swaps that pay no fee or pay the fee in the output token.
 
-The default fee wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. It already holds the wrapped SOL, USDC, and USDT accounts below, and further accounts for other mints, including Token-2022 mints such as PYUSD, CASH, and PUMP. The wallet derives each account from the mint and that mint's token program. It does not keep a fixed list. SOL and wSOL share the wrapped-SOL mint. These are the three a SOL, USDC, or USDT swap uses:
+The default fee wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. It already holds the wrapped SOL, USDC, USDT, PYUSD, CASH, JupUSD, and USDG accounts below, and further accounts for other tokens, including Token-2022 tokens such as PUMP. The wallet derives each account from the token and that token's program. SOL and wSOL share the wrapped-SOL account. These are the accounts a base-token swap uses:
 
-| Mint | Fee token account |
+| Token | Fee token account |
 |---|---|
 | SOL / wSOL `So11111111111111111111111111111111111111112` | `BtjezxYtPDFxmEbLBXRxZngLoSjw9rvq5MyEAc1KPcCH` |
 | USDC `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | `9XguCjdcWdeXoqqcjKxgHz3BP1a95wAps8LrxNaRZmqZ` |
 | USDT `Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB` | `3NBqN9385VGjsawXw25V9xeSa2b2H1RKjq4641FwHJhf` |
+| PYUSD `2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo` | `9VbAG4pwVu8ipnGX6yoaMPZs5kmLMe7nkD99MamaXokT` |
+| CASH `CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH` | `7bjoa1HxvapU52Ykb6vZViEohqbhVusBdAZfRr8w23qL` |
+| JupUSD `JuprjznTrTSp2UFa3ZBUFgwdAmtZCq4MQCwysN55USD` | `2ZiAQkEhFxnqQpvYsodGajB7NjrnL9EZ8GRJZZgDAGCj` |
+| USDG `2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH` | `FLcBrqwiZhdv1C2m8pi1F8KYTDdCVmuKS7cY68DtPeF2` |
 
 Do not run the commands below for this wallet. The accounts already exist, and each command is a transaction. They are only for a different fee wallet.
 
@@ -293,7 +298,7 @@ spl-token create-account EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v --owner Bt
 spl-token create-account Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB --owner BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG --fee-payer solana-deployer.json
 ```
 
-If `AETHER_SWAP_FEE_WALLET` is set to a different address, that address needs an associated token account for the mint the swap will charge. A missing account skips the fee for that swap. It does not fail the swap. A Token-2022 mint needs its account derived with the Token-2022 program.
+If `AETHER_SWAP_FEE_WALLET` is set to a different address, that address needs an associated token account for the token the swap will charge. A missing account refuses the fee-bearing swap. A Token-2022 token needs its account derived with the Token-2022 program.
 
 6. Confirm the service is live. `/health` returns 200 even before the secrets are saved. `/v1/info` returns 503 until the fee payer and RPC URL are set, then 200 with the public fee payer and the program id.
 
@@ -323,7 +328,7 @@ Settings defaults to Solana mainnet. Devnet is a switch in Settings, for testing
 
 `POST /v1/rpc` forwards only `getAccountInfo`, `getLatestBlockhash`, `getTokenAccountsByOwner`, and `simulateTransaction`. It accepts the extension origin `chrome-extension://fpdpncdcckpddippjlpgdiefoojmfchf` and the two preview site origins. Vault transactions are not sent through it; they still go to `POST /v1/relay`. A batch may contain up to 8 calls. Each IP may make 60 calls a minute. A request body over 32 KiB is refused. `getTokenAccountsByOwner` is allowed, so the full SPL token list loads on mainnet. Devnet reads stay on `https://api.devnet.solana.com` and stay USDC-only. Jupiter quotes use `https://lite-api.jup.ag` and only on mainnet. The node URL is only `SOLANA_RPC_URL` on the relayer. None of the URLs in the extension embed an API key.
 
-Mainnet swaps add `platformFeeBps=80` only when the chosen fee account already exists, and they pass that account as `feeAccount` on `/swap/v1/swap-instructions`. The account's mint selects the side: wrapped SOL, then USDC, then USDT, otherwise the output mint. A Token-2022 fee mint also sends `instructionVersion=V2` on the quote. The default wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. Setting `AETHER_SWAP_FEE_WALLET` to another base58 address replaces it. The quote card and the review show `Aetherbase fee 0.8%` with the amount in the fee mint. The relayer still does not charge.
+Mainnet swaps add `platformFeeBps=80` only when the chosen fee account already exists, and they pass that account as `feeAccount` on `/swap/v1/swap-instructions`. The fee token is wrapped SOL, then USDC, then USDT, then PYUSD, CASH, JupUSD, or USDG when one of those is on either side. Otherwise the swap hops through SOL and the fee is shown in SOL. A Token-2022 fee token also sends `instructionVersion=V2` on the quote. The default wallet is `BtCX49SwFAYDgwpvfYnaBtDKwFtrzQtZq1VHCRu3NSjG`. Setting `AETHER_SWAP_FEE_WALLET` to another base58 address replaces it. The quote card and the review show `Aetherbase fee 0.8%` with the amount in the fee token. The relayer still does not charge.
 
 Rotate, recovery, and close are in Settings, under Solana vault. Stage the new key, then confirm it. The vault address stays the one derived from the original Ed25519 key. Close asks for both signatures and returns the rent to the account that paid it.
 

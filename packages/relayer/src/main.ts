@@ -54,6 +54,7 @@ const server = createServer({
     rpcUrl,
     programId: new PublicKey(programId),
     feeWallet: process.env.AETHER_SWAP_FEE_WALLET,
+    allowLegacySwapFees: !/^(0|false|no)$/i.test(process.env.AETHER_ALLOW_LEGACY_SWAP_FEES?.trim() || ""),
   }),
   limits: new RateLimits(
     Number(process.env.RELAY_PER_VAULT_PER_MINUTE || 6),

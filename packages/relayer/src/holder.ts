@@ -23,7 +23,11 @@ const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const WSOL = "So11111111111111111111111111111111111111112";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
-const FEE_MINTS = [WSOL, USDC, USDT];
+const PYUSD = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
+const CASH = "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH";
+const JUPUSD = "JuprjznTrTSp2UFa3ZBUFgwdAmtZCq4MQCwysN55USD";
+const USDG = "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH";
+const FEE_MINTS = [WSOL, USDC, USDT, PYUSD, CASH, JUPUSD, USDG];
 const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
 const FALCON_SPEND = 1 + 8 + 8 + 64 + 666;
 const MLDSA_SPEND = 1 + 8 + 8 + 64 + 2420;
@@ -33,18 +37,19 @@ const MLDSA_SPEND = 1 + 8 + 8 + 64 + 2420;
  * index is the fixed account of that name in jup-ag/jupiter-cpi idl.json.
  * Remaining accounts follow those, so the index does not move.
  */
-const SWAP_LAYOUTS: { name: string; feeAccount: number; destMint: number; sourceMint: number | null; user: number; sourceToken: number }[] = [
-  { name: "route", feeAccount: 6, destMint: 5, sourceMint: null, user: 1, sourceToken: 2 },
-  { name: "route_with_token_ledger", feeAccount: 6, destMint: 5, sourceMint: null, user: 1, sourceToken: 2 },
-  { name: "shared_accounts_route", feeAccount: 9, destMint: 8, sourceMint: 7, user: 2, sourceToken: 3 },
-  { name: "shared_accounts_route_with_token_ledger", feeAccount: 9, destMint: 8, sourceMint: 7, user: 2, sourceToken: 3 },
-  { name: "shared_accounts_exact_out_route", feeAccount: 9, destMint: 8, sourceMint: 7, user: 2, sourceToken: 3 },
+const SWAP_LAYOUTS: { name: string; feeAccount: number; destMint: number; destToken: number; sourceMint: number | null; user: number; sourceToken: number; ledger: boolean }[] = [
+  { name: "route", feeAccount: 6, destMint: 5, destToken: 3, sourceMint: null, user: 1, sourceToken: 2, ledger: false },
+  { name: "route_with_token_ledger", feeAccount: 6, destMint: 5, destToken: 3, sourceMint: null, user: 1, sourceToken: 2, ledger: true },
+  { name: "shared_accounts_route", feeAccount: 9, destMint: 8, destToken: 6, sourceMint: 7, user: 2, sourceToken: 3, ledger: false },
+  { name: "shared_accounts_route_with_token_ledger", feeAccount: 9, destMint: 8, destToken: 6, sourceMint: 7, user: 2, sourceToken: 3, ledger: true },
+  { name: "shared_accounts_exact_out_route", feeAccount: 9, destMint: 8, destToken: 6, sourceMint: 7, user: 2, sourceToken: 3, ledger: false },
 ];
 
 function anchorDisc(name: string): string {
   return createHash("sha256").update(`global:${name}`).digest().subarray(0, 8).toString("hex");
 }
 
+const SET_TOKEN_LEDGER = anchorDisc("set_token_ledger");
 const LAYOUT_BY_DISC = new Map(SWAP_LAYOUTS.map((row) => [anchorDisc(row.name), row]));
 
 export interface HolderProofAccount {
@@ -94,8 +99,11 @@ export interface HolderOptions {
   programId: PublicKey;
   now?: () => number;
   balances?: (owners: string[]) => Promise<BalanceRead>;
-  /** True when that token account is already on chain. Defaults to a cached RPC read. */
-  accountExists?: (address: string) => Promise<boolean>;
+  /**
+   * Published 0.3.4 still sends token-to-token swaps with no fee, or with the
+   * fee in the output token. Default true so a relayer deploy keeps sponsoring those.
+   */
+  allowLegacySwapFees?: boolean;
 }
 
 function b58decode(text: string): Uint8Array {
@@ -174,12 +182,12 @@ export function associatedTokenAddress(owner: PublicKey, mint: PublicKey, tokenP
   )[0];
 }
 
-/** Which mint pays the platform fee. Wrapped SOL, then USDC, then USDT, otherwise the output mint. */
+/** Which token pays the platform fee. Only a base token on either side of the swap. */
 export function feeMintFor(source: string | null, dest: string | null): string | null {
   for (const mint of FEE_MINTS) {
     if (source === mint || dest === mint) return mint;
   }
-  return dest;
+  return null;
 }
 
 export interface ParsedSwapFee {
@@ -188,6 +196,12 @@ export interface ParsedSwapFee {
   sourceMint: string | null;
   destMint: string | null;
   tokenProgram: PublicKey | null;
+  user: PublicKey | null;
+  sourceToken: PublicKey | null;
+  destToken: PublicKey | null;
+  inAmount: bigint | null;
+  quotedOut: bigint | null;
+  ledger: boolean;
 }
 
 function preferredMintOn(owner: PublicKey | undefined, tokenAccount: PublicKey | undefined): string | null {
@@ -213,13 +227,36 @@ export function readJupiterFee(ix: JupiterIx): ParsedSwapFee | null {
     ?? preferredMintOn(ix.accounts[layout.user], ix.accounts[layout.sourceToken]);
   const feeAccount = bps > 0 ? ix.accounts[layout.feeAccount] ?? null : null;
   const tokenProgram = ix.accounts[0] ?? null;
+  const amounts = swapAmounts(ix.data, layout.ledger);
   return {
     bps,
     feeAccount,
     sourceMint,
     destMint: dest ? dest.toBase58() : null,
     tokenProgram,
+    user: ix.accounts[layout.user] ?? null,
+    sourceToken: ix.accounts[layout.sourceToken] ?? null,
+    destToken: ix.accounts[layout.destToken] ?? null,
+    inAmount: amounts?.inAmount ?? null,
+    quotedOut: amounts?.quotedOut ?? null,
+    ledger: layout.ledger,
   };
+}
+
+/** Amounts sit at the end of a Jupiter route: optional in-amount, quoted out, slippage, fee bps. */
+function swapAmounts(data: Uint8Array, ledger: boolean): { inAmount: bigint | null; quotedOut: bigint } | null {
+  const need = ledger ? 19 : 27;
+  if (data.length < need) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const quotedOut = view.getBigUint64(data.length - 11, true);
+  const inAmount = ledger ? null : view.getBigUint64(data.length - 19, true);
+  return { inAmount, quotedOut };
+}
+
+function ledgerTokenAccount(ix: JupiterIx): PublicKey | null {
+  if (ix.data.length < 8) return null;
+  if (Buffer.from(ix.data.subarray(0, 8)).toString("hex") !== SET_TOKEN_LEDGER) return null;
+  return ix.accounts[1] ?? null;
 }
 
 /** Jupiter instruction payloads inside a vault CPI action, and top-level Jupiter instructions. */
@@ -332,15 +369,15 @@ export class HolderService {
   private quota: SponsoredQuota;
   private now: () => number;
   private feeWallet: PublicKey;
+  private allowLegacySwapFees: boolean;
   private perOwner = new Map<string, { at: number; amount: bigint }>();
   private supplyCache: { at: number; raw: bigint } | null = null;
-  private ataCache = new Map<string, { at: number; exists: boolean }>();
-
   constructor(private opts: HolderOptions) {
     this.now = opts.now ?? Date.now;
     this.quota = new SponsoredQuota(this.now);
     const wallet = opts.feeWallet?.trim() || DEFAULT_SWAP_FEE_WALLET;
     this.feeWallet = new PublicKey(wallet);
+    this.allowLegacySwapFees = opts.allowLegacySwapFees !== false;
   }
 
   async status(proof: HolderProof | null): Promise<HolderView> {
@@ -446,8 +483,17 @@ export class HolderService {
     return amount;
   }
 
-  private async requireFee(swaps: JupiterIx[], requiredBps: number) {
-    for (const ix of swaps) {
+  private async requireFee(ixs: JupiterIx[], requiredBps: number) {
+    const swaps: { ix: JupiterIx; fee: ParsedSwapFee }[] = [];
+    let ledgerAccount: PublicKey | null = null;
+    let sawSwap = false;
+    for (const ix of ixs) {
+      const ledger = ledgerTokenAccount(ix);
+      if (ledger) {
+        if (sawSwap || ledgerAccount) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+        ledgerAccount = ledger;
+        continue;
+      }
       const fee = readJupiterFee(ix);
       // A 0% tier may use a Jupiter instruction this build does not decode.
       // Any lower tier has to be a known swap whose last byte is the platform fee.
@@ -455,45 +501,56 @@ export class HolderService {
         if (requiredBps > 0) throw new RelayRefuse(HOLDER_COPY.feeUnchecked);
         continue;
       }
-      if (fee.bps < requiredBps) {
-        if (fee.bps === 0 && !(await this.feeCollectable(fee))) continue;
-        throw new RelayRefuse(HOLDER_COPY.feeMismatch);
-      }
-      if (fee.bps > 0 && !(await this.feeAccountMatches(fee))) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+      sawSwap = true;
+      swaps.push({ ix, fee });
     }
+    if (requiredBps === 0) return;
+    if (swaps.length === 2) {
+      await this.requireHop(swaps[0]!.fee, swaps[1]!.fee, ledgerAccount, requiredBps);
+      return;
+    }
+    if (swaps.length !== 1) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    const fee = swaps[0]!.fee;
+    if (this.allowLegacySwapFees && fee.bps === 0) return;
+    if (fee.bps < requiredBps) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (await this.feeAccountMatches(fee)) return;
+    if (this.allowLegacySwapFees && await this.legacyFeeAccountMatches(fee)) return;
+    throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+  }
+
+  /** One paid swap into WSOL, then one unpaid ledger swap out of the same WSOL account. */
+  private async requireHop(first: ParsedSwapFee, second: ParsedSwapFee, ledgerAccount: PublicKey | null, requiredBps: number) {
+    if (first.bps < requiredBps || first.destMint !== WSOL) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!(await this.feeAccountMatches(first))) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (second.bps !== 0 || second.sourceMint !== WSOL || !second.ledger) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!first.user || !second.user || !first.user.equals(second.user)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!first.destToken || !second.sourceToken || !first.destToken.equals(second.sourceToken)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (!ledgerAccount || !ledgerAccount.equals(first.destToken)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (first.quotedOut == null || first.quotedOut <= 0n) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (second.inAmount != null && second.inAmount > first.quotedOut) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
   }
 
   private async feeAccountMatches(fee: ParsedSwapFee): Promise<boolean> {
     if (!fee.feeAccount) return false;
     const mintText = feeMintFor(fee.sourceMint, fee.destMint);
     if (!mintText) return false;
+    return this.feeAccountForMint(fee, mintText);
+  }
+
+  /** 0.3.4 charged the output token when neither side was SOL, USDC, or USDT. */
+  private async legacyFeeAccountMatches(fee: ParsedSwapFee): Promise<boolean> {
+    if (!fee.feeAccount || !fee.destMint) return false;
+    return this.feeAccountForMint(fee, fee.destMint);
+  }
+
+  private feeAccountForMint(fee: ParsedSwapFee, mintText: string): boolean {
+    if (!fee.feeAccount) return false;
     let mint: PublicKey;
     try { mint = new PublicKey(mintText); }
     catch { return false; }
     const programs = [TOKEN_PROGRAM, TOKEN_2022];
     if (fee.tokenProgram && !programs.some((program) => program.equals(fee.tokenProgram!))) programs.unshift(fee.tokenProgram);
     return programs.some((program) => associatedTokenAddress(this.feeWallet, mint, program).equals(fee.feeAccount!));
-  }
-
-  /** False when Jupiter cannot take the fee because the fee wallet's token account is missing. */
-  private async feeCollectable(fee: ParsedSwapFee): Promise<boolean> {
-    const mintText = feeMintFor(fee.sourceMint, fee.destMint);
-    if (!mintText) return true;
-    const program = fee.tokenProgram ?? TOKEN_PROGRAM;
-    let address: string;
-    try { address = associatedTokenAddress(this.feeWallet, new PublicKey(mintText), program).toBase58(); }
-    catch { return true; }
-    return this.accountExists(address);
-  }
-
-  private async accountExists(address: string): Promise<boolean> {
-    const cached = this.ataCache.get(address);
-    if (cached && this.now() - cached.at < HOLDER_SUPPLY_CACHE_MS) return cached.exists;
-    const exists = this.opts.accountExists
-      ? await this.opts.accountExists(address)
-      : this.opts.rpcUrl ? await rpcExists(this.opts.rpcUrl, address) : true;
-    this.ataCache.set(address, { at: this.now(), exists });
-    return exists;
   }
 }
 
@@ -534,15 +591,6 @@ async function rpcBalance(url: string, owner: string): Promise<bigint> {
     }
   }
   return total;
-}
-
-async function rpcExists(url: string, address: string): Promise<boolean> {
-  try {
-    const result = await rpc(url, "getAccountInfo", [address, { encoding: "base64" }]) as { value?: unknown };
-    return !!result?.value;
-  } catch {
-    return true;
-  }
 }
 
 export { quotaMessage, unlimitedHoldText, rawForShare, formatRaw };
