@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5
+
+- Wallets holding at least 0.5% of the $AETHER supply pay no Aetherbase fee on Solana swaps.
+- The Aetherbase swap fee is now charged in SOL, USDC, USDT, or another supported stablecoin. Swaps between two other tokens go through SOL and charge the fee in SOL.
+
 ## 0.3.4
 
 - Solana Swap has a new token picker. Open a token button to search by name, or paste a token address in the search box inside the dropdown.
