@@ -23,7 +23,11 @@ const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const WSOL = "So11111111111111111111111111111111111111112";
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
-const FEE_MINTS = [WSOL, USDC, USDT];
+const PYUSD = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
+const CASH = "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH";
+const JUPUSD = "JuprjznTrTSp2UFa3ZBUFgwdAmtZCq4MQCwysN55USD";
+const USDG = "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH";
+const FEE_MINTS = [WSOL, USDC, USDT, PYUSD, CASH, JUPUSD, USDG];
 const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
 const FALCON_SPEND = 1 + 8 + 8 + 64 + 666;
 const MLDSA_SPEND = 1 + 8 + 8 + 64 + 2420;
@@ -94,8 +98,6 @@ export interface HolderOptions {
   programId: PublicKey;
   now?: () => number;
   balances?: (owners: string[]) => Promise<BalanceRead>;
-  /** True when that token account is already on chain. Defaults to a cached RPC read. */
-  accountExists?: (address: string) => Promise<boolean>;
 }
 
 function b58decode(text: string): Uint8Array {
@@ -174,12 +176,12 @@ export function associatedTokenAddress(owner: PublicKey, mint: PublicKey, tokenP
   )[0];
 }
 
-/** Which mint pays the platform fee. Wrapped SOL, then USDC, then USDT, otherwise the output mint. */
+/** Which token pays the platform fee. Only a base token on either side of the swap. */
 export function feeMintFor(source: string | null, dest: string | null): string | null {
   for (const mint of FEE_MINTS) {
     if (source === mint || dest === mint) return mint;
   }
-  return dest;
+  return null;
 }
 
 export interface ParsedSwapFee {
@@ -334,8 +336,6 @@ export class HolderService {
   private feeWallet: PublicKey;
   private perOwner = new Map<string, { at: number; amount: bigint }>();
   private supplyCache: { at: number; raw: bigint } | null = null;
-  private ataCache = new Map<string, { at: number; exists: boolean }>();
-
   constructor(private opts: HolderOptions) {
     this.now = opts.now ?? Date.now;
     this.quota = new SponsoredQuota(this.now);
@@ -447,6 +447,9 @@ export class HolderService {
   }
 
   private async requireFee(swaps: JupiterIx[], requiredBps: number) {
+    let paid = false;
+    let paidIntoSol = false;
+    let hopFollows = 0;
     for (const ix of swaps) {
       const fee = readJupiterFee(ix);
       // A 0% tier may use a Jupiter instruction this build does not decode.
@@ -455,12 +458,23 @@ export class HolderService {
         if (requiredBps > 0) throw new RelayRefuse(HOLDER_COPY.feeUnchecked);
         continue;
       }
-      if (fee.bps < requiredBps) {
-        if (fee.bps === 0 && !(await this.feeCollectable(fee))) continue;
-        throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+      if (fee.bps > 0) {
+        if (fee.bps < requiredBps) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+        if (!(await this.feeAccountMatches(fee))) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+        paid = true;
+        if (fee.destMint === WSOL) paidIntoSol = true;
+        continue;
       }
-      if (fee.bps > 0 && !(await this.feeAccountMatches(fee))) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+      if (requiredBps === 0) continue;
+      // The second leg of a SOL hop spends the wrapped SOL from the first leg.
+      if (fee.sourceMint === WSOL) {
+        hopFollows += 1;
+        continue;
+      }
+      throw new RelayRefuse(HOLDER_COPY.feeMismatch);
     }
+    if (requiredBps > 0 && !paid) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
+    if (hopFollows > 1 || (hopFollows === 1 && !paidIntoSol)) throw new RelayRefuse(HOLDER_COPY.feeMismatch);
   }
 
   private async feeAccountMatches(fee: ParsedSwapFee): Promise<boolean> {
@@ -473,27 +487,6 @@ export class HolderService {
     const programs = [TOKEN_PROGRAM, TOKEN_2022];
     if (fee.tokenProgram && !programs.some((program) => program.equals(fee.tokenProgram!))) programs.unshift(fee.tokenProgram);
     return programs.some((program) => associatedTokenAddress(this.feeWallet, mint, program).equals(fee.feeAccount!));
-  }
-
-  /** False when Jupiter cannot take the fee because the fee wallet's token account is missing. */
-  private async feeCollectable(fee: ParsedSwapFee): Promise<boolean> {
-    const mintText = feeMintFor(fee.sourceMint, fee.destMint);
-    if (!mintText) return true;
-    const program = fee.tokenProgram ?? TOKEN_PROGRAM;
-    let address: string;
-    try { address = associatedTokenAddress(this.feeWallet, new PublicKey(mintText), program).toBase58(); }
-    catch { return true; }
-    return this.accountExists(address);
-  }
-
-  private async accountExists(address: string): Promise<boolean> {
-    const cached = this.ataCache.get(address);
-    if (cached && this.now() - cached.at < HOLDER_SUPPLY_CACHE_MS) return cached.exists;
-    const exists = this.opts.accountExists
-      ? await this.opts.accountExists(address)
-      : this.opts.rpcUrl ? await rpcExists(this.opts.rpcUrl, address) : true;
-    this.ataCache.set(address, { at: this.now(), exists });
-    return exists;
   }
 }
 
@@ -534,15 +527,6 @@ async function rpcBalance(url: string, owner: string): Promise<bigint> {
     }
   }
   return total;
-}
-
-async function rpcExists(url: string, address: string): Promise<boolean> {
-  try {
-    const result = await rpc(url, "getAccountInfo", [address, { encoding: "base64" }]) as { value?: unknown };
-    return !!result?.value;
-  } catch {
-    return true;
-  }
 }
 
 export { quotaMessage, unlimitedHoldText, rawForShare, formatRaw };

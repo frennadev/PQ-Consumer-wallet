@@ -5,7 +5,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { RateLimits } from "../src/limits.js";
 import { createServer } from "../src/server.js";
 import { VAULT_PROGRAM_ID } from "../src/policy.js";
-import { HolderService, associatedTokenAddress, jupiterInstructions, readJupiterFee, verifyHolderProof, type HolderProof } from "../src/holder.js";
+import { HolderService, associatedTokenAddress, feeMintFor, jupiterInstructions, readJupiterFee, verifyHolderProof, type HolderProof } from "../src/holder.js";
 import {
   AETHER_MINT, DEFAULT_SWAP_FEE_WALLET, HOLDER_COPY, HOLDER_TIERS, SponsoredQuota, WALLET_ACTIONS,
   actionsCompletelyFree, chargeForAction, feeLineLabel, formatRaw, freeHoldText, holderCopyCatalog,
@@ -18,6 +18,7 @@ import { DEFAULT_SWAP_FEE_WALLET as EXTENSION_FEE_WALLET } from "../../extension
 
 const TOKEN = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+const WSOL = "So11111111111111111111111111111111111111112";
 const JUPITER = new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
 const PROGRAM = new PublicKey(VAULT_PROGRAM_ID);
 const ONE = 1_000_000n;
@@ -173,6 +174,14 @@ function routeData(bps: number): Uint8Array {
   return data;
 }
 
+function sharedRouteData(bps: number): Uint8Array {
+  const disc = createHash("sha256").update("global:shared_accounts_route").digest().subarray(0, 8);
+  const data = new Uint8Array(17);
+  data.set(disc);
+  data[data.length - 1] = bps;
+  return data;
+}
+
 function splitSwap(payer: Keypair, user: Keypair, vault: PublicKey, bps: number, feeAccount?: PublicKey): Uint8Array {
   const withdraw = new Uint8Array(747 + 1 + 32 + 8);
   withdraw[0] = 1;
@@ -236,7 +245,6 @@ describe("holder proof and fee", () => {
       rpcUrl: null,
       programId: PROGRAM,
       now: () => now,
-      accountExists: async () => true,
       balances: async (owners) => {
         reads += 1;
         return { amounts: owners.map((owner) => book.get(owner) ?? 0n), supply };
@@ -336,6 +344,64 @@ describe("holder proof and fee", () => {
     expect(readJupiterFee(found[0]!)?.feeAccount?.equals(fee)).toBe(true);
   });
 
+  it("takes a fee only in a base token, and lets a SOL hop pay that fee once", async () => {
+    const other = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+    const bonk = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+    expect(feeMintFor(WSOL, USDC.toBase58())).toBe(WSOL);
+    expect(feeMintFor(other, USDC.toBase58())).toBe(USDC.toBase58());
+    expect(feeMintFor(other, bonk)).toBeNull();
+    const payer = Keypair.generate();
+    const user = Keypair.generate();
+    const vault = Keypair.generate().publicKey;
+    const holder = new HolderService({
+      rpcUrl: null,
+      programId: PROGRAM,
+      balances: async () => ({ amounts: [], supply: SUPPLY }),
+    });
+    const hop = (firstBps: number, secondBps: number) => {
+      const withdraw = new Uint8Array(747 + 1 + 32 + 8);
+      withdraw[0] = 1;
+      withdraw[747] = 0;
+      withdraw.set(user.publicKey.toBytes(), 748);
+      new DataView(withdraw.buffer).setBigUint64(780, 1_000n, true);
+      const wsol = new PublicKey(WSOL);
+      const fee = associatedTokenAddress(new PublicKey(DEFAULT_SWAP_FEE_WALLET), wsol, TOKEN);
+      const source = Keypair.generate().publicKey;
+      const mid = Keypair.generate().publicKey;
+      const pool = Keypair.generate().publicKey;
+      const event = Keypair.generate().publicKey;
+      const out = new PublicKey(bonk);
+      return compileV1({
+        signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+        writableUnsigned: [vault.toBytes()],
+        readonlyUnsigned: [
+          SystemProgram.programId.toBytes(), PROGRAM.toBytes(), JUPITER.toBytes(), TOKEN.toBytes(),
+          source.toBytes(), mid.toBytes(), pool.toBytes(), wsol.toBytes(), fee.toBytes(), event.toBytes(), out.toBytes(),
+        ],
+        blockhash: Keypair.generate().publicKey.toBytes(),
+        instructions: [
+          { program: PROGRAM.toBytes(), accounts: [vault.toBytes(), user.publicKey.toBytes(), SystemProgram.programId.toBytes()], data: withdraw },
+          {
+            program: JUPITER.toBytes(),
+            accounts: [TOKEN.toBytes(), user.publicKey.toBytes(), source.toBytes(), mid.toBytes(), pool.toBytes(), wsol.toBytes(), fee.toBytes(), event.toBytes(), JUPITER.toBytes()],
+            data: routeData(firstBps),
+          },
+          {
+            program: JUPITER.toBytes(),
+            accounts: [TOKEN.toBytes(), pool.toBytes(), user.publicKey.toBytes(), source.toBytes(), mid.toBytes(), pool.toBytes(), event.toBytes(), wsol.toBytes(), out.toBytes(), fee.toBytes()],
+            data: sharedRouteData(secondBps),
+          },
+        ],
+        computeUnitLimit: 1_400_000,
+        loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
+      });
+    };
+    await holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(80, 0) });
+    await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(0, 0) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+    await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: hop(0, 80) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+    await expect(holder.admit({ proof: null, vaults: [vault.toBase58()], bytes: splitSwap(payer, user, vault, 0) })).rejects.toThrow(HOLDER_COPY.feeMismatch);
+  });
+
   it("sponsors a 0% swap at exactly 0.5% and above, and keeps the standard fee when supply cannot be read", async () => {
     const now = Date.parse("2026-12-17T12:00:00.000Z");
     const payer = Keypair.generate();
@@ -353,7 +419,6 @@ describe("holder proof and fee", () => {
       rpcUrl: null,
       programId: PROGRAM,
       now: () => now,
-      accountExists: async () => true,
       balances: async (owners) => {
         if (supply == null) throw new Error("supply rpc down");
         return { amounts: owners.map((owner) => book.get(owner) ?? 0n), supply };
@@ -424,7 +489,6 @@ describe("holder proof and fee", () => {
       rpcUrl: "http://127.0.0.1:9",
       programId: PROGRAM,
       now: () => Date.parse("2026-12-17T12:00:00.000Z"),
-      accountExists: async () => true,
       balances: async (owners) => ({ amounts: owners.map((owner) => book.get(owner) ?? 0n), supply: SUPPLY }),
     });
     const server = createServer({

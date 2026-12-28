@@ -9,7 +9,7 @@ import { signImportedTransaction } from "../shared/solana-txsign.js";
 import { parseDappTransaction, type ParsedTx } from "../shared/solana-dapp.js";
 import { previewToJson, previewTransactions, unavailablePreview, type SignPreviewJson } from "../shared/solana-preview.js";
 import { parseWithTables, type PreviewCall } from "../shared/solana-preview-run.js";
-import { lookupAddresses } from "../shared/solana-tx.js";
+import { lookupAddresses, type AddressLookup } from "../shared/solana-tx.js";
 import {
   DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
   configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaClusterOf, type SolanaCluster,
@@ -18,7 +18,8 @@ import { associatedTokenAddress, b58decode, b58encode } from "../shared/solana-v
 import { compileV1, V1_COMPUTE_UNITS, V1_LOADED_DATA } from "../shared/solana-v1.js";
 import { formatToken, parseDecimal, type SolanaActivity } from "../shared/solana-ux.js";
 import {
-  displayedSwapFee, feeCharge, feeMintDisplay, feeMintForSwap, jupiterQuotePath, swapFeeRaw, swapPreviewLines,
+  compileImportedSwap, displayedSwapFee, feeCharge, feeMintDisplay, feeMintForSwap, jupiterQuotePath, quotedSwapInstructions, swapFeeRaw, swapNeedsSolHop, swapPreviewLines,
+  type JupiterSwapInstructions,
 } from "../shared/solana-swap.js";
 import { HOLDER_COPY } from "../../../relayer/src/tiers.js";
 import * as store from "./store.js";
@@ -470,27 +471,72 @@ export async function prepareImportedSwap(accountId: string, amount: string, sli
   const decimals = inputMint === WSOL ? 9 : (overview.tokens.find((row) => row.mint === inputMint)?.decimals ?? 6);
   const raw = parseDecimal(amount, decimals);
   if (raw == null || raw <= 0n) throw new Error("enter an amount");
-  const quote = (given && typeof given === "object" ? given : null) as { inAmount?: string; outAmount: string; otherAmountThreshold?: string; aetherFee?: { amount: string; decimals: number; symbol: string; bps: number; account?: string } | null; actionsFree?: boolean; holderTier?: string } | null;
+  const quote = (given && typeof given === "object" ? given : null) as { inAmount?: string; outAmount: string; otherAmountThreshold?: string; aetherFee?: { amount: string; decimals: number; symbol: string; bps: number; account?: string } | null; actionsFree?: boolean; holderTier?: string; hop?: { first: Record<string, unknown>; second: Record<string, unknown>; feeAccount: string } } | null;
   const fresh = quote && quote.inAmount === raw.toString() && quote.outAmount
     ? quote
     : await quoteImportedSwap(inputMint, outputMint, raw.toString(), slippageBps);
   const { aetherFee, actionsFree, holderTier, ...quoteResponse } = fresh;
-  const body: Record<string, unknown> = {
-    quoteResponse,
-    userPublicKey: overview.address,
-    wrapAndUnwrapSol: inputMint === WSOL || outputMint === WSOL,
-    dynamicComputeUnitLimit: true,
-  };
-  if (aetherFee?.account) body.feeAccount = aetherFee.account;
-  const res = await fetch(`${meta.jupiter}/swap/v1/swap`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error("Jupiter did not return a swap");
-  const built = await res.json() as { swapTransaction?: string };
-  if (!built.swapTransaction) throw new Error("Jupiter did not return a swap");
-  const bytes = Uint8Array.from(atob(built.swapTransaction), (ch) => ch.charCodeAt(0));
+  const hop = "hop" in fresh ? fresh.hop : undefined;
+  let bytes: Uint8Array;
+  if (hop) {
+    const firstIx = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        quoteResponse: hop.first,
+        userPublicKey: overview.address,
+        wrapAndUnwrapSol: false,
+        dynamicComputeUnitLimit: true,
+        feeAccount: hop.feeAccount,
+      }),
+    });
+    const secondIx = await fetch(`${meta.jupiter}/swap/v1/swap-instructions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        quoteResponse: hop.second,
+        userPublicKey: overview.address,
+        wrapAndUnwrapSol: false,
+        dynamicComputeUnitLimit: true,
+      }),
+    });
+    if (!firstIx.ok || !secondIx.ok) throw new Error("Jupiter did not return a swap");
+    const firstRoute = await firstIx.json() as JupiterSwapInstructions;
+    const secondRoute = await secondIx.json() as JupiterSwapInstructions;
+    const lookups: AddressLookup[] = [];
+    const seen = new Set<string>();
+    for (const key of [...(firstRoute.addressLookupTableAddresses ?? []), ...(secondRoute.addressLookupTableAddresses ?? [])]) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [key, { encoding: "base64" }]);
+      if (!info.value?.data?.[0]) throw new Error("An address lookup table could not be loaded.");
+      lookups.push({ key: b58decode(key), addresses: lookupAddresses(Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0))) });
+    }
+    const block = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+    bytes = compileImportedSwap({
+      owner: b58decode(overview.address),
+      blockhash: b58decode(block.value.blockhash),
+      instructions: [...quotedSwapInstructions(firstRoute), ...quotedSwapInstructions(secondRoute)],
+      lookups,
+    });
+  } else {
+    const body: Record<string, unknown> = {
+      quoteResponse,
+      userPublicKey: overview.address,
+      wrapAndUnwrapSol: inputMint === WSOL || outputMint === WSOL,
+      dynamicComputeUnitLimit: true,
+    };
+    if (aetherFee?.account) body.feeAccount = aetherFee.account;
+    const res = await fetch(`${meta.jupiter}/swap/v1/swap`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error("Jupiter did not return a swap");
+    const built = await res.json() as { swapTransaction?: string };
+    if (!built.swapTransaction) throw new Error("Jupiter did not return a swap");
+    bytes = Uint8Array.from(atob(built.swapTransaction), (ch) => ch.charCodeAt(0));
+  }
   const inSymbol = inputMint === WSOL ? "SOL" : (overview.tokens.find((row) => row.mint === inputMint)?.symbol ?? "token");
   const outDecimals = outputMint === meta.usdc ? 6 : outputMint === WSOL ? 9 : 6;
   const outSymbol = outputMint === meta.usdc ? "USDC" : outputMint === WSOL ? "SOL" : "token";
@@ -526,8 +572,48 @@ async function quoteImportedSwap(inputMint: string, outputMint: string, amount: 
   const base = SOLANA_CLUSTERS[c].jupiter;
   if (!base) throw new Error("Jupiter quotes run on Solana mainnet");
   const tier = await holderSwapFeeBps(null);
+  if (tier.bps > 0 && swapNeedsSolHop(inputMint, outputMint)) {
+    const feeWallet = configuredSwapFeeWallet();
+    const mintInfo = await rpc<{ value: { owner?: string } | null }>("getAccountInfo", [WSOL, { encoding: "jsonParsed" }]);
+    const tokenProgram = mintInfo.value?.owner === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM;
+    const account = associatedTokenAddress(b58decode(feeWallet), b58decode(WSOL), b58decode(tokenProgram));
+    const ata = await rpc<{ value: unknown }>("getAccountInfo", [b58encode(account), { encoding: "base64" }]);
+    const charge = feeCharge({ inputMint: WSOL, outputMint: WSOL, feeWallet, tokenProgram, ataExists: !!ata.value });
+    if (!charge) throw new Error("This swap cannot collect the Aetherbase fee.");
+    const hopQuote = async (direct: boolean) => {
+      const firstRes = await fetch(`${base}${jupiterQuotePath(inputMint, WSOL, amount, tier.bps, charge.instructionVersion, slippageBps, undefined, 64, direct)}`);
+      if (!firstRes.ok) throw new Error("Jupiter did not return a quote");
+      const first = await firstRes.json() as { inAmount: string; outAmount: string; otherAmountThreshold?: string; platformFee?: { amount?: string } | null; routePlan?: unknown[] };
+      if (!/^[0-9]+$/.test(first.outAmount) || first.outAmount === "0") throw new Error("Jupiter did not return a quote");
+      const secondRes = await fetch(`${base}${jupiterQuotePath(WSOL, outputMint, first.outAmount, 0, null, slippageBps, undefined, 64, direct)}`);
+      if (!secondRes.ok) throw new Error("Jupiter did not return a quote");
+      const second = await secondRes.json() as { inAmount: string; outAmount: string; otherAmountThreshold?: string; platformFee?: { amount?: string } | null; routePlan?: unknown[] };
+      return { first, second };
+    };
+    let first: { inAmount: string; outAmount: string; otherAmountThreshold?: string; platformFee?: { amount?: string } | null; routePlan?: unknown[] };
+    let second: { inAmount: string; outAmount: string; otherAmountThreshold?: string; platformFee?: { amount?: string } | null; routePlan?: unknown[] };
+    try { ({ first, second } = await hopQuote(true)); }
+    catch { ({ first, second } = await hopQuote(false)); }
+    return {
+      ...second,
+      inAmount: first.inAmount,
+      outAmount: second.outAmount,
+      holderTier: tier.tierShort,
+      actionsFree: tier.actionsFree,
+      hop: { first, second, feeAccount: charge.account },
+      aetherFee: {
+        bps: tier.bps,
+        amount: swapFeeRaw(first.outAmount, first.platformFee?.amount, tier.bps, "output"),
+        mint: WSOL,
+        account: charge.account,
+        symbol: "SOL",
+        decimals: 9,
+        side: "output" as const,
+      },
+    };
+  }
   const feeWallet = tier.bps > 0 ? configuredSwapFeeWallet() : "";
-  const picked = feeMintForSwap(inputMint, outputMint);
+  const picked = tier.bps > 0 ? feeMintForSwap(inputMint, outputMint) : null;
   let tokenProgram = TOKEN_PROGRAM;
   let ataExists = false;
   if (picked && feeWallet) {
@@ -537,13 +623,14 @@ async function quoteImportedSwap(inputMint: string, outputMint: string, amount: 
       const account = associatedTokenAddress(b58decode(feeWallet), b58decode(picked.mint), b58decode(tokenProgram));
       const ata = await rpc<{ value: unknown }>("getAccountInfo", [b58encode(account), { encoding: "base64" }]);
       ataExists = !!ata.value;
-    } catch { /* a failed lookup keeps the fee off rather than sending it to a missing account */ }
+    } catch { /* a missing read refuses the fee-bearing swap below */ }
   }
   const charge = picked && feeWallet
     ? feeCharge({ inputMint, outputMint, feeWallet, tokenProgram, ataExists })
     : null;
   const display = picked ? feeMintDisplay(picked.mint) : null;
-  const quoteBps = tier.bps === 0 || !ataExists ? 0 : charge && display ? tier.bps : null;
+  if (tier.bps > 0 && (!charge || !display)) throw new Error("This swap cannot collect the Aetherbase fee.");
+  const quoteBps = tier.bps === 0 ? 0 : charge && display ? tier.bps : null;
   const path = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, quoteBps && quoteBps > 0 ? charge?.instructionVersion : null, slippageBps);
   const res = await fetch(`${base}${path}`);
   if (!res.ok) throw new Error("Jupiter did not return a quote");
