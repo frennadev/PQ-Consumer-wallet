@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "Aetherbase",
+    "slug": "aetherbase",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0b0c0e",
+    "scheme": "aetherbase",
+    "android": {
+      "package": "com.aetherbase.wallet",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#0b0c0e"
+      },
+      "permissions": ["CAMERA"]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Aetherbase uses the camera to scan a Solana address."
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}

@@ -1,0 +1,78 @@
+import { decryptSecret, encryptSecret } from "../crypto/secret";
+import type { Cluster } from "../chain/config";
+
+export type WalletKind = "vault" | "imported";
+
+export interface WalletRecord {
+  id: string;
+  name: string;
+  kind: WalletKind;
+  address: string;
+  identityIndex: number;
+  signingIndex: number;
+  derivation?: "phantom" | "solflare" | "aether";
+}
+
+export interface WalletSecret {
+  mnemonic?: string;
+  importedSecret?: string;
+}
+
+export interface WalletMeta {
+  selectedId: string | null;
+  wallets: WalletRecord[];
+  hideBalance: boolean;
+  cluster: Cluster;
+  relayerUrl: string;
+}
+
+export interface KeyValueStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  remove(key: string): Promise<void>;
+}
+
+const META = "aether.meta";
+const secretKey = (id: string) => `aether.secret.${id}`;
+
+const emptyMeta = (): WalletMeta => ({
+  selectedId: null,
+  wallets: [],
+  hideBalance: false,
+  cluster: "mainnet-beta",
+  relayerUrl: "https://aether-relayer.onrender.com",
+});
+
+export async function readMeta(store: KeyValueStore): Promise<WalletMeta> {
+  const raw = await store.get(META);
+  if (!raw) return emptyMeta();
+  try {
+    return { ...emptyMeta(), ...(JSON.parse(raw) as WalletMeta) };
+  } catch {
+    return emptyMeta();
+  }
+}
+
+export async function writeMeta(store: KeyValueStore, meta: WalletMeta): Promise<void> {
+  await store.set(META, JSON.stringify(meta));
+}
+
+export async function saveWalletSecret(store: KeyValueStore, id: string, password: string, secret: WalletSecret): Promise<void> {
+  await store.set(secretKey(id), encryptSecret(password, JSON.stringify(secret)));
+}
+
+export async function loadWalletSecret(store: KeyValueStore, id: string, password: string): Promise<WalletSecret> {
+  const packed = await store.get(secretKey(id));
+  if (!packed) throw new Error("This wallet is missing its encrypted keys.");
+  return JSON.parse(decryptSecret(password, packed)) as WalletSecret;
+}
+
+export async function removeWalletSecret(store: KeyValueStore, id: string): Promise<void> {
+  await store.remove(secretKey(id));
+}
+
+export function newWalletId(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}

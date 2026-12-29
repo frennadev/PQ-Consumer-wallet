@@ -1,0 +1,41 @@
+{
+  "name": "@pq-vault/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "description": "Aetherbase Android wallet for Solana Seeker. Reuses the v0.3.5 extension vault, Falcon-512, relayer, and $AETHER fee tiers.",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "bundle": "expo export --platform android --output-dir dist"
+  },
+  "dependencies": {
+    "@noble/ciphers": "1.2.1",
+    "@noble/curves": "1.6.0",
+    "@noble/hashes": "1.6.1",
+    "@noble/post-quantum": "0.6.1",
+    "@pq-vault/kit": "0.1.0",
+    "@scure/bip39": "1.6.0",
+    "expo": "58.1.5",
+    "expo-camera": "~58.0.15",
+    "expo-clipboard": "~58.0.4",
+    "expo-crypto": "~58.0.4",
+    "expo-secure-store": "~58.0.4",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-qrcode-svg": "6.3.15",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.1.8",
+    "eslint": "9.39.1",
+    "typescript": "5.6.3",
+    "typescript-eslint": "8.46.4",
+    "vitest": "2.1.8"
+  }
+}
