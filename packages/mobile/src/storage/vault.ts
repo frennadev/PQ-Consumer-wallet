@@ -10,6 +10,8 @@ export interface WalletRecord {
   address: string;
   identityIndex: number;
   signingIndex: number;
+  recoveryIndex?: number;
+  pending?: { role: "rotate" | "recover"; index: number; hash: string };
   derivation?: "phantom" | "solflare" | "aether";
 }
 
@@ -24,6 +26,8 @@ export interface WalletMeta {
   hideBalance: boolean;
   cluster: Cluster;
   relayerUrl: string;
+  autoLockMinutes: number;
+  biometric: boolean;
 }
 
 export interface KeyValueStore {
@@ -41,6 +45,8 @@ const emptyMeta = (): WalletMeta => ({
   hideBalance: false,
   cluster: "mainnet-beta",
   relayerUrl: "https://aether-relayer.onrender.com",
+  autoLockMinutes: 15,
+  biometric: false,
 });
 
 export async function readMeta(store: KeyValueStore): Promise<WalletMeta> {

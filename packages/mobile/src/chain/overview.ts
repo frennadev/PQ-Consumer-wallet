@@ -112,7 +112,9 @@ export async function pricesFor(mints: string[]): Promise<Record<string, number>
   const ids = [...new Set(mints.filter(Boolean))];
   if (!ids.length) return {};
   try {
-    const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids.map(encodeURIComponent).join(",")}`);
+    const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids.map(encodeURIComponent).join(",")}`, {
+      headers: { Accept: "application/json" },
+    });
     if (!res.ok) return {};
     const body = (await res.json()) as Record<string, { usdPrice?: number }>;
     const out: Record<string, number> = {};

@@ -10,10 +10,11 @@
     "android": {
       "package": "com.aetherbase.wallet",
       "versionCode": 1,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#0b0c0e"
       },
-      "permissions": ["CAMERA"]
+      "permissions": ["CAMERA", "USE_BIOMETRIC", "USE_FINGERPRINT"]
     },
     "plugins": [
       [
@@ -22,7 +23,13 @@
           "cameraPermission": "Aetherbase uses the camera to scan a Solana address."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Aetherbase uses biometrics to unlock this wallet."
+        }
+      ]
     ]
   }
 }

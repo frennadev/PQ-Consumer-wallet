@@ -7,11 +7,22 @@ function rateLimited(status: number, message: string): boolean {
 }
 
 async function rpcAt<T>(url: string, method: string, params: unknown[]): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json", "cache-control": "no-cache" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
-  });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cache-control": "no-cache", Accept: "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: rpcSeq++, method, params }),
+      signal: ctrl.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw new Error("The Solana network timed out.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   const body = (await res.json().catch(() => ({}))) as { result?: T; error?: { message?: string } };
   const message = body.error?.message || "";
   if (rateLimited(res.status, message)) throw new Error(message || "too many requests");

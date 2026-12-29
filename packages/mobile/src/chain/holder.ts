@@ -43,18 +43,33 @@ export function buildHolderProof(keys: VaultKeys, now = Date.now()): HolderProof
   };
 }
 
+/** Relayer holder lookups must never stall a swap quote. */
+export const HOLDER_LOOKUP_MS = 5_000;
+
 export async function fetchHolderStatus(proof: HolderProof | null): Promise<HolderView> {
   const url = getRelayerUrl();
-  const res = await fetch(`${url}/v1/holder`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ proof }),
-  });
-  const body = (await res.json()) as HolderView & { error?: string };
-  if (!res.ok || !body.statusLine || typeof body.swapFeeBps !== "number") {
-    throw new Error(body.error || HOLDER_COPY.unavailable);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), HOLDER_LOOKUP_MS);
+  try {
+    const res = await fetch(`${url}/v1/holder`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ proof }),
+      signal: ctrl.signal,
+    });
+    const body = (await res.json()) as HolderView & { error?: string };
+    if (!res.ok || !body.statusLine || typeof body.swapFeeBps !== "number") {
+      throw new Error(body.error || HOLDER_COPY.unavailable);
+    }
+    return body;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(HOLDER_COPY.unavailable);
+    }
+    throw error instanceof Error ? error : new Error(HOLDER_COPY.unavailable);
+  } finally {
+    clearTimeout(timer);
   }
-  return body;
 }
 
 export async function holderSwapFeeBps(keys: VaultKeys | null): Promise<{
@@ -68,7 +83,12 @@ export async function holderSwapFeeBps(keys: VaultKeys | null): Promise<{
   const fallback = { bps: tier.swapFeeBps, tierShort: tierShort(tier), feeLabel: `Aetherbase fee 0.8%`, actionsFree: false, view: null };
   if (!keys) return fallback;
   try {
-    const view = await fetchHolderStatus(buildHolderProof(keys));
+    const view = await Promise.race([
+      fetchHolderStatus(buildHolderProof(keys)),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error(HOLDER_COPY.unavailable)), HOLDER_LOOKUP_MS);
+      }),
+    ]);
     return {
       bps: view.swapFeeBps,
       tierShort: view.tierShort,

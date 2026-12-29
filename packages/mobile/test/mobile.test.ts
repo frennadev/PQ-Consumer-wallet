@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { applyKey, formatUsd, percentOf, shortAddress } from "../src/amount";
-import { userFacingCopy } from "../src/copy";
+import { COPY, userFacingCopy } from "../src/copy";
+import { injectedProvider } from "../src/dapp/inject";
+import { knownLogo } from "../src/chain/token-meta";
+import { AETHER_MINT } from "../../relayer/src/tiers";
+import { USDT_MINT } from "../../extension/src/shared/solana-swap";
+import { LOCK_CHOICES, clampAutoLock, minutesLabel } from "../src/lock";
+import { rememberRecent, listRecents } from "../src/storage/prefs";
 import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
 import { gcm } from "@noble/ciphers/aes";
 import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha256 } from "@noble/hashes/sha2";
 import { falconKeygen } from "../src/crypto/falcon";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../src/crypto/keys";
-import { buildHolderProof } from "../src/chain/holder";
+import { buildHolderProof, holderSwapFeeBps } from "../src/chain/holder";
+import { sampleChartPrices, tokenChart } from "../src/chain/token-meta";
 import { explorerTx, setCluster } from "../src/chain/config";
 import { seekerMwaStatus, seekerSeedVaultStatus } from "../src/seeker";
 import { memoryStore } from "../src/storage/memory";
@@ -62,6 +69,88 @@ describe("copy", () => {
     for (const line of userFacingCopy()) {
       expect(line.toLowerCase()).not.toMatch(/\bmint\b/);
     }
+  });
+
+  it("keeps welcome and unlock copy aligned with the extension", () => {
+    expect(COPY.welcomeTitle).toBe("Safe from tomorrow.");
+    expect(COPY.unlockPrompt).toMatch(/put it back together/);
+    expect(COPY.connectVault).toMatch(/never move money without both of your keys/);
+    expect(COPY.vaultMissing).toBe("Hybrid vault");
+    expect(COPY.vaultReady).toBe("Hybrid vault ready");
+  });
+});
+
+describe("token logos and dapp injection", () => {
+  it("resolves USDT and $AETHER logos", () => {
+    expect(knownLogo("USDT", USDT_MINT)).toMatch(/^https:\/\//);
+    expect(knownLogo("$AETHER", AETHER_MINT)).toMatch(/^https:\/\//);
+  });
+
+  it("registers Aetherbase with Wallet Standard for Jupiter", () => {
+    const script = injectedProvider("11111111111111111111111111111111");
+    expect(script).toContain("wallet-standard:app-ready");
+    expect(script).toContain("wallet-standard:register-wallet");
+    expect(script).toContain("navigator");
+    expect(script).toContain("wallets");
+    expect(script).toContain("standard:connect");
+    expect(script).toContain("standard:disconnect");
+    expect(script).toContain("standard:events");
+    expect(script).toContain("solana:signTransaction");
+    expect(script).toContain("solana:signAllTransactions");
+    expect(script).toContain("solana:signAndSendTransaction");
+    expect(script).toContain("solana:signMessage");
+    expect(script).toContain("solana:mainnet");
+    expect(script).toContain("solana:devnet");
+    expect(script).toContain("data:image/png;base64,");
+    expect(script).toContain("window.aetherbase");
+    expect(script).toContain("window.solana");
+  });
+});
+
+describe("holder fee fallback and token charts", () => {
+  it("falls back to the standard 80 bps tier when the relayer lookup hangs", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = ((_url: string, init?: RequestInit) =>
+      new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const err = new Error("aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      })) as typeof fetch;
+    const keys = vaultKeysFromSeed(seedFromMnemonic(WORDS), 0);
+    try {
+      await expect(holderSwapFeeBps(keys)).resolves.toMatchObject({ bps: 80, view: null });
+    } finally {
+      globalThis.fetch = original;
+      wipeKeys(keys);
+    }
+  }, 12_000);
+
+  it("samples a CoinGecko-style price series", () => {
+    expect(sampleChartPrices([1, 2, 3, 4, 5], 3)).toEqual([1, 3, 5]);
+  });
+
+  it("loads a public SOL chart without an API key", async () => {
+    const rows = await tokenChart("So11111111111111111111111111111111111111112");
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.every((n) => n > 0)).toBe(true);
+  }, 20_000);
+});
+
+describe("auto-lock and recents", () => {
+  it("uses the same idle choices as the extension", () => {
+    expect([...LOCK_CHOICES]).toEqual([1, 5, 15, 30, 60, 120, 240]);
+    expect(clampAutoLock(15)).toBe(15);
+    expect(minutesLabel(60)).toBe("1 hour");
+  });
+
+  it("keeps the last recipients for a wallet", async () => {
+    const store = memoryStore;
+    await rememberRecent(store, "w1", "Addr111111111111111111111111111111111");
+    await rememberRecent(store, "w1", "Addr222222222222222222222222222222222");
+    const rows = await listRecents(store, "w1");
+    expect(rows[0]?.address).toBe("Addr222222222222222222222222222222222");
   });
 });
 

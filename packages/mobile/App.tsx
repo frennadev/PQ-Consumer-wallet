@@ -10,18 +10,27 @@ import { Receive } from "./src/screens/Receive";
 import { Swap } from "./src/screens/Swap";
 import { Activity } from "./src/screens/Activity";
 import { Settings } from "./src/screens/Settings";
+import { Explore } from "./src/screens/Explore";
+import { TokenDetail } from "./src/screens/TokenDetail";
+import { Protect } from "./src/screens/Protect";
+import { AddToken } from "./src/screens/AddToken";
+import { AddressBook } from "./src/screens/AddressBook";
 import { COPY } from "./src/copy";
 import { colors, radius } from "./src/theme";
 import { shortAddress } from "./src/amount";
-import { ActivityIcon, PortfolioIcon, SettingsIcon } from "./src/ui/icons";
+import { ActivityIcon, ExploreIcon, PortfolioIcon, SettingsIcon } from "./src/ui/icons";
+import type { TokenRow } from "./src/chain/tokens";
 
-type Tab = "portfolio" | "activity" | "settings";
-type Sheet = "send" | "receive" | "swap" | "wallets" | null;
+type Tab = "portfolio" | "activity" | "explore" | "settings";
+type Sheet = "send" | "receive" | "swap" | "wallets" | "token" | "protect" | "add-token" | "book" | null;
 
 function Shell() {
   const session = useSession();
   const [tab, setTab] = useState<Tab>("portfolio");
   const [sheet, setSheet] = useState<Sheet>(null);
+  const [token, setToken] = useState<TokenRow | null>(null);
+  const [sendMint, setSendMint] = useState<string | undefined>();
+  const [swapPay, setSwapPay] = useState<string | undefined>();
 
   if (!session.ready) {
     return (
@@ -35,17 +44,36 @@ function Shell() {
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} onTouchStart={() => session.touch()}>
       {tab === "portfolio" ? (
-        <Home onSend={() => setSheet("send")} onReceive={() => setSheet("receive")} onSwap={() => setSheet("swap")} onWallets={() => setSheet("wallets")} />
+        <Home
+          onSend={() => {
+            setSendMint(undefined);
+            setSheet("send");
+          }}
+          onReceive={() => setSheet("receive")}
+          onSwap={() => {
+            setSwapPay(undefined);
+            setSheet("swap");
+          }}
+          onWallets={() => setSheet("wallets")}
+          onToken={(row) => {
+            setToken(row);
+            setSheet("token");
+          }}
+          onProtect={() => setSheet("protect")}
+          onAddToken={() => setSheet("add-token")}
+        />
       ) : null}
       {tab === "activity" ? <Activity /> : null}
-      {tab === "settings" ? <Settings /> : null}
+      {tab === "explore" ? <Explore /> : null}
+      {tab === "settings" ? <Settings onBook={() => setSheet("book")} /> : null}
 
       <View style={styles.nav}>
         {([
           ["portfolio", COPY.portfolio, PortfolioIcon],
           ["activity", COPY.activity, ActivityIcon],
+          ["explore", COPY.explore, ExploreIcon],
           ["settings", COPY.settings, SettingsIcon],
         ] as const).map(([id, label, Icon]) => (
           <Pressable key={id} onPress={() => setTab(id)} style={[styles.navItem, tab === id && styles.navOn]}>
@@ -55,9 +83,41 @@ function Shell() {
         ))}
       </View>
 
-      <Modal visible={sheet === "send"} animationType="slide" onRequestClose={() => setSheet(null)}><Send onClose={() => setSheet(null)} /></Modal>
-      <Modal visible={sheet === "receive"} animationType="slide" onRequestClose={() => setSheet(null)}><Receive onClose={() => setSheet(null)} /></Modal>
-      <Modal visible={sheet === "swap"} animationType="slide" onRequestClose={() => setSheet(null)}><Swap onClose={() => setSheet(null)} /></Modal>
+      <Modal visible={sheet === "send"} animationType="slide" onRequestClose={() => setSheet(null)}>
+        <Send onClose={() => setSheet(null)} initialMint={sendMint} />
+      </Modal>
+      <Modal visible={sheet === "receive"} animationType="slide" onRequestClose={() => setSheet(null)}>
+        <Receive onClose={() => setSheet(null)} />
+      </Modal>
+      <Modal visible={sheet === "swap"} animationType="slide" onRequestClose={() => setSheet(null)}>
+        <Swap onClose={() => setSheet(null)} initialPay={swapPay} />
+      </Modal>
+      <Modal visible={sheet === "token" && !!token} animationType="slide" onRequestClose={() => setSheet(null)}>
+        {token ? (
+          <TokenDetail
+            token={token}
+            onClose={() => setSheet(null)}
+            onSend={() => {
+              setSendMint(token.mint);
+              setSheet("send");
+            }}
+            onSwap={() => {
+              setSwapPay(token.mint === "SOL" ? "SOL" : token.mint);
+              setSheet("swap");
+            }}
+            onReceive={() => setSheet("receive")}
+          />
+        ) : null}
+      </Modal>
+      <Modal visible={sheet === "protect"} animationType="slide" onRequestClose={() => setSheet(null)}>
+        <Protect onClose={() => setSheet(null)} />
+      </Modal>
+      <Modal visible={sheet === "add-token"} animationType="slide" onRequestClose={() => setSheet(null)}>
+        <AddToken onClose={() => setSheet(null)} />
+      </Modal>
+      <Modal visible={sheet === "book"} animationType="slide" onRequestClose={() => setSheet(null)}>
+        <AddressBook onClose={() => setSheet(null)} />
+      </Modal>
       <Modal visible={sheet === "wallets"} animationType="slide" transparent onRequestClose={() => setSheet(null)}>
         <WalletSheet onClose={() => setSheet(null)} />
       </Modal>
@@ -170,8 +230,8 @@ const styles = StyleSheet.create({
   bootText: { color: colors.text, fontSize: 22, fontWeight: "700" },
   nav: {
     position: "absolute",
-    left: 24,
-    right: 24,
+    left: 16,
+    right: 16,
     bottom: 18,
     height: 64,
     borderRadius: radius.lg,

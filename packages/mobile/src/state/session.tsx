@@ -1,13 +1,28 @@
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AppState } from "react-native";
 import { keyFromMnemonic, keyFromPrivate, publicFromSecret } from "../../../extension/src/shared/solana-import";
 import { b58encode } from "../../../extension/src/shared/solana-vault";
 import { importedOverview, overviewUsd, pricesFor, vaultOverview, type Overview } from "../chain/overview";
 import { fetchHolderStatus, buildHolderProof, type HolderView } from "../chain/holder";
 import { loadActivity } from "../chain/activity";
+import { logosFor } from "../chain/token-meta";
 import { setCluster, setRelayerUrl, type Cluster } from "../chain/config";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys, type VaultKeys } from "../crypto/keys";
 import { newMnemonic, normalizeMnemonic } from "../crypto/keys";
-import { secureStore } from "../storage/secure";
+import { clampAutoLock } from "../lock";
+import { dropAllHolds } from "../chain/hold";
+import { clearBiometricPassword, readBiometricPassword, saveBiometricPassword, secureStore } from "../storage/secure";
+import {
+  listAddressBook,
+  listCustomTokens,
+  listRecents,
+  listSites,
+  rememberRecent,
+  type AddressBookEntry,
+  type ConnectedSite,
+  type CustomToken,
+  type RecentRecipient,
+} from "../storage/prefs";
 import {
   loadWalletSecret,
   newWalletId,
@@ -23,29 +38,47 @@ import type { ChainActivity } from "../../../extension/src/shared/solana-history
 interface SessionValue {
   ready: boolean;
   locked: boolean;
+  idleLocked: boolean;
   meta: WalletMeta;
   wallet: WalletRecord | null;
   overview: Overview | null;
   holder: HolderView | null;
   activity: ChainActivity[];
   prices: Record<string, number>;
+  logos: Record<string, string>;
   usd: number | null;
   error: string;
   pendingBackup: string | null;
+  recents: RecentRecipient[];
+  book: AddressBookEntry[];
+  customTokens: CustomToken[];
+  sites: ConnectedSite[];
   confirmBackup: () => void;
   unlock: (password: string) => Promise<void>;
-  lock: () => void;
+  unlockBiometric: () => Promise<void>;
+  lock: (idle?: boolean) => void;
   createWallet: (password: string, name?: string) => Promise<string>;
-  importWallet: (password: string, input: string, name?: string, derivation?: "phantom" | "solflare") => Promise<void>;
+  importWallet: (password: string, input: string, name?: string, derivation?: "phantom" | "solflare", index?: number) => Promise<void>;
   addWallet: (password: string) => Promise<string>;
   selectWallet: (id: string) => Promise<void>;
+  renameWallet: (id: string, name: string) => Promise<void>;
+  removeWallet: (id: string, password: string) => Promise<void>;
   refresh: () => Promise<void>;
   setHideBalance: (hide: boolean) => Promise<void>;
+  setAutoLockMinutes: (minutes: number) => Promise<void>;
+  setBiometric: (on: boolean, password: string) => Promise<void>;
   changeCluster: (cluster: Cluster) => Promise<void>;
   changeRelayer: (url: string) => Promise<void>;
   revealWords: (password: string) => Promise<string>;
+  revealPrivateKey: (password: string) => Promise<string>;
+  rememberSend: (address: string) => Promise<void>;
+  reloadPrefs: () => Promise<void>;
   vaultKeys: () => VaultKeys | null;
   importedSecret: () => Uint8Array | null;
+  touch: () => void;
+  walletMnemonic: () => Promise<string>;
+  mnemonicFor: (id: string) => Promise<string>;
+  updateVaultRecord: (patch: Partial<WalletRecord>) => Promise<void>;
 }
 
 const SessionContext = createContext<SessionValue | null>(null);
@@ -60,6 +93,10 @@ function b64ToSecret(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
 }
 
+function secretToBase58(bytes: Uint8Array): string {
+  return b58encode(bytes);
+}
+
 function yieldToUi(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -67,6 +104,7 @@ function yieldToUi(): Promise<void> {
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [locked, setLocked] = useState(true);
+  const [idleLocked, setIdleLocked] = useState(false);
   const [password, setPassword] = useState("");
   const [meta, setMeta] = useState<WalletMeta>({
     selectedId: null,
@@ -74,16 +112,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     hideBalance: false,
     cluster: "mainnet-beta",
     relayerUrl: "https://aether-relayer.onrender.com",
+    autoLockMinutes: 15,
+    biometric: false,
   });
   const [overview, setOverview] = useState<Overview | null>(null);
   const [holder, setHolder] = useState<HolderView | null>(null);
   const [activity, setActivity] = useState<ChainActivity[]>([]);
   const [prices, setPrices] = useState<Record<string, number>>({});
+  const [logos, setLogos] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [pendingBackup, setPendingBackup] = useState<string | null>(null);
   const [keys, setKeys] = useState<VaultKeys | null>(null);
   const [imported, setImported] = useState<Uint8Array | null>(null);
+  const [recents, setRecents] = useState<RecentRecipient[]>([]);
+  const [book, setBook] = useState<AddressBookEntry[]>([]);
+  const [customTokens, setCustomTokens] = useState<CustomToken[]>([]);
+  const [sites, setSites] = useState<ConnectedSite[]>([]);
   const liveSession = useRef(false);
+  const lastTouch = useRef(Date.now());
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
 
   const wallet = meta.wallets.find((row) => row.id === meta.selectedId) ?? meta.wallets[0] ?? null;
 
@@ -129,7 +177,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const secret = await loadWalletSecret(secureStore, record.id, pass);
     if (record.kind === "vault") {
       if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
-      const next = vaultKeysFromSeed(seedFromMnemonic(secret.mnemonic), record.identityIndex);
+      const next = vaultKeysFromSeed(seedFromMnemonic(secret.mnemonic), record.identityIndex, record.signingIndex);
       adoptVault(next);
       return next.address;
     }
@@ -138,15 +186,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return record.address;
   };
 
+  const reloadPrefs = async () => {
+    if (!wallet) return;
+    setRecents(await listRecents(secureStore, wallet.id));
+    setBook(await listAddressBook(secureStore, wallet.id));
+    setCustomTokens(await listCustomTokens(secureStore, wallet.id));
+    setSites(await listSites(secureStore));
+  };
+
   const refresh = async () => {
     if (!wallet || locked) return;
     setError("");
     try {
       const next = wallet.kind === "vault" ? await vaultOverview(wallet.address) : await importedOverview(wallet.address);
+      const extras = await listCustomTokens(secureStore, wallet.id);
+      for (const token of extras) {
+        if (!next.tokens.some((row) => row.mint === token.mint)) {
+          next.tokens.push({ mint: token.mint, amount: "0", decimals: token.decimals, symbol: token.symbol, name: token.name });
+        }
+      }
       setOverview(next);
-      const mints = next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint));
+      const mints = ["So11111111111111111111111111111111111111112", ...next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint))];
       const px = await pricesFor(mints);
       setPrices(px);
+      setLogos(await logosFor(next.tokens.map((token) => token.mint)));
       if (wallet.kind === "vault" && keys) {
         try {
           setHolder(await fetchHolderStatus(buildHolderProof(keys)));
@@ -157,6 +220,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setHolder(null);
       }
       setActivity(await loadActivity(wallet.address).catch(() => []));
+      await reloadPrefs();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -165,6 +229,33 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!locked && wallet) void refresh();
   }, [locked, wallet?.id, meta.cluster]);
+
+  const lock = (idle = false) => {
+    if (keys) wipeKeys(keys);
+    imported?.fill(0);
+    dropAllHolds();
+    setKeys(null);
+    setImported(null);
+    setPassword("");
+    setLocked(true);
+    setIdleLocked(idle);
+    liveSession.current = false;
+  };
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") lastTouch.current = Date.now();
+    });
+    const timer = setInterval(() => {
+      if (locked || !liveSession.current) return;
+      const minutes = clampAutoLock(metaRef.current.autoLockMinutes);
+      if (Date.now() - lastTouch.current >= minutes * 60_000) lock(true);
+    }, 15_000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [locked, keys, imported]);
 
   const createVaultWallet = async (pass: string, name?: string) => {
     await yieldToUi();
@@ -184,10 +275,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const next = { ...meta, wallets: [...meta.wallets, record], selectedId: id };
     await persist(next);
     liveSession.current = true;
+    lastTouch.current = Date.now();
     adoptVault(derived);
     setPassword(pass);
     setPendingBackup(words);
     setLocked(false);
+    setIdleLocked(false);
     setError("");
     return words;
   };
@@ -196,15 +289,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     () => ({
       ready,
       locked,
+      idleLocked,
       meta,
       wallet,
       overview,
       holder,
       activity,
       prices,
+      logos,
       usd: overview ? overviewUsd(overview, prices) : null,
       error,
       pendingBackup,
+      recents,
+      book,
+      customTokens,
+      sites,
       confirmBackup: () => setPendingBackup(null),
       unlock: async (pass) => {
         if (!wallet) throw new Error("Create or import a wallet first.");
@@ -213,25 +312,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           await yieldToUi();
           await materialize(wallet, pass);
           liveSession.current = true;
+          lastTouch.current = Date.now();
           setPassword(pass);
           setLocked(false);
+          setIdleLocked(false);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           setError(message);
           throw err instanceof Error ? err : new Error(message);
         }
       },
-      lock: () => {
-        if (keys) wipeKeys(keys);
-        imported?.fill(0);
-        setKeys(null);
-        setImported(null);
-        setPassword("");
-        setLocked(true);
-        liveSession.current = false;
+      unlockBiometric: async () => {
+        const pass = await readBiometricPassword();
+        if (!pass) throw new Error("Biometric unlock is not available. Use the password.");
+        if (!wallet) throw new Error("Create or import a wallet first.");
+        await materialize(wallet, pass);
+        liveSession.current = true;
+        lastTouch.current = Date.now();
+        setPassword(pass);
+        setLocked(false);
+        setIdleLocked(false);
       },
+      lock,
       createWallet: async (pass, name) => createVaultWallet(pass, name),
-      importWallet: async (pass, input, name, derivation = "phantom") => {
+      importWallet: async (pass, input, name, derivation = "phantom", index = 0) => {
         if (meta.wallets.length && password && pass !== password) {
           throw new Error("That password does not unlock this wallet.");
         }
@@ -243,13 +347,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         let raw: Uint8Array;
         if (text.split(/\s+/).length >= 12) {
           const words = normalizeMnemonic(text);
-          const pair = keyFromMnemonic(words, 0, derivation);
+          const pair = keyFromMnemonic(words, index, derivation);
           record = {
             id,
             name: name || `Imported ${meta.wallets.length + 1}`,
             kind: "imported",
             address: b58encode(pair.publicKey),
-            identityIndex: 0,
+            identityIndex: index,
             signingIndex: 0,
             derivation,
           };
@@ -273,9 +377,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await saveWalletSecret(secureStore, id, pass, secret);
         await persist({ ...meta, wallets: [...meta.wallets, record], selectedId: id });
         liveSession.current = true;
+        lastTouch.current = Date.now();
         adoptImported(raw);
         setPassword(pass);
         setLocked(false);
+        setIdleLocked(false);
         setError("");
       },
       addWallet: async (pass) => {
@@ -288,8 +394,35 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await persist({ ...meta, selectedId: id });
         if (!locked && password) await materialize(record, password);
       },
+      renameWallet: async (id, name) => {
+        const label = name.trim().slice(0, 40);
+        if (!label) throw new Error("Enter a name.");
+        await persist({
+          ...meta,
+          wallets: meta.wallets.map((row) => (row.id === id ? { ...row, name: label } : row)),
+        });
+      },
+      removeWallet: async (id, pass) => {
+        await loadWalletSecret(secureStore, id, pass);
+        await removeWalletSecret(secureStore, id);
+        const wallets = meta.wallets.filter((row) => row.id !== id);
+        await persist({ ...meta, wallets, selectedId: wallets[0]?.id ?? null });
+        if (!wallets.length) {
+          lock();
+          await clearBiometricPassword();
+        } else if (wallet?.id === id && password) {
+          await materialize(wallets[0]!, password);
+        }
+      },
       refresh,
       setHideBalance: async (hide) => persist({ ...meta, hideBalance: hide }),
+      setAutoLockMinutes: async (minutes) => persist({ ...meta, autoLockMinutes: clampAutoLock(minutes) }),
+      setBiometric: async (on, pass) => {
+        if (pass !== password) throw new Error("That password does not unlock this wallet.");
+        if (on) await saveBiometricPassword(pass);
+        else await clearBiometricPassword();
+        await persist({ ...meta, biometric: on });
+      },
       changeCluster: async (cluster) => {
         setCluster(cluster);
         await persist({ ...meta, cluster });
@@ -304,10 +437,57 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
         return secret.mnemonic;
       },
+      revealPrivateKey: async (pass) => {
+        if (!wallet) throw new Error("No wallet selected.");
+        const secret = await loadWalletSecret(secureStore, wallet.id, pass);
+        if (secret.importedSecret) return secretToBase58(b64ToSecret(secret.importedSecret));
+        if (!secret.mnemonic) throw new Error("This wallet has no private key to show.");
+        const keysNow = vaultKeysFromSeed(seedFromMnemonic(secret.mnemonic), wallet.identityIndex, wallet.signingIndex);
+        const full = new Uint8Array(64);
+        full.set(keysNow.edSecret);
+        full.set(keysNow.edPublic, 32);
+        const out = secretToBase58(full);
+        full.fill(0);
+        wipeKeys(keysNow);
+        return out;
+      },
+      rememberSend: async (address) => {
+        if (!wallet) return;
+        await rememberRecent(secureStore, wallet.id, address);
+        await reloadPrefs();
+      },
+      reloadPrefs,
       vaultKeys: () => keys,
       importedSecret: () => imported,
+      touch: () => {
+        lastTouch.current = Date.now();
+      },
+      walletMnemonic: async () => {
+        if (!wallet) throw new Error("No wallet selected.");
+        if (!password) throw new Error("Unlock the wallet first.");
+        const secret = await loadWalletSecret(secureStore, wallet.id, password);
+        if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
+        return secret.mnemonic;
+      },
+      mnemonicFor: async (id) => {
+        if (!password) throw new Error("Unlock the wallet first.");
+        const secret = await loadWalletSecret(secureStore, id, password);
+        if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
+        return secret.mnemonic;
+      },
+      updateVaultRecord: async (patch) => {
+        if (!wallet) return;
+        await persist({
+          ...meta,
+          wallets: meta.wallets.map((row) => (row.id === wallet.id ? { ...row, ...patch } : row)),
+        });
+        if (password && wallet.kind === "vault") {
+          const next = { ...wallet, ...patch };
+          await materialize(next, password);
+        }
+      },
     }),
-    [ready, locked, meta, wallet, overview, holder, activity, prices, error, keys, imported, password, pendingBackup],
+    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, prices, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
   );
 
   return createElement(SessionContext.Provider, { value }, children);
