@@ -8,7 +8,7 @@ import { tokenChartSeries, tokenMarket, type ChartPoint, type ChartRange, type T
 import { closeTokenAccount } from "../chain/close-token";
 import { canCloseTokenAccount, formatToken } from "../../../extension/src/shared/solana-ux";
 import { WSOL } from "../../../extension/src/shared/solana-net";
-import { formatChangePct, formatCompactUsd, usdPriceFor } from "../price";
+import { change24hFor, formatChangePct, formatCompactUsd, usdPriceFor } from "../price";
 import { useSession } from "../state/session";
 import { colors, radius } from "../theme";
 import { TokenMark } from "../ui/TokenMark";
@@ -45,7 +45,7 @@ export function TokenDetail({
   const pill = useRef(new Animated.Value(1)).current;
   const livePrice = usdPriceFor(token.mint, session.prices) ?? market?.price ?? null;
   const shownPrice = scrub?.p ?? livePrice;
-  const change = market?.change24h ?? session.changes[mint] ?? null;
+  const change = change24hFor(token.mint, session.changes) ?? market?.change24h ?? null;
   const usd = livePrice == null ? null : formatUsd((Number(token.amount) / 10 ** token.decimals) * livePrice);
   const canClose =
     session.wallet?.kind === "vault" &&

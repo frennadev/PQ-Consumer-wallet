@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Animated, Modal, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import { SessionProvider, useSession } from "./src/state/session";
@@ -17,9 +17,9 @@ import { AddToken } from "./src/screens/AddToken";
 import { AddressBook } from "./src/screens/AddressBook";
 import { COPY } from "./src/copy";
 import { colors, radius } from "./src/theme";
-import { shortAddress } from "./src/amount";
 import { ActivityIcon, ExploreIcon, PortfolioIcon, SettingsIcon } from "./src/ui/icons";
-import { AnimatedBottomSheet, LatticeHeroBackdrop, SpringPressable } from "./src/ui/motion";
+import { LatticeHeroBackdrop, SpringPressable } from "./src/ui/motion";
+import { WalletSheet } from "./src/screens/Wallets";
 import type { TokenRow } from "./src/chain/tokens";
 
 type Tab = "portfolio" | "activity" | "explore" | "settings";
@@ -68,6 +68,7 @@ function Shell() {
   const [token, setToken] = useState<TokenRow | null>(null);
   const [sendMint, setSendMint] = useState<string | undefined>();
   const [swapPay, setSwapPay] = useState<string | undefined>();
+  const [exploreBrowser, setExploreBrowser] = useState(false);
 
   if (!session.ready) {
     return (
@@ -103,11 +104,11 @@ function Shell() {
           onAddToken={() => setSheet("add-token")}
         />
       ) : null}
-      {tab === "activity" ? <Activity /> : null}
-      {tab === "explore" ? <Explore /> : null}
+      {tab === "activity" ? <Activity onReceive={() => setSheet("receive")} onExplore={() => setTab("explore")} /> : null}
+      {tab === "explore" ? <Explore onBrowserChange={setExploreBrowser} /> : null}
       {tab === "settings" ? <Settings onBook={() => setSheet("book")} /> : null}
 
-      <NavDock tab={tab} onTab={setTab} />
+      {exploreBrowser && tab === "explore" ? null : <NavDock tab={tab} onTab={setTab} />}
 
       <Modal visible={sheet === "send"} animationType="slide" onRequestClose={() => setSheet(null)}>
         <Send onClose={() => setSheet(null)} initialMint={sendMint} />
@@ -146,98 +147,6 @@ function Shell() {
       </Modal>
       <WalletSheet visible={sheet === "wallets"} onClose={() => setSheet(null)} />
     </SafeAreaView>
-  );
-}
-
-function WalletSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
-  const session = useSession();
-  const [mode, setMode] = useState<"list" | "create" | "import">("list");
-  const [password, setPassword] = useState("");
-  const [importText, setImportText] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <AnimatedBottomSheet
-      visible={visible}
-      onClose={() => {
-        setMode("list");
-        onClose();
-      }}
-    >
-      <Text style={styles.sheetTitle}>Wallets</Text>
-      {mode === "list" ? (
-        <>
-          {session.meta.wallets.map((wallet) => (
-            <SpringPressable
-              key={wallet.id}
-              onPress={async () => {
-                await session.selectWallet(wallet.id);
-                onClose();
-              }}
-              style={styles.walletRow}
-            >
-              <Text style={styles.walletName}>{wallet.name}</Text>
-              <Text style={styles.walletAddr}>{shortAddress(wallet.address)}</Text>
-            </SpringPressable>
-          ))}
-          <SpringPressable onPress={() => setMode("create")} style={styles.walletRow}>
-            <Text style={styles.walletName}>{COPY.createWallet}</Text>
-          </SpringPressable>
-          <SpringPressable onPress={() => setMode("import")} style={styles.walletRow}>
-            <Text style={styles.walletName}>{COPY.importWallet}</Text>
-          </SpringPressable>
-        </>
-      ) : (
-        <>
-          {mode === "import" ? (
-            <TextInput
-              value={importText}
-              onChangeText={setImportText}
-              placeholder="Recovery words or private key"
-              placeholderTextColor={colors.muted}
-              autoCapitalize="none"
-              multiline
-              style={styles.input}
-            />
-          ) : null}
-          <TextInput
-            value={password}
-            onChangeText={setPassword}
-            placeholder="Password"
-            placeholderTextColor={colors.muted}
-            secureTextEntry
-            style={styles.input}
-          />
-          {error ? <Text style={styles.error}>{error}</Text> : null}
-          <Pressable
-            disabled={busy}
-            onPress={() =>
-              run(async () => {
-                if (mode === "create") await session.addWallet(password);
-                else await session.importWallet(password, importText);
-              })
-            }
-          >
-            <Text style={styles.close}>{busy ? "Working…" : mode === "create" ? COPY.createWallet : COPY.importWallet}</Text>
-          </Pressable>
-        </>
-      )}
-      <Pressable onPress={onClose}><Text style={styles.close}>Close</Text></Pressable>
-    </AnimatedBottomSheet>
   );
 }
 
@@ -283,19 +192,4 @@ const styles = StyleSheet.create({
   navItem: { flex: 1, borderRadius: radius.pill, alignItems: "center", justifyContent: "center", gap: 2 },
   navText: { color: colors.muted, fontWeight: "700", fontSize: 11 },
   navTextOn: { color: colors.text },
-  sheetTitle: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 10 },
-  walletRow: { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.line },
-  walletName: { color: colors.text, fontWeight: "700" },
-  walletAddr: { color: colors.muted, fontFamily: "monospace", marginTop: 2 },
-  close: { color: colors.focus, textAlign: "center", marginTop: 14, fontWeight: "700" },
-  input: {
-    height: 48,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    color: colors.text,
-    paddingHorizontal: 12,
-    marginBottom: 10,
-  },
-  error: { color: colors.danger, marginBottom: 8 },
 });

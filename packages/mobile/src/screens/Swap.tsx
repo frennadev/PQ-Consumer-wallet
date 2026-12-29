@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { COPY } from "../copy";
-import { applyKey, percentOf } from "../amount";
+import { applyKey, flipSwapAmount, percentOf } from "../amount";
 import { WSOL } from "../../../extension/src/shared/solana-net";
 import {
   DEFAULT_SLIPPAGE_BPS,
@@ -141,9 +141,10 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
     Animated.spring(flip, { toValue: 1, useNativeDriver: true, damping: 12, stiffness: 160 }).start(() => {
       flip.setValue(0);
     });
+    const nextAmount = flipSwapAmount(amount, quote?.outAmount, receiveDecimals);
     setPay(receive === "SOL" ? "SOL" : receive);
     setReceive(pay === "SOL" ? "SOL" : pay);
-    setAmount("");
+    setAmount(nextAmount);
     setQuote(null);
   };
 

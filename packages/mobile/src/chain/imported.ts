@@ -164,7 +164,7 @@ export async function prepareImportedSwap(
   const decimals = inputMint === WSOL ? 9 : (overview.tokens.find((row) => row.mint === inputMint)?.decimals ?? 6);
   const raw = parseDecimal(amount, decimals);
   if (raw == null || raw <= 0n) throw new Error("enter an amount");
-  const quote = await jupiterQuote(null, inputMint, outputMint, raw.toString(), slippageBps);
+  const quote = await jupiterQuote(null, inputMint, outputMint, raw.toString(), slippageBps, { accurateFee: true });
   const { aetherFee, actionsFree, holderTier, hop, ...quoteResponse } = quote;
   let bytes: Uint8Array;
   if (hop) {

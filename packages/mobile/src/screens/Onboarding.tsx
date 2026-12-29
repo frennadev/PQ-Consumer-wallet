@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { COPY } from "../copy";
 import { addressesFromMnemonic } from "../../../extension/src/shared/solana-import";
 import { useSession } from "../state/session";
@@ -29,6 +30,7 @@ export function Onboarding() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const shownError = error || session.error;
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     const words = importText.trim();
@@ -58,10 +60,10 @@ export function Onboarding() {
   if (session.pendingBackup || step === "backup") {
     const shown = words || session.pendingBackup || "";
     return (
-      <Screen style={{ paddingTop: 56 }}>
+      <Screen style={{ paddingTop: Math.max(insets.top, 24) + 24, paddingBottom: insets.bottom + 28 }}>
         <Title>{COPY.backupTitle}</Title>
         <Lede>{COPY.backupLede}</Lede>
-        <ScrollView style={{ flex: 1 }}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 16 }}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             {shown.split(" ").map((word, i) => (
               <View key={`${word}-${i}`} style={{ width: "30%", backgroundColor: colors.surface, borderRadius: 8, padding: 10, borderWidth: 1, borderColor: colors.line }}>
@@ -71,13 +73,15 @@ export function Onboarding() {
             ))}
           </View>
         </ScrollView>
-        <PrimaryButton
-          label={COPY.backupConfirm}
-          onPress={() => {
-            session.confirmBackup();
-            setStep("welcome");
-          }}
-        />
+        <View style={{ paddingTop: 12, paddingBottom: 8 }}>
+          <PrimaryButton
+            label={COPY.backupConfirm}
+            onPress={() => {
+              session.confirmBackup();
+              setStep("welcome");
+            }}
+          />
+        </View>
       </Screen>
     );
   }

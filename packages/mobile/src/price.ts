@@ -45,3 +45,10 @@ export function formatChangePct(value: number | null | undefined): string {
   const sign = value > 0 ? "+" : "";
   return `${sign}${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}%`;
 }
+
+/** Shared 24h % change. Home and Token Detail both read this cached map. */
+export function change24hFor(mint: string, changes: Record<string, number>): number | null {
+  const key = priceKey(mint);
+  const value = changes[key] ?? changes[mint];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
