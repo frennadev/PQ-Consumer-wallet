@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyKey, formatUsd, formatUsdParts, percentOf, shortAddress } from "../src/amount";
-import { formatUsdApprox, usdPriceFor } from "../src/price";
+import { applyKey, flipSwapAmount, formatUsd, formatUsdParts, percentOf, shortAddress } from "../src/amount";
+import { change24hFor, formatUsdApprox, usdPriceFor } from "../src/price";
 import { portfolioDelta } from "../src/chain/overview";
 import { COPY, userFacingCopy } from "../src/copy";
 import { injectedProvider } from "../src/dapp/inject";
@@ -9,13 +9,16 @@ import { AETHER_MINT } from "../../relayer/src/tiers";
 import { USDT_MINT } from "../../extension/src/shared/solana-swap";
 import { LOCK_CHOICES, clampAutoLock, minutesLabel } from "../src/lock";
 import { rememberRecent, listRecents } from "../src/storage/prefs";
+import { listBookmarks, listHistory, rememberVisit, toggleBookmark } from "../src/storage/browser";
+import { filterDapps, normalizeDappUrl } from "../src/dapp/catalog";
+import { activityDateLabel, activityKind, groupActivityByDate } from "../src/chain/activity";
 import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
 import { gcm } from "@noble/ciphers/aes";
 import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha256 } from "@noble/hashes/sha2";
 import { falconKeygen } from "../src/crypto/falcon";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../src/crypto/keys";
-import { buildHolderProof, holderSwapFeeBps } from "../src/chain/holder";
+import { buildHolderProof, clearHolderFeeCache, holderSwapFeeBps, peekHolderFeeCache } from "../src/chain/holder";
 import { sampleChartPrices, tokenChart } from "../src/chain/token-meta";
 import { explorerTx, setCluster } from "../src/chain/config";
 import { seekerMwaStatus, seekerSeedVaultStatus } from "../src/seeker";
@@ -51,6 +54,12 @@ describe("amount keypad", () => {
   it("splits whole dollars from dimmed cents", () => {
     expect(formatUsdParts(1234.5)).toEqual({ whole: "$1,234", frac: ".50" });
   });
+
+  it("keeps the typed amount on flip, or carries a quoted receive amount", () => {
+    expect(flipSwapAmount("1.25", undefined, 6)).toBe("1.25");
+    expect(flipSwapAmount("1.25", "2500000", 6)).toBe("2.5");
+    expect(flipSwapAmount("", "0", 6)).toBe("");
+  });
 });
 
 describe("usd prices", () => {
@@ -68,6 +77,12 @@ describe("usd prices", () => {
     );
     expect(delta?.usd).toBeCloseTo(10);
     expect(delta?.pct).toBeCloseTo(10);
+  });
+
+  it("reads SOL 24h change from the same WSOL cache key Home uses", () => {
+    const changes = { So11111111111111111111111111111111111111112: -1.25 };
+    expect(change24hFor("SOL", changes)).toBe(-1.25);
+    expect(change24hFor("So11111111111111111111111111111111111111112", changes)).toBe(-1.25);
   });
 });
 
@@ -143,13 +158,54 @@ describe("holder fee fallback and token charts", () => {
         });
       })) as typeof fetch;
     const keys = vaultKeysFromSeed(seedFromMnemonic(WORDS), 0);
+    clearHolderFeeCache();
     try {
       await expect(holderSwapFeeBps(keys)).resolves.toMatchObject({ bps: 80, view: null });
     } finally {
       globalThis.fetch = original;
       wipeKeys(keys);
+      clearHolderFeeCache();
     }
   }, 12_000);
+
+  it("reuses a holder fee lookup for 60 seconds", async () => {
+    const original = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          balance: "0",
+          supply: "1",
+          decimals: 6,
+          tierId: "standard",
+          tierName: "Standard",
+          tierShort: "Standard · 0.8%",
+          statusLine: "Standard",
+          nextLine: "Hold more",
+          swapFeeBps: 80,
+          feeLabel: "Aetherbase fee 0.8%",
+          dailySponsored: 20,
+          sponsoredToday: 0,
+          sponsoredRemaining: 20,
+          remainingLine: null,
+        }),
+      } as Response;
+    }) as typeof fetch;
+    const keys = vaultKeysFromSeed(seedFromMnemonic(WORDS), 0);
+    clearHolderFeeCache();
+    try {
+      await expect(holderSwapFeeBps(keys)).resolves.toMatchObject({ bps: 80 });
+      await expect(holderSwapFeeBps(keys)).resolves.toMatchObject({ bps: 80 });
+      expect(calls).toBe(1);
+      expect(peekHolderFeeCache(keys)?.bps).toBe(80);
+    } finally {
+      globalThis.fetch = original;
+      wipeKeys(keys);
+      clearHolderFeeCache();
+    }
+  });
 
   it("samples a CoinGecko-style price series", () => {
     expect(sampleChartPrices([1, 2, 3, 4, 5], 3)).toEqual([1, 3, 5]);
@@ -231,6 +287,43 @@ describe("Seeker scaffolds", () => {
     expect(seekerMwaStatus()).toBe("scaffolded");
     expect(seekerSeedVaultStatus()).toBe("scaffolded");
     expect(shortAddress("9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM")).toBe("9WzD…AWWM");
+  });
+});
+
+describe("explore hub, bookmarks, and activity grouping", () => {
+  it("normalizes dApp URLs and filters curated cards", () => {
+    expect(normalizeDappUrl("jup.ag")).toBe("https://jup.ag/");
+    expect(normalizeDappUrl("https://raydium.io")).toBe("https://raydium.io/");
+    expect(normalizeDappUrl("jupiter")).toBeNull();
+    expect(filterDapps("jup", "DeFi").map((row) => row.name)).toEqual(["Jupiter"]);
+    expect(filterDapps("", "NFTs").map((row) => row.name)).toEqual(["Magic Eden", "Tensor"]);
+  });
+
+  it("stores bookmarks and recent dApp visits", async () => {
+    memoryStore.clear();
+    await toggleBookmark(memoryStore, { url: "https://jup.ag/", title: "Jupiter" });
+    await rememberVisit(memoryStore, { url: "https://jup.ag/", title: "Jupiter" });
+    await rememberVisit(memoryStore, { url: "https://solscan.io/", title: "Solscan" });
+    expect((await listBookmarks(memoryStore))[0]?.title).toBe("Jupiter");
+    expect((await listHistory(memoryStore)).map((row) => row.title)).toEqual(["Solscan", "Jupiter"]);
+    await toggleBookmark(memoryStore, { url: "https://jup.ag/", title: "Jupiter" });
+    expect(await listBookmarks(memoryStore)).toEqual([]);
+  });
+
+  it("groups activity under Today and Yesterday", () => {
+    const now = new Date(2026, 11, 29, 18, 0, 0).getTime();
+    expect(activityDateLabel(now, now)).toBe("Today");
+    expect(activityDateLabel(now - 86_400_000, now)).toBe("Yesterday");
+    const groups = groupActivityByDate(
+      [
+        { signature: "a", slot: 1, time: now, status: "confirmed", title: "Sent 1 SOL", detail: "To Abc", programs: [] },
+        { signature: "b", slot: 2, time: now - 86_400_000, status: "confirmed", title: "Received 2 SOL", detail: "From Def", programs: [] },
+      ],
+      now,
+    );
+    expect(groups.map((row) => row.label)).toEqual(["Today", "Yesterday"]);
+    expect(activityKind(groups[0]!.rows[0]!)).toBe("sent");
+    expect(activityKind(groups[1]!.rows[0]!)).toBe("received");
   });
 });
 

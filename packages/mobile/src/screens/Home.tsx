@@ -5,7 +5,7 @@ import { COPY } from "../copy";
 import { shortAddress, formatUsd, formatUsdParts } from "../amount";
 import { createVault } from "../chain/vault";
 import { portfolioDelta } from "../chain/overview";
-import { formatChangePct, usdPriceFor } from "../price";
+import { change24hFor, formatChangePct, usdPriceFor } from "../price";
 import { useSession } from "../state/session";
 import { colors, dockPad, radius } from "../theme";
 import { EyeIcon, ReceiveIcon, SendIcon, ShieldIcon, SwapIcon, VaultIcon } from "../ui/icons";
@@ -72,11 +72,13 @@ export function Home({
     <View style={styles.wrap}>
       <FadeSlideIn>
         <View style={styles.top}>
-          <SpringPressable onPress={onWallets} style={styles.walletBtn}>
+          <SpringPressable onPress={onWallets} style={styles.walletBtn} accessibilityLabel="Switch wallet">
             <View style={styles.avatar}>
               <Text style={styles.avatarText}>{(wallet?.name ?? "A").slice(0, 2).toUpperCase()}</Text>
             </View>
-            <Text style={styles.walletName}>{wallet?.name ?? "Wallet"}</Text>
+            <Text style={styles.walletName}>
+              {(wallet?.name ?? "Wallet").slice(0, 2).toUpperCase()} · {wallet?.name ?? "Wallet"}
+            </Text>
           </SpringPressable>
           <SpringPressable onPress={() => wallet && Clipboard.setStringAsync(wallet.address)} style={styles.copy}>
             <Text style={styles.copyText}>{wallet ? shortAddress(wallet.address) : ""}</Text>
@@ -167,7 +169,7 @@ export function Home({
         {tokens.map((token, index) => {
           const key = token.mint === "SOL" ? WSOL : token.mint;
           const price = usdPriceFor(token.mint, session.prices);
-          const change = session.changes[key];
+          const change = change24hFor(token.mint, session.changes);
           const amount = hidden ? "••••" : formatToken(BigInt(token.amount || "0"), token.decimals);
           const fiat = hidden || price == null ? "" : formatUsd((Number(token.amount) / 10 ** token.decimals) * price);
           const unit = hidden || price == null ? "" : formatUsd(price);
@@ -203,7 +205,7 @@ export function Home({
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.ground, paddingHorizontal: 16, paddingTop: 12 },
   top: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
-  walletBtn: { flexDirection: "row", alignItems: "center", gap: 8 },
+  walletBtn: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.glass, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 6, borderWidth: 1, borderColor: colors.line },
   avatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" },
   avatarText: { color: colors.focus, fontSize: 11, fontWeight: "700" },
   walletName: { color: colors.text, fontSize: 15, fontWeight: "700" },

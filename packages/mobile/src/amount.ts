@@ -34,6 +34,15 @@ export function shortAddress(address: string): string {
   return `${address.slice(0, 4)}…${address.slice(-4)}`;
 }
 
+/** Keep the typed amount on flip, or carry the quoted receive amount when it is keypad-safe. */
+export function flipSwapAmount(amount: string, outAmount: string | undefined, receiveDecimals: number): string {
+  if (outAmount && /^[0-9]+$/.test(outAmount) && outAmount !== "0") {
+    const formatted = formatToken(BigInt(outAmount), receiveDecimals, receiveDecimals);
+    if (formatted && !formatted.startsWith("<") && parseDecimal(formatted, receiveDecimals) != null) return formatted;
+  }
+  return amount;
+}
+
 export function formatUsd(value: number | null | undefined): string {
   const amount = value == null || !Number.isFinite(value) ? 0 : value;
   return amount.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });

@@ -54,7 +54,7 @@ import { DEFAULT_SLIPPAGE_BPS, formatToken, parseDecimal, slippageBpsOf } from "
 import { displayedSwapFee } from "../../../extension/src/shared/solana-swap";
 import { HOLDER_COPY } from "../../../relayer/src/tiers";
 import { clusterMeta, swapFeeWallet } from "./config";
-import { buildHolderProof, holderSwapFeeBps } from "./holder";
+import { buildHolderProof, holderSwapFeeBps, peekHolderFeeCache, standardHolderFee, type HolderFee } from "./holder";
 import { vaultOverview, type Overview } from "./overview";
 import { relayerInfo, relay } from "./relayer";
 import { base64ToBytes, concatBytes, rpc, sameBytes, u64 } from "./rpc";
@@ -558,16 +558,19 @@ export interface SwapQuote extends JupiterQuoteBody {
   } | null;
 }
 
-export async function jupiterQuote(keys: VaultKeys | null, inputMint: string, outputMint: string, amount: string, slippageBps = DEFAULT_SLIPPAGE_BPS): Promise<SwapQuote> {
-  const meta = clusterMeta();
-  if (!meta.jupiter) throw new Error("Jupiter quotes run on Solana mainnet");
-  const tier = await holderSwapFeeBps(keys);
-  const slip = slippageBpsOf(slippageBps);
+async function assembleJupiterQuote(
+  jupiter: string,
+  tier: HolderFee,
+  inputMint: string,
+  outputMint: string,
+  amount: string,
+  slip: number,
+): Promise<SwapQuote> {
   const hop = tier.bps > 0 && swapNeedsSolHop(inputMint, outputMint);
   if (hop) {
     const feeWallet = swapFeeWallet();
     const fee = await chargedFee(feeWallet, WSOL, WSOL, tier.bps);
-    const { first, second } = await quoteHopPair(meta.jupiter, inputMint, outputMint, amount, tier.bps, fee.charge.instructionVersion, slip);
+    const { first, second } = await quoteHopPair(jupiter, inputMint, outputMint, amount, tier.bps, fee.charge.instructionVersion, slip);
     const feeAmount = swapFeeRaw(first.outAmount, first.platformFee?.amount, tier.bps, "output");
     return {
       ...second,
@@ -600,7 +603,7 @@ export async function jupiterQuote(keys: VaultKeys | null, inputMint: string, ou
   const version = quoteBps && quoteBps > 0 ? fee?.charge.instructionVersion : null;
   const path = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, version, slip);
   const wide = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, version, slip, undefined, 32, false);
-  const quote = await fetchQuoteWithFallback(meta.jupiter, path, wide);
+  const quote = await fetchQuoteWithFallback(jupiter, path, wide);
   if (quoteBps == null || !fee) return { ...quote, aetherFee: null, holderTier: tier.tierShort, actionsFree: tier.actionsFree };
   const basis = fee.picked.side === "input" ? quote.inAmount : quote.outAmount;
   const reported = fee.picked.side === "output" ? quote.platformFee?.amount : undefined;
@@ -618,6 +621,44 @@ export async function jupiterQuote(keys: VaultKeys | null, inputMint: string, ou
       side: fee.picked.side,
     },
   };
+}
+
+export async function jupiterQuote(
+  keys: VaultKeys | null,
+  inputMint: string,
+  outputMint: string,
+  amount: string,
+  slippageBps = DEFAULT_SLIPPAGE_BPS,
+  opts?: { accurateFee?: boolean },
+): Promise<SwapQuote> {
+  const meta = clusterMeta();
+  if (!meta.jupiter) throw new Error("Jupiter quotes run on Solana mainnet");
+  const slip = slippageBpsOf(slippageBps);
+  const jupiter = meta.jupiter;
+  if (opts?.accurateFee) {
+    const tier = await holderSwapFeeBps(keys);
+    return assembleJupiterQuote(jupiter, tier, inputMint, outputMint, amount, slip);
+  }
+  const cached = peekHolderFeeCache(keys);
+  if (cached) return assembleJupiterQuote(jupiter, cached, inputMint, outputMint, amount, slip);
+
+  const fallback = standardHolderFee();
+  const holderP = holderSwapFeeBps(keys);
+  const quoteP = assembleJupiterQuote(jupiter, fallback, inputMint, outputMint, amount, slip);
+  const first = await Promise.race([
+    holderP.then((tier) => ({ type: "holder" as const, tier })),
+    quoteP.then((quote) => ({ type: "quote" as const, quote })),
+  ]);
+  if (first.type === "holder") {
+    if (first.tier.bps === fallback.bps) return quoteP;
+    return assembleJupiterQuote(jupiter, first.tier, inputMint, outputMint, amount, slip);
+  }
+  const settled = peekHolderFeeCache(keys);
+  if (settled && settled.bps !== fallback.bps) {
+    return assembleJupiterQuote(jupiter, settled, inputMint, outputMint, amount, slip);
+  }
+  void holderP;
+  return first.quote;
 }
 
 async function fetchRoute(jupiter: string, body: Record<string, unknown>): Promise<JupiterSwapInstructions> {
@@ -661,7 +702,7 @@ export async function prepareVaultSwap(
     const token = overview.tokens.find((row) => row.mint === inputMint);
     if (!token || raw > BigInt(token.amount)) throw new Error("Not enough of that token for this swap.");
   }
-  const quote = await jupiterQuote(keys, inputMint, outputMint, raw.toString(), slippageBps);
+  const quote = await jupiterQuote(keys, inputMint, outputMint, raw.toString(), slippageBps, { accurateFee: true });
   const { aetherFee, actionsFree, holderTier, hop, ...quoteResponse } = quote;
   const nonce = BigInt(overview.nonce);
 

@@ -45,6 +45,38 @@ export function buildHolderProof(keys: VaultKeys, now = Date.now()): HolderProof
 
 /** Relayer holder lookups must never stall a swap quote. */
 export const HOLDER_LOOKUP_MS = 5_000;
+/** In-memory holder fee cache so quotes do not re-hit a cold relayer. */
+export const HOLDER_FEE_CACHE_MS = 60_000;
+
+export interface HolderFee {
+  bps: number;
+  tierShort: string;
+  feeLabel: string;
+  actionsFree: boolean;
+  view: HolderView | null;
+}
+
+let feeCache: { key: string; at: number; value: HolderFee } | null = null;
+
+export function standardHolderFee(): HolderFee {
+  const tier = standardTier();
+  return { bps: tier.swapFeeBps, tierShort: tierShort(tier), feeLabel: `Aetherbase fee 0.8%`, actionsFree: false, view: null };
+}
+
+export function peekHolderFeeCache(keys: VaultKeys | null, now = Date.now()): HolderFee | null {
+  if (!keys || !feeCache) return null;
+  if (feeCache.key !== keys.address) return null;
+  if (now - feeCache.at > HOLDER_FEE_CACHE_MS) return null;
+  return feeCache.value;
+}
+
+export function rememberHolderFeeCache(keys: VaultKeys, value: HolderFee, now = Date.now()): void {
+  feeCache = { key: keys.address, at: now, value };
+}
+
+export function clearHolderFeeCache(): void {
+  feeCache = null;
+}
 
 export async function fetchHolderStatus(proof: HolderProof | null): Promise<HolderView> {
   const url = getRelayerUrl();
@@ -72,15 +104,10 @@ export async function fetchHolderStatus(proof: HolderProof | null): Promise<Hold
   }
 }
 
-export async function holderSwapFeeBps(keys: VaultKeys | null): Promise<{
-  bps: number;
-  tierShort: string;
-  feeLabel: string;
-  actionsFree: boolean;
-  view: HolderView | null;
-}> {
-  const tier = standardTier();
-  const fallback = { bps: tier.swapFeeBps, tierShort: tierShort(tier), feeLabel: `Aetherbase fee 0.8%`, actionsFree: false, view: null };
+export async function holderSwapFeeBps(keys: VaultKeys | null, now = Date.now()): Promise<HolderFee> {
+  const cached = peekHolderFeeCache(keys, now);
+  if (cached) return cached;
+  const fallback = standardHolderFee();
   if (!keys) return fallback;
   try {
     const view = await Promise.race([
@@ -89,13 +116,15 @@ export async function holderSwapFeeBps(keys: VaultKeys | null): Promise<{
         setTimeout(() => reject(new Error(HOLDER_COPY.unavailable)), HOLDER_LOOKUP_MS);
       }),
     ]);
-    return {
+    const next: HolderFee = {
       bps: view.swapFeeBps,
       tierShort: view.tierShort,
       feeLabel: view.feeLabel,
       actionsFree: view.actionsFree === true,
       view,
     };
+    rememberHolderFeeCache(keys, next, now);
+    return next;
   } catch {
     return fallback;
   }
