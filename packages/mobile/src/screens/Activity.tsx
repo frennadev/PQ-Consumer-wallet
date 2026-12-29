@@ -2,14 +2,14 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-na
 import { COPY } from "../copy";
 import { explorerTx } from "../chain/config";
 import { useSession } from "../state/session";
-import { colors } from "../theme";
+import { colors, dockPad } from "../theme";
 
 export function Activity() {
   const session = useSession();
   return (
     <View style={styles.wrap}>
       <Text style={styles.title}>{COPY.activity}</Text>
-      <ScrollView contentContainerStyle={{ paddingBottom: 110 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: dockPad }}>
         {session.activity.length === 0 ? <Text style={styles.empty}>{COPY.emptyActivity}</Text> : null}
         {session.activity.map((row) => (
           <Pressable key={row.signature} onPress={() => Linking.openURL(explorerTx(row.signature))} style={styles.row}>

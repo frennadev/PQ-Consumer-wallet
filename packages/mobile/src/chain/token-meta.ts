@@ -115,15 +115,61 @@ export function sampleChartPrices(prices: number[], count = 48): number[] {
   return out;
 }
 
-function coingeckoChartUrl(mint: string): string {
-  if (mint === WSOL) return "https://api.coingecko.com/api/v3/coins/solana/market_chart?vs_currency=usd&days=1";
-  return `https://api.coingecko.com/api/v3/coins/solana/contract/${mint}/market_chart?vs_currency=usd&days=1`;
+export type ChartRange = "1H" | "1D" | "1W" | "1M" | "1Y";
+
+export interface ChartPoint {
+  t: number;
+  p: number;
+}
+
+export interface TokenMarket {
+  price: number | null;
+  change24h: number | null;
+  marketCap: number | null;
+  volume24h: number | null;
+  high24h: number | null;
+  low24h: number | null;
+  liquidity: number | null;
+}
+
+function daysFor(range: ChartRange): string {
+  if (range === "1H" || range === "1D") return "1";
+  if (range === "1W") return "7";
+  if (range === "1M") return "30";
+  return "365";
+}
+
+function coingeckoChartUrl(mint: string, range: ChartRange = "1D"): string {
+  const days = daysFor(range);
+  if (mint === WSOL) return `https://api.coingecko.com/api/v3/coins/solana/market_chart?vs_currency=usd&days=${days}`;
+  return `https://api.coingecko.com/api/v3/coins/solana/contract/${mint}/market_chart?vs_currency=usd&days=${days}`;
+}
+
+export function sampleChartPoints(points: ChartPoint[], count = 48): ChartPoint[] {
+  const clean = points.filter((row) => Number.isFinite(row.p) && row.p > 0 && Number.isFinite(row.t));
+  if (clean.length <= count) return clean;
+  const out: ChartPoint[] = [];
+  for (let i = 0; i < count; i++) {
+    const idx = Math.round((i / (count - 1)) * (clean.length - 1));
+    out.push(clean[idx]!);
+  }
+  return out;
+}
+
+async function coingeckoSeries(mint: string, range: ChartRange): Promise<ChartPoint[]> {
+  const body = (await fetchChartJson(coingeckoChartUrl(mint, range))) as { prices?: [number, number][] } | null;
+  let points = (body?.prices ?? []).map((row) => ({ t: Number(row[0]), p: Number(row[1]) }));
+  if (range === "1H") {
+    const cut = Date.now() - 60 * 60 * 1000;
+    const hour = points.filter((row) => row.t >= cut);
+    if (hour.length > 1) points = hour;
+  }
+  return sampleChartPoints(points);
 }
 
 async function coingeckoChart(mint: string): Promise<number[]> {
-  const body = (await fetchChartJson(coingeckoChartUrl(mint))) as { prices?: [number, number][] } | null;
-  const prices = (body?.prices ?? []).map((row) => Number(row[1]));
-  return sampleChartPrices(prices);
+  const series = await coingeckoSeries(mint, "1D");
+  return sampleChartPrices(series.map((row) => row.p));
 }
 
 function sparkFromChange(price: number, changes: Array<number | null | undefined>): number[] {
@@ -153,6 +199,11 @@ async function jupiterSparkline(mint: string): Promise<number[]> {
   return sparkFromChange(Number(row?.usdPrice), [row?.priceChange24h]);
 }
 
+function sparkPoints(prices: number[]): ChartPoint[] {
+  const now = Date.now();
+  return prices.map((p, i) => ({ t: now - (prices.length - 1 - i) * 60_000, p }));
+}
+
 /** CoinGecko public market chart, then a DexScreener/Jupiter sparkline. Empty means no history. */
 export async function tokenChart(mint: string): Promise<number[]> {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) return [];
@@ -161,6 +212,69 @@ export async function tokenChart(mint: string): Promise<number[]> {
   const dex = await dexSparkline(mint);
   if (dex.length > 1) return dex;
   return jupiterSparkline(mint);
+}
+
+export async function tokenChartSeries(mint: string, range: ChartRange = "1D"): Promise<ChartPoint[]> {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) return [];
+  const history = await coingeckoSeries(mint, range);
+  if (history.length > 1) return history;
+  const dex = await dexSparkline(mint);
+  if (dex.length > 1) return sparkPoints(dex);
+  return sparkPoints(await jupiterSparkline(mint));
+}
+
+function num(value: unknown): number | null {
+  const n = typeof value === "string" ? Number(value) : typeof value === "number" ? value : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+export async function tokenMarket(mint: string): Promise<TokenMarket> {
+  const empty: TokenMarket = { price: null, change24h: null, marketCap: null, volume24h: null, high24h: null, low24h: null, liquidity: null };
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) return empty;
+  const geckoUrl =
+    mint === WSOL
+      ? "https://api.coingecko.com/api/v3/coins/solana?localization=false&tickers=false&community_data=false&developer_data=false"
+      : `https://api.coingecko.com/api/v3/coins/solana/contract/${mint}`;
+  const gecko = (await fetchChartJson(geckoUrl)) as {
+    market_data?: {
+      current_price?: { usd?: number };
+      price_change_percentage_24h?: number;
+      market_cap?: { usd?: number };
+      total_volume?: { usd?: number };
+      high_24h?: { usd?: number };
+      low_24h?: { usd?: number };
+    };
+  } | null;
+  const md = gecko?.market_data;
+  const fromGecko: TokenMarket = {
+    price: num(md?.current_price?.usd),
+    change24h: num(md?.price_change_percentage_24h),
+    marketCap: num(md?.market_cap?.usd),
+    volume24h: num(md?.total_volume?.usd),
+    high24h: num(md?.high_24h?.usd),
+    low24h: num(md?.low_24h?.usd),
+    liquidity: null,
+  };
+  const dex = (await fetchChartJson(`https://api.dexscreener.com/latest/dex/tokens/${mint}`)) as {
+    pairs?: {
+      priceUsd?: string;
+      marketCap?: number;
+      fdv?: number;
+      liquidity?: { usd?: number };
+      volume?: { h24?: number };
+      priceChange?: { h24?: number };
+    }[];
+  } | null;
+  const pair = dex?.pairs?.[0];
+  return {
+    price: fromGecko.price ?? num(pair?.priceUsd),
+    change24h: fromGecko.change24h ?? num(pair?.priceChange?.h24),
+    marketCap: fromGecko.marketCap ?? num(pair?.marketCap) ?? num(pair?.fdv),
+    volume24h: fromGecko.volume24h ?? num(pair?.volume?.h24),
+    high24h: fromGecko.high24h,
+    low24h: fromGecko.low24h,
+    liquidity: num(pair?.liquidity?.usd),
+  };
 }
 
 export async function logosFor(mints: string[]): Promise<Record<string, string>> {

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { COPY } from "../copy";
-import { applyKey, formatUsd, percentOf } from "../amount";
+import { applyKey, percentOf } from "../amount";
 import { WSOL } from "../../../extension/src/shared/solana-net";
 import {
   DEFAULT_SLIPPAGE_BPS,
@@ -22,22 +22,17 @@ import { prepareImportedSwap } from "../chain/imported";
 import { lookupMint, searchSolanaTokens, type TokenHit } from "../chain/token-meta";
 import { clusterMeta } from "../chain/config";
 import { holdAndPreview, submitHeld, type PreparedSpend } from "../chain/submit";
+import { pricesFor } from "../chain/overview";
 import { saveCustomToken } from "../storage/prefs";
 import { secureStore } from "../storage/secure";
+import { formatUsdApprox, priceKey } from "../price";
 import { useSession } from "../state/session";
 import { colors, radius } from "../theme";
 import { Keypad, PercentRow } from "../ui/Keypad";
 import { ErrorText, Field, PrimaryButton } from "../ui/primitives";
 import { SignPreviewCard } from "../ui/SignPreview";
 import { TokenMark } from "../ui/TokenMark";
-
-function usdEstimate(amount: string, decimals: number, mint: string, prices: Record<string, number>): string {
-  const key = mint === "SOL" || mint === WSOL ? WSOL : mint;
-  const price = prices[key];
-  const raw = parseDecimal(amount || "0", decimals);
-  if (price == null || raw == null) return formatUsd(0);
-  return formatUsd((Number(raw) / 10 ** decimals) * price);
-}
+import { AnimatedBottomSheet, ShimmerBar, SpringPressable } from "../ui/motion";
 
 const SLIPS = [10, 50, 100];
 
@@ -61,10 +56,12 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
   const [prepared, setPrepared] = useState<PreparedSpend | null>(null);
   const [unverified, setUnverified] = useState(false);
   const [quoting, setQuoting] = useState(false);
+  const [extraPrices, setExtraPrices] = useState<Record<string, number>>({});
   const quoteSeq = useRef(0);
   const keysRef = useRef(session.vaultKeys);
   keysRef.current = session.vaultKeys;
   const insets = useSafeAreaInsets();
+  const flip = useRef(new Animated.Value(0)).current;
   const payToken = tokens.find((row) => row.mint === pay) ?? { mint: pay, amount: "0", decimals: pay === "SOL" ? 9 : 6, symbol: pay === "SOL" ? "SOL" : symbolFor(pay) };
   const receiveDecimals = receive === "SOL" || receive === WSOL ? 9 : popular.find((row) => row.mint === receive)?.decimals ?? tokens.find((row) => row.mint === receive)?.decimals ?? decimalsFor(receive);
   const receiveSymbol = receive === "SOL" || receive === WSOL ? "SOL" : popular.find((row) => row.mint === receive)?.symbol ?? tokens.find((row) => row.mint === receive)?.symbol ?? symbolFor(receive);
@@ -73,6 +70,12 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
   const impact = quote?.priceImpactPct == null ? null : Number(quote.priceImpactPct);
   const impactLevel = impact == null ? "unknown" : priceImpactLevel(impact);
   const fresh = quoteFresh(quotedAt, Date.now());
+  const prices = { ...session.prices, ...extraPrices };
+
+  useEffect(() => {
+    const ids = [priceKey(pay), priceKey(receive)];
+    pricesFor(ids).then((next) => setExtraPrices((cur) => ({ ...cur, ...next }))).catch(() => undefined);
+  }, [pay, receive]);
 
   useEffect(() => {
     const rawPay = pay === "SOL" ? WSOL : pay;
@@ -134,7 +137,10 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
     return () => clearTimeout(handle);
   }, [query]);
 
-  const flip = () => {
+  const flipTokens = () => {
+    Animated.spring(flip, { toValue: 1, useNativeDriver: true, damping: 12, stiffness: 160 }).start(() => {
+      flip.setValue(0);
+    });
     setPay(receive === "SOL" ? "SOL" : receive);
     setReceive(pay === "SOL" ? "SOL" : pay);
     setAmount("");
@@ -217,6 +223,9 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
     setQuery("");
   };
 
+  const rotate = flip.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "180deg"] });
+  const receiveUsd = quoting || receiveAmount === "…" ? null : formatUsdApprox(receiveAmount, receiveDecimals, receive, prices);
+
   return (
     <SafeAreaView style={styles.wrap} edges={["top", "bottom"]}>
       <View style={styles.top}>
@@ -224,7 +233,7 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
         <Text style={styles.title}>{COPY.swap}</Text>
         <Pressable onPress={() => setSlipOpen(true)}><Text style={styles.slip}>{slippage / 100}%</Text></Pressable>
       </View>
-      <Pressable onPress={() => setPicker("pay")} style={styles.card}>
+      <SpringPressable onPress={() => setPicker("pay")} style={styles.card}>
         <Text style={styles.kicker}>{COPY.sell}</Text>
         <View style={styles.cardRow}>
           <Text style={styles.big}>{amount || "0"}</Text>
@@ -233,11 +242,13 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
             <Text style={styles.token}>{paySymbol} ▾</Text>
           </View>
         </View>
-        <Text style={styles.usd}>{usdEstimate(amount || "0", pay === "SOL" ? 9 : payToken.decimals, pay, session.prices)}</Text>
+        <Text style={styles.usd}>{formatUsdApprox(amount || "0", pay === "SOL" ? 9 : payToken.decimals, pay, prices)}</Text>
         <Text style={styles.bal}>Balance {formatToken(BigInt(payToken.amount || "0"), payToken.decimals)}</Text>
-      </Pressable>
-      <Pressable onPress={flip} style={styles.flip}><Text style={styles.flipText}>⇅</Text></Pressable>
-      <Pressable onPress={() => setPicker("receive")} style={styles.card}>
+      </SpringPressable>
+      <SpringPressable onPress={flipTokens} style={styles.flip}>
+        <Animated.Text style={[styles.flipText, { transform: [{ rotate }] }]}>⇅</Animated.Text>
+      </SpringPressable>
+      <SpringPressable onPress={() => setPicker("receive")} style={styles.card}>
         <Text style={styles.kicker}>{COPY.buy}</Text>
         <View style={styles.cardRow}>
           <Text style={styles.big}>{receiveAmount}</Text>
@@ -246,16 +257,39 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
             <Text style={styles.token}>{receiveSymbol} ▾</Text>
           </View>
         </View>
-        <Text style={styles.usd}>{usdEstimate(receiveAmount, receiveDecimals, receive, session.prices)}</Text>
-      </Pressable>
-      {fee ? <Text style={styles.fee}>{fee.label}: {fee.value}</Text> : null}
-      {impact != null ? <Text style={[styles.fee, impactLevel !== "ok" && styles.warn]}>Price impact {formatImpact(impact)}</Text> : null}
-      {minReceived ? <Text style={styles.fee}>Minimum received {minReceived} {receiveSymbol}</Text> : null}
-      {quoting ? <Text style={styles.fee}>{COPY.quoting}</Text> : null}
-      {quote ? <Text style={styles.fee}>{routeLabel(quote.routePlan as { swapInfo?: { label?: string } }[])}</Text> : null}
+        {quoting ? <ShimmerBar width={88} height={12} /> : <Text style={styles.usd}>{receiveUsd}</Text>}
+      </SpringPressable>
+
+      {quoting ? (
+        <View style={styles.quoteCard}>
+          <ShimmerBar height={12} />
+          <View style={{ height: 10 }} />
+          <ShimmerBar width="72%" height={12} />
+          <View style={{ height: 10 }} />
+          <ShimmerBar width="54%" height={12} />
+        </View>
+      ) : quote ? (
+        <View style={styles.quoteCard}>
+          <View style={styles.quoteRow}>
+            <Text style={styles.quoteLabel}>Route</Text>
+            <View style={styles.routeBadge}><Text style={styles.routeText}>{routeLabel(quote.routePlan as { swapInfo?: { label?: string } }[])}</Text></View>
+          </View>
+          <View style={styles.quoteRow}>
+            <Text style={styles.quoteLabel}>Price impact</Text>
+            <Text style={[styles.quoteValue, impactLevel !== "ok" && styles.warn]}>{impact == null ? "—" : formatImpact(impact)}</Text>
+          </View>
+          <View style={styles.quoteRow}>
+            <Text style={styles.quoteLabel}>Min received</Text>
+            <Text style={styles.quoteValue}>{minReceived ? `${minReceived} ${receiveSymbol}` : "—"}</Text>
+          </View>
+          <View style={styles.quoteRow}>
+            <Text style={styles.quoteLabel}>Fee tier</Text>
+            <Text style={styles.quoteValue}>{fee ? fee.value : session.holder?.tierShort ?? "—"}</Text>
+          </View>
+        </View>
+      ) : null}
       {!fresh && quote ? <Text style={styles.warn}>Quote expired. Review refreshes it.</Text> : null}
       {unverified ? <Text style={styles.warn}>{COPY.unverified}</Text> : null}
-      {session.holder ? <Text style={styles.fee}>{session.holder.statusLine}</Text> : null}
       {prepared ? (
         <ScrollView style={{ maxHeight: 180 }}>
           <SignPreviewCard preview={prepared.signPreview} loading={false} swapFee={fee} />
@@ -273,60 +307,52 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
         />
       </View>
 
-      <Modal visible={!!picker} animationType="slide" onRequestClose={() => setPicker(null)}>
-        <SafeAreaView style={styles.sheet} edges={["top", "bottom"]}>
-          <Text style={styles.title}>Choose a token</Text>
-          <Field value={query} onChangeText={setQuery} placeholder={COPY.searchToken} autoCapitalize="none" />
-          <ScrollView>
-            {choices.map((row) => (
-              <Pressable key={`${picker}-${row.mint}-${row.symbol}`} onPress={() => pick(row)} style={styles.pick}>
-                <TokenMark
-                  symbol={row.symbol}
-                  mint={row.mint === "SOL" ? WSOL : row.mint}
-                  logo={typeof (row as { logo?: string }).logo === "string" ? (row as { logo?: string }).logo : session.logos[row.mint]}
-                  size={28}
-                />
-                <View>
-                  <Text style={styles.token}>{row.symbol}</Text>
-                  {"name" in row && row.name ? <Text style={styles.usd}>{row.name}</Text> : null}
-                </View>
-              </Pressable>
-            ))}
-          </ScrollView>
-          <Pressable onPress={() => setPicker(null)}><Text style={styles.close}>Close</Text></Pressable>
-        </SafeAreaView>
-      </Modal>
-      <Modal visible={slipOpen} animationType="slide" transparent onRequestClose={() => setSlipOpen(false)}>
-        <View style={styles.scrim}>
-          <View style={styles.slipSheet}>
-            <Text style={styles.title}>{COPY.slippage}</Text>
-            <View style={styles.slipRow}>
-              {SLIPS.map((bps) => (
-                <Pressable key={bps} onPress={() => { setSlippage(bps); setCustomSlip(""); }} style={[styles.slipBtn, slippage === bps && styles.slipOn]}>
-                  <Text style={styles.token}>{bps / 100}%</Text>
-                </Pressable>
-              ))}
-            </View>
-            <TextInput
-              value={customSlip}
-              onChangeText={setCustomSlip}
-              placeholder="Custom, 0.01 to 5"
-              placeholderTextColor={colors.subtle}
-              keyboardType="decimal-pad"
-              style={styles.custom}
-            />
-            <PrimaryButton
-              label="Save"
-              onPress={() => {
-                const n = Math.round(Number(customSlip) * 100);
-                setSlippage(customSlip ? slippageBpsOf(n) : slippage);
-                setSlipOpen(false);
-              }}
-            />
-            <Pressable onPress={() => setSlipOpen(false)}><Text style={styles.close}>Close</Text></Pressable>
-          </View>
+      <AnimatedBottomSheet visible={!!picker} onClose={() => setPicker(null)}>
+        <Text style={styles.title}>Choose a token</Text>
+        <Field value={query} onChangeText={setQuery} placeholder={COPY.searchToken} autoCapitalize="none" />
+        <ScrollView style={{ maxHeight: 360 }}>
+          {choices.map((row) => (
+            <SpringPressable key={`${picker}-${row.mint}-${row.symbol}`} onPress={() => pick(row)} style={styles.pick}>
+              <TokenMark
+                symbol={row.symbol}
+                mint={row.mint === "SOL" ? WSOL : row.mint}
+                logo={typeof (row as { logo?: string }).logo === "string" ? (row as { logo?: string }).logo : session.logos[row.mint]}
+                size={28}
+              />
+              <View>
+                <Text style={styles.token}>{row.symbol}</Text>
+                {"name" in row && row.name ? <Text style={styles.usd}>{row.name}</Text> : null}
+              </View>
+            </SpringPressable>
+          ))}
+        </ScrollView>
+      </AnimatedBottomSheet>
+      <AnimatedBottomSheet visible={slipOpen} onClose={() => setSlipOpen(false)}>
+        <Text style={styles.title}>{COPY.slippage}</Text>
+        <View style={styles.slipRow}>
+          {SLIPS.map((bps) => (
+            <SpringPressable key={bps} onPress={() => { setSlippage(bps); setCustomSlip(""); }} style={[styles.slipBtn, slippage === bps && styles.slipOn]}>
+              <Text style={styles.token}>{bps / 100}%</Text>
+            </SpringPressable>
+          ))}
         </View>
-      </Modal>
+        <TextInput
+          value={customSlip}
+          onChangeText={setCustomSlip}
+          placeholder="Custom, 0.01 to 5"
+          placeholderTextColor={colors.subtle}
+          keyboardType="decimal-pad"
+          style={styles.custom}
+        />
+        <PrimaryButton
+          label="Save"
+          onPress={() => {
+            const n = Math.round(Number(customSlip) * 100);
+            setSlippage(customSlip ? slippageBpsOf(n) : slippage);
+            setSlipOpen(false);
+          }}
+        />
+      </AnimatedBottomSheet>
     </SafeAreaView>
   );
 }
@@ -336,26 +362,28 @@ export { QUOTE_TTL_MS };
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: colors.ground, padding: 16 },
   top: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
-  close: { color: colors.text, fontSize: 18, textAlign: "center", marginTop: 10 },
-  title: { color: colors.text, fontWeight: "700", fontSize: 16 },
+  close: { color: colors.text, fontSize: 18, textAlign: "center" },
+  title: { color: colors.text, fontWeight: "700", fontSize: 16, marginBottom: 10 },
   slip: { color: colors.focus, fontWeight: "700" },
-  card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 16 },
+  card: { backgroundColor: colors.glass, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 16 },
   cardRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12, marginTop: 6 },
   kicker: { color: colors.subtle, fontSize: 12, fontWeight: "700" },
-  big: { color: colors.text, fontSize: 36, fontWeight: "700", flex: 1 },
+  big: { color: colors.text, fontSize: 36, fontWeight: "700", flex: 1, fontVariant: ["tabular-nums"] },
   tokenChip: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.raised, borderRadius: radius.md, paddingHorizontal: 10, paddingVertical: 8 },
   token: { color: colors.text, fontWeight: "700" },
   usd: { color: colors.muted, marginTop: 6, fontSize: 13 },
   bal: { color: colors.muted, marginTop: 4, fontSize: 12 },
   flip: { alignSelf: "center", width: 40, height: 40, borderRadius: 20, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center", marginVertical: -8, zIndex: 2, borderWidth: 1, borderColor: colors.lineStrong },
   flipText: { color: colors.text, fontSize: 18 },
-  fee: { color: colors.soft, textAlign: "center", marginTop: 8, fontSize: 13 },
-  warn: { color: colors.warning, textAlign: "center", marginTop: 6, fontSize: 12 },
+  quoteCard: { marginTop: 12, backgroundColor: colors.glass, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 14, gap: 10 },
+  quoteRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 },
+  quoteLabel: { color: colors.muted, fontSize: 13 },
+  quoteValue: { color: colors.text, fontWeight: "700", fontVariant: ["tabular-nums"], flexShrink: 1, textAlign: "right" },
+  routeBadge: { backgroundColor: colors.violetSoft, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1, borderColor: colors.violetLine, maxWidth: "70%" },
+  routeText: { color: colors.focus, fontWeight: "700", fontSize: 12 },
+  warn: { color: colors.warning, marginTop: 8, fontSize: 12 },
   spacer: { flex: 1 },
-  sheet: { flex: 1, backgroundColor: colors.ground, padding: 16, paddingTop: 28 },
   pick: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: colors.line },
-  scrim: { flex: 1, backgroundColor: colors.trayScrim, justifyContent: "flex-end" },
-  slipSheet: { backgroundColor: colors.surface, padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
   slipRow: { flexDirection: "row", gap: 8, marginVertical: 12 },
   slipBtn: { flex: 1, height: 40, borderRadius: 8, borderWidth: 1, borderColor: colors.lineStrong, alignItems: "center", justifyContent: "center" },
   slipOn: { borderColor: colors.violetLine, backgroundColor: colors.violetSoft },

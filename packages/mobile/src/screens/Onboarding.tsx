@@ -6,6 +6,7 @@ import { useSession } from "../state/session";
 import { colors } from "../theme";
 import { ErrorText, Field, GhostButton, Lede, PrimaryButton, Screen, Title } from "../ui/primitives";
 import { LatticeHero } from "../ui/icons";
+import { LatticeHeroBackdrop } from "../ui/motion";
 
 type Step = "welcome" | "create-pass" | "backup" | "import" | "unlock";
 
@@ -84,6 +85,9 @@ export function Onboarding() {
   if ((session.locked && session.wallet) || step === "unlock") {
     return (
       <Screen style={{ paddingTop: 72 }}>
+        <View style={{ height: 120, marginBottom: 16, borderRadius: 22, overflow: "hidden", borderWidth: 1, borderColor: colors.violetLine }}>
+          <LatticeHeroBackdrop height={120} />
+        </View>
         <Title>{COPY.unlockTitle}</Title>
         <Lede>{session.idleLocked ? COPY.unlockIdle : COPY.unlockPrompt}</Lede>
         <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
@@ -206,7 +210,8 @@ export function Onboarding() {
 
   return (
     <Screen style={{ paddingTop: 36, paddingBottom: 28 }}>
-      <View style={{ alignItems: "center", marginTop: 12, marginBottom: 20 }}>
+      <View style={{ height: 188, marginTop: 8, marginBottom: 20, borderRadius: 22, overflow: "hidden", borderWidth: 1, borderColor: colors.violetLine, alignItems: "center", justifyContent: "center" }}>
+        <LatticeHeroBackdrop height={188} />
         <LatticeHero />
       </View>
       <Text style={{ color: colors.violet, fontSize: 12, fontWeight: "700", letterSpacing: 1.4, marginBottom: 8 }}>GLASS LATTICE</Text>

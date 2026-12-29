@@ -153,7 +153,7 @@ export function Explore() {
   };
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, { paddingBottom: 86 }]}>
       <View style={styles.chrome}>
         <Pressable onPress={() => { setUrl(HOME); setDraft(HOME); }} style={styles.iconBtn}>
           <Text style={styles.iconText}>⌂</Text>

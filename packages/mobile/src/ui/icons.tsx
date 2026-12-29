@@ -100,6 +100,123 @@ export function LockIcon({ size = 18, color = colors.focus }: IconProps) {
   );
 }
 
+export function ClockIcon({ size = 18, color = colors.focus }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx="12" cy="12" r="8" stroke={color} strokeWidth="1.7" />
+      <Path d="M12 8v4.2l2.6 1.6" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+export function FingerprintIcon({ size = 18, color = colors.focus }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M12 11.2c0 3.4-.4 5.4-1.6 7.3" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+      <Path d="M8.2 18.8c.8-1.6 1.2-3.4 1.2-5.6a2.6 2.6 0 0 1 5.2 0c0 1.5-.1 2.8-.4 4" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+      <Path d="M6.4 16.6c.4-1.4.6-2.8.6-4.4a5 5 0 0 1 10 0c0 .8 0 1.6-.1 2.3" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+      <Path d="M5 13.2A7 7 0 0 1 12 5.8a7 7 0 0 1 7 7.4" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+export function PencilIcon({ size = 18, color = colors.focus }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M4.8 19.2 8 18.4 18.2 8.2a1.8 1.8 0 0 0 0-2.5l-.9-.9a1.8 1.8 0 0 0-2.5 0L4.6 15.9l-.8 3.3Z" stroke={color} strokeWidth="1.7" strokeLinejoin="round" />
+      <Path d="M13.6 6.2 17.8 10.4" stroke={color} strokeWidth="1.7" />
+    </Svg>
+  );
+}
+
+export function BookIcon({ size = 18, color = colors.focus }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M5 5.5h6.2A2.8 2.8 0 0 1 14 8.3V19a2.4 2.4 0 0 0-2.4-2.2H5V5.5Z" stroke={color} strokeWidth="1.7" strokeLinejoin="round" />
+      <Path d="M19 5.5h-6.2A2.8 2.8 0 0 0 10 8.3V19a2.4 2.4 0 0 1 2.4-2.2H19V5.5Z" stroke={color} strokeWidth="1.7" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+export function GlobeIcon({ size = 18, color = colors.focus }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx="12" cy="12" r="8" stroke={color} strokeWidth="1.7" />
+      <Path d="M4 12h16M12 4c2.4 2.4 3.6 5.1 3.6 8S14.4 17.6 12 20c-2.4-2.4-3.6-5.1-3.6-8S9.6 6.4 12 4Z" stroke={color} strokeWidth="1.7" />
+    </Svg>
+  );
+}
+
+export function TrashIcon({ size = 18, color = colors.danger }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M5 7.5h14M9.5 7.5V5.8A1.3 1.3 0 0 1 10.8 4.5h2.4A1.3 1.3 0 0 1 14.5 5.8v1.7M8 7.5l.7 11.2A1.5 1.5 0 0 0 10.2 20h3.6a1.5 1.5 0 0 0 1.5-1.3L16 7.5" stroke={color} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+export function CopyIcon({ size = 18, color = colors.focus }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x="8.5" y="8.5" width="10" height="10" rx="2" stroke={color} strokeWidth="1.7" />
+      <Path d="M6.5 15.5H6A1.5 1.5 0 0 1 4.5 14V6A1.5 1.5 0 0 1 6 4.5h8A1.5 1.5 0 0 1 15.5 6v.5" stroke={color} strokeWidth="1.7" />
+    </Svg>
+  );
+}
+
+export function ExternalIcon({ size = 18, color = colors.focus }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M14 5h5v5M19 5l-8 8" stroke={color} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <Path d="M11 6.5H7A1.5 1.5 0 0 0 5.5 8v9A1.5 1.5 0 0 0 7 18.5h9A1.5 1.5 0 0 0 17.5 17v-4" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+export function BackIcon({ size = 20, color = colors.text }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M14.5 5.5 8 12l6.5 6.5" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+export function ReceiveIcon({ size = 20, color = colors.text }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M12 4.5v11M7.5 11.5 12 16l4.5-4.5" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <Path d="M5 19.5h14" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+export function SendIcon({ size = 20, color = colors.text }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M12 19.5v-11M7.5 12.5 12 8l4.5 4.5" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <Path d="M5 4.5h14" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+export function SwapIcon({ size = 20, color = colors.text }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M7 7.5h11l-2.4-2.4M17 16.5H6l2.4 2.4" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+export function VaultIcon({ size = 20, color = colors.text }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Rect x="4.5" y="5.5" width="15" height="13" rx="2.2" stroke={color} strokeWidth="1.7" />
+      <Circle cx="12" cy="12" r="2.4" stroke={color} strokeWidth="1.7" />
+      <Path d="M12 14.4V16" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
 export function ExploreIcon({ size = 20, color = colors.muted }: IconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">

@@ -38,3 +38,11 @@ export function formatUsd(value: number | null | undefined): string {
   const amount = value == null || !Number.isFinite(value) ? 0 : value;
   return amount.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
 }
+
+/** Split a USD string so whole dollars stay crisp and cents can dim. */
+export function formatUsdParts(value: number | null | undefined): { whole: string; frac: string } {
+  const text = formatUsd(value);
+  const dot = text.lastIndexOf(".");
+  if (dot < 0) return { whole: text, frac: "" };
+  return { whole: text.slice(0, dot), frac: text.slice(dot) };
+}

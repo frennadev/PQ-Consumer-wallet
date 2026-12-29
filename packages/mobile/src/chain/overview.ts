@@ -109,23 +109,55 @@ export async function importedOverview(address: string): Promise<Overview> {
 }
 
 export async function pricesFor(mints: string[]): Promise<Record<string, number>> {
+  const quotes = await marketQuotes(mints);
+  return quotes.prices;
+}
+
+export async function marketQuotes(mints: string[]): Promise<{ prices: Record<string, number>; changes: Record<string, number> }> {
   const ids = [...new Set(mints.filter(Boolean))];
-  if (!ids.length) return {};
+  if (!ids.length) return { prices: {}, changes: {} };
   try {
     const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids.map(encodeURIComponent).join(",")}`, {
       headers: { Accept: "application/json" },
     });
-    if (!res.ok) return {};
-    const body = (await res.json()) as Record<string, { usdPrice?: number }>;
-    const out: Record<string, number> = {};
+    if (!res.ok) return { prices: {}, changes: {} };
+    const body = (await res.json()) as Record<string, { usdPrice?: number; priceChange24h?: number }>;
+    const prices: Record<string, number> = {};
+    const changes: Record<string, number> = {};
     for (const id of ids) {
       const price = body[id]?.usdPrice;
-      if (typeof price === "number" && Number.isFinite(price) && price > 0) out[id] = price;
+      if (typeof price === "number" && Number.isFinite(price) && price > 0) prices[id] = price;
+      const change = body[id]?.priceChange24h;
+      if (typeof change === "number" && Number.isFinite(change)) changes[id] = change;
     }
-    return out;
+    return { prices, changes };
   } catch {
-    return {};
+    return { prices: {}, changes: {} };
   }
+}
+
+export function portfolioDelta(
+  overview: Overview,
+  prices: Record<string, number>,
+  changes: Record<string, number>,
+): { usd: number; pct: number } | null {
+  let now = 0;
+  let prev = 0;
+  let priced = false;
+  for (const token of overview.tokens) {
+    const key = token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint;
+    const price = prices[key];
+    if (price == null) continue;
+    const value = (Number(token.amount) / 10 ** token.decimals) * price;
+    now += value;
+    const change = changes[key];
+    prev += typeof change === "number" && Number.isFinite(change) ? value / (1 + change / 100) : value;
+    priced = true;
+  }
+  if (!priced) return null;
+  const usd = now - prev;
+  const pct = prev > 0 ? (usd / prev) * 100 : 0;
+  return { usd, pct };
 }
 
 export function overviewUsd(overview: Overview, prices: Record<string, number>): number | null {

@@ -109,6 +109,17 @@ export const COPY = {
   paste: "Paste",
   lock: "Lock",
   lockLede: "Wipe unlocked keys from memory",
+  hybridPqVault: "Hybrid PQ Vault",
+  vaultSetup: "Set up >",
+  vaultProtected: "Protected · Hybrid vault",
+  tokens: "Tokens",
+  yourPosition: "Your Position",
+  marketCap: "Market Cap",
+  volume24h: "24h Volume",
+  high24h: "24h High",
+  low24h: "24h Low",
+  liquidity: "Liquidity",
+  change24h: "24h",
 } as const;
 
 /** Guard used by tests: no user-facing string may contain the forbidden word. */

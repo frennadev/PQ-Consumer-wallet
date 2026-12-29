@@ -1,6 +1,7 @@
 import { type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View, type TextInputProps, type ViewStyle } from "react-native";
+import { StyleSheet, Text, TextInput, View, type TextInputProps, type ViewStyle } from "react-native";
 import { colors, control, radius } from "../theme";
+import { SpringPressable } from "./motion";
 
 export function Screen({ children, style }: { children: ReactNode; style?: ViewStyle }) {
   return <View style={[styles.screen, style]}>{children}</View>;
@@ -16,17 +17,17 @@ export function Lede({ children }: { children: ReactNode }) {
 
 export function PrimaryButton({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
   return (
-    <Pressable onPress={onPress} disabled={disabled} style={[styles.primary, disabled && styles.primaryOff]}>
+    <SpringPressable onPress={onPress} disabled={disabled} style={[styles.primary, disabled && styles.primaryOff]}>
       <Text style={[styles.primaryText, disabled && styles.primaryTextOff]}>{label}</Text>
-    </Pressable>
+    </SpringPressable>
   );
 }
 
 export function GhostButton({ label, onPress }: { label: string; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} style={styles.ghost}>
+    <SpringPressable onPress={onPress} style={styles.ghost}>
       <Text style={styles.ghostText}>{label}</Text>
-    </Pressable>
+    </SpringPressable>
   );
 }
 
@@ -44,23 +45,31 @@ export function Row({
   onPress,
   right,
   icon,
+  last,
+  danger,
 }: {
   title: string;
   subtitle?: string;
   onPress?: () => void;
   right?: ReactNode;
   icon?: ReactNode;
+  last?: boolean;
+  danger?: boolean;
 }) {
   return (
-    <Pressable onPress={onPress} style={styles.row}>
-      {icon ? <View style={styles.rowIcon}>{icon}</View> : null}
+    <SpringPressable onPress={onPress} style={[styles.row, last && styles.rowLast]}>
+      {icon ? <View style={[styles.rowIcon, danger && styles.rowIconDanger]}>{icon}</View> : null}
       <View style={{ flex: 1 }}>
-        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={[styles.rowTitle, danger && styles.rowTitleDanger]}>{title}</Text>
         {subtitle ? <Text style={styles.rowSub}>{subtitle}</Text> : null}
       </View>
       {right ?? (onPress ? <Text style={styles.chevron}>›</Text> : null)}
-    </Pressable>
+    </SpringPressable>
   );
+}
+
+export function GroupCard({ children, style }: { children: ReactNode; style?: ViewStyle }) {
+  return <View style={[styles.group, style]}>{children}</View>;
 }
 
 export function ErrorText({ children }: { children: ReactNode }) {
@@ -110,6 +119,14 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     padding: 14,
   },
+  group: {
+    backgroundColor: colors.glass,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: 12,
+    overflow: "hidden",
+  },
   row: {
     minHeight: 64,
     paddingVertical: 12,
@@ -119,15 +136,18 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.line,
   },
+  rowLast: { borderBottomWidth: 0 },
   rowIcon: {
     width: 36,
     height: 36,
-    borderRadius: 8,
+    borderRadius: 10,
     backgroundColor: colors.raised,
     alignItems: "center",
     justifyContent: "center",
   },
+  rowIconDanger: { backgroundColor: colors.dangerSoft },
   rowTitle: { color: colors.text, fontSize: 15, fontWeight: "700" },
+  rowTitleDanger: { color: colors.danger },
   rowSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
   chevron: { color: colors.muted, fontSize: 22, paddingLeft: 8 },
   error: { color: colors.danger, fontSize: 13, marginBottom: 10 },
