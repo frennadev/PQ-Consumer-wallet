@@ -6,12 +6,13 @@
     "packages/kit",
     "packages/extension",
     "packages/relayer",
-    "packages/checker"
+    "packages/checker",
+    "packages/mobile"
   ],
   "scripts": {
-    "test": "npm test -w packages/kit && npm test -w packages/extension && npm test -w packages/relayer && npm test -w packages/checker",
+    "test": "npm test -w packages/kit && npm test -w packages/extension && npm test -w packages/relayer && npm test -w packages/checker && npm test -w packages/mobile",
     "build": "npm run build -w packages/extension",
-    "typecheck": "tsc -p packages/kit && tsc -p packages/extension --noEmit",
+    "typecheck": "tsc -p packages/kit && tsc -p packages/extension --noEmit && npm run typecheck -w packages/mobile",
     "test:contracts": "cd contracts && scarb build && snforge test",
     "test:independent": "tools/independent-deriver/build.sh && python3 -I tools/independent-deriver/derive.py && node tools/independent-deriver/random-diff.mjs 60",
     "verify:hybrid": "npx -y tsx scripts/verify-hybrid.mts",

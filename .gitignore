@@ -17,6 +17,10 @@ packages/kit/wasm/.build/
 contracts/target/
 solana/target/
 packages/relayer/dist/
+packages/mobile/dist/
+packages/mobile/.expo/
+packages/mobile/android/
+packages/mobile/ios/
 contracts/.snfoundry_cache/
 store/out/
 store/shots/

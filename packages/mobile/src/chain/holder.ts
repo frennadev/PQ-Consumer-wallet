@@ -1,0 +1,84 @@
+import { signEd25519 } from "../../../kit/src/solana";
+import { HOLDER_COPY, HOLDER_TTL_SEC, holderMessage, standardTier, tierShort, type TierSpec } from "../../../relayer/src/tiers";
+import { b58encode } from "../../../extension/src/shared/solana-vault";
+
+import { getRelayerUrl } from "./config";
+import type { VaultKeys } from "../crypto/keys";
+
+export interface HolderView {
+  balance: string;
+  supply: string;
+  decimals: number;
+  tierId: TierSpec["id"];
+  tierName: string;
+  tierShort: string;
+  statusLine: string;
+  nextLine: string;
+  swapFeeBps: number;
+  feeLabel: string;
+  dailySponsored: number | null;
+  sponsoredToday: number;
+  sponsoredRemaining: number | null;
+  remainingLine: string | null;
+  actionsFree?: boolean;
+  supplyKnown?: boolean;
+}
+
+export interface HolderProof {
+  expires: number;
+  accounts: { address: string; signature: string; identity?: string }[];
+}
+
+export function buildHolderProof(keys: VaultKeys, now = Date.now()): HolderProof {
+  const expires = Math.floor(now / 1000) + HOLDER_TTL_SEC;
+  const addresses = [keys.address, b58encode(keys.edPublic)];
+  const message = holderMessage(expires, addresses);
+  const signature = b58encode(signEd25519(message, keys.edSecret));
+  return {
+    expires,
+    accounts: [
+      { address: keys.address, signature, identity: b58encode(keys.edPublic) },
+      { address: b58encode(keys.edPublic), signature },
+    ],
+  };
+}
+
+export async function fetchHolderStatus(proof: HolderProof | null): Promise<HolderView> {
+  const url = getRelayerUrl();
+  const res = await fetch(`${url}/v1/holder`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ proof }),
+  });
+  const body = (await res.json()) as HolderView & { error?: string };
+  if (!res.ok || !body.statusLine || typeof body.swapFeeBps !== "number") {
+    throw new Error(body.error || HOLDER_COPY.unavailable);
+  }
+  return body;
+}
+
+export async function holderSwapFeeBps(keys: VaultKeys | null): Promise<{
+  bps: number;
+  tierShort: string;
+  feeLabel: string;
+  actionsFree: boolean;
+  view: HolderView | null;
+}> {
+  const tier = standardTier();
+  const fallback = { bps: tier.swapFeeBps, tierShort: tierShort(tier), feeLabel: `Aetherbase fee 0.8%`, actionsFree: false, view: null };
+  if (!keys) return fallback;
+  try {
+    const view = await fetchHolderStatus(buildHolderProof(keys));
+    return {
+      bps: view.swapFeeBps,
+      tierShort: view.tierShort,
+      feeLabel: view.feeLabel,
+      actionsFree: view.actionsFree === true,
+      view,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export { HOLDER_COPY };

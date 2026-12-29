@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["react"],
+    "baseUrl": ".",
+    "paths": {
+      "@pq-vault/kit": ["../kit/src/index.ts"],
+      "@shared/*": ["../extension/src/shared/*"],
+      "@tiers": ["../relayer/src/tiers.ts"]
+    }
+  },
+  "include": ["src", "App.tsx", "index.js", "test"],
+  "exclude": ["dist", "node_modules"]
+}
