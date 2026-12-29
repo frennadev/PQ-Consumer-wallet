@@ -26,6 +26,8 @@ import {
   TrashIcon,
 } from "../ui/icons";
 import { AnimatedBottomSheet } from "../ui/motion";
+import { seekerMwaStatusLabel, seekerSeedVaultStatusLabel } from "../seeker";
+import { captureAndroidBuild } from "../seeker/runtime";
 
 export function Settings({ onBook }: { onBook: () => void }) {
   const session = useSession();
@@ -34,7 +36,7 @@ export function Settings({ onBook }: { onBook: () => void }) {
   const [secret, setSecret] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sheet, setSheet] = useState<null | "recovery" | "key" | "rename" | "remove" | "lock" | "vault">(null);
+  const [sheet, setSheet] = useState<null | "recovery" | "key" | "rename" | "remove" | "lock" | "vault" | "mwa" | "seed">(null);
   const [name, setName] = useState(session.wallet?.name ?? "");
   const [delay, setDelay] = useState("150");
   const [note, setNote] = useState("");
@@ -127,12 +129,35 @@ export function Settings({ onBook }: { onBook: () => void }) {
 
         <Text style={styles.group}>SOLANA SEEKER</Text>
         <GroupCard>
-          <Row icon={<PhoneIcon />} title={COPY.seekerMwa} subtitle={COPY.seekerPending} />
-          <Row icon={<PhoneIcon />} title={COPY.seekerSeed} subtitle={COPY.seekerPending} last />
+          <Row
+            icon={<PhoneIcon />}
+            title={COPY.seekerMwa}
+            subtitle={seekerMwaStatusLabel()}
+            onPress={() => {
+              captureAndroidBuild();
+              setSheet("mwa");
+            }}
+          />
+          <Row
+            icon={<PhoneIcon />}
+            title={COPY.seekerSeed}
+            subtitle={seekerSeedVaultStatusLabel()}
+            last
+            onPress={() => {
+              captureAndroidBuild();
+              setSheet("seed");
+            }}
+          />
         </GroupCard>
 
         <Text style={styles.group}>WALLET</Text>
         <GroupCard>
+          <Row
+            icon={<ShieldIcon />}
+            title={COPY.hideSpam}
+            subtitle={session.meta.hideSpamTokens !== false ? COPY.hideSpamLede : "Showing every token, including dust."}
+            onPress={() => session.setHideSpamTokens(!(session.meta.hideSpamTokens !== false))}
+          />
           <Row icon={<PencilIcon />} title={COPY.renameWallet} subtitle={wallet?.name} onPress={() => { setName(wallet?.name ?? ""); setSheet("rename"); }} />
           <Row icon={<BookIcon />} title={COPY.addressBook} subtitle={`${session.book.length} saved`} onPress={onBook} />
           <Row icon={<GlobeIcon />} title={COPY.connectedSites} subtitle={session.sites.length ? `${session.sites.length} sites` : COPY.noSites} />
@@ -251,6 +276,20 @@ export function Settings({ onBook }: { onBook: () => void }) {
                   </Pressable>
                 );
               })}
+            </>
+          ) : null}
+          {sheet === "mwa" ? (
+            <>
+              <Text style={styles.sheetTitle}>{COPY.seekerMwa}</Text>
+              <Text style={styles.sheetLede}>{seekerMwaStatusLabel()}</Text>
+              <Text style={styles.sheetLede}>{COPY.seekerMwaLede}</Text>
+            </>
+          ) : null}
+          {sheet === "seed" ? (
+            <>
+              <Text style={styles.sheetTitle}>{COPY.seekerSeed}</Text>
+              <Text style={styles.sheetLede}>{seekerSeedVaultStatusLabel()}</Text>
+              <Text style={styles.sheetLede}>{COPY.seekerSeedLede}</Text>
             </>
           ) : null}
           {sheet === "vault" && wallet?.kind === "vault" ? (

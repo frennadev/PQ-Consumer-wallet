@@ -24,6 +24,7 @@ export interface WalletMeta {
   selectedId: string | null;
   wallets: WalletRecord[];
   hideBalance: boolean;
+  hideSpamTokens: boolean;
   cluster: Cluster;
   relayerUrl: string;
   autoLockMinutes: number;
@@ -43,6 +44,7 @@ const emptyMeta = (): WalletMeta => ({
   selectedId: null,
   wallets: [],
   hideBalance: false,
+  hideSpamTokens: true,
   cluster: "mainnet-beta",
   relayerUrl: "https://aether-relayer.onrender.com",
   autoLockMinutes: 15,

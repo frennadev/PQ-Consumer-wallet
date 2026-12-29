@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
+import { Animated, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { COPY } from "../copy";
@@ -14,6 +14,8 @@ import {
   isHttps,
   normalizeDappUrl,
   originOf,
+  shortPlaceTitle,
+  type CuratedDapp,
   type DappFilter,
 } from "../dapp/catalog";
 import { grantSite, hasSiteGrant, revokeSite } from "../storage/prefs";
@@ -52,6 +54,24 @@ interface BrowserTab {
   canGoForward: boolean;
   loading: boolean;
   progress: number;
+}
+
+function DappMark({ dapp }: { dapp: CuratedDapp }) {
+  const [failed, setFailed] = useState(false);
+  if (!failed && dapp.icon) {
+    return (
+      <Image
+        source={{ uri: dapp.icon }}
+        style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <View style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}>
+      <Text style={[styles.dappMarkText, { color: dapp.tint }]}>{dapp.mark}</Text>
+    </View>
+  );
 }
 
 function newTabId(): string {
@@ -142,7 +162,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const openUrl = (raw: string, title?: string) => {
     const next = normalizeDappUrl(raw) ?? (raw.startsWith("http") ? raw : null);
     if (!next) return;
-    const label = title || dappForUrl(next)?.name || domainOf(next);
+    const label = shortPlaceTitle(title || dappForUrl(next)?.name || domainOf(next), next);
     setHubQuery("");
     setHubOpen(false);
     setTabs((cur) => {
@@ -292,7 +312,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
           {rows.map((row) => (
             <SpringPressable key={`${label}-${row.url}`} onPress={() => openUrl(row.url, row.title)} style={styles.place}>
-              <Text style={styles.placeTitle} numberOfLines={1}>{row.title}</Text>
+              <Text style={styles.placeTitle} numberOfLines={1}>{shortPlaceTitle(row.title, row.url)}</Text>
               <Text style={styles.placeHost} numberOfLines={1}>{domainOf(row.url)}</Text>
             </SpringPressable>
           ))}
@@ -327,16 +347,21 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
                 placeholderTextColor={colors.subtle}
               />
             </View>
-            {connected ? (
-              <SpringPressable onPress={() => setSiteSheet(true)} style={styles.connectedPill}>
-                <View style={styles.dot} />
-                <Text style={styles.connectedText}>{COPY.connected}</Text>
-              </SpringPressable>
-            ) : null}
             <SpringPressable onPress={() => setTabSheet(true)} style={styles.tabCount}>
               <Text style={styles.tabText}>{Math.max(openTabs.length, 1)}</Text>
             </SpringPressable>
           </View>
+          {connected ? (
+            <SpringPressable onPress={() => setSiteSheet(true)} style={styles.connectedBar}>
+              <View style={styles.connectedPill}>
+                <View style={styles.dot} />
+                <Text style={styles.connectedText}>
+                  {COPY.connected}
+                  {session.wallet ? ` · ${shortAddress(session.wallet.address)}` : ""}
+                </Text>
+              </View>
+            </SpringPressable>
+          ) : null}
           <View style={styles.progressTrack}>
             <Animated.View
               style={[
@@ -390,9 +415,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
           {shownDapps.map((dapp, index) => (
             <FadeSlideIn key={dapp.url} index={index}>
               <SpringPressable onPress={() => openUrl(dapp.url, dapp.name)} style={styles.dapp}>
-                <View style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}>
-                  <Text style={[styles.dappMarkText, { color: dapp.tint }]}>{dapp.mark}</Text>
-                </View>
+                <DappMark dapp={dapp} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.dappName}>{dapp.name}</Text>
                   <Text style={styles.dappBlurb}>{dapp.blurb}</Text>
@@ -424,7 +447,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
             onLoadEnd={() => patchTab(tab.id, { loading: false, progress: 1 })}
             onNavigationStateChange={(nav: WebViewNavigation) => {
               if (!nav.url) return;
-              const title = nav.title || dappForUrl(nav.url)?.name || domainOf(nav.url);
+              const title = shortPlaceTitle(nav.title || dappForUrl(nav.url)?.name || domainOf(nav.url), nav.url);
               patchTab(tab.id, {
                 url: nav.url,
                 draft: nav.url,
@@ -619,7 +642,8 @@ const styles = StyleSheet.create({
   },
   tool: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   toolOff: { opacity: 0.4 },
-  connectedPill: { flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: colors.successSoft, borderRadius: radius.pill, paddingHorizontal: 8, height: 28, borderWidth: 1, borderColor: "rgba(134,232,189,0.35)" },
+  connectedBar: { paddingHorizontal: 12, paddingBottom: 8, backgroundColor: colors.surface },
+  connectedPill: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, backgroundColor: colors.successSoft, borderRadius: radius.pill, paddingHorizontal: 10, height: 30, borderWidth: 1, borderColor: "rgba(134,232,189,0.45)" },
   connectedText: { color: colors.success, fontSize: 11, fontWeight: "700" },
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.success },
   section: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1, fontWeight: "700", marginBottom: 8, marginTop: 4 },
