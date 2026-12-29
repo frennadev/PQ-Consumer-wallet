@@ -7,9 +7,15 @@ import { ErrorText, Field, GhostButton, Lede, PrimaryButton, Screen, Title } fro
 
 type Step = "welcome" | "create-pass" | "backup" | "import" | "unlock";
 
+function initialStep(hasWallet: boolean, pendingBackup: string | null, locked: boolean): Step {
+  if (pendingBackup) return "backup";
+  if (hasWallet && locked) return "unlock";
+  return "welcome";
+}
+
 export function Onboarding() {
   const session = useSession();
-  const [step, setStep] = useState<Step>(session.meta.wallets.length ? "unlock" : "welcome");
+  const [step, setStep] = useState<Step>(() => initialStep(session.meta.wallets.length > 0, session.pendingBackup, session.locked));
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [words, setWords] = useState("");
@@ -17,6 +23,7 @@ export function Onboarding() {
   const [derivation, setDerivation] = useState<"phantom" | "solflare">("phantom");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const shownError = error || session.error;
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -30,23 +37,7 @@ export function Onboarding() {
     }
   };
 
-  if (step === "unlock") {
-    return (
-      <Screen style={{ paddingTop: 72 }}>
-        <Title>{COPY.unlockTitle}</Title>
-        <Lede>Enter the password for this phone.</Lede>
-        <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
-        <ErrorText>{error}</ErrorText>
-        <PrimaryButton
-          label={busy ? "Unlocking…" : "Unlock"}
-          disabled={busy}
-          onPress={() => run(async () => session.unlock(password))}
-        />
-      </Screen>
-    );
-  }
-
-  if (step === "backup" || session.pendingBackup) {
+  if (session.pendingBackup || step === "backup") {
     const shown = words || session.pendingBackup || "";
     return (
       <Screen style={{ paddingTop: 56 }}>
@@ -73,6 +64,27 @@ export function Onboarding() {
     );
   }
 
+  if ((session.locked && session.wallet) || step === "unlock") {
+    return (
+      <Screen style={{ paddingTop: 72 }}>
+        <Title>{COPY.unlockTitle}</Title>
+        <Lede>Enter the password for this phone.</Lede>
+        <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
+        <ErrorText>{shownError}</ErrorText>
+        <PrimaryButton
+          label={busy ? "Unlocking…" : "Unlock"}
+          disabled={busy}
+          onPress={() =>
+            run(async () => {
+              if (!password) throw new Error("Enter the password for this phone.");
+              await session.unlock(password);
+            })
+          }
+        />
+      </Screen>
+    );
+  }
+
   if (step === "create-pass") {
     return (
       <Screen style={{ paddingTop: 56 }}>
@@ -80,7 +92,7 @@ export function Onboarding() {
         <Lede>{COPY.passwordLede}</Lede>
         <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
         <Field secureTextEntry value={confirm} onChangeText={setConfirm} placeholder="Confirm password" />
-        <ErrorText>{error}</ErrorText>
+        <ErrorText>{shownError}</ErrorText>
         <PrimaryButton
           label={busy ? "Creating…" : COPY.createWallet}
           disabled={busy}
@@ -127,7 +139,7 @@ export function Onboarding() {
         </View>
         <Lede>{derivation === "phantom" ? "Using the Phantom derivation path." : "Using the Solflare derivation path."}</Lede>
         <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password for this phone" />
-        <ErrorText>{error}</ErrorText>
+        <ErrorText>{shownError}</ErrorText>
         <PrimaryButton
           label={busy ? "Importing…" : COPY.importWallet}
           disabled={busy}

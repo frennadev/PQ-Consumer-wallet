@@ -29,7 +29,7 @@ function Shell() {
       </View>
     );
   }
-  if (session.locked || !session.wallet || session.pendingBackup) {
+  if (session.pendingBackup || session.locked || !session.wallet) {
     return <Onboarding />;
   }
 

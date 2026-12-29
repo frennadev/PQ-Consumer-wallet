@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { applyKey, percentOf, shortAddress } from "../src/amount";
 import { userFacingCopy } from "../src/copy";
-import { decryptSecret, encryptSecret } from "../src/crypto/secret";
+import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
+import { gcm } from "@noble/ciphers/aes";
+import { pbkdf2 } from "@noble/hashes/pbkdf2";
+import { sha256 } from "@noble/hashes/sha2";
 import { falconKeygen } from "../src/crypto/falcon";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../src/crypto/keys";
 import { buildHolderProof } from "../src/chain/holder";
@@ -70,12 +73,31 @@ describe("wallet crypto", () => {
   });
 
   it("round-trips a password-wrapped secret", async () => {
-    const packed = encryptSecret("correct horse", "secret-words");
-    expect(decryptSecret("correct horse", packed)).toBe("secret-words");
-    expect(() => decryptSecret("wrong horse", packed)).toThrow(/password/);
+    const packed = await encryptSecret("correct horse", "secret-words");
+    expect(JSON.parse(packed).v).toBe(2);
+    await expect(decryptSecret("correct horse", packed)).resolves.toBe("secret-words");
+    await expect(decryptSecret("wrong horse", packed)).rejects.toThrow(/password/);
     const id = newWalletId();
     await saveWalletSecret(memoryStore, id, "correct horse", { mnemonic: WORDS });
     await expect(loadWalletSecret(memoryStore, id, "correct horse")).resolves.toEqual({ mnemonic: WORDS });
+  });
+
+  it("still opens a v1 120k wrap and upgrades it on the next load", async () => {
+    const password = "correct horse";
+    const salt = new Uint8Array(16).fill(3);
+    const iv = new Uint8Array(12).fill(5);
+    const key = pbkdf2(sha256, password, salt, { c: LEGACY_ITERATIONS, dkLen: 32 });
+    const cipher = gcm(key, iv).encrypt(new TextEncoder().encode(JSON.stringify({ mnemonic: WORDS })));
+    const toB64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+    const packed = JSON.stringify({ v: 1, salt: toB64(salt), iv: toB64(iv), data: toB64(cipher) });
+    expect(secretNeedsUpgrade(packed)).toBe(true);
+    await expect(decryptSecret(password, packed)).resolves.toBe(JSON.stringify({ mnemonic: WORDS }));
+    const id = newWalletId();
+    await memoryStore.set(`aether.secret.${id}`, packed);
+    await expect(loadWalletSecret(memoryStore, id, password)).resolves.toEqual({ mnemonic: WORDS });
+    const upgraded = await memoryStore.get(`aether.secret.${id}`);
+    expect(upgraded).toBeTruthy();
+    expect(secretNeedsUpgrade(upgraded!)).toBe(false);
   });
 
   it("Falcon-512 keygen returns the frozen key sizes", () => {

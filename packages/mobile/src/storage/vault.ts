@@ -1,4 +1,4 @@
-import { decryptSecret, encryptSecret } from "../crypto/secret";
+import { decryptSecret, encryptSecret, secretNeedsUpgrade } from "../crypto/secret";
 import type { Cluster } from "../chain/config";
 
 export type WalletKind = "vault" | "imported";
@@ -58,13 +58,17 @@ export async function writeMeta(store: KeyValueStore, meta: WalletMeta): Promise
 }
 
 export async function saveWalletSecret(store: KeyValueStore, id: string, password: string, secret: WalletSecret): Promise<void> {
-  await store.set(secretKey(id), encryptSecret(password, JSON.stringify(secret)));
+  await store.set(secretKey(id), await encryptSecret(password, JSON.stringify(secret)));
 }
 
 export async function loadWalletSecret(store: KeyValueStore, id: string, password: string): Promise<WalletSecret> {
   const packed = await store.get(secretKey(id));
   if (!packed) throw new Error("This wallet is missing its encrypted keys.");
-  return JSON.parse(decryptSecret(password, packed)) as WalletSecret;
+  const secret = JSON.parse(await decryptSecret(password, packed)) as WalletSecret;
+  if (secretNeedsUpgrade(packed)) {
+    await saveWalletSecret(store, id, password, secret);
+  }
+  return secret;
 }
 
 export async function removeWalletSecret(store: KeyValueStore, id: string): Promise<void> {
