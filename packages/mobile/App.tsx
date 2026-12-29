@@ -13,6 +13,7 @@ import { Settings } from "./src/screens/Settings";
 import { COPY } from "./src/copy";
 import { colors, radius } from "./src/theme";
 import { shortAddress } from "./src/amount";
+import { ActivityIcon, PortfolioIcon, SettingsIcon } from "./src/ui/icons";
 
 type Tab = "portfolio" | "activity" | "settings";
 type Sheet = "send" | "receive" | "swap" | "wallets" | null;
@@ -43,20 +44,21 @@ function Shell() {
 
       <View style={styles.nav}>
         {([
-          ["portfolio", COPY.portfolio],
-          ["activity", COPY.activity],
-          ["settings", COPY.settings],
-        ] as const).map(([id, label]) => (
+          ["portfolio", COPY.portfolio, PortfolioIcon],
+          ["activity", COPY.activity, ActivityIcon],
+          ["settings", COPY.settings, SettingsIcon],
+        ] as const).map(([id, label, Icon]) => (
           <Pressable key={id} onPress={() => setTab(id)} style={[styles.navItem, tab === id && styles.navOn]}>
+            <Icon color={tab === id ? colors.text : colors.muted} size={18} />
             <Text style={[styles.navText, tab === id && styles.navTextOn]}>{label}</Text>
           </Pressable>
         ))}
       </View>
 
-      <Modal visible={sheet === "send"} animationType="slide"><Send onClose={() => setSheet(null)} /></Modal>
-      <Modal visible={sheet === "receive"} animationType="slide"><Receive onClose={() => setSheet(null)} /></Modal>
-      <Modal visible={sheet === "swap"} animationType="slide"><Swap onClose={() => setSheet(null)} /></Modal>
-      <Modal visible={sheet === "wallets"} animationType="slide" transparent>
+      <Modal visible={sheet === "send"} animationType="slide" onRequestClose={() => setSheet(null)}><Send onClose={() => setSheet(null)} /></Modal>
+      <Modal visible={sheet === "receive"} animationType="slide" onRequestClose={() => setSheet(null)}><Receive onClose={() => setSheet(null)} /></Modal>
+      <Modal visible={sheet === "swap"} animationType="slide" onRequestClose={() => setSheet(null)}><Swap onClose={() => setSheet(null)} /></Modal>
+      <Modal visible={sheet === "wallets"} animationType="slide" transparent onRequestClose={() => setSheet(null)}>
         <WalletSheet onClose={() => setSheet(null)} />
       </Modal>
     </SafeAreaView>
@@ -171,7 +173,7 @@ const styles = StyleSheet.create({
     left: 24,
     right: 24,
     bottom: 18,
-    height: 58,
+    height: 64,
     borderRadius: radius.lg,
     backgroundColor: colors.surface,
     borderWidth: 1,
@@ -179,9 +181,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     padding: 6,
   },
-  navItem: { flex: 1, borderRadius: radius.md, alignItems: "center", justifyContent: "center" },
+  navItem: { flex: 1, borderRadius: radius.md, alignItems: "center", justifyContent: "center", gap: 2 },
   navOn: { backgroundColor: colors.raised },
-  navText: { color: colors.muted, fontWeight: "700", fontSize: 13 },
+  navText: { color: colors.muted, fontWeight: "700", fontSize: 11 },
   navTextOn: { color: colors.text },
   scrim: { flex: 1, backgroundColor: colors.trayScrim, justifyContent: "flex-end" },
   sheet: { backgroundColor: colors.surface, padding: 18, borderTopLeftRadius: 16, borderTopRightRadius: 16 },

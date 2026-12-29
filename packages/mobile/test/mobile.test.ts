@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyKey, percentOf, shortAddress } from "../src/amount";
+import { applyKey, formatUsd, percentOf, shortAddress } from "../src/amount";
 import { userFacingCopy } from "../src/copy";
 import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
 import { gcm } from "@noble/ciphers/aes";
@@ -31,6 +31,12 @@ describe("amount keypad", () => {
   it("takes 25/50/75/Max of a raw balance", () => {
     expect(percentOf(1_000_000_000n, 25, 9)).toBe("0.25");
     expect(percentOf(1_000_000_000n, 100, 9)).toBe("1");
+  });
+
+  it("formats a missing or zero balance as $0.00", () => {
+    expect(formatUsd(null)).toBe("$0.00");
+    expect(formatUsd(undefined)).toBe("$0.00");
+    expect(formatUsd(0)).toBe("$0.00");
   });
 });
 

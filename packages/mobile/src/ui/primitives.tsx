@@ -49,15 +49,11 @@ export function Row({
   subtitle?: string;
   onPress?: () => void;
   right?: ReactNode;
-  icon?: string;
+  icon?: ReactNode;
 }) {
   return (
     <Pressable onPress={onPress} style={styles.row}>
-      {icon ? (
-        <View style={styles.rowIcon}>
-          <Text style={styles.rowIconText}>{icon}</Text>
-        </View>
-      ) : null}
+      {icon ? <View style={styles.rowIcon}>{icon}</View> : null}
       <View style={{ flex: 1 }}>
         <Text style={styles.rowTitle}>{title}</Text>
         {subtitle ? <Text style={styles.rowSub}>{subtitle}</Text> : null}
@@ -131,7 +127,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  rowIconText: { color: colors.focus, fontSize: 15, fontWeight: "700" },
   rowTitle: { color: colors.text, fontSize: 15, fontWeight: "700" },
   rowSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
   chevron: { color: colors.muted, fontSize: 22, paddingLeft: 8 },

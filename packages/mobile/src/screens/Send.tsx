@@ -1,14 +1,15 @@
 import { useMemo, useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { COPY } from "../copy";
 import { applyKey, percentOf } from "../amount";
 import { sendFromImported } from "../chain/imported";
 import { sendFromVault } from "../chain/vault";
 import { useSession } from "../state/session";
-import { colors } from "../theme";
+import { colors, radius } from "../theme";
 import { Keypad, PercentRow } from "../ui/Keypad";
-import { ErrorText, Field, PrimaryButton } from "../ui/primitives";
+import { ErrorText, PrimaryButton } from "../ui/primitives";
+import { ScanIcon } from "../ui/icons";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
 
 export function Send({ onClose }: { onClose: () => void }) {
@@ -56,7 +57,7 @@ export function Send({ onClose }: { onClose: () => void }) {
       if (session.wallet?.kind === "vault") {
         const keys = session.vaultKeys();
         if (!keys) throw new Error("Unlock the wallet first.");
-        if (!session.overview?.exists) throw new Error("Create the hybrid vault before sending.");
+        if (!session.overview?.exists) throw new Error("Set up the hybrid vault before sending.");
         const result = await sendFromVault(keys, to, amount, mint);
         setDone(result.signature);
       } else {
@@ -73,36 +74,46 @@ export function Send({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const openScan = async () => {
+    if (!permission?.granted) await requestPermission();
+    setScan(true);
+  };
+
   return (
     <View style={styles.wrap}>
       <View style={styles.top}>
         <Pressable onPress={onClose}><Text style={styles.close}>✕</Text></Pressable>
         <Text style={styles.title}>Send {token?.symbol ?? "SOL"}</Text>
-        <Pressable onPress={() => setMint(tokens[(tokens.findIndex((row) => row.mint === mint) + 1) % Math.max(tokens.length, 1)]?.mint ?? "SOL")}>
-          <Text style={styles.tokenPick}>{token?.symbol ?? "SOL"}</Text>
+        <View style={{ width: 20 }} />
+      </View>
+
+      <View style={styles.recipient}>
+        <TextInput
+          value={to}
+          onChangeText={setTo}
+          placeholder={COPY.recipientHint}
+          placeholderTextColor={colors.subtle}
+          autoCapitalize="none"
+          style={styles.recipientInput}
+        />
+        <Pressable onPress={openScan} style={styles.scanBtn} accessibilityLabel={COPY.scanQr}>
+          <ScanIcon />
         </Pressable>
       </View>
-      <Field value={to} onChangeText={setTo} placeholder={COPY.recipientHint} autoCapitalize="none" />
+
       <Pressable
-        onPress={async () => {
-          if (!permission?.granted) await requestPermission();
-          setScan(true);
-        }}
+        onPress={() => setMint(tokens[(tokens.findIndex((row) => row.mint === mint) + 1) % Math.max(tokens.length, 1)]?.mint ?? "SOL")}
+        style={styles.tokenPill}
       >
-        <Text style={styles.scan}>{COPY.scanQr}</Text>
+        <Text style={styles.tokenPillText}>
+          {token?.symbol ?? "SOL"} · {formatToken(balance, decimals)} available
+        </Text>
       </Pressable>
+
       <Text style={styles.amount}>{amount || "0"}</Text>
-      <Text style={styles.fiat}>{token ? `${formatToken(balance, decimals)} ${token.symbol}` : ""}</Text>
       <Text style={styles.fee}>{feeNote}</Text>
       <ErrorText>{error}</ErrorText>
       {done ? <Text style={styles.done}>Sent. {done.slice(0, 8)}…</Text> : null}
-      <PercentRow onPick={(pct) => setAmount(percentOf(maxRaw, pct, decimals))} />
-      <Keypad onKey={(key) => setAmount((cur) => applyKey(cur, key, decimals))} />
-      <PrimaryButton
-        label={busy ? "Sending…" : done ? "Close" : review ? COPY.confirm : COPY.review}
-        disabled={busy}
-        onPress={done ? onClose : review ? submit : openReview}
-      />
       {review && !done ? (
         <View style={styles.review}>
           <Text style={styles.reviewLine}>To {to.trim()}</Text>
@@ -114,12 +125,21 @@ export function Send({ onClose }: { onClose: () => void }) {
             {session.wallet?.kind === "vault" ? "Ed25519 + Falcon-512" : COPY.schemeImported}
           </Text>
           <Pressable onPress={() => setReview(false)}>
-            <Text style={styles.scan}>{COPY.cancel}</Text>
+            <Text style={styles.cancel}>{COPY.cancel}</Text>
           </Pressable>
         </View>
       ) : null}
 
-      <Modal visible={scan} animationType="slide">
+      <View style={styles.spacer} />
+      <PercentRow onPick={(pct) => setAmount(percentOf(maxRaw, pct, decimals))} />
+      <Keypad onKey={(key) => setAmount((cur) => applyKey(cur, key, decimals))} />
+      <PrimaryButton
+        label={busy ? "Sending…" : done ? "Close" : review ? COPY.confirm : COPY.review}
+        disabled={busy}
+        onPress={done ? onClose : review ? submit : openReview}
+      />
+
+      <Modal visible={scan} animationType="slide" onRequestClose={() => setScan(false)}>
         <View style={{ flex: 1, backgroundColor: colors.ground }}>
           <CameraView
             style={{ flex: 1 }}
@@ -139,17 +159,39 @@ export function Send({ onClose }: { onClose: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.ground, padding: 16, paddingTop: 18 },
+  wrap: { flex: 1, backgroundColor: colors.ground, padding: 16, paddingTop: 18, paddingBottom: 16 },
   top: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
   close: { color: colors.text, fontSize: 20 },
   title: { color: colors.text, fontSize: 16, fontWeight: "700" },
-  tokenPick: { color: colors.focus, fontWeight: "700" },
-  scan: { color: colors.violet, fontWeight: "700", marginBottom: 12 },
-  amount: { color: colors.text, fontSize: 52, fontWeight: "700", textAlign: "center", letterSpacing: -1.4 },
-  fiat: { color: colors.muted, textAlign: "center", marginTop: 4 },
+  recipient: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    paddingLeft: 14,
+    marginBottom: 10,
+  },
+  recipientInput: { flex: 1, height: 48, color: colors.text, fontSize: 15 },
+  scanBtn: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
+  tokenPill: {
+    alignSelf: "center",
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.raised,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  tokenPillText: { color: colors.soft, fontWeight: "700", fontSize: 13 },
+  amount: { color: colors.text, fontSize: 52, fontWeight: "700", textAlign: "center", letterSpacing: -1.4, marginTop: 8 },
   fee: { color: colors.soft, textAlign: "center", marginVertical: 10, fontSize: 13 },
   done: { color: colors.success, textAlign: "center", marginBottom: 8 },
   review: { backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.line, padding: 12, marginBottom: 10 },
   reviewLine: { color: colors.soft, fontSize: 13, marginBottom: 4 },
+  cancel: { color: colors.focus, fontWeight: "700", marginTop: 4 },
+  spacer: { flex: 1 },
   scanClose: { padding: 20, alignItems: "center" },
 });

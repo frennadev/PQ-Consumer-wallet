@@ -35,6 +35,6 @@ export function shortAddress(address: string): string {
 }
 
 export function formatUsd(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  const amount = value == null || !Number.isFinite(value) ? 0 : value;
+  return amount.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
 }

@@ -4,6 +4,7 @@ import { COPY } from "../copy";
 import { useSession } from "../state/session";
 import { colors } from "../theme";
 import { ErrorText, Field, GhostButton, Lede, PrimaryButton, Screen, Title } from "../ui/primitives";
+import { LatticeHero } from "../ui/icons";
 
 type Step = "welcome" | "create-pass" | "backup" | "import" | "unlock";
 
@@ -152,10 +153,14 @@ export function Onboarding() {
   }
 
   return (
-    <Screen style={{ paddingTop: 88 }}>
-      <Text style={{ color: colors.violet, fontSize: 13, fontWeight: "700", letterSpacing: 1.2, marginBottom: 10 }}>GLASS LATTICE</Text>
+    <Screen style={{ paddingTop: 36, paddingBottom: 28 }}>
+      <View style={{ alignItems: "center", marginTop: 12, marginBottom: 20 }}>
+        <LatticeHero />
+      </View>
+      <Text style={{ color: colors.violet, fontSize: 12, fontWeight: "700", letterSpacing: 1.4, marginBottom: 8 }}>GLASS LATTICE</Text>
       <Title>{COPY.welcomeTitle}</Title>
       <Lede>{COPY.welcomeLede}</Lede>
+      <View style={{ flex: 1 }} />
       <PrimaryButton label={COPY.createWallet} onPress={() => setStep("create-pass")} />
       <View style={{ height: 10 }} />
       <GhostButton label={COPY.importWallet} onPress={() => setStep("import")} />

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { COPY } from "../copy";
-import { applyKey, percentOf } from "../amount";
+import { applyKey, formatUsd, percentOf } from "../amount";
 import { WSOL } from "../../../extension/src/shared/solana-net";
 import { formatToken, parseDecimal, popularMints } from "../../../extension/src/shared/solana-ux";
 import { decimalsFor, symbolFor } from "../chain/tokens";
@@ -12,6 +12,22 @@ import { useSession } from "../state/session";
 import { colors, radius } from "../theme";
 import { Keypad, PercentRow } from "../ui/Keypad";
 import { ErrorText, PrimaryButton } from "../ui/primitives";
+
+function TokenBadge({ symbol }: { symbol: string }) {
+  return (
+    <View style={styles.badge}>
+      <Text style={styles.badgeText}>{symbol.slice(0, 1)}</Text>
+    </View>
+  );
+}
+
+function usdEstimate(amount: string, decimals: number, mint: string, prices: Record<string, number>): string {
+  const key = mint === "SOL" || mint === WSOL ? WSOL : mint;
+  const price = prices[key];
+  const raw = parseDecimal(amount || "0", decimals);
+  if (price == null || raw == null) return formatUsd(0);
+  return formatUsd((Number(raw) / 10 ** decimals) * price);
+}
 
 export function Swap({ onClose }: { onClose: () => void }) {
   const session = useSession();
@@ -27,6 +43,8 @@ export function Swap({ onClose }: { onClose: () => void }) {
   const payToken = tokens.find((row) => row.mint === pay) ?? { mint: pay, amount: "0", decimals: pay === "SOL" ? 9 : 6, symbol: pay === "SOL" ? "SOL" : "token" };
   const receiveDecimals = receive === "SOL" || receive === WSOL ? 9 : popular.find((row) => row.mint === receive)?.decimals ?? tokens.find((row) => row.mint === receive)?.decimals ?? decimalsFor(receive);
   const receiveSymbol = receive === "SOL" || receive === WSOL ? "SOL" : popular.find((row) => row.mint === receive)?.symbol ?? tokens.find((row) => row.mint === receive)?.symbol ?? symbolFor(receive);
+  const paySymbol = pay === "SOL" ? "SOL" : payToken.symbol;
+  const receiveAmount = quote ? formatToken(BigInt(quote.outAmount), receiveDecimals) : "0";
 
   useEffect(() => {
     const rawPay = pay === "SOL" ? WSOL : pay;
@@ -89,19 +107,32 @@ export function Swap({ onClose }: { onClose: () => void }) {
       </View>
       <Pressable onPress={() => setPicker("pay")} style={styles.card}>
         <Text style={styles.kicker}>{COPY.sell}</Text>
-        <Text style={styles.big}>{amount || "0"}</Text>
-        <Text style={styles.token}>{pay === "SOL" ? "SOL" : payToken.symbol} ▾</Text>
+        <View style={styles.cardRow}>
+          <Text style={styles.big}>{amount || "0"}</Text>
+          <View style={styles.tokenChip}>
+            <TokenBadge symbol={paySymbol} />
+            <Text style={styles.token}>{paySymbol} ▾</Text>
+          </View>
+        </View>
+        <Text style={styles.usd}>{usdEstimate(amount || "0", pay === "SOL" ? 9 : payToken.decimals, pay, session.prices)}</Text>
         <Text style={styles.bal}>Balance {formatToken(BigInt(payToken.amount || "0"), payToken.decimals)}</Text>
       </Pressable>
       <Pressable onPress={flip} style={styles.flip}><Text style={styles.flipText}>⇅</Text></Pressable>
       <Pressable onPress={() => setPicker("receive")} style={styles.card}>
         <Text style={styles.kicker}>{COPY.buy}</Text>
-        <Text style={styles.big}>{quote ? formatToken(BigInt(quote.outAmount), receiveDecimals) : "0"}</Text>
-        <Text style={styles.token}>{receiveSymbol} ▾</Text>
+        <View style={styles.cardRow}>
+          <Text style={styles.big}>{receiveAmount}</Text>
+          <View style={styles.tokenChip}>
+            <TokenBadge symbol={receiveSymbol} />
+            <Text style={styles.token}>{receiveSymbol} ▾</Text>
+          </View>
+        </View>
+        <Text style={styles.usd}>{usdEstimate(receiveAmount, receiveDecimals, receive, session.prices)}</Text>
       </Pressable>
       {fee ? <Text style={styles.fee}>{fee.label}: {fee.value}</Text> : null}
       {session.holder ? <Text style={styles.fee}>{session.holder.statusLine}</Text> : null}
       <ErrorText>{error}</ErrorText>
+      <View style={styles.spacer} />
       <PercentRow onPick={(pct) => setAmount(percentOf(BigInt(payToken.amount || "0"), pct, payToken.decimals))} />
       <Keypad onKey={(key) => setAmount((cur) => applyKey(cur, key, payToken.decimals))} />
       <PrimaryButton label={busy ? "Swapping…" : COPY.swap} disabled={busy || !quote} onPress={submit} />
@@ -119,6 +150,7 @@ export function Swap({ onClose }: { onClose: () => void }) {
               }}
               style={styles.pick}
             >
+              <TokenBadge symbol={row.symbol} />
               <Text style={styles.token}>{row.symbol}</Text>
             </Pressable>
           ))}
@@ -135,13 +167,19 @@ const styles = StyleSheet.create({
   close: { color: colors.text, fontSize: 18 },
   title: { color: colors.text, fontWeight: "700", fontSize: 16 },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 16 },
+  cardRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12, marginTop: 6 },
   kicker: { color: colors.subtle, fontSize: 12, fontWeight: "700" },
-  big: { color: colors.text, fontSize: 36, fontWeight: "700", marginTop: 6 },
-  token: { color: colors.text, fontWeight: "700", marginTop: 6 },
+  big: { color: colors.text, fontSize: 36, fontWeight: "700", flex: 1 },
+  tokenChip: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.raised, borderRadius: radius.md, paddingHorizontal: 10, paddingVertical: 8 },
+  token: { color: colors.text, fontWeight: "700" },
+  badge: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.violetSoft, alignItems: "center", justifyContent: "center" },
+  badgeText: { color: colors.focus, fontWeight: "700", fontSize: 12 },
+  usd: { color: colors.muted, marginTop: 6, fontSize: 13 },
   bal: { color: colors.muted, marginTop: 4, fontSize: 12 },
   flip: { alignSelf: "center", width: 40, height: 40, borderRadius: 20, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center", marginVertical: -8, zIndex: 2, borderWidth: 1, borderColor: colors.lineStrong },
   flipText: { color: colors.text, fontSize: 18 },
   fee: { color: colors.soft, textAlign: "center", marginTop: 8, fontSize: 13 },
+  spacer: { flex: 1 },
   sheet: { ...StyleSheet.absoluteFill, backgroundColor: colors.ground, padding: 16, paddingTop: 28 },
-  pick: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: colors.line },
+  pick: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: colors.line },
 });

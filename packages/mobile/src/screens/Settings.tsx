@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { COPY } from "../copy";
 import { createVault } from "../chain/vault";
-import { seekerMwaStatus, seekerSeedVaultStatus } from "../seeker";
 import { useSession } from "../state/session";
-import { colors } from "../theme";
+import { colors, radius } from "../theme";
 import { ErrorText, Field, PrimaryButton, Row } from "../ui/primitives";
+import { KeyIcon, LockIcon, NetworkIcon, PhoneIcon, RelayIcon, ShieldIcon } from "../ui/icons";
 
 export function Settings() {
   const session = useSession();
@@ -13,6 +13,14 @@ export function Settings() {
   const [words, setWords] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [recovery, setRecovery] = useState(false);
+
+  const closeRecovery = () => {
+    setRecovery(false);
+    setPassword("");
+    setWords("");
+    setError("");
+  };
 
   return (
     <View style={styles.wrap}>
@@ -20,22 +28,22 @@ export function Settings() {
       <ScrollView contentContainerStyle={{ paddingBottom: 120 }}>
         <Text style={styles.group}>NETWORK</Text>
         <Row
-          icon="N"
+          icon={<NetworkIcon />}
           title="Solana network"
-          subtitle={session.meta.cluster}
+          subtitle={session.meta.cluster === "mainnet-beta" ? "Mainnet" : "Devnet"}
           onPress={() => session.changeCluster(session.meta.cluster === "mainnet-beta" ? "devnet" : "mainnet-beta")}
         />
-        <Row icon="R" title="Relayer" subtitle={session.meta.relayerUrl} />
+        <Row icon={<RelayIcon />} title="Relayer" subtitle={COPY.relayerReady} />
 
         <Text style={styles.group}>SECURITY AND POST-QUANTUM VAULT</Text>
         <Row
-          icon="Q"
+          icon={<ShieldIcon />}
           title={session.wallet?.kind === "imported" ? COPY.schemeImported : COPY.schemeVault}
-          subtitle={session.overview?.exists ? "Vault is on chain. Every spend needs Ed25519 and Falcon-512." : "Create the hybrid vault so spends can be sponsored."}
+          subtitle={session.overview?.exists ? "Hybrid vault is ready. Every spend uses both keys." : COPY.vaultSetupHint}
         />
         {session.wallet?.kind === "vault" && !session.overview?.exists ? (
           <PrimaryButton
-            label={busy ? "Creating…" : COPY.createVault}
+            label={busy ? COPY.vaultCreating : COPY.createVault}
             disabled={busy}
             onPress={async () => {
               setBusy(true);
@@ -53,29 +61,43 @@ export function Settings() {
             }}
           />
         ) : null}
-        <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password to reveal words" />
-        <PrimaryButton
-          label="Reveal recovery words"
-          onPress={async () => {
-            setError("");
-            try {
-              setWords(await session.revealWords(password));
-            } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
-            }
-          }}
-        />
-        {words ? <Text style={styles.words}>{words}</Text> : null}
+        <Row icon={<KeyIcon />} title={COPY.securityRecovery} subtitle={COPY.securityRecoveryLede} onPress={() => setRecovery(true)} />
 
         <Text style={styles.group}>SOLANA SEEKER</Text>
-        <Row icon="M" title={COPY.seekerMwa} subtitle={`${seekerMwaStatus()} · ${COPY.seekerPending}`} />
-        <Row icon="S" title={COPY.seekerSeed} subtitle={`${seekerSeedVaultStatus()} · ${COPY.seekerPending}`} />
+        <Row icon={<PhoneIcon />} title={COPY.seekerMwa} subtitle={COPY.seekerPending} />
+        <Row icon={<PhoneIcon />} title={COPY.seekerSeed} subtitle={COPY.seekerPending} />
 
         <Text style={styles.group}>WALLET</Text>
-        <Row icon="L" title="Lock" subtitle="Wipe unlocked keys from memory" onPress={() => session.lock()} />
-        <ErrorText>{error}</ErrorText>
-        <Text style={styles.footer}>{COPY.versionFooter(`Android ${Platform.Version}`)}</Text>
+        <Row icon={<LockIcon />} title="Lock" subtitle="Wipe unlocked keys from memory" onPress={() => session.lock()} />
+        <ErrorText>{recovery ? "" : error}</ErrorText>
+        <Text style={styles.footer}>{COPY.versionFooter("Android")}</Text>
       </ScrollView>
+
+      <Modal visible={recovery} animationType="slide" transparent onRequestClose={closeRecovery}>
+        <View style={styles.scrim}>
+          <View style={styles.sheet}>
+            <Text style={styles.sheetTitle}>{COPY.securityRecovery}</Text>
+            <Text style={styles.sheetLede}>{COPY.securityRecoveryLede}</Text>
+            <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
+            <ErrorText>{error}</ErrorText>
+            <PrimaryButton
+              label="Reveal recovery words"
+              onPress={async () => {
+                setError("");
+                try {
+                  setWords(await session.revealWords(password));
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            />
+            {words ? <Text style={styles.words}>{words}</Text> : null}
+            <Pressable onPress={closeRecovery}>
+              <Text style={styles.close}>Close</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -86,4 +108,9 @@ const styles = StyleSheet.create({
   group: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1, marginTop: 18, marginBottom: 4 },
   words: { color: colors.text, fontFamily: "monospace", marginTop: 12, lineHeight: 22 },
   footer: { color: colors.muted, textAlign: "center", marginTop: 28, lineHeight: 20 },
+  scrim: { flex: 1, backgroundColor: colors.trayScrim, justifyContent: "flex-end" },
+  sheet: { backgroundColor: colors.surface, padding: 18, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl },
+  sheetTitle: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 6 },
+  sheetLede: { color: colors.muted, fontSize: 13, marginBottom: 12 },
+  close: { color: colors.focus, textAlign: "center", marginTop: 14, fontWeight: "700" },
 });
