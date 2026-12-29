@@ -43,9 +43,28 @@ export function flipSwapAmount(amount: string, outAmount: string | undefined, re
   return amount;
 }
 
+function trimUsdFraction(text: string): string {
+  if (!text.includes(".")) return text;
+  return text.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+}
+
+/** USD display that keeps sub-cent token prices readable instead of rounding to $0.00. */
 export function formatUsd(value: number | null | undefined): string {
-  const amount = value == null || !Number.isFinite(value) ? 0 : value;
-  return amount.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  if (value == null || !Number.isFinite(value) || value === 0) return "$0.00";
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  if (abs >= 1) {
+    return `${sign}${abs.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  if (abs >= 0.01) return `${sign}$${abs.toFixed(4)}`;
+  const exp = Math.floor(Math.log10(abs));
+  let decimals = Math.min(8, Math.max(6, -exp + 2));
+  let text = abs.toFixed(decimals);
+  while (Number(text) === 0 && decimals < 12) {
+    decimals += 1;
+    text = abs.toFixed(decimals);
+  }
+  return `${sign}$${trimUsdFraction(text)}`;
 }
 
 /** Split a USD string so whole dollars stay crisp and cents can dim. */

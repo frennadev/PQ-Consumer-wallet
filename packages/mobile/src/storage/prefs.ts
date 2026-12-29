@@ -90,18 +90,32 @@ export async function listSites(store: KeyValueStore): Promise<ConnectedSite[]> 
   return readJson<ConnectedSite[]>(store, SITES, []);
 }
 
+function siteKey(origin: string): string {
+  try {
+    const url = new URL(origin.includes("://") ? origin : `https://${origin}`);
+    if (url.protocol === "http:" || url.protocol === "https:") return url.origin;
+  } catch {
+    /* keep the raw origin when it is not a URL */
+  }
+  return origin;
+}
+
 export async function grantSite(store: KeyValueStore, origin: string, walletId: string): Promise<void> {
+  const key = siteKey(origin);
+  if (!key) return;
   const rows = await listSites(store);
-  const next = [{ origin, walletId, at: Date.now() }, ...rows.filter((row) => row.origin !== origin)].slice(0, 40);
+  const next = [{ origin: key, walletId, at: Date.now() }, ...rows.filter((row) => siteKey(row.origin) !== key)].slice(0, 40);
   await store.set(SITES, JSON.stringify(next));
 }
 
 export async function revokeSite(store: KeyValueStore, origin: string): Promise<void> {
+  const key = siteKey(origin);
   const rows = await listSites(store);
-  await store.set(SITES, JSON.stringify(rows.filter((row) => row.origin !== origin)));
+  await store.set(SITES, JSON.stringify(rows.filter((row) => siteKey(row.origin) !== key)));
 }
 
 export async function hasSiteGrant(store: KeyValueStore, origin: string, walletId: string): Promise<boolean> {
+  const key = siteKey(origin);
   const rows = await listSites(store);
-  return rows.some((row) => row.origin === origin && row.walletId === walletId);
+  return rows.some((row) => siteKey(row.origin) === key && row.walletId === walletId);
 }

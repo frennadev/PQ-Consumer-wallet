@@ -8,9 +8,9 @@ import { knownLogo } from "../src/chain/token-meta";
 import { AETHER_MINT } from "../../relayer/src/tiers";
 import { USDT_MINT } from "../../extension/src/shared/solana-swap";
 import { LOCK_CHOICES, clampAutoLock, minutesLabel } from "../src/lock";
-import { rememberRecent, listRecents } from "../src/storage/prefs";
+import { rememberRecent, listRecents, grantSite, hasSiteGrant, listSites } from "../src/storage/prefs";
 import { listBookmarks, listHistory, rememberVisit, toggleBookmark } from "../src/storage/browser";
-import { filterDapps, normalizeDappUrl, shortPlaceTitle } from "../src/dapp/catalog";
+import { filterDapps, normalizeDappUrl, normalizeOrigin, shortPlaceTitle } from "../src/dapp/catalog";
 import { activityDateLabel, activityKind, groupActivityByDate } from "../src/chain/activity";
 import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
 import { gcm } from "@noble/ciphers/aes";
@@ -54,6 +54,13 @@ describe("amount keypad", () => {
     expect(formatUsd(null)).toBe("$0.00");
     expect(formatUsd(undefined)).toBe("$0.00");
     expect(formatUsd(0)).toBe("$0.00");
+  });
+
+  it("keeps sub-cent token prices readable instead of $0.00", () => {
+    expect(formatUsd(58.92)).toBe("$58.92");
+    expect(formatUsd(0.1425)).toBe("$0.1425");
+    expect(formatUsd(0.0000184)).toBe("$0.0000184");
+    expect(formatUsd(0.0000184)).not.toBe("$0.00");
   });
 
   it("splits whole dollars from dimmed cents", () => {
@@ -148,6 +155,8 @@ describe("token logos and dapp injection", () => {
     expect(script).toContain("data:image/png;base64,");
     expect(script).toContain("window.aetherbase");
     expect(script).toContain("window.solana");
+    expect(script).toContain("__aetherSetAddress");
+    expect(injectedProvider(null)).toContain("isConnected: !!publicKey");
   });
 });
 
@@ -319,6 +328,14 @@ describe("explore hub, bookmarks, and activity grouping", () => {
     expect(filterDapps("jup", "DeFi").map((row) => row.name)).toEqual(["Jupiter"]);
     expect(filterDapps("", "NFTs").map((row) => row.name)).toEqual(["Magic Eden", "Tensor"]);
     expect(shortPlaceTitle("Jupiter: The Home of Solana DeFi", "https://jup.ag/")).toBe("Jupiter");
+    expect(normalizeOrigin("https://jup.ag/swap")).toBe("https://jup.ag");
+  });
+
+  it("persists a normalized connected-site origin", async () => {
+    memoryStore.clear();
+    await grantSite(memoryStore, "https://jup.ag/swap", "w1");
+    expect(await hasSiteGrant(memoryStore, "https://jup.ag", "w1")).toBe(true);
+    expect((await listSites(memoryStore))[0]?.origin).toBe("https://jup.ag");
   });
 
   it("stores bookmarks and recent dApp visits", async () => {

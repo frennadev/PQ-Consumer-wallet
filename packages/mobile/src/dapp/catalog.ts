@@ -32,6 +32,19 @@ export function originOf(url: string): string {
   }
 }
 
+/** Canonical connected-site key, e.g. https://jup.ag */
+export function normalizeOrigin(urlOrOrigin: string): string {
+  const text = urlOrOrigin.trim();
+  if (!text) return "";
+  try {
+    const url = new URL(text.includes("://") ? text : `https://${text}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return url.origin;
+  } catch {
+    return "";
+  }
+}
+
 export function domainOf(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, "");

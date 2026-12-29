@@ -13,6 +13,7 @@ import {
   filterDapps,
   isHttps,
   normalizeDappUrl,
+  normalizeOrigin,
   originOf,
   shortPlaceTitle,
   type CuratedDapp,
@@ -111,9 +112,12 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [urlFocused, setUrlFocused] = useState(false);
   const progressAnim = useRef(new Animated.Value(0)).current;
+  const tabsRef = useRef<BrowserTab[]>([]);
+  tabsRef.current = tabs;
   const address = session.wallet?.address ?? null;
-  const injected = useMemo(() => injectedProvider(address), [address]);
+  const injected = useMemo(() => injectedProvider(null), []);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const browsing = !!active && !hubOpen;
   const openTabs = tabs;
@@ -131,13 +135,19 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
 
   useEffect(() => {
     let live = true;
-    const origin = active && !hubOpen ? originOf(active.url) : "";
+    const origin = active && !hubOpen ? normalizeOrigin(active.url) : "";
     if (!origin || !session.wallet) {
       setConnected(false);
       return;
     }
     void hasSiteGrant(secureStore, origin, session.wallet.id).then((ok) => {
-      if (live) setConnected(ok);
+      if (!live) return;
+      setConnected(ok);
+      if (ok && active) {
+        webs.current[active.id]?.injectJavaScript(
+          `try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(session.wallet!.address)})}catch(e){} true;`,
+        );
+      }
     });
     return () => {
       live = false;
@@ -196,25 +206,43 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
     });
   };
 
+  const persistConnect = async (origin: string, tabId: string) => {
+    if (!session.wallet) throw new Error("Unlock the wallet first.");
+    const key = normalizeOrigin(origin);
+    if (!key) throw new Error("This site cannot connect.");
+    await grantSite(secureStore, key, session.wallet.id);
+    await session.reloadPrefs();
+    setConnected(true);
+    webs.current[tabId]?.injectJavaScript(
+      `try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(session.wallet.address)})}catch(e){} true;`,
+    );
+    return key;
+  };
+
   const onMessage = async (tabId: string, event: WebViewMessageEvent) => {
-    const tab = tabs.find((row) => row.id === tabId);
-    const pageUrl = tab?.url ?? "";
+    const tab = tabsRef.current.find((row) => row.id === tabId);
+    const pageUrl = tab?.url || event.nativeEvent.url || "";
     try {
       const msg = JSON.parse(event.nativeEvent.data) as { id: string; method: string; params: Record<string, unknown> };
-      const origin = originOf(pageUrl);
-      if (msg.method === "connect") {
-        if (session.wallet && (await hasSiteGrant(secureStore, origin, session.wallet.id))) {
+      const origin = normalizeOrigin(pageUrl) || originOf(pageUrl);
+      if (msg.method === "connect" || msg.method === "standard:connect") {
+        if (session.wallet && origin && (await hasSiteGrant(secureStore, origin, session.wallet.id))) {
+          await persistConnect(origin, tabId);
           reply(tabId, msg.id, true, { address: session.wallet.address });
-          setConnected(true);
+          return;
+        }
+        if (!origin) {
+          reply(tabId, msg.id, false, "This site cannot connect.");
           return;
         }
         setApproval({ kind: "connect", origin, id: msg.id, tabId });
         return;
       }
-      if (msg.method === "disconnect") {
+      if (msg.method === "disconnect" || msg.method === "standard:disconnect") {
         await revokeSite(secureStore, origin);
         await session.reloadPrefs();
         setConnected(false);
+        webs.current[tabId]?.injectJavaScript("try{window.__aetherSetAddress&&window.__aetherSetAddress(null)}catch(e){} true;");
         reply(tabId, msg.id, true, true);
         return;
       }
@@ -266,9 +294,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
     try {
       if (approval.kind === "connect") {
         if (!session.wallet) throw new Error("Unlock the wallet first.");
-        await grantSite(secureStore, approval.origin, session.wallet.id);
-        await session.reloadPrefs();
-        setConnected(true);
+        await persistConnect(approval.origin, approval.tabId);
         reply(approval.tabId, approval.id, true, { address: session.wallet.address });
       } else if (approval.kind === "message") {
         const signature = signDappMessage(session.vaultKeys(), session.importedSecret(), approval.message);
@@ -338,10 +364,19 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
             <View style={styles.urlWrap}>
               {isHttps(active.url) ? <LockIcon size={14} color={colors.success} /> : null}
               <TextInput
-                value={active.draft}
+                value={urlFocused ? active.draft : domainOf(active.url)}
                 onChangeText={(text) => patchTab(active.id, { draft: text })}
-                onSubmitEditing={submitDraft}
+                onFocus={() => {
+                  setUrlFocused(true);
+                  patchTab(active.id, { draft: active.url });
+                }}
+                onBlur={() => setUrlFocused(false)}
+                onSubmitEditing={() => {
+                  submitDraft();
+                  setUrlFocused(false);
+                }}
                 autoCapitalize="none"
+                autoCorrect={false}
                 style={styles.url}
                 placeholder={COPY.exploreSearch}
                 placeholderTextColor={colors.subtle}
@@ -444,7 +479,14 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
             onMessage={(event) => void onMessage(tab.id, event)}
             onLoadProgress={(event) => patchTab(tab.id, { progress: event.nativeEvent.progress, loading: event.nativeEvent.progress < 1 })}
             onLoadStart={() => patchTab(tab.id, { loading: true, progress: 0.08 })}
-            onLoadEnd={() => patchTab(tab.id, { loading: false, progress: 1 })}
+            onLoadEnd={() => {
+              patchTab(tab.id, { loading: false, progress: 1 });
+              if (connected && address && tab.id === activeId) {
+                webs.current[tab.id]?.injectJavaScript(
+                  `try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(address)})}catch(e){} true;`,
+                );
+              }
+            }}
             onNavigationStateChange={(nav: WebViewNavigation) => {
               if (!nav.url) return;
               const title = shortPlaceTitle(nav.title || dappForUrl(nav.url)?.name || domainOf(nav.url), nav.url);
@@ -551,7 +593,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
 
       <AnimatedBottomSheet visible={siteSheet} onClose={() => setSiteSheet(false)}>
         <Text style={styles.sheetTitle}>{COPY.connected}</Text>
-        <Text style={styles.placeHost}>{active ? originOf(active.url) : ""}</Text>
+        <Text style={styles.placeHost}>{active ? normalizeOrigin(active.url) : ""}</Text>
         <View style={styles.siteCard}>
           <Text style={styles.dappName}>{session.wallet?.name}</Text>
           <Text style={styles.walletAddr}>{session.wallet ? shortAddress(session.wallet.address) : ""}</Text>
@@ -564,11 +606,11 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
           label={COPY.disconnect}
           onPress={async () => {
             if (!active) return;
-            const origin = originOf(active.url);
+            const origin = normalizeOrigin(active.url);
             await revokeSite(secureStore, origin);
             await session.reloadPrefs();
             setConnected(false);
-            webs.current[active.id]?.injectJavaScript("try{window.solana&&window.solana.disconnect&&window.solana.disconnect()}catch(e){} true;");
+            webs.current[active.id]?.injectJavaScript("try{window.__aetherSetAddress&&window.__aetherSetAddress(null);window.solana&&window.solana.disconnect&&window.solana.disconnect()}catch(e){} true;");
             setSiteSheet(false);
           }}
         />

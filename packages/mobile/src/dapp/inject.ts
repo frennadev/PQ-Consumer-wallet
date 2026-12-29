@@ -80,6 +80,7 @@ export function injectedProvider(address: string | null): string {
     provider.isConnected = !!addr;
     emitChange();
   }
+  window.__aetherSetAddress = setConnected;
   var publicKey = ${addr} ? { toString: function () { return ${addr}; }, toBytes: function () { return b58decode(${addr}); } } : null;
   var provider = {
     isAetherbase: true,
