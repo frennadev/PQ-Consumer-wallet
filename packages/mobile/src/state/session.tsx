@@ -2,7 +2,9 @@ import { createContext, createElement, useContext, useEffect, useMemo, useRef, u
 import { AppState } from "react-native";
 import { keyFromMnemonic, keyFromPrivate, publicFromSecret } from "../../../extension/src/shared/solana-import";
 import { b58encode } from "../../../extension/src/shared/solana-vault";
-import { importedOverview, overviewUsd, pricesFor, vaultOverview, type Overview } from "../chain/overview";
+import { importedOverview, marketQuotes, overviewUsd, vaultOverview, type Overview } from "../chain/overview";
+import { USDT_MINT, USDC_MINT } from "../../../extension/src/shared/solana-swap";
+import { AETHER_MINT } from "../../../relayer/src/tiers";
 import { fetchHolderStatus, buildHolderProof, type HolderView } from "../chain/holder";
 import { loadActivity } from "../chain/activity";
 import { logosFor } from "../chain/token-meta";
@@ -45,6 +47,7 @@ interface SessionValue {
   holder: HolderView | null;
   activity: ChainActivity[];
   prices: Record<string, number>;
+  changes: Record<string, number>;
   logos: Record<string, string>;
   usd: number | null;
   error: string;
@@ -119,6 +122,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [holder, setHolder] = useState<HolderView | null>(null);
   const [activity, setActivity] = useState<ChainActivity[]>([]);
   const [prices, setPrices] = useState<Record<string, number>>({});
+  const [changes, setChanges] = useState<Record<string, number>>({});
   const [logos, setLogos] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [pendingBackup, setPendingBackup] = useState<string | null>(null);
@@ -206,9 +210,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       }
       setOverview(next);
-      const mints = ["So11111111111111111111111111111111111111112", ...next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint))];
-      const px = await pricesFor(mints);
-      setPrices(px);
+      const mints = [
+        "So11111111111111111111111111111111111111112",
+        USDC_MINT,
+        USDT_MINT,
+        AETHER_MINT,
+        ...next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint)),
+      ];
+      const quotes = await marketQuotes(mints);
+      setPrices(quotes.prices);
+      setChanges(quotes.changes);
       setLogos(await logosFor(next.tokens.map((token) => token.mint)));
       if (wallet.kind === "vault" && keys) {
         try {
@@ -296,6 +307,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       holder,
       activity,
       prices,
+      changes,
       logos,
       usd: overview ? overviewUsd(overview, prices) : null,
       error,
@@ -487,7 +499,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, prices, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
+    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, prices, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
   );
 
   return createElement(SessionContext.Provider, { value }, children);

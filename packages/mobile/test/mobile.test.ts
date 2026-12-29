@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { applyKey, formatUsd, percentOf, shortAddress } from "../src/amount";
+import { applyKey, formatUsd, formatUsdParts, percentOf, shortAddress } from "../src/amount";
+import { formatUsdApprox, usdPriceFor } from "../src/price";
+import { portfolioDelta } from "../src/chain/overview";
 import { COPY, userFacingCopy } from "../src/copy";
 import { injectedProvider } from "../src/dapp/inject";
 import { knownLogo } from "../src/chain/token-meta";
@@ -44,6 +46,28 @@ describe("amount keypad", () => {
     expect(formatUsd(null)).toBe("$0.00");
     expect(formatUsd(undefined)).toBe("$0.00");
     expect(formatUsd(0)).toBe("$0.00");
+  });
+
+  it("splits whole dollars from dimmed cents", () => {
+    expect(formatUsdParts(1234.5)).toEqual({ whole: "$1,234", frac: ".50" });
+  });
+});
+
+describe("usd prices", () => {
+  it("prices USDC and USDT at about $1 when a live quote is missing", () => {
+    expect(usdPriceFor(USDC_MINT, {})).toBe(1);
+    expect(usdPriceFor(USDT_MINT, {})).toBe(1);
+    expect(formatUsdApprox("12.5", 6, USDC_MINT, {})).toBe("~$12.50");
+  });
+
+  it("computes a 24h portfolio delta from live changes", () => {
+    const delta = portfolioDelta(
+      { address: "x", exists: true, imported: false, sol: "1000000000", nonce: "0", tokens: [{ mint: "SOL", amount: "1000000000", decimals: 9, symbol: "SOL", name: "Solana" }] },
+      { So11111111111111111111111111111111111111112: 110 },
+      { So11111111111111111111111111111111111111112: 10 },
+    );
+    expect(delta?.usd).toBeCloseTo(10);
+    expect(delta?.pct).toBeCloseTo(10);
   });
 });
 
