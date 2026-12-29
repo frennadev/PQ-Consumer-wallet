@@ -104,6 +104,8 @@ export const COPY = {
   reviewSwap: "Review swap",
   quoting: "Getting a quote…",
   quoteFailed: "Could not get a swap quote. Check the network and try again.",
+  chartLoading: "Loading chart…",
+  chartUnavailable: "Chart unavailable",
   paste: "Paste",
   lock: "Lock",
   lockLede: "Wipe unlocked keys from memory",

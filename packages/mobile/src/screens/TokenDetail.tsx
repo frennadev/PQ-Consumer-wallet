@@ -30,7 +30,7 @@ export function TokenDetail({
 }) {
   const session = useSession();
   const mint = token.mint === "SOL" ? WSOL : token.mint;
-  const [chart, setChart] = useState<number[]>([]);
+  const [chart, setChart] = useState<number[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const price = session.prices[mint];
@@ -40,11 +40,22 @@ export function TokenDetail({
     canCloseTokenAccount({ chain: "solana", mint, native: token.mint === "SOL", amount: BigInt(token.amount || "0") });
 
   useEffect(() => {
-    tokenChart(mint).then(setChart).catch(() => setChart([]));
+    let live = true;
+    setChart(null);
+    tokenChart(mint)
+      .then((rows) => {
+        if (live) setChart(rows);
+      })
+      .catch(() => {
+        if (live) setChart([]);
+      });
+    return () => {
+      live = false;
+    };
   }, [mint]);
 
   const points =
-    chart.length > 1
+    chart && chart.length > 1
       ? chart
           .map((n, i) => {
             const min = Math.min(...chart);
@@ -68,11 +79,15 @@ export function TokenDetail({
         </Text>
         {usd ? <Text style={styles.usd}>{usd}</Text> : null}
       </View>
-      {points ? (
-        <Svg width="100%" height={56} viewBox="0 0 320 56">
-          <Polyline fill="none" stroke={colors.violet} strokeWidth="2" points={points} />
-        </Svg>
-      ) : null}
+      <View style={styles.chart}>
+        {points ? (
+          <Svg width="100%" height={56} viewBox="0 0 320 56">
+            <Polyline fill="none" stroke={colors.violet} strokeWidth="2" points={points} />
+          </Svg>
+        ) : (
+          <Text style={styles.chartNote}>{chart == null ? COPY.chartLoading : COPY.chartUnavailable}</Text>
+        )}
+      </View>
       <ScrollView>
         {token.mint !== "SOL" ? (
           <Pressable onPress={() => Clipboard.setStringAsync(token.mint)} style={styles.row}>
@@ -126,6 +141,8 @@ const styles = StyleSheet.create({
   head: { alignItems: "center", marginVertical: 16, gap: 8 },
   amount: { color: colors.text, fontSize: 28, fontWeight: "700" },
   usd: { color: colors.muted },
+  chart: { minHeight: 56, justifyContent: "center", marginBottom: 8 },
+  chartNote: { color: colors.muted, textAlign: "center", fontSize: 13 },
   row: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: colors.line },
   label: { color: colors.muted, fontSize: 12 },
   value: { color: colors.text, fontFamily: "monospace", marginTop: 4 },

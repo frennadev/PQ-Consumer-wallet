@@ -88,17 +88,79 @@ export async function lookupMint(mint: string): Promise<TokenHit> {
   return { mint, symbol, name, decimals, logo };
 }
 
+const CHART_TIMEOUT_MS = 8_000;
+
+async function fetchChartJson(url: string): Promise<unknown> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), CHART_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { headers: { Accept: "application/json" }, signal: ctrl.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function sampleChartPrices(prices: number[], count = 48): number[] {
+  const clean = prices.filter((n) => Number.isFinite(n) && n > 0);
+  if (clean.length <= count) return clean;
+  const out: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const idx = Math.round((i / (count - 1)) * (clean.length - 1));
+    out.push(clean[idx]!);
+  }
+  return out;
+}
+
+function coingeckoChartUrl(mint: string): string {
+  if (mint === WSOL) return "https://api.coingecko.com/api/v3/coins/solana/market_chart?vs_currency=usd&days=1";
+  return `https://api.coingecko.com/api/v3/coins/solana/contract/${mint}/market_chart?vs_currency=usd&days=1`;
+}
+
+async function coingeckoChart(mint: string): Promise<number[]> {
+  const body = (await fetchChartJson(coingeckoChartUrl(mint))) as { prices?: [number, number][] } | null;
+  const prices = (body?.prices ?? []).map((row) => Number(row[1]));
+  return sampleChartPrices(prices);
+}
+
+function sparkFromChange(price: number, changes: Array<number | null | undefined>): number[] {
+  if (!Number.isFinite(price) || price <= 0) return [];
+  const points = changes
+    .map((pct) => (typeof pct === "number" && Number.isFinite(pct) ? price / (1 + pct / 100) : null))
+    .filter((n): n is number => n != null && n > 0);
+  points.push(price);
+  return points.length > 1 ? points : [];
+}
+
+async function dexSparkline(mint: string): Promise<number[]> {
+  const body = (await fetchChartJson(`https://api.dexscreener.com/latest/dex/tokens/${mint}`)) as {
+    pairs?: { priceUsd?: string; priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number } }[];
+  } | null;
+  const pair = body?.pairs?.[0];
+  const price = Number(pair?.priceUsd);
+  return sparkFromChange(price, [pair?.priceChange?.h24, pair?.priceChange?.h6, pair?.priceChange?.h1, pair?.priceChange?.m5]);
+}
+
+async function jupiterSparkline(mint: string): Promise<number[]> {
+  const body = (await fetchChartJson(`https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent(mint)}`)) as Record<
+    string,
+    { usdPrice?: number; priceChange24h?: number }
+  > | null;
+  const row = body?.[mint];
+  return sparkFromChange(Number(row?.usdPrice), [row?.priceChange24h]);
+}
+
+/** CoinGecko public market chart, then a DexScreener/Jupiter sparkline. Empty means no history. */
 export async function tokenChart(mint: string): Promise<number[]> {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) return [];
-  try {
-    const res = await fetch(`https://api.geckoterminal.com/api/v2/networks/solana/tokens/${mint}/ohlcv/hour?aggregate=1&limit=24&currency=usd`);
-    if (!res.ok) return [];
-    const body = (await res.json()) as { data?: { attributes?: { ohlcv_list?: number[][] } } };
-    const rows = body.data?.attributes?.ohlcv_list ?? [];
-    return rows.map((row) => Number(row[4])).filter((n) => Number.isFinite(n) && n > 0).reverse();
-  } catch {
-    return [];
-  }
+  const history = await coingeckoChart(mint);
+  if (history.length > 1) return history;
+  const dex = await dexSparkline(mint);
+  if (dex.length > 1) return dex;
+  return jupiterSparkline(mint);
 }
 
 export async function logosFor(mints: string[]): Promise<Record<string, string>> {

@@ -621,13 +621,23 @@ export async function jupiterQuote(keys: VaultKeys | null, inputMint: string, ou
 }
 
 async function fetchRoute(jupiter: string, body: Record<string, unknown>): Promise<JupiterSwapInstructions> {
-  const ixRes = await fetch(`${jupiter}/swap/v1/swap-instructions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!ixRes.ok) throw new Error("Jupiter did not return a route for this pair.");
-  return (await ixRes.json()) as JupiterSwapInstructions;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  try {
+    const ixRes = await fetch(`${jupiter}/swap/v1/swap-instructions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!ixRes.ok) throw new Error("Jupiter did not return a route for this pair.");
+    return (await ixRes.json()) as JupiterSwapInstructions;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw new Error("Jupiter did not return a route for this pair.");
+    throw error instanceof Error ? error : new Error("Jupiter did not return a route for this pair.");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function prepareVaultSwap(

@@ -13,7 +13,8 @@ import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha256 } from "@noble/hashes/sha2";
 import { falconKeygen } from "../src/crypto/falcon";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../src/crypto/keys";
-import { buildHolderProof } from "../src/chain/holder";
+import { buildHolderProof, holderSwapFeeBps } from "../src/chain/holder";
+import { sampleChartPrices, tokenChart } from "../src/chain/token-meta";
 import { explorerTx, setCluster } from "../src/chain/config";
 import { seekerMwaStatus, seekerSeedVaultStatus } from "../src/seeker";
 import { memoryStore } from "../src/storage/memory";
@@ -104,6 +105,37 @@ describe("token logos and dapp injection", () => {
     expect(script).toContain("window.aetherbase");
     expect(script).toContain("window.solana");
   });
+});
+
+describe("holder fee fallback and token charts", () => {
+  it("falls back to the standard 80 bps tier when the relayer lookup hangs", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = ((_url: string, init?: RequestInit) =>
+      new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const err = new Error("aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      })) as typeof fetch;
+    const keys = vaultKeysFromSeed(seedFromMnemonic(WORDS), 0);
+    try {
+      await expect(holderSwapFeeBps(keys)).resolves.toMatchObject({ bps: 80, view: null });
+    } finally {
+      globalThis.fetch = original;
+      wipeKeys(keys);
+    }
+  }, 12_000);
+
+  it("samples a CoinGecko-style price series", () => {
+    expect(sampleChartPrices([1, 2, 3, 4, 5], 3)).toEqual([1, 3, 5]);
+  });
+
+  it("loads a public SOL chart without an API key", async () => {
+    const rows = await tokenChart("So11111111111111111111111111111111111111112");
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.every((n) => n > 0)).toBe(true);
+  }, 20_000);
 });
 
 describe("auto-lock and recents", () => {
