@@ -26,7 +26,7 @@ async function submit(bytes: Uint8Array): Promise<string> {
   return signature;
 }
 
-export async function sendFromImported(secretKey: Uint8Array, address: string, to: string, amount: string, mint = "SOL"): Promise<{ preview: Preview; signature: string }> {
+export async function prepareImportedSend(secretKey: Uint8Array, address: string, to: string, amount: string, mint = "SOL"): Promise<{ preview: Preview; bytes: Uint8Array }> {
   const overview = await importedOverview(address);
   let dest: Uint8Array;
   try {
@@ -126,8 +126,13 @@ export async function sendFromImported(secretKey: Uint8Array, address: string, t
     };
   }
   const signed = signImportedTransaction(bytes, secretKey);
-  const signature = await submit(signed);
-  return { preview, signature };
+  return { preview, bytes: signed };
+}
+
+export async function sendFromImported(secretKey: Uint8Array, address: string, to: string, amount: string, mint = "SOL"): Promise<{ preview: Preview; signature: string }> {
+  const prepared = await prepareImportedSend(secretKey, address, to, amount, mint);
+  const signature = await submit(prepared.bytes);
+  return { preview: prepared.preview, signature };
 }
 
 export async function swapFromImported(
@@ -138,6 +143,19 @@ export async function swapFromImported(
   receiveMint: string,
   slippageBps = DEFAULT_SLIPPAGE_BPS,
 ): Promise<{ preview: Preview; signature: string; quote: SwapQuote }> {
+  const prepared = await prepareImportedSwap(secretKey, address, amount, payMint, receiveMint, slippageBps);
+  const signature = await submit(prepared.bytes);
+  return { preview: prepared.preview, signature, quote: prepared.quote };
+}
+
+export async function prepareImportedSwap(
+  secretKey: Uint8Array,
+  address: string,
+  amount: string,
+  payMint: string,
+  receiveMint: string,
+  slippageBps = DEFAULT_SLIPPAGE_BPS,
+): Promise<{ preview: Preview; bytes: Uint8Array; quote: SwapQuote }> {
   const overview = await importedOverview(address);
   const meta = clusterMeta();
   if (!meta.jupiter) throw new Error("Swaps run on Solana mainnet");
@@ -213,7 +231,6 @@ export async function swapFromImported(
     bytes = base64ToBytes(built.swapTransaction);
   }
   const signed = signImportedTransaction(bytes, secretKey);
-  const signature = await submit(signed);
   const feeLine = displayedSwapFee(!!actionsFree, aetherFee);
   const inSymbol = inputMint === WSOL ? "SOL" : (overview.tokens.find((row) => row.mint === inputMint)?.symbol ?? "token");
   const outSymbol = outputMint === WSOL ? "SOL" : outputMint === meta.usdc ? "USDC" : "token";
@@ -230,7 +247,7 @@ export async function swapFromImported(
       signatures: ["Ed25519"],
       feePayer: "This account pays the network fee",
     },
-    signature,
+    bytes: signed,
     quote,
   };
 }

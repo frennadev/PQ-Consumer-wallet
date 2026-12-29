@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { COPY } from "../copy";
+import { addressesFromMnemonic } from "../../../extension/src/shared/solana-import";
 import { useSession } from "../state/session";
 import { colors } from "../theme";
 import { ErrorText, Field, GhostButton, Lede, PrimaryButton, Screen, Title } from "../ui/primitives";
@@ -22,9 +23,24 @@ export function Onboarding() {
   const [words, setWords] = useState("");
   const [importText, setImportText] = useState("");
   const [derivation, setDerivation] = useState<"phantom" | "solflare">("phantom");
+  const [index, setIndex] = useState(0);
+  const [choices, setChoices] = useState<{ kind: "phantom" | "solflare"; index: number; address: string; label: string }[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const shownError = error || session.error;
+
+  useEffect(() => {
+    const words = importText.trim();
+    if (words.split(/\s+/).length < 12) {
+      setChoices([]);
+      return;
+    }
+    try {
+      setChoices(addressesFromMnemonic(words, 5));
+    } catch {
+      setChoices([]);
+    }
+  }, [importText]);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -69,7 +85,7 @@ export function Onboarding() {
     return (
       <Screen style={{ paddingTop: 72 }}>
         <Title>{COPY.unlockTitle}</Title>
-        <Lede>Enter the password for this phone.</Lede>
+        <Lede>{session.idleLocked ? COPY.unlockIdle : COPY.unlockPrompt}</Lede>
         <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
         <ErrorText>{shownError}</ErrorText>
         <PrimaryButton
@@ -82,6 +98,19 @@ export function Onboarding() {
             })
           }
         />
+        {session.meta.biometric ? (
+          <>
+            <View style={{ height: 10 }} />
+            <GhostButton
+              label="Unlock with biometrics"
+              onPress={() =>
+                run(async () => {
+                  await session.unlockBiometric();
+                })
+              }
+            />
+          </>
+        ) : null}
       </Screen>
     );
   }
@@ -138,13 +167,36 @@ export function Onboarding() {
             </Pressable>
           ))}
         </View>
-        <Lede>{derivation === "phantom" ? "Using the Phantom derivation path." : "Using the Solflare derivation path."}</Lede>
+        {choices.length ? (
+          <ScrollView style={{ maxHeight: 180, marginBottom: 12 }}>
+            {choices.map((row) => (
+              <Pressable
+                key={`${row.kind}-${row.index}`}
+                onPress={() => {
+                  setDerivation(row.kind);
+                  setIndex(row.index);
+                }}
+                style={{
+                  paddingVertical: 10,
+                  borderBottomWidth: 1,
+                  borderBottomColor: colors.line,
+                  backgroundColor: derivation === row.kind && index === row.index ? colors.violetSoft : "transparent",
+                }}
+              >
+                <Text style={{ color: colors.text, fontWeight: "700" }}>{row.label}</Text>
+                <Text style={{ color: colors.muted, fontFamily: "monospace", fontSize: 11 }}>{row.address}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        ) : (
+          <Lede>{derivation === "phantom" ? "Using the Phantom derivation path." : "Using the Solflare derivation path."}</Lede>
+        )}
         <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password for this phone" />
         <ErrorText>{shownError}</ErrorText>
         <PrimaryButton
           label={busy ? "Importing…" : COPY.importWallet}
           disabled={busy}
-          onPress={() => run(async () => session.importWallet(password, importText, undefined, derivation))}
+          onPress={() => run(async () => session.importWallet(password, importText, undefined, derivation, index))}
         />
         <View style={{ height: 10 }} />
         <GhostButton label="Back" onPress={() => setStep(session.meta.wallets.length ? "unlock" : "welcome")} />

@@ -90,7 +90,7 @@ async function lamportsOf(address: string): Promise<bigint> {
   return BigInt(Math.trunc(sol?.value ?? 0));
 }
 
-async function purseNeedsSeed(purse: Uint8Array): Promise<boolean> {
+export async function purseNeedsSeed(purse: Uint8Array): Promise<boolean> {
   const info = await rpc<{ value: { lamports?: number; data?: [string, string] } | null }>("getAccountInfo", [
     b58encode(purse),
     { encoding: "base64" },
@@ -102,7 +102,7 @@ async function purseNeedsSeed(purse: Uint8Array): Promise<boolean> {
   return BigInt(info.value.lamports ?? 0) < rent;
 }
 
-async function solPools(vaultAddress: string) {
+export async function solPools(vaultAddress: string) {
   const vault = b58decode(vaultAddress);
   const purse = findPursePda(vault).address;
   const [purseLamports, vaultLamports, vaultInfo, sys] = await Promise.all([
@@ -126,7 +126,7 @@ function heapFor(data: Uint8Array): number | undefined {
   return data.length > 2_000 ? 256 * 1024 : undefined;
 }
 
-function solSpendTx(
+export function solSpendTx(
   feePayer: Uint8Array,
   vault: Uint8Array,
   dest: Uint8Array,
@@ -160,7 +160,7 @@ function solSpendTx(
   });
 }
 
-function solSpendMany(
+export function solSpendMany(
   feePayer: Uint8Array,
   vault: Uint8Array,
   dest: Uint8Array,
@@ -199,7 +199,7 @@ function solSpendMany(
   });
 }
 
-function splSpendTx(
+export function splSpendTx(
   feePayer: Uint8Array,
   vault: Uint8Array,
   source: Uint8Array,
@@ -261,9 +261,9 @@ function compileOpeningSend(args: {
   });
 }
 
-async function compileSigned(
+export async function compileSigned(
   keys: VaultKeys,
-  ixs: { nonce: bigint; action: Uint8Array }[],
+  ixs: { nonce: bigint; action: Uint8Array; tag?: number }[],
   signUser: boolean,
   compile: (ctx: { feePayer: Uint8Array; user: Uint8Array; blockhash: Uint8Array; datas: Uint8Array[] }) => Uint8Array,
 ): Promise<Uint8Array> {
@@ -278,10 +278,11 @@ async function compileSigned(
   const clusterId = b58decode(genesis);
   const datas: Uint8Array[] = [];
   for (const ix of ixs) {
-    const message = spendMessageV2(program, clusterId, keys.vault, 1, ix.nonce, expiry, ix.action);
+    const tag = ix.tag ?? 1;
+    const message = spendMessageV2(program, clusterId, keys.vault, tag, ix.nonce, expiry, ix.action);
     const signed = signVaultMessage(keys, message);
     if (signed.falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
-    datas.push(concatBytes(Uint8Array.of(1), u64(ix.nonce), u64(expiry), signed.edSig, signed.falcon, ix.action));
+    datas.push(concatBytes(Uint8Array.of(tag), u64(ix.nonce), u64(expiry), signed.edSig, signed.falcon, ix.action));
   }
   const feePayer = b58decode(info.feePayer);
   let bytes = compile({ feePayer, user: keys.edPublic, blockhash: b58decode(block.value.blockhash), datas });
@@ -328,7 +329,7 @@ export async function createVault(keys: VaultKeys): Promise<{ preview: Preview; 
   };
 }
 
-export async function sendFromVault(keys: VaultKeys, to: string, amount: string, mint = "SOL"): Promise<{ preview: Preview; signature: string }> {
+export async function prepareVaultSend(keys: VaultKeys, to: string, amount: string, mint = "SOL"): Promise<{ preview: Preview; bytes: Uint8Array }> {
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
   let dest: Uint8Array;
@@ -437,8 +438,13 @@ export async function sendFromVault(keys: VaultKeys, to: string, amount: string,
     };
   }
 
-  const signature = await relay(bytes, buildHolderProof(keys));
-  return { preview, signature };
+  return { preview, bytes };
+}
+
+export async function sendFromVault(keys: VaultKeys, to: string, amount: string, mint = "SOL"): Promise<{ preview: Preview; signature: string }> {
+  const prepared = await prepareVaultSend(keys, to, amount, mint);
+  const signature = await relay(prepared.bytes, buildHolderProof(keys));
+  return { preview: prepared.preview, signature };
 }
 
 interface JupiterQuoteBody {
@@ -594,13 +600,13 @@ async function fetchRoute(jupiter: string, body: Record<string, unknown>): Promi
   return (await ixRes.json()) as JupiterSwapInstructions;
 }
 
-export async function swapFromVault(
+export async function prepareVaultSwap(
   keys: VaultKeys,
   amount: string,
   payMint: string,
   receiveMint: string,
   slippageBps = DEFAULT_SLIPPAGE_BPS,
-): Promise<{ preview: Preview; signature: string; quote: SwapQuote }> {
+): Promise<{ preview: Preview; bytes: Uint8Array; quote: SwapQuote }> {
   const meta = clusterMeta();
   if (!meta.jupiter) throw new Error("Swaps run on Solana mainnet");
   const overview = await vaultOverview(keys.address);
@@ -787,8 +793,19 @@ export async function swapFromVault(
     signatures: ["Ed25519", "Falcon-512"],
     feePayer: "Relayer submits this",
   };
-  const signature = await relay(bytes, buildHolderProof(keys));
-  return { preview, signature, quote };
+  return { preview, bytes, quote };
+}
+
+export async function swapFromVault(
+  keys: VaultKeys,
+  amount: string,
+  payMint: string,
+  receiveMint: string,
+  slippageBps = DEFAULT_SLIPPAGE_BPS,
+): Promise<{ preview: Preview; signature: string; quote: SwapQuote }> {
+  const prepared = await prepareVaultSwap(keys, amount, payMint, receiveMint, slippageBps);
+  const signature = await relay(prepared.bytes, buildHolderProof(keys));
+  return { preview: prepared.preview, signature, quote: prepared.quote };
 }
 
 export function feePreviewLine(quote: SwapQuote | null): { label: string; value: string } | null {

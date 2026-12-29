@@ -17,38 +17,55 @@ export function seedFromMnemonic(mnemonic: string): Uint8Array {
 }
 
 export interface VaultKeys {
+  /** Identity Ed25519. The vault address is derived from this key and does not change on rotate. */
   edSecret: Uint8Array;
   edPublic: Uint8Array;
+  /** Current signing Ed25519. Same as identity until keys are rotated. */
+  signSecret: Uint8Array;
+  signPublic: Uint8Array;
   falconSecret: Uint8Array;
   falconPublic: Uint8Array;
   vault: Uint8Array;
   address: string;
+  identityIndex: number;
+  signingIndex: number;
 }
 
-/** Same Solana identity and Falcon-512 key the extension derives for this index. */
-export function vaultKeysFromSeed(seed: Uint8Array, index = 0): VaultKeys {
-  const ed = solanaEd25519(seed, index);
+function falconFor(seed: Uint8Array, index: number) {
   const falconSeed = hkdf(sha512, seed, utf8(PROFILE), utf8(`falcon-512/noble/account/${index}`), 48);
   const falcon = falconKeygen(falconSeed);
   falconSeed.fill(0);
-  const pda = findVaultPda(ed.publicKey);
+  return falcon;
+}
+
+/** Same Solana identity and Falcon-512 key the extension derives for this index. */
+export function vaultKeysFromSeed(seed: Uint8Array, index = 0, signingIndex = index): VaultKeys {
+  const identity = solanaEd25519(seed, index);
+  const signing = signingIndex === index ? identity : solanaEd25519(seed, signingIndex);
+  const falcon = falconFor(seed, signingIndex);
+  const pda = findVaultPda(identity.publicKey);
   return {
-    edSecret: ed.secretKey,
-    edPublic: ed.publicKey,
+    edSecret: identity.secretKey,
+    edPublic: identity.publicKey,
+    signSecret: signing.secretKey,
+    signPublic: signing.publicKey,
     falconSecret: falcon.secretKey,
     falconPublic: falcon.publicKey,
     vault: pda.address,
     address: b58encode(pda.address),
+    identityIndex: index,
+    signingIndex,
   };
 }
 
 export function wipeKeys(keys: VaultKeys) {
   keys.edSecret.fill(0);
+  if (keys.signSecret !== keys.edSecret) keys.signSecret.fill(0);
   keys.falconSecret.fill(0);
 }
 
 export function signVaultMessage(keys: VaultKeys, message: Uint8Array): { edSig: Uint8Array; falcon: Uint8Array } {
-  const edSig = signEd25519(message, keys.edSecret);
+  const edSig = signEd25519(message, keys.signSecret);
   const raw = falconSign(message, keys.falconSecret);
   if (!falconVerify(raw, message, keys.falconPublic)) throw new Error("Falcon signature failed verification");
   return { edSig, falcon: padFalconSignature(raw) };

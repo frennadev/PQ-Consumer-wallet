@@ -9,19 +9,27 @@ import { useSession } from "../state/session";
 import { colors, radius } from "../theme";
 import { PrimaryButton } from "../ui/primitives";
 import { EyeIcon } from "../ui/icons";
+import { TokenMark } from "../ui/TokenMark";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
 import { WSOL } from "../../../extension/src/shared/solana-net";
+import type { TokenRow } from "../chain/tokens";
 
 export function Home({
   onSend,
   onReceive,
   onSwap,
   onWallets,
+  onToken,
+  onProtect,
+  onAddToken,
 }: {
   onSend: () => void;
   onReceive: () => void;
   onSwap: () => void;
   onWallets: () => void;
+  onToken: (token: TokenRow) => void;
+  onProtect: () => void;
+  onAddToken: () => void;
 }) {
   const session = useSession();
   const wallet = session.wallet;
@@ -90,9 +98,16 @@ export function Home({
 
       {needsVault ? (
         <View style={{ marginBottom: 12 }}>
+          <Text style={styles.hint}>{COPY.createVaultLede}</Text>
           <PrimaryButton label={creating ? COPY.vaultCreating : COPY.createVault} disabled={creating} onPress={setupVault} />
           {vaultError ? <Text style={styles.error}>{vaultError}</Text> : null}
         </View>
+      ) : null}
+
+      {wallet?.kind === "imported" ? (
+        <Pressable onPress={onProtect} style={styles.protect}>
+          <Text style={styles.protectText}>{COPY.moveToVault}</Text>
+        </Pressable>
       ) : null}
 
       <View style={styles.actions}>
@@ -126,17 +141,20 @@ export function Home({
           </View>
         ) : (
           <>
-            <Text style={styles.section}>SOL AND TOKENS</Text>
+            <View style={styles.sectionRow}>
+              <Text style={styles.section}>SOL AND TOKENS</Text>
+              <Pressable onPress={onAddToken}>
+                <Text style={styles.add}>{COPY.addToken}</Text>
+              </Pressable>
+            </View>
             {tokens.map((token) => {
               const key = token.mint === "SOL" ? WSOL : token.mint;
               const price = session.prices[key];
               const amount = hidden ? "••••" : formatToken(BigInt(token.amount || "0"), token.decimals);
               const fiat = hidden || price == null ? "" : formatUsd((Number(token.amount) / 10 ** token.decimals) * price);
               return (
-                <View key={token.mint} style={styles.token}>
-                  <View style={styles.tokenIcon}>
-                    <Text style={styles.tokenIconText}>{token.symbol.slice(0, 1)}</Text>
-                  </View>
+                <Pressable key={token.mint} onPress={() => onToken(token)} style={styles.token}>
+                  <TokenMark symbol={token.symbol} mint={token.mint === "SOL" ? WSOL : token.mint} logo={session.logos[token.mint]} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.tokenName}>{token.name}</Text>
                     <Text style={styles.tokenSub}>{token.symbol}</Text>
@@ -145,7 +163,7 @@ export function Home({
                     <Text style={styles.tokenAmt}>{amount}</Text>
                     {fiat ? <Text style={styles.tokenSub}>{fiat}</Text> : null}
                   </View>
-                </View>
+                </Pressable>
               );
             })}
           </>
@@ -176,20 +194,23 @@ const styles = StyleSheet.create({
   pillOn: { borderColor: colors.violetLine, backgroundColor: colors.violetSoft },
   pillText: { color: colors.soft, fontWeight: "700", fontSize: 12 },
   pillTextOn: { color: colors.focus },
+  hint: { color: colors.muted, fontSize: 13, marginBottom: 8, lineHeight: 18 },
+  protect: { height: 44, borderRadius: radius.md, borderWidth: 1, borderColor: colors.violetLine, backgroundColor: colors.violetSoft, alignItems: "center", justifyContent: "center", marginBottom: 12 },
+  protectText: { color: colors.focus, fontWeight: "700" },
   actions: { flexDirection: "row", gap: 8, marginBottom: 16 },
   action: { flex: 1, height: 52, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" },
   actionPrimary: { backgroundColor: colors.primaryBg, borderColor: colors.primaryBg },
   actionText: { color: colors.text, fontWeight: "700" },
   actionTextPrimary: { color: colors.primaryText },
-  section: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1, marginBottom: 8 },
+  sectionRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
+  section: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1 },
+  add: { color: colors.focus, fontWeight: "700", fontSize: 12 },
   empty: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.line, padding: 16, gap: 8 },
   emptyTitle: { color: colors.text, fontSize: 18, fontWeight: "700" },
   emptyLede: { color: colors.muted, fontSize: 13, lineHeight: 18, marginBottom: 4 },
   emptyAction: { height: 44, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, alignItems: "center", justifyContent: "center" },
   emptyActionText: { color: colors.text, fontWeight: "700" },
   token: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.line },
-  tokenIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" },
-  tokenIconText: { color: colors.text, fontWeight: "700" },
   tokenName: { color: colors.text, fontWeight: "700" },
   tokenSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
   tokenAmt: { color: colors.text, fontWeight: "700" },

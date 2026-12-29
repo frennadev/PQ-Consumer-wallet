@@ -100,6 +100,15 @@ export function LockIcon({ size = 18, color = colors.focus }: IconProps) {
   );
 }
 
+export function ExploreIcon({ size = 20, color = colors.muted }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx="12" cy="12" r="8" stroke={color} strokeWidth="1.7" />
+      <Path d="M14.8 9.2 13 13l-3.8 1.8L11 11l3.8-1.8Z" stroke={color} strokeWidth="1.7" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
 export function LatticeHero({ size = 168 }: { size?: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 168 168" fill="none">

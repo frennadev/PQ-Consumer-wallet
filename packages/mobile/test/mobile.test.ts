@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { applyKey, formatUsd, percentOf, shortAddress } from "../src/amount";
-import { userFacingCopy } from "../src/copy";
+import { COPY, userFacingCopy } from "../src/copy";
+import { LOCK_CHOICES, clampAutoLock, minutesLabel } from "../src/lock";
+import { rememberRecent, listRecents } from "../src/storage/prefs";
 import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
 import { gcm } from "@noble/ciphers/aes";
 import { pbkdf2 } from "@noble/hashes/pbkdf2";
@@ -62,6 +64,28 @@ describe("copy", () => {
     for (const line of userFacingCopy()) {
       expect(line.toLowerCase()).not.toMatch(/\bmint\b/);
     }
+  });
+
+  it("keeps welcome and unlock copy aligned with the extension", () => {
+    expect(COPY.welcomeTitle).toBe("Safe from tomorrow.");
+    expect(COPY.unlockPrompt).toMatch(/put it back together/);
+    expect(COPY.connectVault).toMatch(/never move money without both of your keys/);
+  });
+});
+
+describe("auto-lock and recents", () => {
+  it("uses the same idle choices as the extension", () => {
+    expect([...LOCK_CHOICES]).toEqual([1, 5, 15, 30, 60, 120, 240]);
+    expect(clampAutoLock(15)).toBe(15);
+    expect(minutesLabel(60)).toBe("1 hour");
+  });
+
+  it("keeps the last recipients for a wallet", async () => {
+    const store = memoryStore;
+    await rememberRecent(store, "w1", "Addr111111111111111111111111111111111");
+    await rememberRecent(store, "w1", "Addr222222222222222222222222222222222");
+    const rows = await listRecents(store, "w1");
+    expect(rows[0]?.address).toBe("Addr222222222222222222222222222222222");
   });
 });
 
