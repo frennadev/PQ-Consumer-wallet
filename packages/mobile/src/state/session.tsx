@@ -206,7 +206,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       }
       setOverview(next);
-      const mints = next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint));
+      const mints = ["So11111111111111111111111111111111111111112", ...next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint))];
       const px = await pricesFor(mints);
       setPrices(px);
       setLogos(await logosFor(next.tokens.map((token) => token.mint)));

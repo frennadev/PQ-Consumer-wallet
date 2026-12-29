@@ -459,9 +459,37 @@ interface JupiterQuoteBody {
 }
 
 async function fetchJupiterQuote(url: string): Promise<JupiterQuoteBody> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error("Jupiter did not return a quote");
-  return (await res.json()) as JupiterQuoteBody;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error("Jupiter did not return a quote");
+    const body = (await res.json()) as JupiterQuoteBody;
+    if (!body || !/^[0-9]+$/.test(String(body.outAmount ?? "")) || body.outAmount === "0") {
+      throw new Error("Jupiter did not return a quote");
+    }
+    return body;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw new Error("The swap quote timed out. Try again.");
+    throw error instanceof Error ? error : new Error("Jupiter did not return a quote");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchQuoteWithFallback(base: string, path: string, widePath: string): Promise<JupiterQuoteBody> {
+  try {
+    return await fetchJupiterQuote(`${base}${path}`);
+  } catch (first) {
+    try {
+      return await fetchJupiterQuote(`${base}${widePath}`);
+    } catch {
+      throw first instanceof Error ? first : new Error("Jupiter did not return a quote");
+    }
+  }
 }
 
 async function feeAccountState(feeWallet: string, mint: string) {
@@ -569,8 +597,10 @@ export async function jupiterQuote(keys: VaultKeys | null, inputMint: string, ou
   const picked = tier.bps > 0 ? feeMintForSwap(inputMint, outputMint) : null;
   const fee = picked && feeWallet ? await chargedFee(feeWallet, inputMint, outputMint, tier.bps) : null;
   const quoteBps = tier.bps === 0 ? 0 : fee ? tier.bps : null;
-  const path = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, quoteBps && quoteBps > 0 ? fee?.charge.instructionVersion : null, slip);
-  const quote = await fetchJupiterQuote(`${meta.jupiter}${path}`);
+  const version = quoteBps && quoteBps > 0 ? fee?.charge.instructionVersion : null;
+  const path = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, version, slip);
+  const wide = jupiterQuotePath(inputMint, outputMint, amount, quoteBps, version, slip, undefined, 32, false);
+  const quote = await fetchQuoteWithFallback(meta.jupiter, path, wide);
   if (quoteBps == null || !fee) return { ...quote, aetherFee: null, holderTier: tier.tierShort, actionsFree: tier.actionsFree };
   const basis = fee.picked.side === "input" ? quote.inAmount : quote.outAmount;
   const reported = fee.picked.side === "output" ? quote.platformFee?.amount : undefined;

@@ -39,7 +39,11 @@ export function Home({
   const usd = hidden ? "••••" : formatUsd(session.usd ?? 0);
   const [creating, setCreating] = useState(false);
   const [vaultError, setVaultError] = useState("");
-  const tokens = overview?.tokens ?? [];
+  const tokens = overview?.tokens?.length
+    ? overview.tokens.some((token) => token.mint === "SOL")
+      ? overview.tokens
+      : [{ mint: "SOL", amount: overview.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" }, ...overview.tokens]
+    : [{ mint: "SOL", amount: overview?.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" }];
   const emptyPortfolio = tokens.every((token) => BigInt(token.amount || "0") === 0n);
   const needsVault = wallet?.kind === "vault" && overview != null && !overview.exists;
 
@@ -133,41 +137,34 @@ export function Home({
             <Pressable onPress={onWallets} style={styles.emptyAction}>
               <Text style={styles.emptyActionText}>{COPY.importWallet}</Text>
             </Pressable>
-            {needsVault ? (
-              <Pressable onPress={setupVault} style={styles.emptyAction}>
-                <Text style={styles.emptyActionText}>{COPY.createVault}</Text>
-              </Pressable>
-            ) : null}
           </View>
-        ) : (
-          <>
-            <View style={styles.sectionRow}>
-              <Text style={styles.section}>SOL AND TOKENS</Text>
-              <Pressable onPress={onAddToken}>
-                <Text style={styles.add}>{COPY.addToken}</Text>
-              </Pressable>
-            </View>
-            {tokens.map((token) => {
-              const key = token.mint === "SOL" ? WSOL : token.mint;
-              const price = session.prices[key];
-              const amount = hidden ? "••••" : formatToken(BigInt(token.amount || "0"), token.decimals);
-              const fiat = hidden || price == null ? "" : formatUsd((Number(token.amount) / 10 ** token.decimals) * price);
-              return (
-                <Pressable key={token.mint} onPress={() => onToken(token)} style={styles.token}>
-                  <TokenMark symbol={token.symbol} mint={token.mint === "SOL" ? WSOL : token.mint} logo={session.logos[token.mint]} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.tokenName}>{token.name}</Text>
-                    <Text style={styles.tokenSub}>{token.symbol}</Text>
-                  </View>
-                  <View style={{ alignItems: "flex-end" }}>
-                    <Text style={styles.tokenAmt}>{amount}</Text>
-                    {fiat ? <Text style={styles.tokenSub}>{fiat}</Text> : null}
-                  </View>
-                </Pressable>
-              );
-            })}
-          </>
-        )}
+        ) : null}
+        <View style={styles.sectionRow}>
+          <Text style={styles.section}>SOL AND TOKENS</Text>
+          <Pressable onPress={onAddToken}>
+            <Text style={styles.add}>{COPY.addToken}</Text>
+          </Pressable>
+        </View>
+        {tokens.map((token) => {
+          const key = token.mint === "SOL" ? WSOL : token.mint;
+          const price = session.prices[key];
+          const amount = hidden ? "••••" : formatToken(BigInt(token.amount || "0"), token.decimals);
+          const fiat = hidden || price == null ? "" : formatUsd((Number(token.amount) / 10 ** token.decimals) * price);
+          const unit = hidden || price == null ? "" : formatUsd(price);
+          return (
+            <Pressable key={token.mint} onPress={() => onToken(token)} style={styles.token}>
+              <TokenMark symbol={token.symbol} mint={token.mint === "SOL" ? WSOL : token.mint} logo={session.logos[token.mint] || session.logos[key]} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.tokenName}>{token.name}</Text>
+                <Text style={styles.tokenSub}>{unit ? `${token.symbol} · ${unit}` : token.symbol}</Text>
+              </View>
+              <View style={{ alignItems: "flex-end" }}>
+                <Text style={styles.tokenAmt}>{amount}</Text>
+                {fiat ? <Text style={styles.tokenSub}>{fiat}</Text> : null}
+              </View>
+            </Pressable>
+          );
+        })}
         {session.error ? <Text style={styles.error}>{session.error}</Text> : null}
       </ScrollView>
     </View>

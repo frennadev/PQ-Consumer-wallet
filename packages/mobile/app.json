@@ -10,6 +10,7 @@
     "android": {
       "package": "com.aetherbase.wallet",
       "versionCode": 1,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#0b0c0e"
       },

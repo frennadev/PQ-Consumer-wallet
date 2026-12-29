@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { applyKey, formatUsd, percentOf, shortAddress } from "../src/amount";
 import { COPY, userFacingCopy } from "../src/copy";
+import { injectedProvider } from "../src/dapp/inject";
+import { knownLogo } from "../src/chain/token-meta";
+import { AETHER_MINT } from "../../relayer/src/tiers";
+import { USDT_MINT } from "../../extension/src/shared/solana-swap";
 import { LOCK_CHOICES, clampAutoLock, minutesLabel } from "../src/lock";
 import { rememberRecent, listRecents } from "../src/storage/prefs";
 import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
@@ -70,6 +74,35 @@ describe("copy", () => {
     expect(COPY.welcomeTitle).toBe("Safe from tomorrow.");
     expect(COPY.unlockPrompt).toMatch(/put it back together/);
     expect(COPY.connectVault).toMatch(/never move money without both of your keys/);
+    expect(COPY.vaultMissing).toBe("Hybrid vault");
+    expect(COPY.vaultReady).toBe("Hybrid vault ready");
+  });
+});
+
+describe("token logos and dapp injection", () => {
+  it("resolves USDT and $AETHER logos", () => {
+    expect(knownLogo("USDT", USDT_MINT)).toMatch(/^https:\/\//);
+    expect(knownLogo("$AETHER", AETHER_MINT)).toMatch(/^https:\/\//);
+  });
+
+  it("registers Aetherbase with Wallet Standard for Jupiter", () => {
+    const script = injectedProvider("11111111111111111111111111111111");
+    expect(script).toContain("wallet-standard:app-ready");
+    expect(script).toContain("wallet-standard:register-wallet");
+    expect(script).toContain("navigator");
+    expect(script).toContain("wallets");
+    expect(script).toContain("standard:connect");
+    expect(script).toContain("standard:disconnect");
+    expect(script).toContain("standard:events");
+    expect(script).toContain("solana:signTransaction");
+    expect(script).toContain("solana:signAllTransactions");
+    expect(script).toContain("solana:signAndSendTransaction");
+    expect(script).toContain("solana:signMessage");
+    expect(script).toContain("solana:mainnet");
+    expect(script).toContain("solana:devnet");
+    expect(script).toContain("data:image/png;base64,");
+    expect(script).toContain("window.aetherbase");
+    expect(script).toContain("window.solana");
   });
 });
 

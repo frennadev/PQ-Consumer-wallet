@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { COPY } from "../copy";
 import { applyKey, formatUsd, percentOf } from "../amount";
 import { WSOL } from "../../../extension/src/shared/solana-net";
@@ -59,11 +60,16 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
   const [slipOpen, setSlipOpen] = useState(false);
   const [prepared, setPrepared] = useState<PreparedSpend | null>(null);
   const [unverified, setUnverified] = useState(false);
+  const [quoting, setQuoting] = useState(false);
+  const quoteSeq = useRef(0);
+  const keysRef = useRef(session.vaultKeys);
+  keysRef.current = session.vaultKeys;
+  const insets = useSafeAreaInsets();
   const payToken = tokens.find((row) => row.mint === pay) ?? { mint: pay, amount: "0", decimals: pay === "SOL" ? 9 : 6, symbol: pay === "SOL" ? "SOL" : symbolFor(pay) };
   const receiveDecimals = receive === "SOL" || receive === WSOL ? 9 : popular.find((row) => row.mint === receive)?.decimals ?? tokens.find((row) => row.mint === receive)?.decimals ?? decimalsFor(receive);
   const receiveSymbol = receive === "SOL" || receive === WSOL ? "SOL" : popular.find((row) => row.mint === receive)?.symbol ?? tokens.find((row) => row.mint === receive)?.symbol ?? symbolFor(receive);
   const paySymbol = pay === "SOL" ? "SOL" : payToken.symbol;
-  const receiveAmount = quote ? formatToken(BigInt(quote.outAmount), receiveDecimals) : "0";
+  const receiveAmount = quote?.outAmount ? formatToken(BigInt(quote.outAmount), receiveDecimals) : quoting ? "…" : "0";
   const impact = quote?.priceImpactPct == null ? null : Number(quote.priceImpactPct);
   const impactLevel = impact == null ? "unknown" : priceImpactLevel(impact);
   const fresh = quoteFresh(quotedAt, Date.now());
@@ -73,26 +79,49 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
     const rawReceive = receive === "SOL" ? WSOL : receive;
     setPrepared(null);
     if (!amount || Number(amount) <= 0) {
+      quoteSeq.current += 1;
       setQuote(null);
+      setQuoting(false);
+      setError("");
       return;
     }
+    const seq = ++quoteSeq.current;
+    setQuoting(true);
+    setError("");
     const handle = setTimeout(() => {
       const decimals = pay === "SOL" ? 9 : payToken.decimals;
       const raw = parseDecimal(amount, decimals);
       if (raw == null || raw <= 0n) {
-        setQuote(null);
+        if (seq === quoteSeq.current) {
+          setQuote(null);
+          setQuoting(false);
+        }
         return;
       }
-      jupiterQuote(session.vaultKeys(), rawPay, rawReceive, raw.toString(), slippage)
+      jupiterQuote(keysRef.current(), rawPay, rawReceive, raw.toString(), slippage)
         .then((next) => {
+          if (seq !== quoteSeq.current) return;
+          if (!next?.outAmount || next.outAmount === "0") {
+            setQuote(null);
+            setError(COPY.quoteFailed);
+            return;
+          }
           setQuote(next);
           setQuotedAt(Date.now());
           setError("");
         })
-        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+        .catch((err) => {
+          if (seq !== quoteSeq.current) return;
+          setQuote(null);
+          const message = err instanceof Error ? err.message : String(err);
+          setError(message || COPY.quoteFailed);
+        })
+        .finally(() => {
+          if (seq === quoteSeq.current) setQuoting(false);
+        });
     }, 450);
     return () => clearTimeout(handle);
-  }, [amount, pay, receive, payToken.decimals, slippage, session]);
+  }, [amount, pay, receive, payToken.decimals, slippage]);
 
   useEffect(() => {
     const handle = setTimeout(() => {
@@ -155,13 +184,15 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
 
   const fee = feePreviewLine(quote);
   const minReceived = quote?.otherAmountThreshold ? formatToken(BigInt(quote.otherAmountThreshold), receiveDecimals) : null;
-  const choices = [
-    { mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 },
-    ...popular.filter((row) => row.mint !== "SOL"),
-    ...tokens.filter((row) => row.mint !== "SOL"),
-    ...session.customTokens,
-    ...hits,
-  ];
+  const searching = query.trim().length > 0;
+  const choices = searching
+    ? hits
+    : [
+        { mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 },
+        ...popular.filter((row) => row.mint !== "SOL"),
+        ...tokens.filter((row) => row.mint !== "SOL"),
+        ...session.customTokens,
+      ];
 
   const pick = async (row: { mint: string; symbol: string; name?: string; decimals?: number; logo?: string }) => {
     if (picker === "pay") setPay(row.mint);
@@ -187,7 +218,7 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
   };
 
   return (
-    <View style={styles.wrap}>
+    <SafeAreaView style={styles.wrap} edges={["top", "bottom"]}>
       <View style={styles.top}>
         <Pressable onPress={onClose}><Text style={styles.close}>✕</Text></Pressable>
         <Text style={styles.title}>{COPY.swap}</Text>
@@ -220,6 +251,7 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
       {fee ? <Text style={styles.fee}>{fee.label}: {fee.value}</Text> : null}
       {impact != null ? <Text style={[styles.fee, impactLevel !== "ok" && styles.warn]}>Price impact {formatImpact(impact)}</Text> : null}
       {minReceived ? <Text style={styles.fee}>Minimum received {minReceived} {receiveSymbol}</Text> : null}
+      {quoting ? <Text style={styles.fee}>{COPY.quoting}</Text> : null}
       {quote ? <Text style={styles.fee}>{routeLabel(quote.routePlan as { swapInfo?: { label?: string } }[])}</Text> : null}
       {!fresh && quote ? <Text style={styles.warn}>Quote expired. Review refreshes it.</Text> : null}
       {unverified ? <Text style={styles.warn}>{COPY.unverified}</Text> : null}
@@ -233,20 +265,27 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
       <View style={styles.spacer} />
       <PercentRow onPick={(pct) => setAmount(percentOf(BigInt(payToken.amount || "0"), pct, payToken.decimals))} />
       <Keypad onKey={(key) => setAmount((cur) => applyKey(cur, key, payToken.decimals))} />
-      <PrimaryButton
-        label={busy ? "Working…" : prepared ? COPY.confirm : COPY.reviewSwap}
-        disabled={busy || !quote}
-        onPress={prepared ? submit : review}
-      />
+      <View style={{ paddingBottom: Math.max(insets.bottom, 8) }}>
+        <PrimaryButton
+          label={busy ? "Working…" : prepared ? COPY.confirm : COPY.reviewSwap}
+          disabled={busy || quoting || !quote}
+          onPress={prepared ? submit : review}
+        />
+      </View>
 
       <Modal visible={!!picker} animationType="slide" onRequestClose={() => setPicker(null)}>
-        <View style={styles.sheet}>
+        <SafeAreaView style={styles.sheet} edges={["top", "bottom"]}>
           <Text style={styles.title}>Choose a token</Text>
           <Field value={query} onChangeText={setQuery} placeholder={COPY.searchToken} autoCapitalize="none" />
           <ScrollView>
             {choices.map((row) => (
               <Pressable key={`${picker}-${row.mint}-${row.symbol}`} onPress={() => pick(row)} style={styles.pick}>
-                <TokenMark symbol={row.symbol} mint={row.mint === "SOL" ? WSOL : row.mint} logo={typeof (row as { logo?: string }).logo === "string" ? (row as { logo?: string }).logo : session.logos[row.mint]} size={28} />
+                <TokenMark
+                  symbol={row.symbol}
+                  mint={row.mint === "SOL" ? WSOL : row.mint}
+                  logo={typeof (row as { logo?: string }).logo === "string" ? (row as { logo?: string }).logo : session.logos[row.mint]}
+                  size={28}
+                />
                 <View>
                   <Text style={styles.token}>{row.symbol}</Text>
                   {"name" in row && row.name ? <Text style={styles.usd}>{row.name}</Text> : null}
@@ -255,7 +294,7 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
             ))}
           </ScrollView>
           <Pressable onPress={() => setPicker(null)}><Text style={styles.close}>Close</Text></Pressable>
-        </View>
+        </SafeAreaView>
       </Modal>
       <Modal visible={slipOpen} animationType="slide" transparent onRequestClose={() => setSlipOpen(false)}>
         <View style={styles.scrim}>
@@ -288,7 +327,7 @@ export function Swap({ onClose, initialPay, initialReceive }: { onClose: () => v
           </View>
         </View>
       </Modal>
-    </View>
+    </SafeAreaView>
   );
 }
 

@@ -180,6 +180,9 @@ export function Explore() {
         source={{ uri: url }}
         style={{ flex: 1, backgroundColor: colors.ground }}
         injectedJavaScriptBeforeContentLoaded={injected}
+        injectedJavaScript={injected}
+        javaScriptEnabled
+        domStorageEnabled
         onMessage={onMessage}
         onNavigationStateChange={(nav: { url?: string }) => {
           if (nav.url) {

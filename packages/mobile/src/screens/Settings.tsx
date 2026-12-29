@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as LocalAuthentication from "expo-local-authentication";
 import { COPY } from "../copy";
 import { LOCK_CHOICES, minutesLabel } from "../lock";
@@ -34,11 +35,12 @@ export function Settings({ onBook }: { onBook: () => void }) {
 
   const wallet = session.wallet;
   const next = wallet ? nextKeyIndex(wallet) : 1;
+  const insets = useSafeAreaInsets();
 
   return (
     <View style={styles.wrap}>
       <Text style={styles.title}>{COPY.settings}</Text>
-      <ScrollView contentContainerStyle={{ paddingBottom: 120 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 140 + insets.bottom }}>
         <Text style={styles.group}>NETWORK</Text>
         <Row
           icon={<NetworkIcon />}
@@ -131,8 +133,9 @@ export function Settings({ onBook }: { onBook: () => void }) {
       </ScrollView>
 
       <Modal visible={sheet != null} animationType="slide" transparent onRequestClose={close}>
-        <View style={styles.scrim}>
-          <ScrollView contentContainerStyle={styles.sheet}>
+        <Pressable style={styles.scrim} onPress={close}>
+          <Pressable style={[styles.sheet, { paddingBottom: 18 + insets.bottom }]} onPress={() => undefined}>
+          <ScrollView style={styles.sheetScroll} contentContainerStyle={styles.sheetBody} keyboardShouldPersistTaps="handled">
             {sheet === "recovery" || sheet === "key" ? (
               <>
                 <Text style={styles.sheetTitle}>{sheet === "recovery" ? COPY.exportWords : COPY.exportKey}</Text>
@@ -209,18 +212,22 @@ export function Settings({ onBook }: { onBook: () => void }) {
             {sheet === "lock" ? (
               <>
                 <Text style={styles.sheetTitle}>{COPY.autoLock}</Text>
-                {LOCK_CHOICES.map((minutes) => (
-                  <Pressable
-                    key={minutes}
-                    onPress={async () => {
-                      await session.setAutoLockMinutes(minutes);
-                      close();
-                    }}
-                    style={styles.lockRow}
-                  >
-                    <Text style={styles.lockText}>{minutesLabel(minutes)}</Text>
-                  </Pressable>
-                ))}
+                <Text style={styles.sheetLede}>{COPY.autoLockLede}</Text>
+                {LOCK_CHOICES.map((minutes) => {
+                  const on = session.meta.autoLockMinutes === minutes;
+                  return (
+                    <Pressable
+                      key={minutes}
+                      onPress={async () => {
+                        await session.setAutoLockMinutes(minutes);
+                        close();
+                      }}
+                      style={[styles.lockRow, on && styles.lockOn]}
+                    >
+                      <Text style={[styles.lockText, on && styles.lockTextOn]}>{minutesLabel(minutes)}</Text>
+                    </Pressable>
+                  );
+                })}
               </>
             ) : null}
             {sheet === "vault" && wallet?.kind === "vault" ? (
@@ -354,7 +361,8 @@ export function Settings({ onBook }: { onBook: () => void }) {
               <Text style={styles.close}>Close</Text>
             </Pressable>
           </ScrollView>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
     </View>
   );
@@ -371,11 +379,15 @@ const styles = StyleSheet.create({
   siteText: { color: colors.text },
   siteDrop: { color: colors.danger, fontWeight: "700" },
   scrim: { flex: 1, backgroundColor: colors.trayScrim, justifyContent: "flex-end" },
-  sheet: { backgroundColor: colors.surface, padding: 18, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl },
+  sheet: { backgroundColor: colors.surface, paddingHorizontal: 18, paddingTop: 18, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, maxHeight: "86%" },
+  sheetScroll: { maxHeight: "100%" },
+  sheetBody: { paddingBottom: 8 },
   sheetTitle: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 6 },
   sheetLede: { color: colors.muted, fontSize: 13, marginBottom: 12, marginTop: 8 },
   close: { color: colors.focus, textAlign: "center", marginTop: 14, fontWeight: "700" },
-  lockRow: { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.line },
+  lockRow: { paddingVertical: 14, paddingHorizontal: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, marginBottom: 8, backgroundColor: colors.raised },
+  lockOn: { borderColor: colors.violetLine, backgroundColor: colors.violetSoft },
   lockText: { color: colors.text, fontWeight: "700" },
+  lockTextOn: { color: colors.focus },
   delay: { height: 44, borderRadius: 8, borderWidth: 1, borderColor: colors.lineStrong, color: colors.text, paddingHorizontal: 12, marginBottom: 8 },
 });

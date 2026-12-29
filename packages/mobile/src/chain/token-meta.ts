@@ -15,15 +15,18 @@ export interface TokenHit {
 const KNOWN_LOGOS: Record<string, string> = {
   SOL: "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png",
   USDC: "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/logo.png",
-  USDT: "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB/logo.png",
+  USDT: "https://static.datapi.jup.ag/token-icons/36574a5ee2cd469e059d070180985e59fbd57c82a54ea95763fab39973174100.webp",
+  $AETHER: "https://static.datapi.jup.ag/token-icons/259ee657c0b9064c92d22524a5ce58abb4abc59ce68b26a661d0a9d41fed9c8d.webp",
 };
 
 const logoCache = new Map<string, string>();
 
 export function knownLogo(symbol: string, mint?: string): string | undefined {
   if (mint && logoCache.get(mint)) return logoCache.get(mint);
+  if (mint === WSOL) return KNOWN_LOGOS.SOL;
+  if (mint === AETHER_MINT) return KNOWN_LOGOS.$AETHER;
   const key = symbol.trim().toUpperCase();
-  if (key === "$AETHER" || mint === AETHER_MINT) return undefined;
+  if (key === "$AETHER" || key === "AETHER") return KNOWN_LOGOS.$AETHER;
   return KNOWN_LOGOS[key];
 }
 
@@ -37,7 +40,9 @@ export async function searchSolanaTokens(query: string): Promise<TokenHit[]> {
   const base = clusterMeta().jupiter;
   if (!base) return [];
   try {
-    const res = await fetch(`${base}/tokens/v2/search?query=${encodeURIComponent(needle)}`);
+    const res = await fetch(`${base}/tokens/v2/search?query=${encodeURIComponent(needle)}`, {
+      headers: { Accept: "application/json" },
+    });
     if (!res.ok) return [];
     const list = (await res.json()) as { id?: string; symbol?: string; name?: string; decimals?: number; icon?: string }[];
     if (!Array.isArray(list)) return [];
@@ -101,7 +106,7 @@ export async function logosFor(mints: string[]): Promise<Record<string, string>>
   await Promise.all(
     mints.map(async (mint) => {
       const key = mint === "SOL" ? WSOL : mint;
-      const cached = logoCache.get(key) || knownLogo(mint === "SOL" ? "SOL" : "", key);
+      const cached = logoCache.get(key) || knownLogo(mint === "SOL" ? "SOL" : symbolFor(mint), key);
       if (cached) {
         out[mint] = cached;
         return;

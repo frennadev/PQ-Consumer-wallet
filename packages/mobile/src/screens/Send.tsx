@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { COPY } from "../copy";
@@ -139,9 +140,17 @@ export function Send({ onClose, initialMint }: { onClose: () => void; initialMin
   };
 
   const suggestions = [...session.book, ...session.recents.map((row) => ({ address: row.address, label: "Recent" }))];
+  const insets = useSafeAreaInsets();
 
   return (
-    <View style={styles.wrap}>
+    <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
+    <KeyboardAvoidingView style={styles.wrap} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={8}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={[styles.scroll, { paddingBottom: 16 + insets.bottom }]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
       <View style={styles.top}>
         <Pressable onPress={onClose}><Text style={styles.close}>✕</Text></Pressable>
         <Text style={styles.title}>Send {token?.symbol ?? "SOL"}</Text>
@@ -158,6 +167,10 @@ export function Send({ onClose, initialMint }: { onClose: () => void; initialMin
           placeholder={COPY.recipientHint}
           placeholderTextColor={colors.subtle}
           autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="done"
+          blurOnSubmit
+          onSubmitEditing={() => Keyboard.dismiss()}
           style={styles.recipientInput}
         />
         <Pressable onPress={openScan} style={styles.scanBtn} accessibilityLabel={COPY.scanQr}>
@@ -200,14 +213,19 @@ export function Send({ onClose, initialMint }: { onClose: () => void; initialMin
         </ScrollView>
       ) : null}
 
-      <View style={styles.spacer} />
-      <PercentRow onPick={(pct) => setAmount(percentOf(maxRaw, pct, decimals))} />
-      <Keypad onKey={(key) => setAmount((cur) => applyKey(cur, key, decimals))} />
+      <PercentRow onPick={(pct) => { Keyboard.dismiss(); setAmount(percentOf(maxRaw, pct, decimals)); }} />
+      <Keypad onKey={(key) => { Keyboard.dismiss(); setAmount((cur) => applyKey(cur, key, decimals)); }} />
       <PrimaryButton
         label={busy ? "Working…" : done ? "Close" : prepared ? COPY.confirm : COPY.review}
         disabled={busy || (!done && !prepared && !!gate.block)}
-        onPress={done ? onClose : prepared ? submit : openReview}
+        onPress={() => {
+          Keyboard.dismiss();
+          if (done) onClose();
+          else if (prepared) void submit();
+          else void openReview();
+        }}
       />
+      </ScrollView>
 
       <Modal visible={scan} animationType="slide" onRequestClose={() => setScan(false)}>
         <View style={{ flex: 1, backgroundColor: colors.ground }}>
@@ -238,12 +256,15 @@ export function Send({ onClose, initialMint }: { onClose: () => void; initialMin
           </View>
         </View>
       </Modal>
-    </View>
+    </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.ground, padding: 16, paddingTop: 18, paddingBottom: 16 },
+  safe: { flex: 1, backgroundColor: colors.ground },
+  wrap: { flex: 1, backgroundColor: colors.ground },
+  scroll: { flexGrow: 1, padding: 16, paddingTop: 18 },
   top: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
   close: { color: colors.text, fontSize: 20 },
   paste: { color: colors.focus, fontWeight: "700" },
@@ -282,7 +303,6 @@ const styles = StyleSheet.create({
   done: { color: colors.success, textAlign: "center", marginBottom: 8 },
   reviewLine: { color: colors.soft, fontSize: 13, marginBottom: 4 },
   cancel: { color: colors.focus, fontWeight: "700", marginTop: 8, textAlign: "center" },
-  spacer: { flex: 1 },
   scanClose: { padding: 20, alignItems: "center" },
   scrim: { flex: 1, backgroundColor: colors.trayScrim, justifyContent: "flex-end" },
   sheet: { backgroundColor: colors.surface, padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: "70%" },
