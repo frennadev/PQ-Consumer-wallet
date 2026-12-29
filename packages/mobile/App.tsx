@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Modal, StyleSheet, Text, View } from "react-native";
+import { Animated, Linking, Modal, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import { SessionProvider, useSession } from "./src/state/session";
@@ -11,24 +11,31 @@ import { Swap } from "./src/screens/Swap";
 import { Activity } from "./src/screens/Activity";
 import { Settings } from "./src/screens/Settings";
 import { Explore } from "./src/screens/Explore";
+import { Market } from "./src/screens/Market";
 import { TokenDetail } from "./src/screens/TokenDetail";
 import { Protect } from "./src/screens/Protect";
 import { AddToken } from "./src/screens/AddToken";
 import { AddressBook } from "./src/screens/AddressBook";
 import { COPY } from "./src/copy";
 import { colors, radius } from "./src/theme";
-import { ActivityIcon, ExploreIcon, PortfolioIcon, SettingsIcon } from "./src/ui/icons";
+import { ActivityIcon, ExploreIcon, MarketIcon, PortfolioIcon, SettingsIcon } from "./src/ui/icons";
 import { LatticeHeroBackdrop, SpringPressable } from "./src/ui/motion";
 import { WalletSheet } from "./src/screens/Wallets";
+import { marketRowToToken, type MarketToken } from "./src/chain/market";
+import { approveMwaRequest, handleMwaDeepLink, peekMwaRequest, rejectMwaRequest, subscribeMwa } from "./src/seeker";
+import { captureAndroidBuild } from "./src/seeker/runtime";
+import { AnimatedBottomSheet } from "./src/ui/motion";
+import { PrimaryButton } from "./src/ui/primitives";
 import type { TokenRow } from "./src/chain/tokens";
 
-type Tab = "portfolio" | "activity" | "explore" | "settings";
+type Tab = "portfolio" | "market" | "explore" | "activity" | "settings";
 type Sheet = "send" | "receive" | "swap" | "wallets" | "token" | "protect" | "add-token" | "book" | null;
 
 const TABS = [
   ["portfolio", COPY.portfolio, PortfolioIcon],
-  ["activity", COPY.activity, ActivityIcon],
+  ["market", COPY.market, MarketIcon],
   ["explore", COPY.explore, ExploreIcon],
+  ["activity", COPY.activity, ActivityIcon],
   ["settings", COPY.settings, SettingsIcon],
 ] as const;
 
@@ -53,8 +60,10 @@ function NavDock({ tab, onTab }: { tab: Tab; onTab: (next: Tab) => void }) {
       ) : null}
       {TABS.map(([id, label, Icon]) => (
         <SpringPressable key={id} onPress={() => onTab(id)} style={styles.navItem}>
-          <Icon color={tab === id ? colors.text : colors.muted} size={18} />
-          <Text style={[styles.navText, tab === id && styles.navTextOn]}>{label}</Text>
+          <Icon color={tab === id ? colors.text : colors.muted} size={16} />
+          <Text style={[styles.navText, tab === id && styles.navTextOn]} numberOfLines={1}>
+            {label}
+          </Text>
         </SpringPressable>
       ))}
     </View>
@@ -68,7 +77,26 @@ function Shell() {
   const [token, setToken] = useState<TokenRow | null>(null);
   const [sendMint, setSendMint] = useState<string | undefined>();
   const [swapPay, setSwapPay] = useState<string | undefined>();
+  const [swapReceive, setSwapReceive] = useState<string | undefined>();
   const [exploreBrowser, setExploreBrowser] = useState(false);
+  const [mwaOpen, setMwaOpen] = useState(false);
+
+  useEffect(() => {
+    captureAndroidBuild();
+    const sync = () => setMwaOpen(!!peekMwaRequest());
+    const unsub = subscribeMwa(sync);
+    const onUrl = ({ url }: { url: string }) => {
+      handleMwaDeepLink(url);
+    };
+    const sub = Linking.addEventListener("url", onUrl);
+    void Linking.getInitialURL().then((url) => {
+      if (url) handleMwaDeepLink(url);
+    });
+    return () => {
+      unsub();
+      sub.remove();
+    };
+  }, []);
 
   if (!session.ready) {
     return (
@@ -82,6 +110,11 @@ function Shell() {
     return <Onboarding />;
   }
 
+  const openMarketToken = (row: MarketToken) => {
+    setToken(marketRowToToken(row));
+    setSheet("token");
+  };
+
   return (
     <SafeAreaView style={styles.safe} onTouchStart={() => session.touch()}>
       {tab === "portfolio" ? (
@@ -93,6 +126,7 @@ function Shell() {
           onReceive={() => setSheet("receive")}
           onSwap={() => {
             setSwapPay(undefined);
+            setSwapReceive(undefined);
             setSheet("swap");
           }}
           onWallets={() => setSheet("wallets")}
@@ -104,6 +138,7 @@ function Shell() {
           onAddToken={() => setSheet("add-token")}
         />
       ) : null}
+      {tab === "market" ? <Market onToken={openMarketToken} /> : null}
       {tab === "activity" ? <Activity onReceive={() => setSheet("receive")} onExplore={() => setTab("explore")} /> : null}
       {tab === "explore" ? <Explore onBrowserChange={setExploreBrowser} /> : null}
       {tab === "settings" ? <Settings onBook={() => setSheet("book")} /> : null}
@@ -117,7 +152,7 @@ function Shell() {
         <Receive onClose={() => setSheet(null)} />
       </Modal>
       <Modal visible={sheet === "swap"} animationType="slide" onRequestClose={() => setSheet(null)}>
-        <Swap onClose={() => setSheet(null)} initialPay={swapPay} />
+        <Swap onClose={() => setSheet(null)} initialPay={swapPay} initialReceive={swapReceive} />
       </Modal>
       <Modal visible={sheet === "token" && !!token} animationType="slide" onRequestClose={() => setSheet(null)}>
         {token ? (
@@ -129,7 +164,14 @@ function Shell() {
               setSheet("send");
             }}
             onSwap={() => {
-              setSwapPay(token.mint === "SOL" ? "SOL" : token.mint);
+              const held = session.overview?.tokens?.some((row) => row.mint === token.mint && row.amount !== "0");
+              if (held || token.mint === "SOL") {
+                setSwapPay(token.mint === "SOL" ? "SOL" : token.mint);
+                setSwapReceive(undefined);
+              } else {
+                setSwapPay("SOL");
+                setSwapReceive(token.mint === "SOL" ? undefined : token.mint);
+              }
               setSheet("swap");
             }}
             onReceive={() => setSheet("receive")}
@@ -146,6 +188,19 @@ function Shell() {
         <AddressBook onClose={() => setSheet(null)} />
       </Modal>
       <WalletSheet visible={sheet === "wallets"} onClose={() => setSheet(null)} />
+
+      <AnimatedBottomSheet visible={mwaOpen} onClose={() => { rejectMwaRequest(); setMwaOpen(false); }}>
+        <Text style={styles.sheetTitle}>{COPY.seekerMwa}</Text>
+        <Text style={styles.sheetLede}>{COPY.mwaPending}</Text>
+        <Text style={styles.sheetLede}>{COPY.seekerMwaLede}</Text>
+        <PrimaryButton
+          label={COPY.mwaApprove}
+          onPress={() => {
+            if (session.wallet) approveMwaRequest([session.wallet.address]);
+            setMwaOpen(false);
+          }}
+        />
+      </AnimatedBottomSheet>
     </SafeAreaView>
   );
 }
@@ -167,8 +222,8 @@ const styles = StyleSheet.create({
   bootText: { color: colors.text, fontSize: 22, fontWeight: "700" },
   nav: {
     position: "absolute",
-    left: 16,
-    right: 16,
+    left: 12,
+    right: 12,
     bottom: 18,
     height: 68,
     borderRadius: radius.pill,
@@ -189,7 +244,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.violetLine,
   },
-  navItem: { flex: 1, borderRadius: radius.pill, alignItems: "center", justifyContent: "center", gap: 2 },
-  navText: { color: colors.muted, fontWeight: "700", fontSize: 11 },
+  navItem: { flex: 1, borderRadius: radius.pill, alignItems: "center", justifyContent: "center", gap: 1, paddingHorizontal: 1 },
+  navText: { color: colors.muted, fontWeight: "700", fontSize: 10 },
   navTextOn: { color: colors.text },
+  sheetTitle: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 8 },
+  sheetLede: { color: colors.muted, fontSize: 13, lineHeight: 18, marginBottom: 10 },
 });

@@ -2,13 +2,34 @@ import { fallbackRpcUrl, rpcUrl } from "./config";
 
 let rpcSeq = 1;
 
+/** Primary relayer RPC must fail fast so a dead endpoint cannot stall quotes. */
+export const PRIMARY_RPC_TIMEOUT_MS = 3_500;
+/** Public cluster RPC keeps the previous, more patient timeout. */
+export const FALLBACK_RPC_TIMEOUT_MS = 12_000;
+/** After a primary failure, skip the relayer and probe it again after this window. */
+export const RPC_CIRCUIT_MS = 60_000;
+
+let primaryOpenUntil = 0;
+
 function rateLimited(status: number, message: string): boolean {
   return status === 429 || /too many requests/i.test(message);
 }
 
-async function rpcAt<T>(url: string, method: string, params: unknown[]): Promise<T> {
+export function resetRpcCircuit(): void {
+  primaryOpenUntil = 0;
+}
+
+export function rpcCircuitOpen(now = Date.now()): boolean {
+  return now < primaryOpenUntil;
+}
+
+export function tripRpcCircuit(now = Date.now()): void {
+  primaryOpenUntil = now + RPC_CIRCUIT_MS;
+}
+
+async function rpcAt<T>(url: string, method: string, params: unknown[], timeoutMs: number): Promise<T> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let res: Response;
   try {
     res = await fetch(url, {
@@ -30,33 +51,29 @@ async function rpcAt<T>(url: string, method: string, params: unknown[]): Promise
   return body.result as T;
 }
 
-/** Relayer first on mainnet, then the public cluster RPC. Same fallback the extension uses. */
+/** Relayer first on mainnet, then the public cluster RPC. A failed primary opens a 60s circuit. */
 export async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   const primary = rpcUrl();
-  let wait = 700;
-  let last = "RPC error";
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      return await rpcAt<T>(primary, method, params);
-    } catch (error) {
-      last = error instanceof Error ? error.message : String(error);
-      if (/too many requests/i.test(last) && attempt < 2) {
-        await new Promise((resolve) => setTimeout(resolve, wait));
-        wait *= 2;
-        continue;
-      }
-      break;
-    }
-  }
   const fallback = fallbackRpcUrl();
-  if (fallback && fallback !== primary) {
+  const canFallback = !!fallback && fallback !== primary;
+  const skipPrimary = canFallback && rpcCircuitOpen();
+
+  if (!skipPrimary) {
     try {
-      return await rpcAt<T>(fallback, method, params);
+      return await rpcAt<T>(primary, method, params, canFallback ? PRIMARY_RPC_TIMEOUT_MS : FALLBACK_RPC_TIMEOUT_MS);
     } catch (error) {
-      throw error instanceof Error ? error : new Error(last);
+      const last = error instanceof Error ? error.message : String(error);
+      if (!canFallback) throw error instanceof Error ? error : new Error(last);
+      tripRpcCircuit();
+      try {
+        return await rpcAt<T>(fallback, method, params, FALLBACK_RPC_TIMEOUT_MS);
+      } catch (fallbackError) {
+        throw fallbackError instanceof Error ? fallbackError : new Error(last);
+      }
     }
   }
-  throw new Error(last);
+
+  return rpcAt<T>(fallback, method, params, FALLBACK_RPC_TIMEOUT_MS);
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

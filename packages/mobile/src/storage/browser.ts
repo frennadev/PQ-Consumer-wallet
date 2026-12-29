@@ -1,3 +1,4 @@
+import { shortPlaceTitle } from "../dapp/catalog";
 import type { KeyValueStore } from "./vault";
 
 export interface BrowserPlace {
@@ -25,7 +26,7 @@ function cleanPlace(row: Partial<BrowserPlace> | null | undefined): BrowserPlace
   if (!row || typeof row.url !== "string" || !row.url.startsWith("http")) return null;
   return {
     url: row.url.slice(0, 240),
-    title: (typeof row.title === "string" && row.title.trim() ? row.title : row.url).slice(0, 48),
+    title: shortPlaceTitle(typeof row.title === "string" && row.title.trim() ? row.title : row.url, row.url),
     at: typeof row.at === "number" && Number.isFinite(row.at) ? row.at : Date.now(),
   };
 }

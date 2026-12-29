@@ -5,11 +5,11 @@ Android-first React Native wallet for Solana Seeker. It reuses the v0.3.5 Chrome
 ## What is here
 
 - Create or import a wallet. Secrets are password-wrapped and stored in Expo SecureStore (Android Keystore).
-- Home, Send, Receive, Swap, Activity, Settings.
+- Home, Market, Send, Receive, Swap, Activity, Explore, Settings.
 - Vault spends are Ed25519 + Falcon-512 and go through the relayer.
 - Imported Phantom/Solflare keys stay Ed25519 and pay their own network fee.
 - Swap fees follow the live extension: under 0.1% of `$AETHER` supply is 0.8% with 20 sponsored vault transactions a day; 0.1%+ is 0.5% and unlimited; 0.5%+ is free and unlimited. Fees are charged only in SOL, USDC, USDT, PYUSD, CASH, JupUSD, or USDG. A fee-bearing swap between two other tokens hops through SOL in one transaction.
-- Mobile Wallet Adapter 2.0 and Seed Vault are scaffolded in `src/seeker` for the next Seeker device build.
+- Mobile Wallet Adapter 2.0 (`solana-wallet://`) and Seed Vault detection live in `src/seeker`. Seeker and Saga report ready; emulators and standard Android degrade cleanly.
 
 ## Develop
 

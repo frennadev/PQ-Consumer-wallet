@@ -273,6 +273,15 @@ export function CheckIcon({ size = 16, color = colors.success }: IconProps) {
   );
 }
 
+export function MarketIcon({ size = 20, color = colors.muted }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M4.5 16.5 9 11l3.2 3.2L19.5 7" stroke={color} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <Path d="M14.5 7h5v5" stroke={color} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
 export function ExploreIcon({ size = 20, color = colors.muted }: IconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">

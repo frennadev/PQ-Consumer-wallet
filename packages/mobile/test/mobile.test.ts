@@ -8,9 +8,9 @@ import { knownLogo } from "../src/chain/token-meta";
 import { AETHER_MINT } from "../../relayer/src/tiers";
 import { USDT_MINT } from "../../extension/src/shared/solana-swap";
 import { LOCK_CHOICES, clampAutoLock, minutesLabel } from "../src/lock";
-import { rememberRecent, listRecents } from "../src/storage/prefs";
+import { rememberRecent, listRecents, grantSite, hasSiteGrant, listSites } from "../src/storage/prefs";
 import { listBookmarks, listHistory, rememberVisit, toggleBookmark } from "../src/storage/browser";
-import { filterDapps, normalizeDappUrl } from "../src/dapp/catalog";
+import { filterDapps, normalizeDappUrl, normalizeOrigin, shortPlaceTitle } from "../src/dapp/catalog";
 import { activityDateLabel, activityKind, groupActivityByDate } from "../src/chain/activity";
 import { decryptSecret, encryptSecret, LEGACY_ITERATIONS, secretNeedsUpgrade } from "../src/crypto/secret";
 import { gcm } from "@noble/ciphers/aes";
@@ -20,8 +20,13 @@ import { falconKeygen } from "../src/crypto/falcon";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../src/crypto/keys";
 import { buildHolderProof, clearHolderFeeCache, holderSwapFeeBps, peekHolderFeeCache } from "../src/chain/holder";
 import { sampleChartPrices, tokenChart } from "../src/chain/token-meta";
-import { explorerTx, setCluster } from "../src/chain/config";
-import { seekerMwaStatus, seekerSeedVaultStatus } from "../src/seeker";
+import { explorerTx, setCluster, setRelayerUrl } from "../src/chain/config";
+import { PRIMARY_RPC_TIMEOUT_MS, resetRpcCircuit, rpc, rpcCircuitOpen } from "../src/chain/rpc";
+import { clearFeeAccountCache, feeAccountState } from "../src/chain/vault";
+import { loadMarket, marketTokenFromJupiter } from "../src/chain/market";
+import { visiblePortfolioTokens } from "../src/chain/spam";
+import { classifyAndroidBuild, handleMwaDeepLink, parseMwaUri, seekerMwaStatus, seekerMwaStatusLabel, seekerSeedVaultStatus, setAndroidBuildInfo } from "../src/seeker";
+import { DEFAULT_SWAP_FEE_WALLET } from "../../relayer/src/tiers";
 import { memoryStore } from "../src/storage/memory";
 import { loadWalletSecret, newWalletId, saveWalletSecret } from "../src/storage/vault";
 import { feeMintForSwap, swapNeedsSolHop, USDC_MINT } from "../../extension/src/shared/solana-swap";
@@ -49,6 +54,13 @@ describe("amount keypad", () => {
     expect(formatUsd(null)).toBe("$0.00");
     expect(formatUsd(undefined)).toBe("$0.00");
     expect(formatUsd(0)).toBe("$0.00");
+  });
+
+  it("keeps sub-cent token prices readable instead of $0.00", () => {
+    expect(formatUsd(58.92)).toBe("$58.92");
+    expect(formatUsd(0.1425)).toBe("$0.1425");
+    expect(formatUsd(0.0000184)).toBe("$0.0000184");
+    expect(formatUsd(0.0000184)).not.toBe("$0.00");
   });
 
   it("splits whole dollars from dimmed cents", () => {
@@ -143,6 +155,8 @@ describe("token logos and dapp injection", () => {
     expect(script).toContain("data:image/png;base64,");
     expect(script).toContain("window.aetherbase");
     expect(script).toContain("window.solana");
+    expect(script).toContain("__aetherSetAddress");
+    expect(injectedProvider(null)).toContain("isConnected: !!publicKey");
   });
 });
 
@@ -282,11 +296,27 @@ describe("wallet crypto", () => {
   });
 });
 
-describe("Seeker scaffolds", () => {
-  it("exposes MWA 2.0 and Seed Vault hooks without claiming a live device", () => {
-    expect(seekerMwaStatus()).toBe("scaffolded");
-    expect(seekerSeedVaultStatus()).toBe("scaffolded");
+describe("Seeker MWA 2.0 and Seed Vault", () => {
+  it("reports emulator status on stock Android and ready on Seeker hardware", () => {
+    setAndroidBuildInfo({ os: "android", brand: "google", manufacturer: "Google", model: "sdk_gphone64_x86_64", fingerprint: "generic/sdk" });
+    expect(classifyAndroidBuild({ os: "android", model: "sdk_gphone64_x86_64" })).toBe("emulator");
+    expect(seekerMwaStatus()).toBe("emulator");
+    expect(seekerSeedVaultStatus()).toBe("emulator");
+    expect(seekerMwaStatusLabel()).toBe("Emulator / standard Android");
+    setAndroidBuildInfo({ os: "android", brand: "Solana Mobile", manufacturer: "Solana Mobile", model: "Seeker", fingerprint: "solanamobile/seeker" });
+    expect(seekerMwaStatus()).toBe("ready");
+    expect(seekerSeedVaultStatus()).toBe("ready");
+    expect(seekerMwaStatusLabel()).toBe("Ready on Seeker");
     expect(shortAddress("9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM")).toBe("9WzD…AWWM");
+    setAndroidBuildInfo({ os: "other" });
+  });
+
+  it("parses a solana-wallet association link", () => {
+    const parsed = parseMwaUri("solana-wallet://v1/associate/local?association=abc&v=2");
+    expect(parsed?.version).toBe("2");
+    expect(parsed?.association).toBe("abc");
+    expect(handleMwaDeepLink("https://jup.ag")).toBeNull();
+    expect(handleMwaDeepLink("solana-wallet:/v1/associate/local?association=xyz")?.kind).toBe("associate");
   });
 });
 
@@ -297,12 +327,21 @@ describe("explore hub, bookmarks, and activity grouping", () => {
     expect(normalizeDappUrl("jupiter")).toBeNull();
     expect(filterDapps("jup", "DeFi").map((row) => row.name)).toEqual(["Jupiter"]);
     expect(filterDapps("", "NFTs").map((row) => row.name)).toEqual(["Magic Eden", "Tensor"]);
+    expect(shortPlaceTitle("Jupiter: The Home of Solana DeFi", "https://jup.ag/")).toBe("Jupiter");
+    expect(normalizeOrigin("https://jup.ag/swap")).toBe("https://jup.ag");
+  });
+
+  it("persists a normalized connected-site origin", async () => {
+    memoryStore.clear();
+    await grantSite(memoryStore, "https://jup.ag/swap", "w1");
+    expect(await hasSiteGrant(memoryStore, "https://jup.ag", "w1")).toBe(true);
+    expect((await listSites(memoryStore))[0]?.origin).toBe("https://jup.ag");
   });
 
   it("stores bookmarks and recent dApp visits", async () => {
     memoryStore.clear();
-    await toggleBookmark(memoryStore, { url: "https://jup.ag/", title: "Jupiter" });
-    await rememberVisit(memoryStore, { url: "https://jup.ag/", title: "Jupiter" });
+    await toggleBookmark(memoryStore, { url: "https://jup.ag/", title: "Jupiter: The Home of Solana DeFi" });
+    await rememberVisit(memoryStore, { url: "https://jup.ag/", title: "Jupiter: The Home of Solana DeFi" });
     await rememberVisit(memoryStore, { url: "https://solscan.io/", title: "Solscan" });
     expect((await listBookmarks(memoryStore))[0]?.title).toBe("Jupiter");
     expect((await listHistory(memoryStore)).map((row) => row.title)).toEqual(["Solscan", "Jupiter"]);
@@ -325,6 +364,113 @@ describe("explore hub, bookmarks, and activity grouping", () => {
     expect(activityKind(groups[0]!.rows[0]!)).toBe("sent");
     expect(activityKind(groups[1]!.rows[0]!)).toBe("received");
   });
+});
+
+describe("RPC circuit breaker and fee-account cache", () => {
+  it("fails over from a hung relayer in under the old 12s wait and opens a 60s circuit", async () => {
+    setCluster("mainnet-beta");
+    setRelayerUrl("https://aether-relayer.onrender.com");
+    resetRpcCircuit();
+    const original = globalThis.fetch;
+    const hits: string[] = [];
+    globalThis.fetch = ((url: string, init?: RequestInit) => {
+      hits.push(String(url));
+      if (String(url).includes("onrender.com")) {
+        return new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ result: 42 }),
+      } as Response);
+    }) as typeof fetch;
+    try {
+      const started = Date.now();
+      await expect(rpc<number>("getSlot", [])).resolves.toBe(42);
+      expect(Date.now() - started).toBeLessThan(PRIMARY_RPC_TIMEOUT_MS + 1_500);
+      expect(rpcCircuitOpen()).toBe(true);
+      const before = hits.filter((url) => url.includes("onrender.com")).length;
+      await expect(rpc<number>("getSlot", [])).resolves.toBe(42);
+      expect(hits.filter((url) => url.includes("onrender.com")).length).toBe(before);
+    } finally {
+      globalThis.fetch = original;
+      resetRpcCircuit();
+    }
+  }, 10_000);
+
+  it("caches fee-account lookups and skips the mint read for known fee tokens", async () => {
+    setCluster("mainnet-beta");
+    resetRpcCircuit();
+    clearFeeAccountCache();
+    const original = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = ((_url: string, init?: RequestInit) => {
+      calls += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as { params?: unknown[] };
+      const address = String(body.params?.[0] ?? "");
+      const parsed = (body.params?.[1] as { encoding?: string } | undefined)?.encoding === "jsonParsed";
+      const result = parsed
+        ? { value: { owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", data: { parsed: { info: { decimals: 6 } } } } }
+        : { value: { owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" } };
+      void address;
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ result }) } as Response);
+    }) as typeof fetch;
+    try {
+      const first = await feeAccountState(DEFAULT_SWAP_FEE_WALLET, WSOL);
+      expect(first.ataExists).toBe(true);
+      expect(calls).toBe(1);
+      const second = await feeAccountState(DEFAULT_SWAP_FEE_WALLET, WSOL);
+      expect(second).toEqual(first);
+      expect(calls).toBe(1);
+    } finally {
+      globalThis.fetch = original;
+      clearFeeAccountCache();
+    }
+  });
+});
+
+describe("market data and spam filter", () => {
+  it("maps a Jupiter token row into a market listing", () => {
+    const row = marketTokenFromJupiter({
+      id: USDC_MINT,
+      symbol: "USDC",
+      name: "USD Coin",
+      decimals: 6,
+      icon: "https://example.com/usdc.png",
+      usdPrice: 1,
+      mcap: 1_000,
+      stats24h: { priceChange: 0.1, buyVolume: 10, sellVolume: 5 },
+    });
+    expect(row?.symbol).toBe("USDC");
+    expect(row?.volume24h).toBe(15);
+  });
+
+  it("hides unknown dust while keeping SOL, USDC, USDT, and $AETHER", () => {
+    const rows = visiblePortfolioTokens(
+      [
+        { mint: "SOL", amount: "1000", decimals: 9, symbol: "SOL", name: "Solana" },
+        { mint: USDC_MINT, amount: "1", decimals: 6, symbol: "USDC", name: "USD Coin" },
+        { mint: "Spam1111111111111111111111111111111111111", amount: "999999", decimals: 6, symbol: "Spam", name: "Spam" },
+        { mint: AETHER_MINT, amount: "1", decimals: 6, symbol: "$AETHER", name: "Aetherbase" },
+      ],
+      { [USDC_MINT]: 1 },
+      true,
+    );
+    expect(rows.map((row) => row.symbol)).toEqual(["SOL", "USDC", "$AETHER"]);
+  });
+
+  it("loads live Solana market rows without an API key", async () => {
+    const rows = await loadMarket("Trending");
+    expect(rows.length).toBeGreaterThan(3);
+    expect(rows[0]?.symbol).toBeTruthy();
+    expect(rows.some((row) => row.price != null && row.price > 0)).toBe(true);
+  }, 20_000);
 });
 
 describe("explorer links", () => {

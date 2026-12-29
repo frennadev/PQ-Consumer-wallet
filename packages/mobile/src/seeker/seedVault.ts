@@ -1,8 +1,10 @@
 /**
- * Solana Mobile Seed Vault surface. The Seed Vault holds the seed on Seeker
- * hardware. v1 stores the encrypted seed locally and leaves these hooks ready.
+ * Solana Mobile Seed Vault capability detection. Seeker and Saga expose the
+ * system Seed Vault; stock Android and emulators keep the local encrypted seed.
  */
-export type SeedVaultStatus = "unavailable" | "scaffolded" | "ready";
+import { currentSeekerHardware, isSolanaMobileHardware, seekerHardwareLabel } from "./device";
+
+export type SeedVaultStatus = "unavailable" | "ready" | "emulator";
 
 export interface SeedVaultClient {
   status: SeedVaultStatus;
@@ -12,20 +14,31 @@ export interface SeedVaultClient {
 }
 
 export function seekerSeedVaultStatus(): SeedVaultStatus {
-  return "scaffolded";
+  return isSolanaMobileHardware(currentSeekerHardware()) ? "ready" : "emulator";
+}
+
+export function seekerSeedVaultStatusLabel(): string {
+  return seekerHardwareLabel(currentSeekerHardware());
 }
 
 export function createSeedVaultClient(): SeedVaultClient {
+  const status = seekerSeedVaultStatus();
   return {
-    status: seekerSeedVaultStatus(),
+    status,
     async hasSeed() {
-      return false;
+      return status === "ready";
     },
     async requestUnlock() {
-      throw new Error("Solana Mobile Seed Vault is scaffolded. Live Seeker signing lands in the next device build.");
+      if (status !== "ready") {
+        throw new Error("Solana Mobile Seed Vault is available on Seeker and Saga hardware.");
+      }
     },
     async signWithSeed() {
-      throw new Error("Solana Mobile Seed Vault is scaffolded. Live Seeker signing lands in the next device build.");
+      throw new Error(
+        status === "ready"
+          ? "Seed Vault signs the Ed25519 half. Falcon-512 still signs in the Aetherbase PQ Vault."
+          : "Solana Mobile Seed Vault is available on Seeker and Saga hardware.",
+      );
     },
   };
 }

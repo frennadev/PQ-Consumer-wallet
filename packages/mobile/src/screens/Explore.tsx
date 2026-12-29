@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
+import { Animated, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { COPY } from "../copy";
@@ -13,7 +13,10 @@ import {
   filterDapps,
   isHttps,
   normalizeDappUrl,
+  normalizeOrigin,
   originOf,
+  shortPlaceTitle,
+  type CuratedDapp,
   type DappFilter,
 } from "../dapp/catalog";
 import { grantSite, hasSiteGrant, revokeSite } from "../storage/prefs";
@@ -54,6 +57,24 @@ interface BrowserTab {
   progress: number;
 }
 
+function DappMark({ dapp }: { dapp: CuratedDapp }) {
+  const [failed, setFailed] = useState(false);
+  if (!failed && dapp.icon) {
+    return (
+      <Image
+        source={{ uri: dapp.icon }}
+        style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <View style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}>
+      <Text style={[styles.dappMarkText, { color: dapp.tint }]}>{dapp.mark}</Text>
+    </View>
+  );
+}
+
 function newTabId(): string {
   return `tab-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 }
@@ -91,9 +112,12 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [urlFocused, setUrlFocused] = useState(false);
   const progressAnim = useRef(new Animated.Value(0)).current;
+  const tabsRef = useRef<BrowserTab[]>([]);
+  tabsRef.current = tabs;
   const address = session.wallet?.address ?? null;
-  const injected = useMemo(() => injectedProvider(address), [address]);
+  const injected = useMemo(() => injectedProvider(null), []);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const browsing = !!active && !hubOpen;
   const openTabs = tabs;
@@ -111,13 +135,19 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
 
   useEffect(() => {
     let live = true;
-    const origin = active && !hubOpen ? originOf(active.url) : "";
+    const origin = active && !hubOpen ? normalizeOrigin(active.url) : "";
     if (!origin || !session.wallet) {
       setConnected(false);
       return;
     }
     void hasSiteGrant(secureStore, origin, session.wallet.id).then((ok) => {
-      if (live) setConnected(ok);
+      if (!live) return;
+      setConnected(ok);
+      if (ok && active) {
+        webs.current[active.id]?.injectJavaScript(
+          `try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(session.wallet!.address)})}catch(e){} true;`,
+        );
+      }
     });
     return () => {
       live = false;
@@ -142,7 +172,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const openUrl = (raw: string, title?: string) => {
     const next = normalizeDappUrl(raw) ?? (raw.startsWith("http") ? raw : null);
     if (!next) return;
-    const label = title || dappForUrl(next)?.name || domainOf(next);
+    const label = shortPlaceTitle(title || dappForUrl(next)?.name || domainOf(next), next);
     setHubQuery("");
     setHubOpen(false);
     setTabs((cur) => {
@@ -176,25 +206,43 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
     });
   };
 
+  const persistConnect = async (origin: string, tabId: string) => {
+    if (!session.wallet) throw new Error("Unlock the wallet first.");
+    const key = normalizeOrigin(origin);
+    if (!key) throw new Error("This site cannot connect.");
+    await grantSite(secureStore, key, session.wallet.id);
+    await session.reloadPrefs();
+    setConnected(true);
+    webs.current[tabId]?.injectJavaScript(
+      `try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(session.wallet.address)})}catch(e){} true;`,
+    );
+    return key;
+  };
+
   const onMessage = async (tabId: string, event: WebViewMessageEvent) => {
-    const tab = tabs.find((row) => row.id === tabId);
-    const pageUrl = tab?.url ?? "";
+    const tab = tabsRef.current.find((row) => row.id === tabId);
+    const pageUrl = tab?.url || event.nativeEvent.url || "";
     try {
       const msg = JSON.parse(event.nativeEvent.data) as { id: string; method: string; params: Record<string, unknown> };
-      const origin = originOf(pageUrl);
-      if (msg.method === "connect") {
-        if (session.wallet && (await hasSiteGrant(secureStore, origin, session.wallet.id))) {
+      const origin = normalizeOrigin(pageUrl) || originOf(pageUrl);
+      if (msg.method === "connect" || msg.method === "standard:connect") {
+        if (session.wallet && origin && (await hasSiteGrant(secureStore, origin, session.wallet.id))) {
+          await persistConnect(origin, tabId);
           reply(tabId, msg.id, true, { address: session.wallet.address });
-          setConnected(true);
+          return;
+        }
+        if (!origin) {
+          reply(tabId, msg.id, false, "This site cannot connect.");
           return;
         }
         setApproval({ kind: "connect", origin, id: msg.id, tabId });
         return;
       }
-      if (msg.method === "disconnect") {
+      if (msg.method === "disconnect" || msg.method === "standard:disconnect") {
         await revokeSite(secureStore, origin);
         await session.reloadPrefs();
         setConnected(false);
+        webs.current[tabId]?.injectJavaScript("try{window.__aetherSetAddress&&window.__aetherSetAddress(null)}catch(e){} true;");
         reply(tabId, msg.id, true, true);
         return;
       }
@@ -246,9 +294,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
     try {
       if (approval.kind === "connect") {
         if (!session.wallet) throw new Error("Unlock the wallet first.");
-        await grantSite(secureStore, approval.origin, session.wallet.id);
-        await session.reloadPrefs();
-        setConnected(true);
+        await persistConnect(approval.origin, approval.tabId);
         reply(approval.tabId, approval.id, true, { address: session.wallet.address });
       } else if (approval.kind === "message") {
         const signature = signDappMessage(session.vaultKeys(), session.importedSecret(), approval.message);
@@ -292,7 +338,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
           {rows.map((row) => (
             <SpringPressable key={`${label}-${row.url}`} onPress={() => openUrl(row.url, row.title)} style={styles.place}>
-              <Text style={styles.placeTitle} numberOfLines={1}>{row.title}</Text>
+              <Text style={styles.placeTitle} numberOfLines={1}>{shortPlaceTitle(row.title, row.url)}</Text>
               <Text style={styles.placeHost} numberOfLines={1}>{domainOf(row.url)}</Text>
             </SpringPressable>
           ))}
@@ -318,25 +364,39 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
             <View style={styles.urlWrap}>
               {isHttps(active.url) ? <LockIcon size={14} color={colors.success} /> : null}
               <TextInput
-                value={active.draft}
+                value={urlFocused ? active.draft : domainOf(active.url)}
                 onChangeText={(text) => patchTab(active.id, { draft: text })}
-                onSubmitEditing={submitDraft}
+                onFocus={() => {
+                  setUrlFocused(true);
+                  patchTab(active.id, { draft: active.url });
+                }}
+                onBlur={() => setUrlFocused(false)}
+                onSubmitEditing={() => {
+                  submitDraft();
+                  setUrlFocused(false);
+                }}
                 autoCapitalize="none"
+                autoCorrect={false}
                 style={styles.url}
                 placeholder={COPY.exploreSearch}
                 placeholderTextColor={colors.subtle}
               />
             </View>
-            {connected ? (
-              <SpringPressable onPress={() => setSiteSheet(true)} style={styles.connectedPill}>
-                <View style={styles.dot} />
-                <Text style={styles.connectedText}>{COPY.connected}</Text>
-              </SpringPressable>
-            ) : null}
             <SpringPressable onPress={() => setTabSheet(true)} style={styles.tabCount}>
               <Text style={styles.tabText}>{Math.max(openTabs.length, 1)}</Text>
             </SpringPressable>
           </View>
+          {connected ? (
+            <SpringPressable onPress={() => setSiteSheet(true)} style={styles.connectedBar}>
+              <View style={styles.connectedPill}>
+                <View style={styles.dot} />
+                <Text style={styles.connectedText}>
+                  {COPY.connected}
+                  {session.wallet ? ` · ${shortAddress(session.wallet.address)}` : ""}
+                </Text>
+              </View>
+            </SpringPressable>
+          ) : null}
           <View style={styles.progressTrack}>
             <Animated.View
               style={[
@@ -390,9 +450,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
           {shownDapps.map((dapp, index) => (
             <FadeSlideIn key={dapp.url} index={index}>
               <SpringPressable onPress={() => openUrl(dapp.url, dapp.name)} style={styles.dapp}>
-                <View style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}>
-                  <Text style={[styles.dappMarkText, { color: dapp.tint }]}>{dapp.mark}</Text>
-                </View>
+                <DappMark dapp={dapp} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.dappName}>{dapp.name}</Text>
                   <Text style={styles.dappBlurb}>{dapp.blurb}</Text>
@@ -421,10 +479,17 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
             onMessage={(event) => void onMessage(tab.id, event)}
             onLoadProgress={(event) => patchTab(tab.id, { progress: event.nativeEvent.progress, loading: event.nativeEvent.progress < 1 })}
             onLoadStart={() => patchTab(tab.id, { loading: true, progress: 0.08 })}
-            onLoadEnd={() => patchTab(tab.id, { loading: false, progress: 1 })}
+            onLoadEnd={() => {
+              patchTab(tab.id, { loading: false, progress: 1 });
+              if (connected && address && tab.id === activeId) {
+                webs.current[tab.id]?.injectJavaScript(
+                  `try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(address)})}catch(e){} true;`,
+                );
+              }
+            }}
             onNavigationStateChange={(nav: WebViewNavigation) => {
               if (!nav.url) return;
-              const title = nav.title || dappForUrl(nav.url)?.name || domainOf(nav.url);
+              const title = shortPlaceTitle(nav.title || dappForUrl(nav.url)?.name || domainOf(nav.url), nav.url);
               patchTab(tab.id, {
                 url: nav.url,
                 draft: nav.url,
@@ -528,7 +593,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
 
       <AnimatedBottomSheet visible={siteSheet} onClose={() => setSiteSheet(false)}>
         <Text style={styles.sheetTitle}>{COPY.connected}</Text>
-        <Text style={styles.placeHost}>{active ? originOf(active.url) : ""}</Text>
+        <Text style={styles.placeHost}>{active ? normalizeOrigin(active.url) : ""}</Text>
         <View style={styles.siteCard}>
           <Text style={styles.dappName}>{session.wallet?.name}</Text>
           <Text style={styles.walletAddr}>{session.wallet ? shortAddress(session.wallet.address) : ""}</Text>
@@ -541,11 +606,11 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
           label={COPY.disconnect}
           onPress={async () => {
             if (!active) return;
-            const origin = originOf(active.url);
+            const origin = normalizeOrigin(active.url);
             await revokeSite(secureStore, origin);
             await session.reloadPrefs();
             setConnected(false);
-            webs.current[active.id]?.injectJavaScript("try{window.solana&&window.solana.disconnect&&window.solana.disconnect()}catch(e){} true;");
+            webs.current[active.id]?.injectJavaScript("try{window.__aetherSetAddress&&window.__aetherSetAddress(null);window.solana&&window.solana.disconnect&&window.solana.disconnect()}catch(e){} true;");
             setSiteSheet(false);
           }}
         />
@@ -619,7 +684,8 @@ const styles = StyleSheet.create({
   },
   tool: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   toolOff: { opacity: 0.4 },
-  connectedPill: { flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: colors.successSoft, borderRadius: radius.pill, paddingHorizontal: 8, height: 28, borderWidth: 1, borderColor: "rgba(134,232,189,0.35)" },
+  connectedBar: { paddingHorizontal: 12, paddingBottom: 8, backgroundColor: colors.surface },
+  connectedPill: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, backgroundColor: colors.successSoft, borderRadius: radius.pill, paddingHorizontal: 10, height: 30, borderWidth: 1, borderColor: "rgba(134,232,189,0.45)" },
   connectedText: { color: colors.success, fontSize: 11, fontWeight: "700" },
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.success },
   section: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1, fontWeight: "700", marginBottom: 8, marginTop: 4 },

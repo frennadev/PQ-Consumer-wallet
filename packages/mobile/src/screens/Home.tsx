@@ -13,6 +13,7 @@ import { TokenMark } from "../ui/TokenMark";
 import { FadeSlideIn, LatticeHeroBackdrop, PrivacyMask, ShimmerBar, SpringPressable } from "../ui/motion";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
 import { WSOL } from "../../../extension/src/shared/solana-net";
+import { visiblePortfolioTokens } from "../chain/spam";
 import type { TokenRow } from "../chain/tokens";
 
 export function Home({
@@ -41,11 +42,12 @@ export function Home({
   const parts = formatUsdParts(session.usd ?? 0);
   const [creating, setCreating] = useState(false);
   const [vaultError, setVaultError] = useState("");
-  const tokens = overview?.tokens?.length
+  const held = overview?.tokens?.length
     ? overview.tokens.some((token) => token.mint === "SOL")
       ? overview.tokens
       : [{ mint: "SOL", amount: overview.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" }, ...overview.tokens]
     : [{ mint: "SOL", amount: overview?.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" }];
+  const tokens = visiblePortfolioTokens(held, session.prices, session.meta.hideSpamTokens !== false);
   const delta = overview ? portfolioDelta(overview, session.prices, session.changes) : null;
   const loading = overview == null;
 
@@ -161,9 +163,14 @@ export function Home({
         <FadeSlideIn index={3}>
           <View style={styles.sectionRow}>
             <Text style={styles.section}>{COPY.tokens.toUpperCase()}</Text>
-            <SpringPressable onPress={onAddToken}>
-              <Text style={styles.add}>{COPY.addToken}</Text>
-            </SpringPressable>
+            <View style={styles.sectionActions}>
+              <SpringPressable onPress={() => session.setHideSpamTokens(!(session.meta.hideSpamTokens !== false))}>
+                <Text style={styles.add}>{session.meta.hideSpamTokens !== false ? "Hide spam" : "Show all"}</Text>
+              </SpringPressable>
+              <SpringPressable onPress={onAddToken}>
+                <Text style={styles.add}>{COPY.addToken}</Text>
+              </SpringPressable>
+            </View>
           </View>
         </FadeSlideIn>
         {tokens.map((token, index) => {
@@ -256,7 +263,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   actionText: { color: colors.soft, fontWeight: "700", fontSize: 12 },
-  sectionRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
+  sectionRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 },
+  sectionActions: { flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 1 },
   section: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1 },
   add: { color: colors.focus, fontWeight: "700", fontSize: 12 },
   token: {

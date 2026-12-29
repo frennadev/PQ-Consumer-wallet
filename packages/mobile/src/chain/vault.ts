@@ -28,9 +28,12 @@ import {
   closeHopWsol,
   compileSplitSwap,
   compileVaultSwap,
+  CASH_MINT,
   feeCharge,
   feeMintDisplay,
   feeMintForSwap,
+  PYUSD_MINT,
+  USDG_MINT,
   hopRouteInstructions,
   hopSetupInstructions,
   hopSwapInstructions,
@@ -492,21 +495,62 @@ async function fetchQuoteWithFallback(base: string, path: string, widePath: stri
   }
 }
 
-async function feeAccountState(feeWallet: string, mint: string) {
+export const FEE_ACCOUNT_CACHE_MS = 5 * 60_000;
+
+export interface FeeAccountState {
+  tokenProgram: string;
+  ataExists: boolean;
+  decimals: number | undefined;
+}
+
+const feeAccountCache = new Map<string, { at: number; value: FeeAccountState }>();
+
+const TOKEN_2022_FEE_MINTS = new Set([PYUSD_MINT, CASH_MINT, USDG_MINT]);
+
+export function clearFeeAccountCache(): void {
+  feeAccountCache.clear();
+}
+
+function knownFeeProgram(mint: string): { tokenProgram: string; decimals: number } | null {
+  const known = feeMintDisplay(mint);
+  if (!known) return null;
+  return {
+    tokenProgram: TOKEN_2022_FEE_MINTS.has(mint) ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM,
+    decimals: known.decimals,
+  };
+}
+
+async function readAta(feeWallet: string, mint: string, tokenProgram: string): Promise<boolean> {
+  const account = swapFeeAccount(feeWallet, mint, tokenProgram);
+  const ata = await rpc<{ value: { owner?: string } | null }>("getAccountInfo", [account, { encoding: "base64" }]);
+  return !!ata.value && ata.value.owner === tokenProgram;
+}
+
+/** Fee-wallet token-account lookup. Known base tokens skip the mint account read. Cached for 5 minutes. */
+export async function feeAccountState(feeWallet: string, mint: string): Promise<FeeAccountState> {
+  const key = `${feeWallet}:${mint}`;
+  const cached = feeAccountCache.get(key);
+  if (cached && Date.now() - cached.at < FEE_ACCOUNT_CACHE_MS) return cached.value;
   try {
-    const mintInfo = await rpc<{ value: { owner?: string; data?: { parsed?: { info?: { decimals?: number } } } } | null }>("getAccountInfo", [
-      mint,
-      { encoding: "jsonParsed" },
-    ]);
-    const tokenProgram = mintInfo.value?.owner ?? "";
-    const known = feeMintDisplay(mint);
-    const decimals = mintInfo.value?.data?.parsed?.info?.decimals ?? known?.decimals;
-    if (tokenProgram !== TOKEN_PROGRAM && tokenProgram !== TOKEN_2022_PROGRAM) {
-      return { tokenProgram, ataExists: false, decimals };
+    const known = knownFeeProgram(mint);
+    let tokenProgram = known?.tokenProgram ?? "";
+    let decimals: number | undefined = known?.decimals;
+    if (!known) {
+      const mintInfo = await rpc<{ value: { owner?: string; data?: { parsed?: { info?: { decimals?: number } } } } | null }>("getAccountInfo", [
+        mint,
+        { encoding: "jsonParsed" },
+      ]);
+      tokenProgram = mintInfo.value?.owner ?? "";
+      decimals = mintInfo.value?.data?.parsed?.info?.decimals ?? feeMintDisplay(mint)?.decimals;
     }
-    const account = swapFeeAccount(feeWallet, mint, tokenProgram);
-    const ata = await rpc<{ value: { owner?: string } | null }>("getAccountInfo", [account, { encoding: "base64" }]);
-    return { tokenProgram, ataExists: !!ata.value && ata.value.owner === tokenProgram, decimals };
+    if (tokenProgram !== TOKEN_PROGRAM && tokenProgram !== TOKEN_2022_PROGRAM) {
+      const miss = { tokenProgram, ataExists: false, decimals };
+      feeAccountCache.set(key, { at: Date.now(), value: miss });
+      return miss;
+    }
+    const value = { tokenProgram, ataExists: await readAta(feeWallet, mint, tokenProgram), decimals };
+    feeAccountCache.set(key, { at: Date.now(), value });
+    return value;
   } catch {
     throw new Error(FEE_LOOKUP_FAILED);
   }

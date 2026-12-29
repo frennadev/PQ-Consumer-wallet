@@ -68,6 +68,7 @@ interface SessionValue {
   removeWallet: (id: string, password: string) => Promise<void>;
   refresh: () => Promise<void>;
   setHideBalance: (hide: boolean) => Promise<void>;
+  setHideSpamTokens: (hide: boolean) => Promise<void>;
   setAutoLockMinutes: (minutes: number) => Promise<void>;
   setBiometric: (on: boolean, password: string) => Promise<void>;
   changeCluster: (cluster: Cluster) => Promise<void>;
@@ -113,6 +114,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     selectedId: null,
     wallets: [],
     hideBalance: false,
+    hideSpamTokens: true,
     cluster: "mainnet-beta",
     relayerUrl: "https://aether-relayer.onrender.com",
     autoLockMinutes: 15,
@@ -428,6 +430,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       },
       refresh,
       setHideBalance: async (hide) => persist({ ...meta, hideBalance: hide }),
+      setHideSpamTokens: async (hide) => persist({ ...meta, hideSpamTokens: hide }),
       setAutoLockMinutes: async (minutes) => persist({ ...meta, autoLockMinutes: clampAutoLock(minutes) }),
       setBiometric: async (on, pass) => {
         if (pass !== password) throw new Error("That password does not unlock this wallet.");
