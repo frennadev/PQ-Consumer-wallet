@@ -7,12 +7,12 @@ import { IS_MAINNET } from "./network.js";
 import { b58decode } from "./solana-vault.js";
 import { normalizeEdgenetTxId } from "@pq-vault/kit";
 
-export type ActivityChain = "solana" | "starknet";
-export type ActivityFilter = "all" | "solana" | "starknet";
+export type ActivityChain = "solana" | "starknet" | "xlayer";
+export type ActivityFilter = "all" | "solana" | "starknet" | "xlayer";
 export type ActivityStatus = "pending" | "confirmed" | "failed" | "reverted";
 export type ActivityStatusLabel = "Confirmed" | "Failed" | "Pending";
 export type PqBadge = "Falcon-512" | "ML-DSA-44" | "Starknet PQ" | "Vector · ML-DSA-44";
-export type SchemeLabel = PqBadge | "Solana" | "Ed25519" | "Starknet";
+export type SchemeLabel = PqBadge | "Solana" | "Ed25519" | "Starknet" | "X Layer";
 export type StarknetNet = "mainnet" | "sepolia";
 
 export interface ActivitySourceItem {
@@ -83,6 +83,7 @@ export function explorerUrl(item: Pick<ActivitySourceItem, "id" | "chain" | "clu
     const mainnet = (item.starknetNetwork ?? (IS_MAINNET ? "mainnet" : "sepolia")) === "mainnet";
     return `${mainnet ? "https://voyager.online/tx/" : "https://sepolia.voyager.online/tx/"}${id}`;
   }
+  if (item.chain === "xlayer") return `https://web3.okx.com/explorer/xlayer/tx/${id}`;
   const cluster = item.cluster ?? "mainnet-beta";
   if (cluster === "edgenet") {
     let tx = id;
@@ -149,6 +150,7 @@ export function clusterOfLocalSolana(saved: SolanaCluster | undefined, current: 
  * Vector migrate records Vector · ML-DSA-44: the address stays the same and the verifier becomes ML-DSA-44.
  */
 export function classifyPq(item: ActivitySourceItem): { badge: PqBadge | null; scheme: SchemeLabel } {
+  if (item.chain === "xlayer") return { badge: null, scheme: "X Layer" };
   if (item.chain === "starknet") {
     if (!item.signedByAccount || isPreUpgradeStarknet(item)) {
       return { badge: null, scheme: "Starknet" };
@@ -227,6 +229,7 @@ function keyOf(item: ActivitySourceItem): string {
   if (item.chain === "starknet") {
     try { return `starknet:${BigInt(id).toString(16)}`; } catch { return `starknet:${id.toLowerCase()}`; }
   }
+  if (item.chain === "xlayer") return `xlayer:${id.toLowerCase()}`;
   return `solana:${id}`;
 }
 
@@ -288,6 +291,7 @@ export function mergeActivity(groups: ActivitySourceItem[][], now = Date.now()):
 export function filterActivity(items: ActivityItem[], filter: ActivityFilter): ActivityItem[] {
   if (filter === "solana") return items.filter((row) => row.chain === "solana");
   if (filter === "starknet") return items.filter((row) => row.chain === "starknet");
+  if (filter === "xlayer") return items.filter((row) => row.chain === "xlayer");
   return items;
 }
 
@@ -299,18 +303,22 @@ export function assembleActivityFeed(input: {
   local: ActivitySourceItem[];
   solana: ActivitySourceItem[] | { error: string };
   starknet: ActivitySourceItem[] | { error: string };
+  xlayer?: ActivitySourceItem[] | { error: string };
   filter?: ActivityFilter;
   now?: number;
 }): ActivityFeedResult {
   const captions: string[] = [];
   const solanaLocal = input.local.filter((row) => row.chain === "solana");
   const starknetLocal = input.local.filter((row) => row.chain === "starknet");
+  const xlayerLocal = input.local.filter((row) => row.chain === "xlayer");
   const solanaChain = Array.isArray(input.solana) ? input.solana : [];
   const starknetChain = Array.isArray(input.starknet) ? input.starknet : [];
+  const xlayerChain = Array.isArray(input.xlayer) ? input.xlayer : [];
   if (!Array.isArray(input.solana)) captions.push("Couldn't reach Solana. Showing saved Solana activity.");
   if (!Array.isArray(input.starknet)) captions.push("Couldn't reach Starknet. Showing saved Starknet activity.");
+  if (input.xlayer && !Array.isArray(input.xlayer)) captions.push("Couldn't reach X Layer. Showing saved X Layer activity.");
   const items = filterActivity(
-    mergeActivity([input.local, solanaChain, starknetChain, solanaLocal, starknetLocal], input.now),
+    mergeActivity([input.local, solanaChain, starknetChain, xlayerChain, solanaLocal, starknetLocal, xlayerLocal], input.now),
     input.filter ?? "all",
   );
   return { items, captions };

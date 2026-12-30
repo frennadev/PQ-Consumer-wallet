@@ -5,6 +5,7 @@ import * as wallet from "./wallet.js";
 import * as solana from "./solana.js";
 import * as edgenet from "./edgenet.js";
 import * as vector from "./vector.js";
+import * as xlayer from "./xlayer.js";
 import {
   actionFromChainTitle,
   actionFromLocalSolana,
@@ -315,7 +316,26 @@ export async function activityFeed(accountId: string, index: number, filter: Act
     starknetChain = { error: error instanceof Error ? error.message : "Could not reach Starknet." };
   }
 
-  const assembled = assembleActivityFeed({ local, solana: solanaChain, starknet: starknetChain, filter });
+  let xlayerChain: ActivitySourceItem[] | { error: string } = [];
+  try {
+    const imported = (await store.getAccounts()).find((row) => row.id === accountId)?.origin === "imported-solana";
+    if (accountId && !imported) {
+      const rows = await xlayer.listActivity(accountId, index);
+      xlayerChain = rows.map((row) => ({
+        id: row.hash,
+        chain: "xlayer" as const,
+        time: row.at,
+        status: row.status,
+        action: row.action,
+        summary: row.summary,
+        signedByAccount: row.action !== "Receive",
+      }));
+    }
+  } catch (error) {
+    xlayerChain = { error: error instanceof Error ? error.message : "Could not reach X Layer." };
+  }
+
+  const assembled = assembleActivityFeed({ local, solana: solanaChain, starknet: starknetChain, xlayer: xlayerChain, filter });
   return {
     ...assembled,
     cluster,

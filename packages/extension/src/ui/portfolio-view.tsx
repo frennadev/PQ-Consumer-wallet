@@ -8,6 +8,7 @@ const PILLS: { id: PortfolioFilter; label: string; icon: IconName }[] = [
   { id: "all", label: "All", icon: "chainAll" },
   { id: "solana", label: "Solana", icon: "chainSolana" },
   { id: "starknet", label: "Starknet", icon: "chainStarknet" },
+  { id: "xlayer", label: "X Layer", icon: "chainXLayer" },
 ];
 
 function allDetail(totals: PortfolioTotals): PillDetail {
@@ -67,7 +68,7 @@ export function PortfolioHero({
         {(solanaOnly ? PILLS.filter((pill) => pill.id === "solana") : PILLS).map((pill) => {
           const detail = pill.id === "all"
             ? allDetail(totals)
-            : chainPillDetail(pill.id === "solana" ? totals.solana : totals.starknet, pill.id === "solana" ? totals.solanaUsd : totals.starknetUsd);
+            : chainPillDetail(pill.id === "solana" ? totals.solana : pill.id === "xlayer" ? totals.xlayer : totals.starknet, pill.id === "solana" ? totals.solanaUsd : pill.id === "xlayer" ? totals.xlayerUsd : totals.starknetUsd);
           return (
             <button type="button" role="tab" aria-selected={filter === pill.id} key={pill.id} onClick={() => onFilter(pill.id)}>
               <span class="balance-pills__label"><Icon name={pill.icon} size={13} />{pill.label}</span>

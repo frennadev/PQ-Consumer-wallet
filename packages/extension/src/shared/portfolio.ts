@@ -1,7 +1,7 @@
 // Cross-chain homepage totals. Pure: no RPC, no DOM. Mainnet dollars are Solana
 // mainnet plus Starknet mainnet. Edgenet, Devnet, and Sepolia never enter that sum.
 
-export type PortfolioChain = "solana" | "starknet";
+export type PortfolioChain = "solana" | "starknet" | "xlayer";
 export type PortfolioFilter = "all" | PortfolioChain;
 export type ChainPhase = "loading" | "ready" | "error";
 export type ChainNetwork = "mainnet" | "testnet";
@@ -36,13 +36,17 @@ export interface PortfolioTotals {
   totalUsd: number | null;
   solanaUsd: number | null;
   starknetUsd: number | null;
+  xlayerUsd: number | null;
   /** A mainnet chain is still loading, failed, or missing prices, so the figure is not the whole portfolio. */
   partial: boolean;
   solana: ChainSnapshot;
   starknet: ChainSnapshot;
+  xlayer: ChainSnapshot;
 }
 
-const NATIVE_RANK: Record<string, number> = { SOL: 0, STRK: 1, ETH: 2 };
+const NATIVE_RANK: Record<string, number> = { SOL: 0, STRK: 1, ETH: 2, OKB: 3 };
+
+const EMPTY_XLAYER: ChainSnapshot = { chain: "xlayer", network: "mainnet", phase: "ready", prices: "ready", assets: [] };
 
 /** Dollar value of a raw balance at a per-token price. Null when the price cannot be used. */
 export function tokenUsd(raw: string, decimals: number, price?: number | null): number | null {
@@ -85,17 +89,21 @@ function mainnetIncomplete(chain: ChainSnapshot): boolean {
   return !!chain.updating;
 }
 
-export function combinePortfolio(solana: ChainSnapshot, starknet: ChainSnapshot): PortfolioTotals {
+export function combinePortfolio(solana: ChainSnapshot, starknet: ChainSnapshot, xlayer: ChainSnapshot = EMPTY_XLAYER): PortfolioTotals {
   const solanaUsd = chainMainnetUsd(solana);
   const starknetUsd = chainMainnetUsd(starknet);
-  const parts = [solanaUsd, starknetUsd].filter((value): value is number => value != null);
+  const xlayerUsd = xlayer.assets.length || xlayer.phase !== "ready" ? chainMainnetUsd(xlayer) : null;
+  const parts = [solanaUsd, starknetUsd, xlayerUsd].filter((value): value is number => value != null);
+  const xlayerCounts = xlayer !== EMPTY_XLAYER;
   return {
     totalUsd: parts.length ? parts.reduce((sum, value) => sum + value, 0) : null,
     solanaUsd,
     starknetUsd,
-    partial: mainnetIncomplete(solana) || mainnetIncomplete(starknet),
+    xlayerUsd,
+    partial: mainnetIncomplete(solana) || mainnetIncomplete(starknet) || (xlayerCounts && mainnetIncomplete(xlayer)),
     solana,
     starknet,
+    xlayer,
   };
 }
 
@@ -132,8 +140,8 @@ export function filterPortfolioAssets(assets: PortfolioAsset[], filter: Portfoli
   return assets.filter((asset) => asset.chain === filter);
 }
 
-export function visibleAssets(solana: ChainSnapshot, starknet: ChainSnapshot, filter: PortfolioFilter): PortfolioAsset[] {
-  const rows = [...displayAssets(solana), ...displayAssets(starknet)];
+export function visibleAssets(solana: ChainSnapshot, starknet: ChainSnapshot, filter: PortfolioFilter, xlayer: ChainSnapshot = EMPTY_XLAYER): PortfolioAsset[] {
+  const rows = [...displayAssets(solana), ...displayAssets(starknet), ...displayAssets(xlayer)];
   return sortPortfolioAssets(filterPortfolioAssets(rows, filter));
 }
 
@@ -154,7 +162,7 @@ export function chainPillDetail(chain: ChainSnapshot, usd: number | null): PillD
 /** True while a chain that could change the total is still in flight and no dollar figure exists yet. */
 export function portfolioWaiting(totals: PortfolioTotals): boolean {
   if (totals.totalUsd != null) return false;
-  return chainStillLoading(totals.solana) || chainStillLoading(totals.starknet);
+  return chainStillLoading(totals.solana) || chainStillLoading(totals.starknet) || chainStillLoading(totals.xlayer);
 }
 
 /** Short line under the hero. Testnet exclusion is stated on its own; a failed chain does not blank the other. */
@@ -278,4 +286,20 @@ export function starknetHoldings(input: StarknetHoldingInput): PortfolioAsset[] 
     usd: live ? tokenUsd(token.balance || "0", token.decimals, token.verified === false ? undefined : token.usd) : null,
   }));
   return [core("STRK", input.strk, input.strkAddress), core("ETH", input.eth, input.ethAddress), ...others];
+}
+
+export function xlayerHoldings(input: {
+  okb: string;
+  tokens: { address: string; symbol: string; balance: string; decimals: number; usd?: number; native?: boolean }[];
+}): PortfolioAsset[] {
+  return input.tokens.filter((token) => token.decimals > 0).map((token): PortfolioAsset => ({
+    id: `xlayer:${token.native ? "OKB" : token.address.toLowerCase()}`,
+    chain: "xlayer",
+    symbol: token.symbol || "Token",
+    raw: token.balance || "0",
+    decimals: token.decimals,
+    native: !!token.native,
+    address: token.address,
+    usd: tokenUsd(token.balance || "0", token.decimals, token.usd),
+  }));
 }

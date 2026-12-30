@@ -4,7 +4,7 @@ import type { SolanaCluster } from "./solana-net.js";
 export interface LocalWalletActivity {
   id: string;
   accountId: string;
-  chain: "solana" | "starknet";
+  chain: "solana" | "starknet" | "xlayer";
   cluster?: SolanaCluster;
   kind: "protect" | "edgenet-send" | "edgenet-migrate" | "vector-migrate" | "vector-transfer" | "send" | "swap";
   action: string;

@@ -962,7 +962,7 @@ export async function signSolanaMessage(index: number, message: Uint8Array, acco
   return sig;
 }
 
-export async function suggestedChain(): Promise<"solana" | "starknet" | null> {
+export async function suggestedChain(): Promise<"solana" | "starknet" | "xlayer" | null> {
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     const raw = tabs[0]?.url;
@@ -975,7 +975,7 @@ export async function suggestedChain(): Promise<"solana" | "starknet" | null> {
   }
 }
 
-export async function rememberChain(origin: string, chain: "solana" | "starknet") {
+export async function rememberChain(origin: string, chain: "solana" | "starknet" | "xlayer") {
   const map = { ...((await store.getLocal("dappChains")) ?? {}), [origin]: chain };
   await store.setLocal("dappChains", map);
 }

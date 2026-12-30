@@ -59,8 +59,9 @@ export function argentStarkKeyFromSecret(secretHex: string, index = 0) {
   return starkKeyFromMaster(hexToBytes(h), index);
 }
 
-export function ethereumPrivateKey(seed: Uint8Array): string {
-  const node = HDKey.fromMasterSeed(seed).derive("m/44'/60'/0'/0/0");
+export function ethereumPrivateKey(seed: Uint8Array, index = 0): string {
+  if (!Number.isInteger(index) || index < 0 || index >= 2 ** 31) throw new Error("bad account index");
+  const node = HDKey.fromMasterSeed(seed).derive(`m/44'/60'/0'/0/${index}`);
   if (!node.privateKey) throw new Error("BIP32 derivation produced no private key");
   return "0x" + bytesToHex(node.privateKey);
 }

@@ -12,6 +12,9 @@ import { isImportedAccount } from "../shared/types.js";
 import { isVaultDomain, b58decode } from "../shared/solana-vault.js";
 import { isJupiterHost } from "../shared/solana-swap.js";
 import { PROTECT_HASH, isOwnSite } from "../shared/site.js";
+import * as xlayer from "./xlayer.js";
+import { XLAYER_CHAIN_ID_HEX } from "../shared/xlayer-net.js";
+import { addChainResult, switchChainResult } from "../shared/xlayer-provider.js";
 
 // Wallet API error codes (starknet-io/types-js).
 export const ERR = {
@@ -92,8 +95,8 @@ chrome.windows.onRemoved.addListener((windowId) => {
  */
 export async function confirmConnect(id: string, accountId: unknown) {
   const req = pending.get(id)?.req;
-  if (!req || (req.kind !== "connect" && req.kind !== "solanaConnect")) throw new Error("no such request");
-  if (req.kind === "solanaConnect") {
+  if (!req || (req.kind !== "connect" && req.kind !== "solanaConnect" && req.kind !== "xlayerConnect")) throw new Error("no such request");
+  if (req.kind === "solanaConnect" || req.kind === "xlayerConnect") {
     const accounts = await store.getAccounts();
     const selectedId = (await store.getLocal("selectedId")) ?? accounts[0]?.id;
     const sel = accounts.find((a) => a.id === selectedId);
@@ -444,6 +447,68 @@ export async function handleRequest(origin: string, type: string, params: any): 
         send,
       });
     }
+
+    case "eth_chainId":
+      return XLAYER_CHAIN_ID_HEX;
+    case "net_version":
+      return "196";
+    case "wallet_switchEthereumChain": {
+      const result = switchChainResult(params?.chainId ?? params?.[0]?.chainId);
+      if (!result.ok) throw new WalletApiError(result.code, result.message);
+      await solana.rememberChain(origin, "xlayer");
+      return null;
+    }
+    case "wallet_addEthereumChain": {
+      const row = Array.isArray(params) ? params[0] : params;
+      const result = addChainResult(row);
+      if (!result.ok) throw new WalletApiError(result.code, result.message);
+      return null;
+    }
+    case "eth_accounts": {
+      if (!(await hasGrant(origin)) || !(await wallet.isUnlocked())) return [];
+      const acc = await selectedAccount();
+      if (!acc || isImportedAccount(acc)) return [];
+      return [await xlayer.xlayerAddress(acc.keyIndex)];
+    }
+    case "eth_requestAccounts": {
+      await solana.rememberChain(origin, "xlayer");
+      const acc = await selectedAccount();
+      if (!acc) throw new WalletApiError(ERR.UNKNOWN_ERROR, "create an account in the wallet first");
+      if (isImportedAccount(acc)) throw new WalletApiError(ERR.USER_REFUSED_OP, "this imported account is Solana only");
+      const address = await xlayer.xlayerAddress(acc.keyIndex);
+      if (!(await hasGrant(origin))) {
+        const shown = await askUser<string>({ id: newId(), origin, kind: "xlayerConnect", accountId: acc.id, address });
+        if (shown !== acc.id) throw new WalletApiError(ERR.USER_REFUSED_OP, "the account selected in the wallet changed while the request was open: connect again");
+        await grant(origin, address);
+      }
+      return [address];
+    }
+    case "personal_sign":
+    case "eth_sign": {
+      if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
+      const acc = await selectedAccount();
+      if (!acc || isImportedAccount(acc)) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no X Layer account");
+      const message = String(type === "personal_sign" ? (params?.[0] ?? params?.message ?? "") : (params?.[1] ?? ""));
+      const address = await xlayer.xlayerAddress(acc.keyIndex);
+      return askUser<string>({ id: newId(), origin, kind: "xlayerMessage", accountId: acc.id, message, address });
+    }
+    case "eth_sendTransaction": {
+      if (!(await hasGrant(origin))) throw new WalletApiError(ERR.USER_REFUSED_OP, "not connected");
+      if (!(await wallet.isUnlocked())) throw new WalletApiError(ERR.UNKNOWN_ERROR, "locked");
+      const acc = await selectedAccount();
+      if (!acc || isImportedAccount(acc)) throw new WalletApiError(ERR.UNKNOWN_ERROR, "no X Layer account");
+      const tx = (Array.isArray(params) ? params[0] : params) ?? {};
+      const preview = await xlayer.prepareDappTx(acc.keyIndex, acc.id, tx);
+      return askUser<string>({ id: newId(), origin, kind: "xlayerTx", accountId: acc.id, address: preview.address, holdId: preview.holdId, lines: preview.lines });
+    }
+    case "eth_call":
+    case "eth_getBalance":
+    case "eth_blockNumber":
+    case "eth_gasPrice":
+    case "eth_estimateGas":
+    case "eth_getTransactionReceipt":
+    case "eth_getTransactionByHash":
+      return xlayer.xlayerRpc(type, Array.isArray(params) ? params : []);
 
     default:
       throw new WalletApiError(ERR.UNKNOWN_ERROR, `method ${type} is not supported`);

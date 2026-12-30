@@ -9,6 +9,7 @@ const FILTERS: { id: ActivityFilter; label: string; icon: IconName }[] = [
   { id: "all", label: "All", icon: "chainAll" },
   { id: "solana", label: "Solana", icon: "chainSolana" },
   { id: "starknet", label: "Starknet", icon: "chainStarknet" },
+  { id: "xlayer", label: "X Layer", icon: "chainXLayer" },
 ];
 
 export function PopupTabs({ tab, onHome, onActivity }: { tab: "home" | "activity"; onHome: () => void; onActivity: () => void }) {
@@ -35,7 +36,7 @@ function Row({ item }: { item: ActivityItem }) {
           </span>
           <small>
             {item.summary ? `${item.summary} · ` : ""}
-            {item.when || (item.chain === "solana" ? "Solana" : "Starknet")}
+            {item.when || (item.chain === "solana" ? "Solana" : item.chain === "xlayer" ? "X Layer" : "Starknet")}
           </small>
           <span class="activity-row__badges">
             {item.badge
@@ -104,7 +105,7 @@ export function ActivityScreen({
         <div class="empty">
           <span class="empty__icon"><Icon name="history" size={22} /></span>
           <strong>No activity yet</strong>
-          <p>{solanaOnly ? "Sends, swaps, and incoming transfers from this Solana account show up here." : "Sends, swaps, protects, and incoming transfers from Solana and Starknet show up here."}</p>
+          <p>{solanaOnly ? "Sends, swaps, and incoming transfers from this Solana account show up here." : "Sends, swaps, protects, and incoming transfers from Solana, Starknet, and X Layer show up here."}</p>
         </div>
       )}
       {!!items.length && (

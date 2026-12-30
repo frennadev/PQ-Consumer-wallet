@@ -489,6 +489,41 @@ if (typeof XMLHttpRequest !== "undefined") {
   };
 }
 
+// EIP-1193 provider for X Layer. Starknet stays on window.starknet_*; this object only speaks Ethereum JSON-RPC for chain 196.
+const ethListeners: Record<string, Set<Handler>> = { accountsChanged: new Set(), chainChanged: new Set(), connect: new Set(), disconnect: new Set() };
+let ethAccounts: string[] = [];
+const ethereum = {
+  isAetherBase: true,
+  chainId: "0xc4",
+  networkVersion: "196",
+  selectedAddress: null as string | null,
+  request: async ({ method, params }: { method: string; params?: unknown }) => {
+    const result = await request({ type: method, params });
+    if (method === "eth_requestAccounts" || method === "eth_accounts") {
+      ethAccounts = Array.isArray(result) ? result.map(String) : [];
+      ethereum.selectedAddress = ethAccounts[0] ?? null;
+    }
+    return result;
+  },
+  on(event: string, handler: Handler) { (ethListeners[event] ??= new Set()).add(handler); },
+  removeListener(event: string, handler: Handler) { ethListeners[event]?.delete(handler); },
+  enable() { return ethereum.request({ method: "eth_requestAccounts" }); },
+};
+if (!(window as any).ethereum) {
+  Object.defineProperty(window, "ethereum", { value: ethereum, configurable: true });
+}
+window.dispatchEvent(new Event("ethereum#initialized"));
+const announce = () => {
+  window.dispatchEvent(new CustomEvent("eip6963:announceProvider", {
+    detail: Object.freeze({
+      info: Object.freeze({ uuid: "aetherbase-xlayer", name: WALLET_NAME, icon: ICON, rdns: "app.aetherbase" }),
+      provider: ethereum,
+    }),
+  }));
+};
+window.addEventListener("eip6963:requestProvider", announce);
+announce();
+
 const registerWith = (api: { register?: (w: unknown) => unknown } | undefined) => {
   try { api?.register?.(standardWallet); } catch { /* app error */ }
   try { api?.register?.(solanaWallet); } catch { /* app error */ }

@@ -27,8 +27,10 @@ import {
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, isImportedAccount, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
 import { MoveImportedToVault } from "./import-solana.js";
+import { XLayerReceive, XLayerSend, XLayerSwap, type XLayerOverview } from "./xlayer.js";
+import { xlayerExplorerAddress, xlayerExplorerToken } from "../shared/xlayer-net.js";
 
-export type ChainView = "all" | "solana" | "starknet";
+export type ChainView = "all" | "solana" | "starknet" | "xlayer";
 
 export interface SolanaPreview {
   cluster: string;
@@ -50,6 +52,7 @@ const CHAINS: [ChainView, string, IconName][] = [
   ["all", "All", "chainAll"],
   ["solana", "Solana", "chainSolana"],
   ["starknet", "Starknet", "chainStarknet"],
+  ["xlayer", "X Layer", "chainXLayer"],
 ];
 
 export function ChainSwitcher({ view, onChange, solanaOnly = false }: { view: ChainView; onChange: (v: ChainView) => void; solanaOnly?: boolean }) {
@@ -177,6 +180,8 @@ function assetNote(asset: PortfolioAsset, clusterLabel: string, testnet: boolean
     if (isZeroRaw(asset.raw)) return "Empty · close to reclaim rent";
     return shortAddr(asset.address);
   }
+  if (asset.chain === "xlayer" && asset.symbol === "OKB") return "Pays network fees";
+  if (asset.chain === "xlayer") return "X Layer";
   if (asset.symbol === "STRK") return "Pays network fees";
   if (asset.symbol === "ETH") return "Ether on Starknet";
   return asset.note && asset.note !== asset.symbol ? asset.note : "Starknet";
@@ -631,6 +636,8 @@ function SolanaVaultHome({
   onImportClosed?: () => void;
 }) {
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
+  const [xlayer, setXlayer] = useState<XLayerOverview | null>(null);
+  const [xlayerScreen, setXlayerScreen] = useState<"send" | "swap" | "receive" | null>(null);
   const [activity, setActivity] = useState<SolanaActivity[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
@@ -667,6 +674,9 @@ function SolanaVaultHome({
   useEffect(() => {
     let live = true;
     setRefreshing(true);
+    if (!imported && selected?.id) {
+      rpc<XLayerOverview>("xlayerOverview", { index, accountId: selected.id }).then((row) => { if (live) setXlayer(row); }).catch(() => { if (live) setXlayer({ chainId: 196, label: "X Layer", address: "", okb: "0", tokens: [], hidden: [], error: "Could not reach X Layer." }); });
+    }
     rpc<SolanaOverview>("solanaOverview", { index, accountId: selected?.id ?? "" }).then((o) => {
       if (!live) return;
       if (o.unreadable) {
@@ -731,7 +741,11 @@ function SolanaVaultHome({
     tokens: overview?.tokens ?? [],
     refresh,
     filter: view,
+    xlayer: imported ? null : { phase: !xlayer ? "loading" : xlayer.error && !xlayer.address ? "error" : "ready", okb: xlayer?.okb ?? "0", tokens: xlayer?.tokens ?? [] },
   });
+  if (xlayerScreen === "send" && selected) return <XLayerSend index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
+  if (xlayerScreen === "swap" && selected) return <XLayerSwap index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
+  if (xlayerScreen === "receive" && xlayer?.address) return <XLayerReceive address={xlayer.address} onBack={() => setXlayerScreen(null)} />;
   if (sendMint !== null) {
     return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
   }
@@ -846,9 +860,10 @@ function SolanaVaultHome({
       />
     );
   }
-  const showSol = view !== "starknet";
+  const showSol = view !== "starknet" && view !== "xlayer";
   const solAmount = overview ? (overview.error || overview.unreadable ? "—" : solText(overview.sol)) : "";
   const openHolding = (asset: PortfolioAsset) => {
+    if (asset.chain === "xlayer") { setXlayerScreen("send"); return; }
     if (asset.chain === "solana" && (!overview || overview.unreadable)) return;
     setHeld({
       id: asset.chain === "starknet" ? (asset.native ? asset.symbol : asset.address) : asset.symbol,
@@ -862,7 +877,7 @@ function SolanaVaultHome({
       native: asset.native,
     });
   };
-  const addr = view === "starknet" && selected ? padAddress(selected.address) : overview?.address;
+  const addr = view === "xlayer" ? xlayer?.address : view === "starknet" && selected ? padAddress(selected.address) : overview?.address;
   const vaultMissing = !imported && showSol && !!overview && !overview.exists && !overview.error && !overview.unreadable;
   const vaultReady = !imported && !!overview?.exists;
   const heroLights: Lights = imported ? "none" : view === "starknet" ? (selected ? lightsOf(selected) : "none") : vaultReady ? "two" : "none";
@@ -936,11 +951,35 @@ function SolanaVaultHome({
         testnetHero={solanaNetwork === "testnet" ? { amount: solAmount || "—", unit: "SOL", label: `${cluster} · testnet` } : null}
         address={addr ? (
           <span class="sky__addr">
-            <a href={view === "starknet" ? EXPLORER_CONTRACT + addr : solscanAccount(cluster, addr)} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(addr)}</code></a>
+            <a href={view === "xlayer" ? xlayerExplorerAddress(addr) : view === "starknet" ? EXPLORER_CONTRACT + addr : solscanAccount(cluster, addr)} target="_blank" rel="noreferrer" title="Open in explorer"><code>{shortAddr(addr)}</code></a>
             <Copy text={addr} bare />
           </span>
         ) : null}
       />
+      {view === "xlayer" && xlayer && (
+        <nav class="tiles tiles--4" aria-label="X Layer actions">
+          <button type="button" class="tile tile--primary" onClick={() => setXlayerScreen("send")}>
+            <span class="tile__icon"><Icon name="send" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Send</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => setXlayerScreen("receive")}>
+            <span class="tile__icon"><Icon name="receive" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Receive</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => setXlayerScreen("swap")}>
+            <span class="tile__icon"><Icon name="swap" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Swap</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => onActivity?.()}>
+            <span class="tile__icon"><Icon name="history" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Activity</span></span>
+          </button>
+        </nav>
+      )}
+      {view === "xlayer" && xlayer?.hidden?.length ? <p class="muted small">Hidden · unverified ({xlayer.hidden.length}). Often spam. Not counted in the total.</p> : null}
+      {view === "xlayer" && (
+        <p class="muted small">This X Layer account uses its usual key. Network fees are paid in OKB.</p>
+      )}
       {showSol && overview && (
         <nav class="tiles tiles--4" aria-label="Actions">
           <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
@@ -1036,8 +1075,8 @@ function SolanaVaultHome({
             note={assetNote(asset, cluster, solanaNetwork === "testnet")}
             amount={holdingText(asset)}
             usd={asset.usd != null && asset.usd > 0 ? fmtUsd(asset.usd) : asset.chain === "solana" ? holdingUsdLabel(asset, portfolio.totals.solana) : null}
-            chain={asset.chain === "solana" ? "chainSolana" : "chainStarknet"}
-            chainLabel={asset.chain === "solana" ? "Solana" : "Starknet"}
+            chain={asset.chain === "solana" ? "chainSolana" : asset.chain === "xlayer" ? "chainXLayer" : "chainStarknet"}
+            chainLabel={asset.chain === "solana" ? "Solana" : asset.chain === "xlayer" ? "X Layer" : "Starknet"}
             onOpen={() => openHolding(asset)}
           />
         ))}
