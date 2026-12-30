@@ -107,7 +107,7 @@ function App() {
     if (!state?.unlocked) return;
     rpc<{ chain?: ChainView } | null>("suggestedChain").then((s) => {
       if (location.hash === PROTECT_HASH) return;
-      if (s?.chain === "solana" || s?.chain === "starknet") setChainView(s.chain);
+      if (s?.chain === "solana" || s?.chain === "starknet" || s?.chain === "xlayer") setChainView(s.chain);
     }).catch(() => {});
   }, [state?.unlocked]);
   // Keep balances current while the home screen is open (the web preview page stays open for

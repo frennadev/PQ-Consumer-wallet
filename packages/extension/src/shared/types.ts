@@ -142,7 +142,7 @@ export interface PublicState {
   settings: Settings;
   connections: string[];
   /** Which chain each connected site last used. Absent entries are Starknet. */
-  connectionChains?: Record<string, "solana" | "starknet">;
+  connectionChains?: Record<string, "solana" | "starknet" | "xlayer">;
   /** False when this wallet was started from a private key and has no recovery words. */
   hasWords?: boolean;
 }
@@ -158,7 +158,10 @@ export type ApprovalRequest =
   | { id: string; origin: string; kind: "signTypedData"; typedData: unknown; accountId: string }
   | { id: string; origin: string; kind: "solanaConnect"; accountId: string; vault?: string }
   | { id: string; origin: string; kind: "solanaMessage"; accountId: string; keyIndex: number; message: string; vault?: string }
-  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string; holdId?: string; send?: boolean; vault?: string; lines?: { label: string; value: string }[]; transactions?: string[] };
+  | { id: string; origin: string; kind: "solanaTx"; accountId: string; note: string; holdId?: string; send?: boolean; vault?: string; lines?: { label: string; value: string }[]; transactions?: string[] }
+  | { id: string; origin: string; kind: "xlayerConnect"; accountId: string; address: string }
+  | { id: string; origin: string; kind: "xlayerMessage"; accountId: string; message: string; address: string }
+  | { id: string; origin: string; kind: "xlayerTx"; accountId: string; address: string; holdId: string; lines: { label: string; value: string }[] };
 
 export const MIGRATION_STEPS = ["Check the account", "Send upgrade + migrate", "Read keys back from chain", "Hybrid test transfer"] as const;
 

@@ -15,6 +15,7 @@ import * as solana from "./solana.js";
 import * as edgenet from "./edgenet.js";
 import * as vector from "./vector.js";
 import * as activity from "./activity.js";
+import * as xlayer from "./xlayer.js";
 import * as imported from "./imported.js";
 import { isImportedAccount } from "../shared/types.js";
 
@@ -232,6 +233,17 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return s;
   },
   disconnect: ({ origin }) => dapp.disconnect(origin),
+  xlayerOverview: ({ index, accountId }) => xlayer.xlayerOverview(Number(index) || 0, String(accountId ?? "")),
+  xlayerPrepareSend: ({ index, accountId, token, to, amountRaw }) => xlayer.prepareSend(Number(index) || 0, String(accountId ?? ""), String(token ?? ""), String(to ?? ""), String(amountRaw ?? "0")),
+  xlayerQuote: ({ accountId, index, tokenIn, tokenOut, amountRaw, slippageBps }) => xlayer.quoteSwap(String(accountId ?? ""), Number(index) || 0, String(tokenIn ?? ""), String(tokenOut ?? ""), String(amountRaw ?? "0"), Number(slippageBps) || 50),
+  xlayerPrepareSwap: ({ index, accountId, tokenIn, tokenOut, amountRaw, slippageBps, quote }) => xlayer.prepareSwap(Number(index) || 0, String(accountId ?? ""), String(tokenIn ?? ""), String(tokenOut ?? ""), String(amountRaw ?? "0"), Number(slippageBps) || 50, quote),
+  xlayerSend: ({ holdId }) => xlayer.sendHeld(String(holdId ?? "")),
+  xlayerDrop: ({ holdId }) => { xlayer.dropHeld(String(holdId ?? "")); },
+  xlayerTrending: () => xlayer.trending(),
+  xlayerLookup: ({ address }) => xlayer.lookupToken(String(address ?? "")),
+  xlayerChart: ({ address }) => xlayer.tokenChart(String(address ?? "")),
+  xlayerActivity: ({ accountId, index }) => xlayer.listActivity(String(accountId ?? ""), Number(index) || 0),
+  xlayerAddToken: ({ accountId, address }) => xlayer.addWatchedToken(String(accountId ?? ""), String(address ?? "")),
   solanaOverview: async ({ index, accountId }) => {
     if (await imported.importedAccount(String(accountId ?? ""))) return imported.importedOverview(String(accountId ?? ""));
     return solana.solanaOverview(Number(index) || 0, String(accountId ?? ""));
@@ -294,7 +306,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     if (await imported.importedAccount(String(accountId ?? ""))) return imported.importedHistory(String(accountId ?? ""));
     return solana.vaultHistory(String(accountId ?? ""), Number(index) || 0);
   },
-  activityFeed: ({ accountId, index, filter }) => activity.activityFeed(String(accountId ?? ""), Number(index) || 0, filter === "solana" || filter === "starknet" ? filter : "all"),
+  activityFeed: ({ accountId, index, filter }) => activity.activityFeed(String(accountId ?? ""), Number(index) || 0, filter === "solana" || filter === "starknet" || filter === "xlayer" ? filter : "all"),
   solanaCloseToken: ({ accountId, index, mint }) => solana.prepareCloseToken(Number(index) || 0, String(accountId ?? ""), String(mint ?? "")),
   solanaMarket: ({ mints }) => solana.solanaMarket(Array.isArray(mints) ? mints.map(String) : []),
   solanaChart: ({ mint }) => solana.tokenChart(String(mint ?? "")),
@@ -338,6 +350,15 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     const req = dapp.getApproval(id);
     if (!req) throw new Error("no such request");
     if (req.kind === "connect" || req.kind === "solanaConnect") await dapp.confirmConnect(id, accountId);
+    else if (req.kind === "xlayerConnect") await dapp.confirmConnect(id, accountId);
+    else if (req.kind === "xlayerMessage") {
+      const sig = await xlayer.signDappMessage((await wallet.getAccount(req.accountId)).keyIndex, req.message);
+      dapp.settleApproval(id, true, sig);
+    }
+    else if (req.kind === "xlayerTx") {
+      const hash = await xlayer.sendHeld(req.holdId);
+      dapp.settleApproval(id, true, hash);
+    }
     else if (req.kind === "solanaMessage") {
       const raw = Uint8Array.from(atob(req.message), (c) => c.charCodeAt(0));
       const sig = (await imported.importedAccount(req.accountId))

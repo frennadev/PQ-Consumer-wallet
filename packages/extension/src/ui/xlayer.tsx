@@ -1,0 +1,287 @@
+// X Layer home actions, send, receive, and swap. Glass Lattice classes match Solana.
+import { useEffect, useRef, useState } from "preact/hooks";
+import { AddressQr, Btn, Copy, Err, Header, Skeleton, TokenLogo } from "./components.js";
+import { Icon } from "./icons.js";
+import { rpc } from "./rpc.js";
+import { formatUnits, shortAddr } from "../shared/format.js";
+import { displayedSwapFee } from "../shared/solana-swap.js";
+import { HOLDER_COPY } from "../../../relayer/src/tiers.js";
+import { OKB_NATIVE, OKB_SYMBOL, xlayerExplorerTx } from "../shared/xlayer-net.js";
+import type { SwapQuote } from "../shared/xlayer-swap.js";
+
+export interface XLayerHolding {
+  address: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  balance: string;
+  native?: boolean;
+  verified?: boolean;
+  watched?: boolean;
+  usd?: number;
+  change24h?: number;
+}
+export interface XLayerOverview {
+  chainId: number;
+  label: string;
+  address: string;
+  okb: string;
+  tokens: XLayerHolding[];
+  hidden: XLayerHolding[];
+  error?: string;
+}
+export interface XLayerPreview {
+  holdId: string;
+  chain: string;
+  address: string;
+  lines: { label: string; value: string }[];
+  feeOkb: string;
+}
+
+function amountText(raw: string, decimals: number): string {
+  try { return formatUnits(raw, decimals, Math.min(decimals, 6)); } catch { return "—"; }
+}
+
+export function XLayerPreviewCard({ preview, onBack, onDone, onRefresh }: {
+  preview: XLayerPreview;
+  onBack: () => void;
+  onDone: () => void;
+  onRefresh?: () => void;
+}) {
+  const [err, setErr] = useState<string | null>(null);
+  const [hash, setHash] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const confirm = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const sent = await rpc<string>("xlayerSend", { holdId: preview.holdId });
+      setHash(sent);
+      onRefresh?.();
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  if (hash) {
+    return (
+      <main>
+        <Header title="Sent" onBack={onDone} />
+        <section class="result">
+          <h2 class="result__title">Submitted</h2>
+          <p class="muted small">Waiting for X Layer.</p>
+          <span class="addr-cell"><code title={hash}>{shortAddr(hash)}</code><Copy text={hash} bare /></span>
+          <a class="btn ghost" href={xlayerExplorerTx(hash)} target="_blank" rel="noreferrer">View on explorer<Icon name="external" size={14} /></a>
+          <Btn onClick={onDone}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
+  return (
+    <main class="review-screen">
+      <Header title="Review" onBack={() => { rpc("xlayerDrop", { holdId: preview.holdId }); onBack(); }} right={<span class="preview__cluster">X Layer</span>} />
+      <section class="preview">
+        {preview.lines.map((line) => (
+          <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
+        ))}
+      </section>
+      <p class="muted small">This X Layer account signs with its usual key. Network fees are paid in OKB.</p>
+      <Err msg={err} />
+      <div class="action-bar">
+        <Btn kind="ghost" onClick={() => { rpc("xlayerDrop", { holdId: preview.holdId }); onBack(); }}>Cancel</Btn>
+        <Btn disabled={busy} onClick={confirm}>Confirm</Btn>
+      </div>
+    </main>
+  );
+}
+
+export function XLayerReceive({ address, onBack }: { address: string; onBack: () => void }) {
+  return (
+    <main>
+      <Header title="Receive" onBack={onBack} />
+      <section class="stack receive">
+        <div class="receive__plate">
+          <AddressQr value={address} />
+          <div class="receive__who"><strong>X Layer</strong><span class="badge">OKB</span></div>
+        </div>
+        <code class="addr-full" aria-label={address}>{address}</code>
+        <Copy text={address} label="Copy address" />
+        <p class="notice"><Icon name="info" size={16} /><span>Only send tokens on <b>X Layer</b> to this address.</span></p>
+      </section>
+    </main>
+  );
+}
+
+export function XLayerSend({ index, accountId, initialToken = OKB_NATIVE, onBack, onRefresh }: {
+  index: number; accountId: string; initialToken?: string; onBack: () => void; onRefresh?: () => void;
+}) {
+  const [overview, setOverview] = useState<XLayerOverview | null>(null);
+  const [token, setToken] = useState(initialToken);
+  const [to, setTo] = useState("");
+  const [amount, setAmount] = useState("");
+  const [preview, setPreview] = useState<XLayerPreview | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    rpc<XLayerOverview>("xlayerOverview", { index, accountId }).then(setOverview).catch((e) => setErr(e instanceof Error ? e.message : String(e)));
+  }, [index, accountId]);
+  const selected = overview?.tokens.find((row) => row.address.toLowerCase() === token.toLowerCase()) ?? overview?.tokens[0];
+  const review = async () => {
+    if (!selected) return;
+    setErr(null);
+    try {
+      const raw = parseUnitsSafe(amount, selected.decimals);
+      setPreview(await rpc<XLayerPreview>("xlayerPrepareSend", { index, accountId, token: selected.native ? "OKB" : selected.address, to, amountRaw: raw }));
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
+  if (preview) return <XLayerPreviewCard preview={preview} onBack={() => setPreview(null)} onDone={onBack} onRefresh={onRefresh} />;
+  return (
+    <main>
+      <Header title="Send" onBack={onBack} />
+      <section class="stack">
+        <label class="label" for="xl-token">Token</label>
+        <select id="xl-token" class="field" value={selected?.address ?? OKB_NATIVE} onChange={(e) => setToken((e.target as HTMLSelectElement).value)}>
+          {(overview?.tokens ?? []).map((row) => <option key={row.address} value={row.address}>{row.symbol} · {amountText(row.balance, row.decimals)}</option>)}
+        </select>
+        <label class="label" for="xl-to">To</label>
+        <input id="xl-to" class="field input--mono" value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} placeholder="0x…" />
+        <label class="label" for="xl-amt">Amount</label>
+        <input id="xl-amt" class="field" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} />
+        <Err msg={err} />
+        <Btn disabled={!overview || !to || !amount} onClick={review}>Review</Btn>
+      </section>
+    </main>
+  );
+}
+
+function parseUnitsSafe(amount: string, decimals: number): string {
+  const text = amount.trim();
+  if (!/^\d+(\.\d+)?$/.test(text)) throw new Error("Enter a number like 1.5");
+  const [w, f = ""] = text.split(".");
+  if (f.length > decimals) throw new Error(`Use at most ${decimals} decimal places.`);
+  return (BigInt(w) * 10n ** BigInt(decimals) + BigInt((f + "0".repeat(decimals)).slice(0, decimals) || "0")).toString();
+}
+
+export function XLayerSwap({ index, accountId, onBack, onRefresh }: { index: number; accountId: string; onBack: () => void; onRefresh?: () => void }) {
+  const [overview, setOverview] = useState<XLayerOverview | null>(null);
+  const [pay, setPay] = useState(OKB_NATIVE);
+  const [receive, setReceive] = useState("");
+  const [amount, setAmount] = useState("");
+  const [slip, setSlip] = useState(50);
+  const [quote, setQuote] = useState<SwapQuote | null>(null);
+  const [preview, setPreview] = useState<XLayerPreview | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [quoting, setQuoting] = useState(false);
+  const [trending, setTrending] = useState<{ address: string; symbol: string; name: string }[]>([]);
+  const [paste, setPaste] = useState("");
+  const gen = useRef(0);
+  useEffect(() => {
+    rpc<XLayerOverview>("xlayerOverview", { index, accountId }).then(setOverview).catch(() => {});
+    rpc<{ address: string; symbol: string; name: string }[]>("xlayerTrending").then(setTrending).catch(() => {});
+  }, [index, accountId]);
+  const payToken = overview?.tokens.find((row) => row.address.toLowerCase() === pay.toLowerCase())
+    ?? { address: pay || OKB_NATIVE, symbol: pay === OKB_NATIVE || !pay ? "OKB" : "Token", name: "OKB", decimals: 18, balance: overview?.okb ?? "0", native: !pay || pay === OKB_NATIVE };
+  const receiveDecimals = receive && receive.toLowerCase() !== OKB_NATIVE ? 18 : 18;
+  useEffect(() => {
+    setQuote(null);
+    if (!payToken || !receive || !amount) return;
+    let raw: string;
+    try { raw = parseUnitsSafe(amount, payToken.decimals); } catch { return; }
+    const id = ++gen.current;
+    const timer = setTimeout(() => {
+      setQuoting(true); setErr(null);
+      rpc<SwapQuote>("xlayerQuote", { accountId, index, tokenIn: payToken.native ? "OKB" : payToken.address, tokenOut: receive === OKB_NATIVE ? "OKB" : receive, amountRaw: raw, slippageBps: slip })
+        .then((row) => { if (id === gen.current) setQuote(row); })
+        .catch((e) => { if (id === gen.current) setErr(e instanceof Error ? e.message : String(e)); })
+        .finally(() => { if (id === gen.current) setQuoting(false); });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [amount, pay, receive, slip, payToken?.decimals, accountId, index]);
+  const review = async () => {
+    if (!quote || !payToken) return;
+    setErr(null);
+    try {
+      const raw = parseUnitsSafe(amount, payToken.decimals);
+      setPreview(await rpc<XLayerPreview>("xlayerPrepareSwap", { index, accountId, tokenIn: payToken.native ? "OKB" : payToken.address, tokenOut: receive === OKB_NATIVE ? "OKB" : receive, amountRaw: raw, slippageBps: slip, quote }));
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
+  if (preview) {
+    return <XLayerPreviewCard preview={preview} onBack={() => setPreview(null)} onDone={() => {
+      if (quote?.needsApprove) { setPreview(null); setQuote({ ...quote, needsApprove: false }); onRefresh?.(); }
+      else { onRefresh?.(); onBack(); }
+    }} onRefresh={onRefresh} />;
+  }
+  const fee = quote ? displayedSwapFee(quote.actionsFree, quote.actionsFree ? null : { amount: quote.feeAmount, decimals: payToken?.decimals ?? 18, symbol: payToken?.symbol ?? OKB_SYMBOL, bps: quote.feeBps }) : null;
+  const impact = Number(quote?.priceImpactPct ?? 0);
+  return (
+    <main class="swap-screen">
+      <Header title="Swap" onBack={onBack} />
+      <div class="swap-scroll">
+        <div class="swp">
+          <section class="swp__card">
+            <div class="swp__top"><label class="swp__label" for="xl-swap">You pay</label><span class="swp__bal">{payToken ? `Balance ${amountText(payToken.balance, payToken.decimals)}` : <Skeleton w="6ch" />}</span></div>
+            <div class="swp__row">
+              <input id="xl-swap" class="swp__amount" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
+              <select class="field" value={pay} onChange={(e) => setPay((e.target as HTMLSelectElement).value)} aria-label="Token to pay with">
+                {(overview?.tokens?.length ? overview.tokens : [{ address: OKB_NATIVE, symbol: "OKB" }]).map((row) => <option key={row.address} value={row.address}>{row.symbol}</option>)}
+              </select>
+            </div>
+          </section>
+          <section class="swp__card swp__card--get">
+            <div class="swp__top"><span class="swp__label">You receive</span><span class="swp__bal">{quoting ? "Updating…" : ""}</span></div>
+            <div class="swp__row">
+              <output class="swp__amount swp__amount--out">{quote ? amountText(quote.amountOut, receiveDecimals) : "0"}</output>
+              <span class="swp__pick"><TokenLogo t={{ symbol: receive ? receive.slice(0, 4) : "Token" }} size={22} /></span>
+            </div>
+          </section>
+        </div>
+        <label class="label" for="xl-contract">Buy a token by contract</label>
+        <input id="xl-contract" class="field input--mono" value={paste} onInput={(e) => setPaste((e.target as HTMLInputElement).value)} placeholder="0x token contract" />
+        <Btn kind="ghost" onClick={async () => {
+          const address = ((document.getElementById("xl-contract") as HTMLInputElement | null)?.value ?? paste).trim();
+          try {
+            const meta = await rpc<{ address: string }>("xlayerLookup", { address });
+            setReceive(meta.address);
+            setErr(null);
+          } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+        }}>Use this token</Btn>
+        {quote && (
+          <section class="sol-quote swp__facts">
+            <div class="preview__row"><span>Minimum received</span><b>{amountText(quote.minOut, receiveDecimals)}</b></div>
+            <div class="preview__row"><span>Price impact</span><b class={impact >= 5 ? "swp__warn" : ""}>{quote.priceImpactPct}%</b></div>
+            {fee && <div class="preview__row"><span>{fee.label}</span><b>{fee.value}</b></div>}
+            <div class="preview__row"><span>Venue</span><b>{quote.venue}</b></div>
+            {quote.holderTier && !quote.actionsFree && <div class="preview__row"><span>{HOLDER_COPY.yourTier}</span><b>{quote.holderTier}</b></div>}
+            {quote.needsApprove && <p class="muted small">This token needs an approval before the swap. You review the approval first.</p>}
+          </section>
+        )}
+        {impact >= 5 && <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>Price impact is {quote?.priceImpactPct}%. The price moved a lot for this size. Swap less, or wait.</span></p>}
+        {trending.length > 0 && (
+          <section>
+            <h2 class="list-title">Trending</h2>
+            <ul class="assets">
+              {trending.map((row) => (
+                <li class="asset" key={row.address}>
+                  <button type="button" class="asset__name" onClick={() => setReceive(row.address)}><span>{row.symbol}</span><small>{row.name}</small></button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <label class="label">Slippage</label>
+        <div class="segmented" role="radiogroup" aria-label="Slippage">
+          {[10, 50, 100].map((bps) => (
+            <label key={bps} class={slip === bps ? "is-on" : ""}>
+              <input type="radio" name="xl-slip" checked={slip === bps} onChange={() => setSlip(bps)} />
+              {bps / 100}%
+            </label>
+          ))}
+        </div>
+        <Err msg={err} />
+      </div>
+      <div class="swap-dock swap-dock--one">
+        <Btn disabled={!quote || quoting} onClick={review}>{quote?.needsApprove ? "Review approval" : "Review swap"}</Btn>
+      </div>
+    </main>
+  );
+}
+
+export function xlayerHoldings(overview: XLayerOverview | null): XLayerHolding[] {
+  return overview?.tokens ?? [];
+}

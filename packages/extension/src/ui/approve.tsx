@@ -128,14 +128,15 @@ function App() {
   };
   const blocked = gate?.kind === "hold-upgrading" || gate?.kind === "register-keys";
   const solanaKind = req.kind === "solanaConnect" || req.kind === "solanaMessage" || req.kind === "solanaTx";
+  const xlayerKind = req.kind === "xlayerConnect" || req.kind === "xlayerMessage" || req.kind === "xlayerTx";
   const imported = isImportedAccount(selected);
   const vault = (solanaKind && "vault" in req ? req.vault || "" : "") || vaultLookup;
 
   return (
     <main class="approval">
-      <Header title={req.kind === "connect" || req.kind === "solanaConnect" ? "Connect" : req.kind === "invoke" ? "Approve transaction" : req.kind === "solanaTx" ? "Review" : "Sign message"} right={<NetworkBadge />} />
+      <Header title={req.kind === "connect" || req.kind === "solanaConnect" || req.kind === "xlayerConnect" ? "Connect" : req.kind === "invoke" ? "Approve transaction" : req.kind === "solanaTx" || req.kind === "xlayerTx" ? "Review" : "Sign message"} right={<NetworkBadge />} />
       <Origin origin={req.origin} />
-      {selected && !solanaKind && (
+      {selected && !solanaKind && !xlayerKind && (
         <div class="signer">
           <SkyDot seed={selected.address} size={28} />
           <span class="signer__name">{selected.label}<small><code>{shortAddr(selected.address)}</code></small></span>
@@ -149,7 +150,43 @@ function App() {
         </div>
       )}
       {solanaKind && vault && <code class="addr-full" aria-label={vault}>{vault}</code>}
-      {(req.kind === "connect" || req.kind === "solanaConnect") && <GlassArt name="connect" class="approval__art" />}
+      {xlayerKind && "address" in req && (
+        <div class="signer">
+          <span class="signer__name">X Layer<small><code title={req.address}>{shortAddr(req.address)}</code></small></span>
+          <span class="signer__status">X Layer</span>
+        </div>
+      )}
+      {(req.kind === "connect" || req.kind === "solanaConnect" || req.kind === "xlayerConnect") && <GlassArt name="connect" class="approval__art" />}
+      {req.kind === "xlayerConnect" && (
+        <section class="stack">
+          <p class="lede">Let this site see your X Layer address? It can ask you to approve transactions. Nothing moves until you confirm it here.</p>
+          <div class="action-bar">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn onClick={() => approve({ accountId: selected?.id })}>Connect</Btn>
+          </div>
+        </section>
+      )}
+      {req.kind === "xlayerMessage" && (
+        <section class="stack">
+          <p class="lede">This site asks you to sign a message. It does not move funds by itself.</p>
+          <code class="addr-full">{req.message}</code>
+          <div class="action-bar">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn onClick={() => approve()}>Sign</Btn>
+          </div>
+        </section>
+      )}
+      {req.kind === "xlayerTx" && (
+        <section class="stack">
+          <section class="preview">
+            {req.lines.map((line) => <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>)}
+          </section>
+          <div class="action-bar">
+            <Btn kind="ghost" onClick={reject}>Reject</Btn>
+            <Btn onClick={() => approve()}>Confirm</Btn>
+          </div>
+        </section>
+      )}
       {req.kind === "connect" && (
         <section class="stack">
           {canSign ? (

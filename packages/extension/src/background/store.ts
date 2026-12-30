@@ -48,7 +48,11 @@ interface LocalShape {
   /** The post-upgrade test transfer each account sent, so a retry follows it instead of sending another. */
   testTransfers?: Record<string, { hash: string; at: number; address: string }>;
   /** Origin -> the chain that site last spoke. Used to open the wallet on that chain. */
-  dappChains?: Record<string, "solana" | "starknet">;
+  dappChains?: Record<string, "solana" | "starknet" | "xlayer">;
+  /** X Layer token contracts the user added, per account. */
+  xlayerWatched?: Record<string, string[]>;
+  /** X Layer transactions this wallet submitted. */
+  xlayerActivity?: { hash: string; accountId: string; at: number; action: string; summary: string; status: "pending" | "confirmed" | "failed" }[];
   /** Solana vault identity stays put when the signing key rotates. */
   solanaVaults?: Record<string, SolanaVaultRecord>;
   /** Solana sends and swaps this wallet submitted. Newest last, capped by the writer. */

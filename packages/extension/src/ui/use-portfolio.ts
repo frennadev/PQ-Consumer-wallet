@@ -6,7 +6,7 @@ import { WSOL } from "../shared/solana-net.js";
 import { homepagePriceMints } from "../shared/solana-prices.js";
 import { IS_MAINNET, isImportedAccount, type AccountView, type TokenBalance } from "../shared/types.js";
 import {
-  combinePortfolio, solanaHoldings, starknetHoldings, visibleAssets,
+  combinePortfolio, solanaHoldings, starknetHoldings, visibleAssets, xlayerHoldings,
   type ChainNetwork, type ChainPhase, type ChainSnapshot, type PortfolioAsset, type PortfolioFilter, type PortfolioTotals, type PricePhase,
 } from "../shared/portfolio.js";
 
@@ -18,8 +18,9 @@ export function useHomePortfolio(opts: {
   tokens: { mint: string; symbol: string; amount: string; decimals: number }[];
   refresh: number;
   filter: PortfolioFilter;
+  xlayer?: { phase: ChainPhase; okb: string; tokens: { address: string; symbol: string; balance: string; decimals: number; usd?: number; native?: boolean }[] } | null;
 }): { totals: PortfolioTotals; assets: PortfolioAsset[] } {
-  const { account, solanaNetwork, solanaPhase, lamports, tokens, refresh, filter } = opts;
+  const { account, solanaNetwork, solanaPhase, lamports, tokens, refresh, filter, xlayer: xlayerInput } = opts;
   const priceSolana = solanaNetwork === "mainnet" && solanaPhase === "ready";
   const mintKey = homepagePriceMints(WSOL, tokens).join("|");
   const [solPrices, setSolPrices] = useState<{ phase: PricePhase; prices: Record<string, number> | null }>({ phase: "loading", prices: null });
@@ -100,6 +101,14 @@ export function useHomePortfolio(opts: {
         others: mine?.rows ?? [],
       }) : [],
     };
-    return { totals: combinePortfolio(solana, starknet), assets: visibleAssets(solana, starknet, filter) };
-  }, [account, solanaNetwork, solanaPhase, lamports, tokens, filter, solPrices, core, others]);
+    const xlayerPhase = xlayerInput?.phase ?? "loading";
+    const xlayer: ChainSnapshot = {
+      chain: "xlayer",
+      network: "mainnet",
+      phase: xlayerPhase,
+      prices: xlayerPhase === "ready" ? "ready" : xlayerPhase === "error" ? "unavailable" : "loading",
+      assets: xlayerPhase === "ready" && xlayerInput ? xlayerHoldings({ okb: xlayerInput.okb, tokens: xlayerInput.tokens }) : [],
+    };
+    return { totals: combinePortfolio(solana, starknet, xlayer), assets: visibleAssets(solana, starknet, filter, xlayer) };
+  }, [account, solanaNetwork, solanaPhase, lamports, tokens, filter, solPrices, core, others, xlayerInput]);
 }
