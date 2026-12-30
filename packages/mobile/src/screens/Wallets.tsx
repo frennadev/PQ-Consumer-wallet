@@ -1,177 +1,91 @@
 import { useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
-import * as Clipboard from "expo-clipboard";
-import { COPY } from "../copy";
+import { ActivityIndicator, View } from "react-native";
 import { shortAddress } from "../amount";
+import { COPY } from "../copy";
 import { useSession } from "../state/session";
 import { colors, radius } from "../theme";
-import { CheckIcon, CopyIcon, ShieldIcon } from "../ui/icons";
-import { AnimatedBottomSheet, SpringPressable } from "../ui/motion";
-import { PrimaryButton } from "../ui/primitives";
+import { Bead } from "../ui/glass";
+import { haptic } from "../ui/haptics";
+import { Icon } from "../ui/icons";
+import { ImportKey, NO_IMPORT } from "../ui/ImportKey";
+import { Press } from "../ui/motion";
+import { SheetHead, SheetScroll, useBack, useSheetLock } from "../ui/overlay";
+import { Button, Notice, PasswordField, Row } from "../ui/primitives";
+import { T } from "../ui/text";
+import { useCopy } from "../ui/toast";
 
-export function WalletSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+type Mode = "list" | "add" | "create" | "import";
+const TITLE: Record<Mode, string> = { list: "Your wallets", add: "Add a wallet", create: "New wallet", import: "Bring a wallet" };
+
+export function Wallets({ onClose, start = "list" }: { onClose: () => void; start?: Mode }) {
   const session = useSession();
-  const [mode, setMode] = useState<"list" | "create" | "import">("list");
+  const copy = useCopy();
+  const [mode, setMode] = useState<Mode>(start);
   const [password, setPassword] = useState("");
-  const [importText, setImportText] = useState("");
+  const [pick, setPick] = useState(NO_IMPORT);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  const close = () => {
-    setMode("list");
-    setPassword("");
-    setImportText("");
-    setError("");
-    onClose();
-  };
-
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
+  const [busy, setBusy] = useState("");
+  useSheetLock(!!busy);
+  const back = mode === "list" ? undefined : () => { setError(""); setPassword(""); setMode(mode === "add" ? "list" : "add"); };
+  useBack(!!back && !busy, () => back?.());
+  const run = async (tag: string, fn: () => Promise<unknown>) => {
+    setBusy(tag);
     setError("");
     try {
       await fn();
-      close();
+      haptic.confirm();
+      onClose();
     } catch (err) {
+      haptic.reject();
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   };
-
   return (
-    <AnimatedBottomSheet visible={visible} onClose={close}>
-      <Text style={styles.sheetTitle}>{mode === "list" ? "Wallets" : mode === "create" ? COPY.createNewWallet : COPY.importWallet}</Text>
+    <View>
+      <View style={{ marginHorizontal: -20 }}><SheetHead title={TITLE[mode]} onBack={back} /></View>
       {mode === "list" ? (
         <>
-          {session.meta.wallets.map((wallet) => {
-            const active = wallet.id === session.wallet?.id;
-            return (
-              <SpringPressable
-                key={wallet.id}
-                onPress={async () => {
-                  await session.selectWallet(wallet.id);
-                  close();
-                }}
-                style={[styles.walletRow, active && styles.walletOn]}
-              >
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>{wallet.name.slice(0, 2).toUpperCase()}</Text>
+          <SheetScroll style={{ maxHeight: 430 }}>
+            {session.meta.wallets.map((wallet) => {
+              const on = wallet.id === session.wallet?.id;
+              return (
+                <View key={wallet.id} style={{ flexDirection: "row", alignItems: "center", borderRadius: radius.lg, marginBottom: 8, backgroundColor: on ? colors.raised : "transparent", borderWidth: 1, borderColor: on ? colors.lineStrong : colors.line }}>
+                  <Press label={`${wallet.name}${on ? ", in use" : ""}`} state={{ selected: on }} disabled={!!busy} onPress={() => { if (on) onClose(); else void run(wallet.id, () => session.selectWallet(wallet.id)); }} scale={0.98} style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 14, minHeight: 76, paddingLeft: 16 }}>
+                    <Bead seed={wallet.address} size={44} />
+                    <View style={{ flex: 1, gap: 3 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                        <T v="row" numberOfLines={1} style={{ flexShrink: 1 }}>{wallet.name}</T>
+                        {on ? <Icon name="check" size={17} weight={2.8} color={colors.text} /> : null}
+                      </View>
+                      <T v="small">{shortAddress(wallet.address)}  {wallet.kind === "vault" ? "Two keys" : "One key"}</T>
+                    </View>
+                    {busy === wallet.id ? <ActivityIndicator color={colors.text} /> : null}
+                  </Press>
+                  <Press label={`Copy ${wallet.name} address`} onPress={() => copy(wallet.address, "Address copied")} style={{ width: 56, height: 60, alignItems: "center", justifyContent: "center" }}><Icon name="copy" size={20} color={colors.muted} /></Press>
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.walletName}>{wallet.name}</Text>
-                  <Text style={styles.walletAddr}>{shortAddress(wallet.address)}</Text>
-                  <View style={styles.badge}>
-                    <ShieldIcon size={12} color={wallet.kind === "vault" ? colors.amethystSoft : colors.muted} />
-                    <Text style={styles.badgeText}>{wallet.kind === "vault" ? COPY.hybridPqVault : COPY.schemeImported}</Text>
-                  </View>
-                </View>
-                <SpringPressable
-                  onPress={async () => {
-                    await Clipboard.setStringAsync(wallet.address);
-                    setCopiedId(wallet.id);
-                    setTimeout(() => setCopiedId((cur) => (cur === wallet.id ? null : cur)), 1400);
-                  }}
-                  style={styles.copyBtn}
-                  accessibilityLabel={COPY.copyAddress}
-                >
-                  {copiedId === wallet.id ? <CheckIcon /> : <CopyIcon />}
-                </SpringPressable>
-                {active ? (
-                  <View style={styles.check}>
-                    <CheckIcon color={colors.violet} />
-                  </View>
-                ) : null}
-              </SpringPressable>
-            );
-          })}
-          <View style={styles.footer}>
-            <SpringPressable onPress={() => setMode("create")} style={styles.footerBtn}>
-              <Text style={styles.footerText}>{COPY.createNewWallet}</Text>
-            </SpringPressable>
-            <SpringPressable onPress={() => setMode("import")} style={[styles.footerBtn, styles.footerGhost]}>
-              <Text style={styles.footerGhostText}>{COPY.importWallet}</Text>
-            </SpringPressable>
-          </View>
+              );
+            })}
+          </SheetScroll>
+          <Notice>{error}</Notice>
+          <Button style={{ marginTop: 8 }} icon="plus" label="Add a wallet" onPress={() => setMode("add")} />
         </>
-      ) : (
-        <>
-          {mode === "import" ? (
-            <TextInput
-              value={importText}
-              onChangeText={setImportText}
-              placeholder="Recovery words or private key"
-              placeholderTextColor={colors.muted}
-              autoCapitalize="none"
-              multiline
-              style={[styles.input, { height: 88, paddingTop: 12 }]}
-            />
-          ) : null}
-          <TextInput
-            value={password}
-            onChangeText={setPassword}
-            placeholder="Password"
-            placeholderTextColor={colors.muted}
-            secureTextEntry
-            style={styles.input}
-          />
-          {error ? <Text style={styles.error}>{error}</Text> : null}
-          <PrimaryButton
-            label={busy ? "Working…" : mode === "create" ? COPY.createNewWallet : COPY.importWallet}
-            disabled={busy}
-            onPress={() =>
-              run(async () => {
-                if (mode === "create") await session.addWallet(password);
-                else await session.importWallet(password, importText);
-              })
-            }
-          />
-          <SpringPressable onPress={() => setMode("list")} style={{ marginTop: 12 }}>
-            <Text style={styles.close}>Back</Text>
-          </SpringPressable>
-        </>
-      )}
-    </AnimatedBottomSheet>
+      ) : null}
+      {mode === "add" ? (
+        <View>
+          <Row icon="plus" title="Make a new one" sub="Two keys, quantum-safe" onPress={() => setMode("create")} />
+          <Row icon="download" title="Bring one you have" sub="Phantom, Solflare, or a private key" last onPress={() => setMode("import")} />
+        </View>
+      ) : null}
+      {mode === "create" || mode === "import" ? (
+        <SheetScroll style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 12 }}>
+          {mode === "import" ? <ImportKey value={pick} onChange={setPick} /> : null}
+          <PasswordField autoFocus={mode === "create"} value={password} onChangeText={(text) => { setPassword(text); setError(""); }} placeholder="Your password" />
+          <Notice>{error}</Notice>
+          <Button busy={!!busy} disabled={!password || (mode === "import" && !pick.text.trim())} label={mode === "create" ? COPY.createNewWallet : "Bring it in"} onPress={() => void run("add", () => mode === "create" ? session.addWallet(password) : session.importWallet(password, pick.text, undefined, pick.derivation, pick.index))} />
+        </SheetScroll>
+      ) : null}
+    </View>
   );
 }
-
-const styles = StyleSheet.create({
-  sheetTitle: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 12 },
-  walletRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.glass,
-    marginBottom: 8,
-  },
-  walletOn: { borderColor: colors.violetLine, backgroundColor: colors.violetSoft },
-  avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" },
-  avatarText: { color: colors.focus, fontSize: 12, fontWeight: "700" },
-  walletName: { color: colors.text, fontWeight: "700" },
-  walletAddr: { color: colors.muted, fontFamily: "monospace", marginTop: 2, fontSize: 12 },
-  badge: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 4 },
-  badgeText: { color: colors.muted, fontSize: 11, fontWeight: "700" },
-  copyBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" },
-  check: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center" },
-  footer: { gap: 8, marginTop: 8 },
-  footerBtn: { height: 46, borderRadius: radius.md, backgroundColor: colors.primaryBg, alignItems: "center", justifyContent: "center" },
-  footerText: { color: colors.primaryText, fontWeight: "700" },
-  footerGhost: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.lineStrong },
-  footerGhostText: { color: colors.text, fontWeight: "700" },
-  close: { color: colors.focus, textAlign: "center", marginTop: 8, fontWeight: "700" },
-  input: {
-    height: 48,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    color: colors.text,
-    paddingHorizontal: 12,
-    marginBottom: 10,
-  },
-  error: { color: colors.danger, marginBottom: 8 },
-});

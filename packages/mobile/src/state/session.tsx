@@ -1,4 +1,5 @@
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { COPY } from "../copy";
 import { AppState } from "react-native";
 import { keyFromMnemonic, keyFromPrivate, publicFromSecret } from "../../../extension/src/shared/solana-import";
 import { b58encode } from "../../../extension/src/shared/solana-vault";
@@ -45,8 +46,11 @@ interface SessionValue {
   wallet: WalletRecord | null;
   overview: Overview | null;
   holder: HolderView | null;
-  activity: ChainActivity[];
+  /** null until the first read finishes. */
+  activity: ChainActivity[] | null;
   prices: Record<string, number>;
+  /** Prices have been asked for at least once. Until then an unknown value is still loading, not missing. */
+  quoted: boolean;
   changes: Record<string, number>;
   logos: Record<string, string>;
   usd: number | null;
@@ -122,8 +126,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   });
   const [overview, setOverview] = useState<Overview | null>(null);
   const [holder, setHolder] = useState<HolderView | null>(null);
-  const [activity, setActivity] = useState<ChainActivity[]>([]);
+  const [activity, setActivity] = useState<ChainActivity[] | null>(null);
   const [prices, setPrices] = useState<Record<string, number>>({});
+  const [quoted, setQuoted] = useState(false);
   const [changes, setChanges] = useState<Record<string, number>>({});
   const [logos, setLogos] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -140,6 +145,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   metaRef.current = meta;
 
   const wallet = meta.wallets.find((row) => row.id === meta.selectedId) ?? meta.wallets[0] ?? null;
+  /** Which wallet on which network the screen shows. A slow read for another one must never land here. */
+  const scope = `${wallet?.id ?? ""}:${meta.cluster}`;
+  const shown = useRef(scope);
+  shown.current = scope;
+  const reads = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -194,18 +204,40 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const reloadPrefs = async () => {
     if (!wallet) return;
-    setRecents(await listRecents(secureStore, wallet.id));
-    setBook(await listAddressBook(secureStore, wallet.id));
-    setCustomTokens(await listCustomTokens(secureStore, wallet.id));
-    setSites(await listSites(secureStore));
+    const id = wallet.id;
+    const [nextRecents, nextBook, nextTokens, nextSites] = await Promise.all([
+      listRecents(secureStore, id),
+      listAddressBook(secureStore, id),
+      listCustomTokens(secureStore, id),
+      listSites(secureStore),
+    ]);
+    if (shown.current !== scope) return;
+    setRecents(nextRecents);
+    setBook(nextBook);
+    setCustomTokens(nextTokens);
+    setSites(nextSites);
   };
 
+  /** Resolves once balances and prices are on screen. History and the holder tier follow on their own. */
   const refresh = async () => {
     if (!wallet || locked) return;
+    const read = ++reads.current;
+    const current = () => shown.current === scope && reads.current === read;
     setError("");
+    void loadActivity(wallet.address)
+      .then((rows) => { if (current()) setActivity(rows); })
+      .catch(() => { if (current()) setActivity((rows) => rows ?? []); });
+    void reloadPrefs().catch(() => undefined);
+    if (keys && keys.address === wallet.address) void readHolder(keys, current);
     try {
-      const next = wallet.kind === "vault" ? await vaultOverview(wallet.address) : await importedOverview(wallet.address);
-      const extras = await listCustomTokens(secureStore, wallet.id);
+      const [next, extras] = await Promise.all([
+        wallet.kind === "vault" ? vaultOverview(wallet.address) : importedOverview(wallet.address),
+        listCustomTokens(secureStore, wallet.id),
+      ]);
+      if (!current()) return;
+      // A failed read comes back as zero with an error on it. Treat it as unknown: zero would say the money is gone,
+      // and a vault that merely could not be read would look like one that was never set up.
+      if (next.error) throw new Error(next.error);
       for (const token of extras) {
         if (!next.tokens.some((row) => row.mint === token.mint)) {
           next.tokens.push({ mint: token.mint, amount: "0", decimals: token.decimals, symbol: token.symbol, name: token.name });
@@ -219,29 +251,37 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         AETHER_MINT,
         ...next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint)),
       ];
+      void logosFor(next.tokens.map((token) => token.mint)).then((rows) => { if (current()) setLogos(rows); }).catch(() => undefined);
       const quotes = await marketQuotes(mints);
-      setPrices(quotes.prices);
-      setChanges(quotes.changes);
-      setLogos(await logosFor(next.tokens.map((token) => token.mint)));
-      if (wallet.kind === "vault" && keys) {
-        try {
-          setHolder(await fetchHolderStatus(buildHolderProof(keys)));
-        } catch {
-          setHolder(null);
-        }
-      } else {
-        setHolder(null);
+      if (!current()) return;
+      // A failed quote comes back empty. Keep the last prices rather than showing the wallet as worth nothing.
+      if (Object.keys(quotes.prices).length) {
+        setPrices(quotes.prices);
+        setChanges(quotes.changes);
       }
-      setActivity(await loadActivity(wallet.address).catch(() => []));
-      await reloadPrefs();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      if (current()) setError(COPY.offline);
+    } finally {
+      if (current()) setQuoted(true);
+    }
+  };
+
+  const readHolder = async (owner: VaultKeys, current: () => boolean) => {
+    try {
+      const next = await fetchHolderStatus(buildHolderProof(owner));
+      if (current()) setHolder(next);
+    } catch {
+      if (current()) setHolder(null);
     }
   };
 
   useEffect(() => {
+    setOverview(null);
+    setActivity(null);
+    setHolder(null);
+    setError("");
     if (!locked && wallet) void refresh();
-  }, [locked, wallet?.id, meta.cluster]);
+  }, [locked, scope]);
 
   const lock = (idle = false) => {
     if (keys) wipeKeys(keys);
@@ -309,6 +349,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       holder,
       activity,
       prices,
+      quoted,
       changes,
       logos,
       usd: overview ? overviewUsd(overview, prices) : null,
@@ -405,8 +446,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       selectWallet: async (id) => {
         const record = meta.wallets.find((row) => row.id === id);
         if (!record) return;
+        // Keys first: the wallet on screen and the keys that sign for it change together.
+        if (!locked && password) {
+          await yieldToUi();
+          await materialize(record, password);
+        }
         await persist({ ...meta, selectedId: id });
-        if (!locked && password) await materialize(record, password);
       },
       renameWallet: async (id, name) => {
         const label = name.trim().slice(0, 40);
@@ -502,7 +547,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, prices, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
+    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, prices, quoted, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
   );
 
   return createElement(SessionContext.Provider, { value }, children);

@@ -1,451 +1,228 @@
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { View } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
+import { armRecovery, closeVault, nextKeyIndex, recoveryStep, rotateVaultKeys, stageVaultKey } from "../chain/vault-admin";
 import { COPY } from "../copy";
 import { LOCK_CHOICES, minutesLabel } from "../lock";
-import { createVault } from "../chain/vault";
-import { armRecovery, closeVault, nextKeyIndex, recoveryStep, rotateVaultKeys, stageVaultKey } from "../chain/vault-admin";
-import { revokeSite } from "../storage/prefs";
-import { secureStore } from "../storage/secure";
-import { useSession } from "../state/session";
-import { colors, dockPad, radius } from "../theme";
-import { ErrorText, Field, GroupCard, PrimaryButton, Row } from "../ui/primitives";
-import {
-  BookIcon,
-  ClockIcon,
-  FingerprintIcon,
-  GlobeIcon,
-  KeyIcon,
-  LockIcon,
-  NetworkIcon,
-  PencilIcon,
-  PhoneIcon,
-  RelayIcon,
-  ShieldIcon,
-  TrashIcon,
-} from "../ui/icons";
-import { AnimatedBottomSheet } from "../ui/motion";
 import { seekerMwaStatusLabel, seekerSeedVaultStatusLabel } from "../seeker";
 import { captureAndroidBuild } from "../seeker/runtime";
+import { useSession } from "../state/session";
+import { revokeSite } from "../storage/prefs";
+import { secureStore } from "../storage/secure";
+import { colors, radius } from "../theme";
+import { haptic } from "../ui/haptics";
+import { Icon } from "../ui/icons";
+import { Rise } from "../ui/motion";
+import { Sheet, SheetScroll, useSheetLock } from "../ui/overlay";
+import { Button, Chip, Field, Notice, PasswordField, Row, Section, Toggle } from "../ui/primitives";
+import { SiteMark } from "../ui/SiteMark";
+import { SlideToSign } from "../ui/SlideToSign";
+import { T } from "../ui/text";
+import { useCopy, useToast } from "../ui/toast";
+import { AddressBook } from "./AddressBook";
 
-export function Settings({ onBook }: { onBook: () => void }) {
+type Panel = "words" | "key" | "finger" | "rename" | "remove" | "lock" | "vault" | "sites" | "book" | "network" | "mwa" | "seed";
+const TITLES: Record<Panel, string> = {
+  words: COPY.exportWords, key: COPY.exportKey, finger: "Fingerprint unlock", rename: "Rename wallet", remove: "Remove wallet", lock: COPY.autoLock,
+  vault: "Vault keys", sites: COPY.connectedSites, book: COPY.addressBook, network: "Network", mwa: COPY.seekerMwa, seed: COPY.seekerSeed,
+};
+const boxed = { backgroundColor: colors.raised, borderRadius: radius.lg, paddingHorizontal: 16 } as const;
+
+export function Settings({ onSetup }: { onSetup: () => void }) {
   const session = useSession();
-  const [password, setPassword] = useState("");
-  const [words, setWords] = useState("");
-  const [secret, setSecret] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [sheet, setSheet] = useState<null | "recovery" | "key" | "rename" | "remove" | "lock" | "vault" | "mwa" | "seed">(null);
-  const [name, setName] = useState(session.wallet?.name ?? "");
-  const [delay, setDelay] = useState("150");
+  const [panel, setPanel] = useState<Panel | null>(null);
   const [note, setNote] = useState("");
+  const { wallet, meta } = session;
+  const vault = wallet?.kind === "vault";
+  const hideSpam = meta.hideSpamTokens !== false;
+  const close = () => setPanel(null);
 
-  const close = () => {
-    setSheet(null);
-    setPassword("");
-    setWords("");
-    setSecret("");
-    setError("");
+  const finger = async () => {
+    setNote("");
+    if (!meta.biometric) {
+      const ok = (await LocalAuthentication.hasHardwareAsync()) && (await LocalAuthentication.isEnrolledAsync());
+      if (!ok) { setNote("Add a fingerprint or face in your phone's settings first."); return; }
+    }
+    setPanel("finger");
   };
 
-  const wallet = session.wallet;
-  const next = wallet ? nextKeyIndex(wallet) : 1;
-  const insets = useSafeAreaInsets();
-
   return (
-    <View style={styles.wrap}>
-      <Text style={styles.title}>{COPY.settings}</Text>
-      <ScrollView contentContainerStyle={{ paddingBottom: dockPad + insets.bottom }}>
-        <Text style={styles.group}>NETWORK</Text>
-        <GroupCard>
-          <Row
-            icon={<NetworkIcon />}
-            title="Solana network"
-            subtitle={session.meta.cluster === "mainnet-beta" ? "Mainnet" : "Devnet"}
-            onPress={() => session.changeCluster(session.meta.cluster === "mainnet-beta" ? "devnet" : "mainnet-beta")}
-          />
-          <Row icon={<RelayIcon />} title="Relayer" subtitle={COPY.relayerReady} last />
-        </GroupCard>
+    <View style={{ flex: 1 }}>
+      <SheetScroll style={{ flex: 1 }} contentContainerStyle={{ gap: 26, paddingBottom: 20 }}>
+        <Rise><Section title="Safety"><View style={boxed}>
+          {vault && session.overview ? <Row icon={session.overview.exists ? "shieldCheck" : "shield"} title={session.overview.exists ? "Vault keys" : "Turn on quantum protection"} sub={session.overview.exists ? "Change or back up your keys" : "Two keys instead of one"} onPress={session.overview.exists ? () => setPanel("vault") : onSetup} /> : null}
+          <Row icon="fingerprint" title="Fingerprint unlock" right={<Toggle on={meta.biometric} />} onPress={() => void finger()} />
+          <Row icon="clock" title={COPY.autoLock} sub={`After ${minutesLabel(meta.autoLockMinutes)}`} onPress={() => setPanel("lock")} />
+          <Row icon="book" title={COPY.exportWords} onPress={() => setPanel("words")} />
+          <Row icon="key" title={COPY.exportKey} onPress={() => setPanel("key")} last />
+        </View>{note ? <View style={{ marginTop: 10 }}><Notice tone="warning">{note}</Notice></View> : null}</Section></Rise>
+        <Rise index={1}><Section title="Wallet"><View style={boxed}>
+          <Row icon="pencil" title="Name" sub={wallet?.name} onPress={() => setPanel("rename")} />
+          <Row icon="wallet" title={COPY.addressBook} sub={session.book.length ? `${session.book.length} saved` : undefined} onPress={() => setPanel("book")} />
+          <Row icon="plug" title={COPY.connectedSites} sub={session.sites.length ? `${session.sites.length} connected` : undefined} onPress={() => setPanel("sites")} />
+          <Row icon="filter" title="Hide spam coins" right={<Toggle on={hideSpam} />} onPress={() => void session.setHideSpamTokens(!hideSpam)} last />
+        </View></Section></Rise>
+        <Rise index={2}><Section title="Phone and network"><View style={boxed}>
+          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? "Solana" : "Solana test network"} onPress={() => setPanel("network")} />
+          <Row icon="phone" title={COPY.seekerMwa} sub={seekerMwaStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("mwa"); }} />
+          <Row icon="shield" title={COPY.seekerSeed} sub={seekerSeedVaultStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("seed"); }} last />
+        </View></Section></Rise>
+        <Rise index={3} style={{ gap: 10 }}>
+          <Button kind="secondary" icon="lock" label="Lock now" onPress={() => session.lock()} />
+          <Button kind="danger" icon="trash" label={COPY.removeWallet} onPress={() => setPanel("remove")} />
+          <T v="small" center c={colors.subtle} style={{ marginTop: 10 }}>{COPY.versionFooter("Android")}</T>
+        </Rise>
+      </SheetScroll>
 
-        <Text style={styles.group}>SECURITY AND POST-QUANTUM VAULT</Text>
-        <GroupCard>
-          <Row
-            icon={<ShieldIcon />}
-            title={wallet?.kind === "imported" ? COPY.schemeImported : COPY.schemeVault}
-            subtitle={session.overview?.exists ? "Hybrid vault is ready. Every spend uses both keys." : COPY.vaultSetupHint}
-          />
-          {wallet?.kind === "vault" && session.overview?.exists ? (
-            <Row icon={<ShieldIcon />} title="Vault keys" subtitle={`Signing key ${wallet.signingIndex}`} onPress={() => setSheet("vault")} />
-          ) : null}
-          <Row icon={<KeyIcon />} title={COPY.exportWords} subtitle={COPY.securityRecoveryLede} onPress={() => setSheet("recovery")} />
-          <Row icon={<KeyIcon />} title={COPY.exportKey} subtitle="Shown after you enter your password" onPress={() => setSheet("key")} />
-          <Row icon={<ClockIcon />} title={COPY.autoLock} subtitle={`${COPY.autoLockLede} · ${minutesLabel(session.meta.autoLockMinutes)}`} onPress={() => setSheet("lock")} />
-          <Row
-            icon={<FingerprintIcon />}
-            title={COPY.biometric}
-            subtitle={session.meta.biometric ? "On" : COPY.biometricLede}
-            last
-            onPress={async () => {
-              setError("");
-              try {
-                const hardware = await LocalAuthentication.hasHardwareAsync();
-                const enrolled = hardware && (await LocalAuthentication.isEnrolledAsync());
-                if (!enrolled) throw new Error("This phone has no fingerprint or face unlock. Use the password.");
-                if (!session.meta.biometric) {
-                  setSheet("key");
-                  setError("Enter the password, then turn biometric unlock on from the private key sheet.");
-                  return;
-                }
-                await session.setBiometric(false, password || "");
-              } catch (err) {
-                setError(err instanceof Error ? err.message : String(err));
-              }
-            }}
-          />
-        </GroupCard>
-        {wallet?.kind === "vault" && !session.overview?.exists ? (
-          <View style={{ marginTop: 10 }}>
-            <PrimaryButton
-              label={busy ? COPY.vaultCreating : COPY.createVault}
-              disabled={busy}
-              onPress={async () => {
-                setBusy(true);
-                setError("");
-                try {
-                  const keys = session.vaultKeys();
-                  if (!keys) throw new Error("Unlock the wallet first.");
-                  await createVault(keys);
-                  await session.refresh();
-                } catch (err) {
-                  setError(err instanceof Error ? err.message : String(err));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            />
-          </View>
-        ) : null}
-
-        <Text style={styles.group}>SOLANA SEEKER</Text>
-        <GroupCard>
-          <Row
-            icon={<PhoneIcon />}
-            title={COPY.seekerMwa}
-            subtitle={seekerMwaStatusLabel()}
-            onPress={() => {
-              captureAndroidBuild();
-              setSheet("mwa");
-            }}
-          />
-          <Row
-            icon={<PhoneIcon />}
-            title={COPY.seekerSeed}
-            subtitle={seekerSeedVaultStatusLabel()}
-            last
-            onPress={() => {
-              captureAndroidBuild();
-              setSheet("seed");
-            }}
-          />
-        </GroupCard>
-
-        <Text style={styles.group}>WALLET</Text>
-        <GroupCard>
-          <Row
-            icon={<ShieldIcon />}
-            title={COPY.hideSpam}
-            subtitle={session.meta.hideSpamTokens !== false ? COPY.hideSpamLede : "Showing every token, including dust."}
-            onPress={() => session.setHideSpamTokens(!(session.meta.hideSpamTokens !== false))}
-          />
-          <Row icon={<PencilIcon />} title={COPY.renameWallet} subtitle={wallet?.name} onPress={() => { setName(wallet?.name ?? ""); setSheet("rename"); }} />
-          <Row icon={<BookIcon />} title={COPY.addressBook} subtitle={`${session.book.length} saved`} onPress={onBook} />
-          <Row icon={<GlobeIcon />} title={COPY.connectedSites} subtitle={session.sites.length ? `${session.sites.length} sites` : COPY.noSites} />
-          {session.sites.map((site) => (
-            <Pressable
-              key={site.origin}
-              onPress={async () => {
-                await revokeSite(secureStore, site.origin);
-                await session.reloadPrefs();
-              }}
-              style={styles.site}
-            >
-              <Text style={styles.siteText}>{site.origin.replace(/^https?:\/\//, "")}</Text>
-              <Text style={styles.siteDrop}>Disconnect</Text>
-            </Pressable>
-          ))}
-          <Row icon={<LockIcon />} title={COPY.lock} subtitle={COPY.lockLede} onPress={() => session.lock()} />
-          <Row icon={<TrashIcon />} title={COPY.removeWallet} subtitle={COPY.removeWalletLede} onPress={() => setSheet("remove")} last danger />
-        </GroupCard>
-        <ErrorText>{sheet ? "" : error}</ErrorText>
-        {note ? <Text style={styles.note}>{note}</Text> : null}
-        <Text style={styles.footer}>{COPY.versionFooter("Android")}</Text>
-      </ScrollView>
-
-      <AnimatedBottomSheet visible={sheet != null} onClose={close}>
-        <ScrollView style={styles.sheetScroll} contentContainerStyle={[styles.sheetBody, { paddingBottom: 8 + insets.bottom }]} keyboardShouldPersistTaps="handled">
-          {sheet === "recovery" || sheet === "key" ? (
-            <>
-              <Text style={styles.sheetTitle}>{sheet === "recovery" ? COPY.exportWords : COPY.exportKey}</Text>
-              <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
-              <ErrorText>{error}</ErrorText>
-              <PrimaryButton
-                label={sheet === "recovery" ? "Reveal recovery words" : "Reveal private key"}
-                onPress={async () => {
-                  setError("");
-                  try {
-                    if (sheet === "recovery") setWords(await session.revealWords(password));
-                    else setSecret(await session.revealPrivateKey(password));
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              {words ? <Text style={styles.words}>{words}</Text> : null}
-              {secret ? <Text style={styles.words}>{secret}</Text> : null}
-              {sheet === "key" ? (
-                <PrimaryButton
-                  label={session.meta.biometric ? "Turn biometric unlock off" : "Turn biometric unlock on"}
-                  onPress={async () => {
-                    try {
-                      await session.setBiometric(!session.meta.biometric, password);
-                      close();
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : String(err));
-                    }
-                  }}
-                />
-              ) : null}
-            </>
-          ) : null}
-          {sheet === "rename" ? (
-            <>
-              <Text style={styles.sheetTitle}>{COPY.renameWallet}</Text>
-              <Field value={name} onChangeText={setName} placeholder="Wallet name" maxLength={40} />
-              <ErrorText>{error}</ErrorText>
-              <PrimaryButton
-                label="Save name"
-                onPress={async () => {
-                  try {
-                    if (!wallet) return;
-                    await session.renameWallet(wallet.id, name);
-                    close();
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-            </>
-          ) : null}
-          {sheet === "remove" ? (
-            <>
-              <Text style={styles.sheetTitle}>{COPY.removeWallet}</Text>
-              <Text style={styles.sheetLede}>{COPY.removeWalletLede}</Text>
-              <Field secureTextEntry value={password} onChangeText={setPassword} placeholder="Password" />
-              <ErrorText>{error}</ErrorText>
-              <PrimaryButton
-                label="Remove"
-                onPress={async () => {
-                  try {
-                    if (!wallet) return;
-                    await session.removeWallet(wallet.id, password);
-                    close();
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-            </>
-          ) : null}
-          {sheet === "lock" ? (
-            <>
-              <Text style={styles.sheetTitle}>{COPY.autoLock}</Text>
-              <Text style={styles.sheetLede}>{COPY.autoLockLede}</Text>
-              {LOCK_CHOICES.map((minutes) => {
-                const on = session.meta.autoLockMinutes === minutes;
-                return (
-                  <Pressable
-                    key={minutes}
-                    onPress={async () => {
-                      await session.setAutoLockMinutes(minutes);
-                      close();
-                    }}
-                    style={[styles.lockRow, on && styles.lockOn]}
-                  >
-                    <Text style={[styles.lockText, on && styles.lockTextOn]}>{minutesLabel(minutes)}</Text>
-                  </Pressable>
-                );
-              })}
-            </>
-          ) : null}
-          {sheet === "mwa" ? (
-            <>
-              <Text style={styles.sheetTitle}>{COPY.seekerMwa}</Text>
-              <Text style={styles.sheetLede}>{seekerMwaStatusLabel()}</Text>
-              <Text style={styles.sheetLede}>{COPY.seekerMwaLede}</Text>
-            </>
-          ) : null}
-          {sheet === "seed" ? (
-            <>
-              <Text style={styles.sheetTitle}>{COPY.seekerSeed}</Text>
-              <Text style={styles.sheetLede}>{seekerSeedVaultStatusLabel()}</Text>
-              <Text style={styles.sheetLede}>{COPY.seekerSeedLede}</Text>
-            </>
-          ) : null}
-          {sheet === "vault" && wallet?.kind === "vault" ? (
-            <>
-              <Text style={styles.sheetTitle}>Vault keys</Text>
-              <Text style={styles.sheetLede}>The new Falcon key is staged first. Both signatures then install it. The vault address does not change.</Text>
-              <ErrorText>{error}</ErrorText>
-              <PrimaryButton
-                label="Stage new keys"
-                onPress={async () => {
-                  setError("");
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys) throw new Error("Unlock the wallet first.");
-                    const wordsNow = await session.walletMnemonic();
-                    const staged = await stageVaultKey(wordsNow, keys, "rotate", next);
-                    await session.updateVaultRecord({ pending: { role: "rotate", index: staged.index, hash: staged.hash } });
-                    setNote(`Staged key ${staged.index}.`);
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              <View style={{ height: 8 }} />
-              <PrimaryButton
-                label="Rotate now"
-                onPress={async () => {
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys || !wallet.pending) throw new Error("stage a new key first");
-                    const done = await rotateVaultKeys(keys, wallet.pending);
-                    await session.updateVaultRecord({ signingIndex: done.signingIndex, pending: undefined });
-                    setNote("Rotated.");
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              <Text style={styles.sheetLede}>Stage a backup key, arm it, then start and finish after the delay.</Text>
-              <TextInput value={delay} onChangeText={setDelay} keyboardType="number-pad" style={styles.delay} />
-              <PrimaryButton
-                label="Stage recovery key"
-                onPress={async () => {
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys) throw new Error("Unlock the wallet first.");
-                    const staged = await stageVaultKey(await session.walletMnemonic(), keys, "recover", next);
-                    await session.updateVaultRecord({ pending: { role: "recover", index: staged.index, hash: staged.hash } });
-                    setNote("Recovery key staged.");
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              <View style={{ height: 8 }} />
-              <PrimaryButton
-                label="Arm recovery"
-                onPress={async () => {
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys) throw new Error("Unlock the wallet first.");
-                    const armed = await armRecovery(keys, wallet.pending, Number(delay) || 0);
-                    await session.updateVaultRecord({ recoveryIndex: armed.recoveryIndex, pending: undefined });
-                    setNote("Recovery armed.");
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              <View style={{ height: 8 }} />
-              <PrimaryButton
-                label="Start recovery"
-                onPress={async () => {
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys) throw new Error("Unlock the wallet first.");
-                    await recoveryStep(await session.walletMnemonic(), keys, wallet.recoveryIndex, "start");
-                    setNote("Recovery started.");
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              <View style={{ height: 8 }} />
-              <PrimaryButton
-                label="Finish recovery"
-                onPress={async () => {
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys || wallet.recoveryIndex == null) throw new Error("arm recovery first");
-                    const done = await recoveryStep(await session.walletMnemonic(), keys, wallet.recoveryIndex, "finish");
-                    if (done.signingIndex != null) await session.updateVaultRecord({ signingIndex: done.signingIndex, recoveryIndex: undefined });
-                    setNote("Recovery finished.");
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              <View style={{ height: 8 }} />
-              <PrimaryButton
-                label="Cancel recovery"
-                onPress={async () => {
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys) throw new Error("Unlock the wallet first.");
-                    await recoveryStep(await session.walletMnemonic(), keys, wallet.recoveryIndex, "cancel");
-                    setNote("Recovery cancelled.");
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-              <View style={{ height: 8 }} />
-              <PrimaryButton
-                label="Close vault"
-                onPress={async () => {
-                  try {
-                    const keys = session.vaultKeys();
-                    if (!keys) throw new Error("Unlock the wallet first.");
-                    await closeVault(keys);
-                    await session.refresh();
-                    setNote("Vault closed.");
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-              />
-            </>
-          ) : null}
-          <Pressable onPress={close}>
-            <Text style={styles.close}>Close</Text>
-          </Pressable>
-        </ScrollView>
-      </AnimatedBottomSheet>
+      <Sheet visible={!!panel} onClose={close} title={panel ? TITLES[panel] : ""} full={panel === "book" || panel === "vault"}>
+        {panel === "book" ? <AddressBook /> : null}
+        {panel === "vault" ? <VaultKeys /> : null}
+        {panel === "words" || panel === "key" ? <Secret kind={panel} /> : null}
+        {panel === "finger" ? <Ask label={meta.biometric ? "Turn off" : "Turn on"} run={(pass) => session.setBiometric(!meta.biometric, pass)} onDone={close} /> : null}
+        {panel === "remove" ? <Ask danger label={COPY.removeWallet} lede={`${wallet?.name} leaves this phone. You need its recovery words or key to get it back.`} run={async (pass) => { if (wallet) await session.removeWallet(wallet.id, pass); }} onDone={close} /> : null}
+        {panel === "rename" ? <Rename onDone={close} /> : null}
+        {panel === "lock" ? LOCK_CHOICES.map((minutes, i) => <Row key={minutes} title={minutesLabel(minutes)} last={i === LOCK_CHOICES.length - 1} right={meta.autoLockMinutes === minutes ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { void session.setAutoLockMinutes(minutes); close(); }} />) : null}
+        {panel === "network" ? <View>{([["mainnet-beta", "Solana", "Real money"], ["devnet", "Test network", "Practice coins with no value"]] as const).map(([id, title, sub], i) => <Row key={id} title={title} sub={sub} last={i === 1} right={meta.cluster === id ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { if (meta.cluster !== id) void session.changeCluster(id); close(); }} />)}<T v="small" style={{ marginTop: 14 }}>{COPY.relayerReady}</T></View> : null}
+        {panel === "sites" ? (session.sites.length ? session.sites.map((site, i) => <Row key={site.origin} lead={<SiteMark url={site.origin} name={site.origin.replace(/^https?:\/\//, "")} size={44} />} title={site.origin.replace(/^https?:\/\//, "")} last={i === session.sites.length - 1} right={<Chip label={COPY.disconnect} onPress={() => void revokeSite(secureStore, site.origin).then(session.reloadPrefs)} />} />) : <T v="body" center style={{ paddingVertical: 26 }}>{COPY.noSites}</T>) : null}
+        {panel === "mwa" || panel === "seed" ? <View style={{ gap: 12 }}><Notice tone="quiet">{panel === "mwa" ? seekerMwaStatusLabel() : seekerSeedVaultStatusLabel()}</Notice><T v="body">{panel === "mwa" ? COPY.seekerMwaLede : COPY.seekerSeedLede}</T></View> : null}
+      </Sheet>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.ground, padding: 16, paddingTop: 18 },
-  title: { color: colors.text, fontSize: 22, fontWeight: "700", marginBottom: 8 },
-  group: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1, marginTop: 18, marginBottom: 8 },
-  words: { color: colors.text, fontFamily: "monospace", marginTop: 12, lineHeight: 22 },
-  footer: { color: colors.muted, textAlign: "center", marginTop: 28, lineHeight: 20 },
-  note: { color: colors.success, marginTop: 8 },
-  site: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.line },
-  siteText: { color: colors.text },
-  siteDrop: { color: colors.danger, fontWeight: "700" },
-  sheetScroll: { maxHeight: 520 },
-  sheetBody: { paddingBottom: 8 },
-  sheetTitle: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 6 },
-  sheetLede: { color: colors.muted, fontSize: 13, marginBottom: 12, marginTop: 8 },
-  close: { color: colors.focus, textAlign: "center", marginTop: 14, fontWeight: "700" },
-  lockRow: { paddingVertical: 14, paddingHorizontal: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, marginBottom: 8, backgroundColor: colors.raised },
-  lockOn: { borderColor: colors.violetLine, backgroundColor: colors.violetSoft },
-  lockText: { color: colors.text, fontWeight: "700" },
-  lockTextOn: { color: colors.focus },
-  delay: { height: 44, borderRadius: 8, borderWidth: 1, borderColor: colors.lineStrong, color: colors.text, paddingHorizontal: 12, marginBottom: 8 },
-});
+function Ask({ label, lede, danger, run, onDone }: { label: string; lede?: string; danger?: boolean; run: (password: string) => Promise<void>; onDone: () => void }) {
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    setError("");
+    try { await run(password); haptic.confirm(); onDone(); } catch (err) { haptic.reject(); setError(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+  };
+  return (
+    <View style={{ gap: 12 }}>
+      {lede ? <T v="body">{lede}</T> : null}
+      <PasswordField autoFocus value={password} onChangeText={(text) => { setPassword(text); setError(""); }} placeholder="Your password" onSubmitEditing={() => { if (password) void go(); }} />
+      <Notice>{error}</Notice>
+      <Button kind={danger ? "danger" : "primary"} label={label} busy={busy} disabled={!password} onPress={() => void go()} />
+    </View>
+  );
+}
+
+function Secret({ kind }: { kind: "words" | "key" }) {
+  const session = useSession();
+  const copy = useCopy();
+  const [shown, setShown] = useState("");
+  if (!shown) {
+    return <Ask label="Show it" lede={kind === "words" ? "Anyone who sees these words can take your money. Check nobody is watching." : "Anyone who sees this key can take your money. Check nobody is watching."} run={async (pass) => setShown(kind === "words" ? await session.revealWords(pass) : await session.revealPrivateKey(pass))} onDone={() => undefined} />;
+  }
+  return (
+    <View style={{ gap: 12 }}>
+      {kind === "words" ? (
+        <SheetScroll style={{ maxHeight: 440 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {shown.split(" ").map((word, i) => <View key={i} style={{ width: "31%", flexGrow: 1, flexDirection: "row", gap: 8, alignItems: "center", height: 44, paddingHorizontal: 10, borderRadius: 10, backgroundColor: colors.raised }}><T v="small" c={colors.subtle} maxFontSizeMultiplier={1}>{i + 1}</T><T v="mono" c={colors.text} maxFontSizeMultiplier={1.1} numberOfLines={1}>{word}</T></View>)}
+          </View>
+        </SheetScroll>
+      ) : <T v="mono" c={colors.text} style={{ backgroundColor: colors.raised, borderRadius: radius.md, overflow: "hidden", padding: 18, lineHeight: 24 }}>{shown}</T>}
+      <Button kind="secondary" icon="copy" label="Copy" onPress={() => copy(shown)} />
+    </View>
+  );
+}
+
+function Rename({ onDone }: { onDone: () => void }) {
+  const session = useSession();
+  const [name, setName] = useState(session.wallet?.name ?? "");
+  return (
+    <View style={{ gap: 12 }}>
+      <Field autoFocus value={name} onChangeText={setName} placeholder="Wallet name" maxLength={40} />
+      <Button label="Save" disabled={!name.trim()} onPress={() => { if (session.wallet) void session.renameWallet(session.wallet.id, name).then(onDone); }} />
+    </View>
+  );
+}
+
+const DELAYS = [{ slots: 150, label: "1 minute" }, { slots: 9_000, label: "1 hour" }, { slots: 216_000, label: "1 day" }];
+
+/** Two jobs, change keys and backup key. Each shows only the step that can be done now. */
+function VaultKeys() {
+  const session = useSession();
+  const toast = useToast();
+  const wallet = session.wallet;
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [slots, setSlots] = useState(DELAYS[2]!.slots);
+  const [closing, setClosing] = useState(false);
+  useSheetLock(!!busy);
+  if (!wallet) return null;
+  const { pending, recoveryIndex } = wallet;
+  const run = async (tag: string, said: string, fn: (keys: NonNullable<ReturnType<typeof session.vaultKeys>>) => Promise<unknown>) => {
+    setBusy(tag);
+    setError("");
+    try {
+      const keys = session.vaultKeys();
+      if (!keys) throw new Error("Unlock the wallet first.");
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await fn(keys);
+      toast(said);
+      return true;
+    } catch (err) {
+      haptic.reject();
+      setError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setBusy("");
+    }
+  };
+  const stage = (role: "rotate" | "recover") => run(`stage-${role}`, "New key ready", async (keys) => {
+    const staged = await stageVaultKey(await session.walletMnemonic(), keys, role, nextKeyIndex(wallet));
+    await session.updateVaultRecord({ pending: { role, index: staged.index, hash: staged.hash } });
+  });
+  const step = (kind: "start" | "finish" | "cancel", said: string) => run(kind, said, async (keys) => {
+    const done = await recoveryStep(await session.walletMnemonic(), keys, recoveryIndex, kind);
+    if (kind === "finish" && done.signingIndex != null) await session.updateVaultRecord({ signingIndex: done.signingIndex, recoveryIndex: undefined });
+  });
+  const off = (tag: string) => !!busy && busy !== tag;
+
+  return (
+    <>
+      <SheetScroll style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 20 }}>
+        <Notice>{error}</Notice>
+        <View style={{ ...boxed, padding: 20, gap: 14 }}>
+          <T v="headline">Change your keys</T>
+          <T v="body">{pending?.role === "rotate" ? "The new key is ready. Switch to it now." : "Get a fresh key. Your address stays the same."}</T>
+          {pending?.role === "rotate"
+            ? <Button label="Switch to the new key" busy={busy === "rotate"} disabled={off("rotate")} onPress={() => void run("rotate", "Keys changed", async (keys) => { const done = await rotateVaultKeys(keys, pending); await session.updateVaultRecord({ signingIndex: done.signingIndex, pending: undefined }); })} />
+            : <Button label="Prepare a new key" busy={busy === "stage-rotate"} disabled={off("stage-rotate")} onPress={() => void stage("rotate")} />}
+        </View>
+        <View style={{ ...boxed, padding: 20, gap: 14 }}>
+          <T v="headline">Backup key</T>
+          {recoveryIndex != null ? (
+            <>
+              <T v="body">Your backup key is on. If your main key is lost, start recovery, wait, then finish.</T>
+              <Button kind="secondary" label="Start recovery" busy={busy === "start"} disabled={off("start")} onPress={() => void step("start", "Recovery started")} />
+              <Button kind="secondary" label="Finish recovery" busy={busy === "finish"} disabled={off("finish")} onPress={() => void step("finish", "Recovery finished")} />
+              <Button kind="ghost" label="Cancel recovery" busy={busy === "cancel"} disabled={off("cancel")} onPress={() => void step("cancel", "Recovery cancelled")} />
+            </>
+          ) : pending?.role === "recover" ? (
+            <>
+              <T v="body">How long must a recovery wait? You can cancel it during that time.</T>
+              <View style={{ flexDirection: "row", gap: 8 }}>{DELAYS.map((row) => <Chip key={row.slots} label={row.label} on={slots === row.slots} style={{ flex: 1, height: 48, paddingHorizontal: 4 }} onPress={() => setSlots(row.slots)} />)}</View>
+              <Button label="Turn on the backup key" busy={busy === "arm"} disabled={off("arm")} onPress={() => void run("arm", "Backup key on", async (keys) => { const armed = await armRecovery(keys, pending, slots); await session.updateVaultRecord({ recoveryIndex: armed.recoveryIndex, pending: undefined }); })} />
+            </>
+          ) : (
+            <>
+              <T v="body">A spare key that can take over if the main one is lost.</T>
+              <Button kind="secondary" label="Prepare a backup key" busy={busy === "stage-recover"} disabled={off("stage-recover")} onPress={() => void stage("recover")} />
+            </>
+          )}
+        </View>
+        <Button kind="danger" label="Close the vault" disabled={!!busy} onPress={() => setClosing(true)} />
+      </SheetScroll>
+      <Sheet visible={closing} onClose={() => setClosing(false)} title="Close the vault?" locked={busy === "close"}>
+        <T v="body" center style={{ marginBottom: 18 }}>This turns quantum protection off for this wallet.</T>
+        <Notice>{error}</Notice>
+        <View style={{ marginTop: 14 }}><SlideToSign label="Slide to close" busyLabel="Closing" busy={busy === "close"} onSign={() => void run("close", "Vault closed", async (keys) => { await closeVault(keys); void session.refresh(); }).then((ok) => { if (ok) setClosing(false); })} /></View>
+      </Sheet>
+    </>
+  );
+}

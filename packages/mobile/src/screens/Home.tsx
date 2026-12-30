@@ -1,291 +1,234 @@
-import { ScrollView, StyleSheet, Text, View } from "react-native";
-import * as Clipboard from "expo-clipboard";
 import { useState } from "react";
-import { COPY } from "../copy";
-import { shortAddress, formatUsd, formatUsdParts } from "../amount";
-import { createVault } from "../chain/vault";
-import { portfolioDelta } from "../chain/overview";
-import { change24hFor, formatChangePct, usdPriceFor } from "../price";
-import { useSession } from "../state/session";
-import { colors, dockPad, radius } from "../theme";
-import { EyeIcon, ReceiveIcon, SendIcon, ShieldIcon, SwapIcon, VaultIcon } from "../ui/icons";
-import { TokenMark } from "../ui/TokenMark";
-import { FadeSlideIn, LatticeHeroBackdrop, PrivacyMask, ShimmerBar, SpringPressable } from "../ui/motion";
+import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { GestureDetector, useNativeGesture, usePanGesture } from "react-native-gesture-handler";
+import Animated, { interpolate, useAnimatedScrollHandler, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring } from "react-native-reanimated";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
+import { scheduleOnRN } from "react-native-worklets";
 import { WSOL } from "../../../extension/src/shared/solana-net";
+import { formatUsd, formatUsdParts, shortAddress } from "../amount";
+import { portfolioDelta } from "../chain/overview";
 import { visiblePortfolioTokens } from "../chain/spam";
 import type { TokenRow } from "../chain/tokens";
+import { COPY, HOLDER_COPY } from "../copy";
+import { formatChangePct } from "../price";
+import { useSession } from "../state/session";
+import { colors, dockPad, gutter, radius } from "../theme";
+import { Bead, DiscPair, type Lights } from "../ui/glass";
+import { haptic } from "../ui/haptics";
+import { Icon, type IconName } from "../ui/icons";
+import { CoinRow } from "../ui/money";
+import { Bone, Figure, Press, Rise, spring } from "../ui/motion";
+import { Button, Card, Delta, IconButton, Notice, Section } from "../ui/primitives";
+import { T } from "../ui/text";
+import { ActivityRow } from "./Activity";
+import type { ChainActivity } from "../../../extension/src/shared/solana-history";
 
-export function Home({
-  onSend,
-  onReceive,
-  onSwap,
-  onWallets,
-  onToken,
-  onProtect,
-  onAddToken,
-}: {
+const BAR = 60;
+const PULL = 92;
+
+export interface HomeActions {
   onSend: () => void;
   onReceive: () => void;
   onSwap: () => void;
+  onScan: () => void;
   onWallets: () => void;
+  onSettings: () => void;
+  onSearch: (at: { x: number; y: number }) => void;
   onToken: (token: TokenRow) => void;
   onProtect: () => void;
+  onSetup: () => void;
+  onAether: () => void;
   onAddToken: () => void;
-}) {
+  onActivity: () => void;
+  onActivityRow: (row: ChainActivity) => void;
+}
+
+export function Home(go: HomeActions) {
   const session = useSession();
-  const wallet = session.wallet;
-  const overview = session.overview;
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const { wallet, overview } = session;
   const hidden = session.meta.hideBalance;
-  const vaultReady = wallet?.kind === "vault" && overview?.exists;
-  const needsVault = wallet?.kind === "vault" && overview != null && !overview.exists;
-  const parts = formatUsdParts(session.usd ?? 0);
-  const [creating, setCreating] = useState(false);
-  const [vaultError, setVaultError] = useState("");
-  const held = overview?.tokens?.length
-    ? overview.tokens.some((token) => token.mint === "SOL")
-      ? overview.tokens
-      : [{ mint: "SOL", amount: overview.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" }, ...overview.tokens]
-    : [{ mint: "SOL", amount: overview?.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" }];
-  const tokens = visiblePortfolioTokens(held, session.prices, session.meta.hideSpamTokens !== false);
+  const imported = wallet?.kind === "imported";
+  const ready = !imported && !!overview?.exists;
+  const needsVault = !imported && overview != null && !overview.exists;
+  const loading = overview == null && !session.error;
+  const lights: Lights = imported ? "one" : ready ? "two" : overview == null ? "two" : "one";
+  const status = imported ? "Standard" : ready ? "Quantum-safe" : overview == null ? (loading ? "Checking" : "Not connected") : "Not protected yet";
+
+  const sol: TokenRow = { mint: "SOL", amount: overview?.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" };
+  const held = overview?.tokens?.length ? (overview.tokens.some((token) => token.mint === "SOL") ? overview.tokens : [sol, ...overview.tokens]) : [sol];
+  const hideSpam = session.meta.hideSpamTokens !== false;
+  const tokens = visiblePortfolioTokens(held, session.prices, hideSpam);
+  const spam = held.length - visiblePortfolioTokens(held, session.prices, true).length;
   const delta = overview ? portfolioDelta(overview, session.prices, session.changes) : null;
-  const loading = overview == null;
+  // Never show a zero we do not know to be true: wait for prices, then fall back to the coin itself.
+  const empty = overview != null && held.every((token) => /^0*$/.test(token.amount));
+  const pending = loading || (overview != null && session.usd == null && !empty && !session.quoted);
+  const parts = session.usd != null || empty ? formatUsdParts(session.usd ?? 0) : { whole: overview ? formatToken(BigInt(sol.amount), 9) : "—", frac: overview ? " SOL" : "" };
+  const total = `${parts.whole}${parts.frac}`;
 
-  const setupVault = async () => {
-    setCreating(true);
-    setVaultError("");
-    try {
-      const keys = session.vaultKeys();
-      if (!keys) throw new Error("Unlock the wallet first.");
-      await createVault(keys);
-      await session.refresh();
-    } catch (err) {
-      setVaultError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCreating(false);
-    }
+  const [refreshing, setRefreshing] = useState(false);
+  const y = useSharedValue(0);
+  const pull = useSharedValue(0);
+  const armed = useSharedValue(false);
+  const holding = useSharedValue(false);
+  const tick = () => haptic.tick();
+  const refresh = async () => {
+    setRefreshing(true);
+    await Promise.all([session.refresh(), new Promise((resolve) => setTimeout(resolve, 700))]);
+    setRefreshing(false);
+    holding.value = false;
+    pull.value = withSpring(0, spring.snap);
+    haptic.confirm();
   };
-
-  const fourth = wallet?.kind === "imported"
-    ? { label: "Import", onPress: onProtect, Icon: VaultIcon }
-    : { label: "Vault", onPress: needsVault ? setupVault : onWallets, Icon: VaultIcon };
+  const pan = usePanGesture({
+    activeOffsetY: 10,
+    failOffsetX: [-16, 16],
+    onUpdate: (e) => {
+      if (holding.value || y.value > 1) return;
+      // The further it goes the heavier it gets.
+      pull.value = Math.max(0, 150 * (1 - Math.exp(-Math.max(0, e.translationY) / 190)));
+      const now = pull.value > PULL * 0.78;
+      if (now !== armed.value) { armed.value = now; if (now) scheduleOnRN(tick); }
+    },
+    onFinalize: () => {
+      if (holding.value) return;
+      if (armed.value) { armed.value = false; holding.value = true; pull.value = withSpring(46, spring.snap); scheduleOnRN(refresh); }
+      else pull.value = withSpring(0, spring.snap);
+    },
+  });
+  const native = useNativeGesture({ simultaneousWith: pan });
+  const onScroll = useAnimatedScrollHandler((e) => { y.value = e.contentOffset.y; });
+  const part = useDerivedValue(() => Math.min(1.1, pull.value / PULL));
+  const body = useAnimatedStyle(() => ({ transform: [{ translateY: pull.value * 0.62 }] }));
+  const hero = useAnimatedStyle(() => ({ opacity: interpolate(y.value, [40, 190], [1, 0], "clamp"), transform: [{ translateY: interpolate(y.value, [0, 220], [0, 54], "clamp") }, { scale: interpolate(y.value, [0, 220], [1, 0.94], "clamp") }] }));
+  const discs = useAnimatedStyle(() => ({ transform: [{ translateY: y.value * 0.22 }, { scale: 1 + pull.value / 620 }] }));
+  const bar = useAnimatedStyle(() => ({ opacity: interpolate(y.value, [60, 130], [0, 1], "clamp") }));
+  const line1 = useAnimatedStyle(() => ({ opacity: interpolate(y.value, [120, 160], [1, 0], "clamp"), transform: [{ translateY: interpolate(y.value, [120, 175], [0, -10], "clamp") }] }));
+  const line2 = useAnimatedStyle(() => ({ opacity: interpolate(y.value, [140, 185], [0, 1], "clamp"), transform: [{ translateY: interpolate(y.value, [130, 185], [10, 0], "clamp") }] }));
+  const recent = session.activity?.slice(0, 3) ?? [];
+  const discSize = Math.min(236, width * 0.52);
 
   return (
-    <View style={styles.wrap}>
-      <FadeSlideIn>
-        <View style={styles.top}>
-          <SpringPressable onPress={onWallets} style={styles.walletBtn} accessibilityLabel="Switch wallet">
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{(wallet?.name ?? "A").slice(0, 2).toUpperCase()}</Text>
-            </View>
-            <Text style={styles.walletName}>
-              {(wallet?.name ?? "Wallet").slice(0, 2).toUpperCase()} · {wallet?.name ?? "Wallet"}
-            </Text>
-          </SpringPressable>
-          <SpringPressable onPress={() => wallet && Clipboard.setStringAsync(wallet.address)} style={styles.copy}>
-            <Text style={styles.copyText}>{wallet ? shortAddress(wallet.address) : ""}</Text>
-          </SpringPressable>
-        </View>
-      </FadeSlideIn>
-
-      <FadeSlideIn index={1}>
-        <View style={styles.hero}>
-          <LatticeHeroBackdrop height={248} />
-          <View style={styles.heroHead}>
-            <Text style={styles.tag}>{COPY.totalBalance.toUpperCase()}</Text>
-            <SpringPressable
-              onPress={() => session.setHideBalance(!hidden)}
-              style={styles.eyeBtn}
-              accessibilityLabel={hidden ? COPY.showBalance : COPY.hideBalance}
-            >
-              <EyeIcon off={hidden} />
-            </SpringPressable>
-          </View>
-          {loading ? (
-            <View style={{ marginTop: 14, gap: 10 }}>
-              <ShimmerBar width="62%" height={28} />
-              <ShimmerBar width="34%" height={12} />
-            </View>
-          ) : (
-            <PrivacyMask hidden={hidden} masked={<Text style={styles.balance}>••••</Text>}>
-              <Text style={styles.balance}>
-                {parts.whole}
-                <Text style={styles.balanceFrac}>{parts.frac}</Text>
-              </Text>
-            </PrivacyMask>
-          )}
-          {delta && !hidden ? (
-            <Text style={[styles.delta, delta.usd >= 0 ? styles.deltaUp : styles.deltaDown]}>
-              {delta.usd >= 0 ? "+" : ""}
-              {formatUsd(delta.usd)} · {formatChangePct(delta.pct)} {COPY.change24h}
-            </Text>
-          ) : (
-            <View style={{ height: 18 }} />
-          )}
-          <SpringPressable
-            onPress={needsVault ? setupVault : wallet?.kind === "imported" ? onProtect : undefined}
-            style={styles.ribbon}
-          >
-            <ShieldIcon size={16} color={colors.amethystSoft} />
-            <Text style={styles.ribbonTitle}>
-              {wallet?.kind === "imported" ? COPY.schemeImported : vaultReady ? COPY.vaultProtected : COPY.hybridPqVault}
-            </Text>
-            {needsVault ? <Text style={styles.ribbonAction}>{creating ? COPY.vaultCreating : COPY.vaultSetup}</Text> : null}
-            {vaultReady ? (
-              <View style={styles.tierPill}>
-                <Text style={styles.tierText}>{session.holder?.tierShort ?? "Standard · 0.8%"}</Text>
-              </View>
-            ) : null}
-          </SpringPressable>
-        </View>
-        {vaultError ? <Text style={styles.error}>{vaultError}</Text> : null}
-      </FadeSlideIn>
-
-      <FadeSlideIn index={2}>
-        <View style={styles.actions}>
-          {[
-            { label: COPY.receive, onPress: onReceive, Icon: ReceiveIcon },
-            { label: COPY.send, onPress: onSend, Icon: SendIcon },
-            { label: COPY.swap, onPress: onSwap, Icon: SwapIcon },
-            fourth,
-          ].map((action) => (
-            <SpringPressable key={action.label} onPress={action.onPress} style={styles.action}>
-              <View style={styles.actionIcon}>
-                <action.Icon size={18} color={colors.text} />
-              </View>
-              <Text style={styles.actionText}>{action.label}</Text>
-            </SpringPressable>
-          ))}
-        </View>
-      </FadeSlideIn>
-
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: dockPad }}>
-        <FadeSlideIn index={3}>
-          <View style={styles.sectionRow}>
-            <Text style={styles.section}>{COPY.tokens.toUpperCase()}</Text>
-            <View style={styles.sectionActions}>
-              <SpringPressable onPress={() => session.setHideSpamTokens(!(session.meta.hideSpamTokens !== false))}>
-                <Text style={styles.add}>{session.meta.hideSpamTokens !== false ? "Hide spam" : "Show all"}</Text>
-              </SpringPressable>
-              <SpringPressable onPress={onAddToken}>
-                <Text style={styles.add}>{COPY.addToken}</Text>
-              </SpringPressable>
-            </View>
-          </View>
-        </FadeSlideIn>
-        {tokens.map((token, index) => {
-          const key = token.mint === "SOL" ? WSOL : token.mint;
-          const price = usdPriceFor(token.mint, session.prices);
-          const change = change24hFor(token.mint, session.changes);
-          const amount = hidden ? "••••" : formatToken(BigInt(token.amount || "0"), token.decimals);
-          const fiat = hidden || price == null ? "" : formatUsd((Number(token.amount) / 10 ** token.decimals) * price);
-          const unit = hidden || price == null ? "" : formatUsd(price);
-          return (
-            <FadeSlideIn key={token.mint} index={4 + index}>
-              <SpringPressable onPress={() => onToken(token)} style={styles.token}>
-                <TokenMark symbol={token.symbol} mint={token.mint === "SOL" ? WSOL : token.mint} logo={session.logos[token.mint] || session.logos[key]} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.tokenName}>{token.name}</Text>
-                  <View style={styles.tokenMeta}>
-                    <Text style={styles.tokenSub}>{unit ? `${token.symbol} · ${unit}` : token.symbol}</Text>
-                    {change != null && !hidden ? (
-                      <View style={[styles.chg, change >= 0 ? styles.chgUp : styles.chgDown]}>
-                        <Text style={[styles.chgText, change >= 0 ? styles.deltaUp : styles.deltaDown]}>{formatChangePct(change)}</Text>
-                      </View>
-                    ) : null}
+    <View style={{ flex: 1 }}>
+      <GestureDetector gesture={pan}>
+        <View style={{ flex: 1 }}>
+          <GestureDetector gesture={native}>
+            <Animated.ScrollView overScrollMode="never" bounces={false} showsVerticalScrollIndicator={false} scrollEventThrottle={16} onScroll={onScroll} contentContainerStyle={{ paddingTop: insets.top + BAR, paddingBottom: dockPad + insets.bottom }}>
+              <Animated.View style={[{ paddingHorizontal: gutter }, body]}>
+                <Animated.View style={[{ height: 262, justifyContent: "flex-end", paddingBottom: 22 }, hero]}>
+                  <Animated.View style={[{ position: "absolute", right: -26, top: 0 }, discs]}><DiscPair size={discSize} lights={lights} part={part} busy={refreshing} tilt /></Animated.View>
+                  <Press quiet onPress={imported ? go.onProtect : needsVault ? go.onSetup : undefined} label={status} style={{ position: "absolute", left: 0, top: 22, flexDirection: "row", alignItems: "center", gap: 7, height: 38 }}>
+                    <Icon name={ready ? "shieldCheck" : "shield"} size={19} color={ready ? colors.focus : colors.muted} />
+                    <T v="label" c={ready ? colors.focus : colors.soft}>{status}</T>
+                  </Press>
+                  <Press quiet scale={1} label={hidden ? COPY.showBalance : COPY.hideBalance} onPress={() => void session.setHideBalance(!hidden)} style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 40, alignSelf: "flex-start" }}>
+                    <T v="label" c={colors.muted}>{COPY.totalBalance}</T>
+                    <Icon name={hidden ? "eyeOff" : "eye"} size={18} color={colors.muted} />
+                  </Press>
+                  <View style={{ height: 62, justifyContent: "center" }}>
+                    {pending ? <Bone w={210} h={42} r={12} />
+                      : <Figure key={wallet?.id} text={hidden ? "$••••" : total} v={total.length > 11 ? "display" : "balance"} dimFrom={hidden ? undefined : parts.whole.length} label={hidden ? "Balance hidden" : total} />}
                   </View>
-                </View>
-                <View style={{ alignItems: "flex-end" }}>
-                  <Text style={styles.tokenAmt}>{amount}</Text>
-                  {fiat ? <Text style={styles.tokenSub}>{fiat}</Text> : loading ? <ShimmerBar width={54} height={10} /> : null}
-                </View>
-              </SpringPressable>
-            </FadeSlideIn>
-          );
-        })}
-        {session.error ? <Text style={styles.error}>{session.error}</Text> : null}
-      </ScrollView>
+                  <View style={{ height: 24, marginTop: 4, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    {pending ? <Bone w={120} /> : delta && !hidden && (session.usd ?? 0) > 0 ? <><Delta pct={delta.pct} text={`${delta.usd >= 0 ? "+" : "−"}${Math.abs(delta.usd) < 1 ? `$${Math.abs(delta.usd).toFixed(2)}` : formatUsd(Math.abs(delta.usd))} (${formatChangePct(delta.pct)})`} /><T v="small">today</T></> : null}
+                  </View>
+                </Animated.View>
+
+                <Rise index={1} style={{ flexDirection: "row", gap: 10 }}>
+                  <Tile icon="send" label={COPY.send} onPress={go.onSend} primary />
+                  <Tile icon="receive" label={COPY.receive} onPress={go.onReceive} />
+                  <Tile icon="swap" label={COPY.swap} onPress={go.onSwap} />
+                  <Tile icon="scan" label="Scan" onPress={go.onScan} />
+                </Rise>
+
+                {session.error ? <View style={{ marginTop: 16, gap: 10 }}><Notice>{session.error}</Notice><Button kind="secondary" icon="rotate" label="Try again" onPress={() => void session.refresh()} /></View> : null}
+
+                {needsVault || imported ? (
+                  <Rise index={2} style={{ marginTop: 16 }}>
+                    <Card style={{ padding: 20, gap: 16 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                        <View style={{ flex: 1, gap: 6 }}>
+                          <T v="headline" maxFontSizeMultiplier={1.15}>{imported ? "Make this money quantum-safe" : "Turn on quantum protection"}</T>
+                          <T v="body">{imported ? "Move it into a vault with two keys." : "Two keys instead of one. Free."}</T>
+                        </View>
+                        <DiscPair size={width < 380 ? 72 : 96} lights="two" />
+                      </View>
+                      <Button label={imported ? "Move to a vault" : COPY.createVault} onPress={imported ? go.onProtect : go.onSetup} />
+                    </Card>
+                  </Rise>
+                ) : null}
+
+                {loading || overview ? (
+                  <Rise index={3} style={{ marginTop: 26 }}>
+                    <Section title="Your coins" right={<IconButton filled={false} icon="plus" label={COPY.addToken} onPress={go.onAddToken} />}>
+                      {loading ? [0, 1, 2].map((i) => <View key={i} style={{ height: 74, flexDirection: "row", alignItems: "center", gap: 14 }}><Bone w={44} h={44} r={22} /><View style={{ flex: 1, gap: 9 }}><Bone w="40%" /><Bone w="24%" h={11} /></View><Bone w={66} /></View>) : tokens.map((token, i) => <CoinRow key={token.mint} token={token} prices={session.prices} changes={session.changes} logo={session.logos[token.mint] || session.logos[token.mint === "SOL" ? WSOL : token.mint]} hidden={hidden} last={i === tokens.length - 1 && !spam} onPress={() => go.onToken(token)} />)}
+                      {spam > 0 ? (
+                        <Press onPress={() => void session.setHideSpamTokens(!hideSpam)} style={{ minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                          <Icon name={hideSpam ? "eye" : "eyeOff"} size={17} color={colors.muted} />
+                          <T v="label" c={colors.muted}>{hideSpam ? `Show ${spam} hidden` : "Hide spam and dust"}</T>
+                        </Press>
+                      ) : null}
+                    </Section>
+                  </Rise>
+                ) : null}
+
+                {!imported ? (
+                  <Rise index={4} style={{ marginTop: 18 }}>
+                    <Press onPress={go.onAether} label={`${HOLDER_COPY.yourTier}. ${session.holder?.tierShort ?? "Standard"}. ${HOLDER_COPY.swapInto}`} scale={0.985} style={{ flexDirection: "row", alignItems: "center", gap: 14, padding: 18, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line }}>
+                      <View style={{ flex: 1, gap: 3 }}>
+                        <T v="title">{HOLDER_COPY.symbol} {HOLDER_COPY.perksTitle.toLowerCase()}</T>
+                        <T v="small">{session.holder ? session.holder.tierShort : "Hold it to pay lower fees"}</T>
+                      </View>
+                      <T v="label">Get {HOLDER_COPY.symbol}</T>
+                      <Icon name="chevronRight" size={18} color={colors.subtle} />
+                    </Press>
+                  </Rise>
+                ) : null}
+
+                {recent.length ? (
+                  <Rise index={5} style={{ marginTop: 26 }}>
+                    <Section title="Recent" right={<Press onPress={go.onActivity} style={{ height: 48, justifyContent: "center", paddingHorizontal: 6 }}><T v="label" c={colors.muted}>See all</T></Press>}>
+                      {recent.map((row, i) => <ActivityRow key={row.signature} row={row} prices={session.prices} hidden={hidden} vault={!imported} last={i === recent.length - 1} onPress={() => go.onActivityRow(row)} />)}
+                    </Section>
+                  </Rise>
+                ) : null}
+              </Animated.View>
+            </Animated.ScrollView>
+          </GestureDetector>
+        </View>
+      </GestureDetector>
+
+      <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0, paddingTop: insets.top, height: insets.top + BAR }}>
+        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: colors.ground, borderBottomWidth: 1, borderBottomColor: colors.line }, bar]} />
+        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", paddingLeft: gutter - 6, paddingRight: gutter - 8, gap: 2 }}>
+          <Press onPress={go.onWallets} label={`${wallet?.name}. Change wallet`} style={{ flexDirection: "row", alignItems: "center", gap: 11, height: 52, paddingHorizontal: 6, flexShrink: 1 }}>
+            <Bead seed={wallet?.address ?? ""} size={38} />
+            <View style={{ flexShrink: 1 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}><T v="row" numberOfLines={1} maxFontSizeMultiplier={1.15} style={{ flexShrink: 1 }}>{wallet?.name}</T><Icon name="chevron" size={15} color={colors.muted} /></View>
+              <View style={{ height: 18, minWidth: 110 }}>
+                <Animated.View style={[{ position: "absolute" }, line1]}><T v="small" maxFontSizeMultiplier={1.1}>{shortAddress(wallet?.address ?? "")}</T></Animated.View>
+                <Animated.View style={[{ position: "absolute" }, line2]}><T v="small" maxFontSizeMultiplier={1.1} c={colors.text}>{hidden ? "••••" : pending ? "" : total}</T></Animated.View>
+              </View>
+            </View>
+          </Press>
+          <View style={{ flex: 1 }} />
+          <IconButton filled={false} icon="search" label="Search" onPress={() => go.onSearch({ x: width - gutter - 66, y: insets.top + BAR / 2 })} />
+          <IconButton filled={false} icon="settings" label={COPY.settings} onPress={go.onSettings} />
+        </View>
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.ground, paddingHorizontal: 16, paddingTop: 12 },
-  top: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
-  walletBtn: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.glass, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 6, borderWidth: 1, borderColor: colors.line },
-  avatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" },
-  avatarText: { color: colors.focus, fontSize: 11, fontWeight: "700" },
-  walletName: { color: colors.text, fontSize: 15, fontWeight: "700" },
-  copy: { backgroundColor: colors.glass, borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: colors.line },
-  copyText: { color: colors.muted, fontFamily: "monospace", fontSize: 12 },
-  hero: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.violetLine,
-    overflow: "hidden",
-    marginBottom: 14,
-    minHeight: 214,
-  },
-  heroHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingTop: 16 },
-  tag: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1, fontWeight: "600" },
-  eyeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: "rgba(28,30,34,0.72)", alignItems: "center", justifyContent: "center" },
-  balance: { color: colors.text, fontSize: 42, fontWeight: "700", letterSpacing: -1.4, marginTop: 8, paddingHorizontal: 16, fontVariant: ["tabular-nums"] },
-  balanceFrac: { color: colors.muted, fontSize: 28, fontWeight: "600" },
-  delta: { paddingHorizontal: 16, marginTop: 4, fontSize: 13, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  deltaUp: { color: colors.success },
-  deltaDown: { color: colors.coral },
-  ribbon: {
-    marginTop: 16,
-    minHeight: 46,
-    paddingHorizontal: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(139,124,255,0.14)",
-    borderTopWidth: 1,
-    borderTopColor: "rgba(167,139,250,0.28)",
-  },
-  ribbonTitle: { color: colors.focus, fontWeight: "700", fontSize: 13, flex: 1 },
-  ribbonAction: { color: colors.amethystSoft, fontWeight: "700", fontSize: 13 },
-  tierPill: { borderRadius: radius.pill, backgroundColor: "rgba(12,13,19,0.45)", paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1, borderColor: colors.violetLine },
-  tierText: { color: colors.focus, fontSize: 11, fontWeight: "700" },
-  actions: { flexDirection: "row", justifyContent: "space-between", marginBottom: 18, paddingHorizontal: 4 },
-  action: { alignItems: "center", gap: 8, width: 72 },
-  actionIcon: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: colors.glass,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  actionText: { color: colors.soft, fontWeight: "700", fontSize: 12 },
-  sectionRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 },
-  sectionActions: { flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 1 },
-  section: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1 },
-  add: { color: colors.focus, fontWeight: "700", fontSize: 12 },
-  token: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    marginBottom: 8,
-    backgroundColor: colors.glass,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  tokenName: { color: colors.text, fontWeight: "700" },
-  tokenMeta: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 3 },
-  tokenSub: { color: colors.muted, fontSize: 12 },
-  tokenAmt: { color: colors.text, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  chg: { borderRadius: radius.pill, paddingHorizontal: 6, paddingVertical: 2 },
-  chgUp: { backgroundColor: colors.successSoft },
-  chgDown: { backgroundColor: colors.dangerSoft },
-  chgText: { fontSize: 11, fontWeight: "700" },
-  error: { color: colors.danger, marginTop: 8, marginBottom: 8 },
-});
+function Tile({ icon, label, onPress, primary }: { icon: IconName; label: string; onPress: () => void; primary?: boolean }) {
+  const ink = primary ? colors.primaryText : colors.text;
+  return (
+    <Press onPress={onPress} label={label} scale={0.94} style={{ flex: 1, height: 88, borderRadius: radius.lg, alignItems: "center", justifyContent: "center", gap: 9, backgroundColor: primary ? colors.primaryBg : colors.surface, borderWidth: 1, borderColor: primary ? colors.primaryBg : colors.line }}>
+      <Icon name={icon} size={24} weight={2.1} color={ink} />
+      <T v="label" c={ink} maxFontSizeMultiplier={1.15} numberOfLines={1}>{label}</T>
+    </Press>
+  );
+}

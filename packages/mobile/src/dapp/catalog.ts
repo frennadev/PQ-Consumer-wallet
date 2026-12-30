@@ -7,21 +7,20 @@ export interface CuratedDapp {
   category: DappCategory;
   mark: string;
   tint: string;
-  icon: string;
 }
 
 export const DAPP_CATEGORIES = ["All", "DeFi", "NFTs", "Tools"] as const;
 export type DappFilter = (typeof DAPP_CATEGORIES)[number];
 
 export const CURATED_DAPPS: CuratedDapp[] = [
-  { name: "Jupiter", url: "https://jup.ag", blurb: "Swap and route across Solana.", category: "DeFi", mark: "J", tint: "#C7F284", icon: "https://jup.ag/favicon.ico" },
-  { name: "Raydium", url: "https://raydium.io", blurb: "Trade, pool, and farm liquidity.", category: "DeFi", mark: "R", tint: "#5AC4BE", icon: "https://raydium.io/favicon.ico" },
-  { name: "Kamino", url: "https://app.kamino.finance", blurb: "Lend, borrow, and multiply.", category: "DeFi", mark: "K", tint: "#7C8CFF", icon: "https://app.kamino.finance/favicon.ico" },
-  { name: "Drift", url: "https://app.drift.trade", blurb: "Perps and spot in one venue.", category: "DeFi", mark: "D", tint: "#E39BFF", icon: "https://app.drift.trade/favicon.ico" },
-  { name: "Marinade", url: "https://marinade.finance", blurb: "Liquid staking for SOL.", category: "DeFi", mark: "M", tint: "#4FD1C5", icon: "https://marinade.finance/favicon.ico" },
-  { name: "Magic Eden", url: "https://magiceden.io", blurb: "Collect and trade Solana NFTs.", category: "NFTs", mark: "ME", tint: "#E42575", icon: "https://icons.duckduckgo.com/ip3/magiceden.io.ico" },
-  { name: "Tensor", url: "https://www.tensor.trade", blurb: "Pro NFT marketplace and AMM.", category: "NFTs", mark: "T", tint: "#23F7DD", icon: "https://icons.duckduckgo.com/ip3/tensor.trade.ico" },
-  { name: "Solscan", url: "https://solscan.io", blurb: "Inspect accounts and transactions.", category: "Tools", mark: "S", tint: "#8B7CFF", icon: "https://solscan.io/favicon.ico" },
+  { name: "Jupiter", url: "https://jup.ag", blurb: "Swap and route across Solana.", category: "DeFi", mark: "J", tint: "#C7F284" },
+  { name: "Raydium", url: "https://raydium.io", blurb: "Trade, pool, and farm liquidity.", category: "DeFi", mark: "R", tint: "#5AC4BE" },
+  { name: "Kamino", url: "https://app.kamino.finance", blurb: "Lend, borrow, and multiply.", category: "DeFi", mark: "K", tint: "#7C8CFF" },
+  { name: "Drift", url: "https://app.drift.trade", blurb: "Perps and spot in one venue.", category: "DeFi", mark: "D", tint: "#E39BFF" },
+  { name: "Marinade", url: "https://marinade.finance", blurb: "Liquid staking for SOL.", category: "DeFi", mark: "M", tint: "#4FD1C5" },
+  { name: "Magic Eden", url: "https://magiceden.io", blurb: "Collect and trade Solana NFTs.", category: "NFTs", mark: "ME", tint: "#E42575" },
+  { name: "Tensor", url: "https://www.tensor.trade", blurb: "Pro NFT marketplace and AMM.", category: "NFTs", mark: "T", tint: "#23F7DD" },
+  { name: "Solscan", url: "https://solscan.io", blurb: "Inspect accounts and transactions.", category: "Tools", mark: "S", tint: "#8B7CFF" },
 ];
 
 export function originOf(url: string): string {
