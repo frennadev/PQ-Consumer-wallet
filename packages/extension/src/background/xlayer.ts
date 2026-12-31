@@ -19,7 +19,7 @@ import {
   encodeTransfer, encodeV2Swap, encodeV3ExactInputSingle, feePlan, priceImpactPct, swapToken, v2Paths, venueById, type SwapQuote,
 } from "../shared/xlayer-swap.js";
 import { addressFromPrivateKey, personalSign, signTransaction } from "../shared/xlayer-tx.js";
-import { V3_FEES, XLAYER_TESTNET_SWAP, XLAYER_USE_TESTNET } from "../shared/xlayer-net.js";
+import { V3_FEES, XLAYER_PQ_UI_ENABLED, XLAYER_TESTNET_SWAP, XLAYER_USE_TESTNET } from "../shared/xlayer-net.js";
 import { pqAddress, pqStatus, signAndSubmit, type PqStatus } from "./xlayer-pq.js";
 import { pad32, selector as sel } from "../shared/xlayer-codec.js";
 
@@ -247,7 +247,7 @@ export async function xlayerOverview(index: number, accountId: string): Promise<
 
 async function readOverview(index: number, accountId: string): Promise<XLayerOverview> {
   try {
-    const pq = await pqStatus(index).catch(() => undefined);
+    const pq = XLAYER_PQ_UI_ENABLED ? await pqStatus(index).catch(() => undefined) : undefined;
     const address = pq?.active ? pq.account : await xlayerEoa(index);
     const okb = hexToBig(await xlayerRpc("eth_getBalance", [address, "latest"])).toString();
     const watched = new Set((await watchedTokens(accountId)).map((item) => item.toLowerCase()));

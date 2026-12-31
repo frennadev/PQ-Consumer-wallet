@@ -1,7 +1,7 @@
 // Bridge quote parsing, ranking, and transfer encoding. Fetch is mocked; nothing is sent.
 import { describe, expect, it } from "vitest";
 import {
-  defaultDestination, etaLabel, parseDecimalAmount, parseLayerswapEta, rankQuotes, type BridgeQuote,
+  bridgeFeeText, defaultDestination, etaLabel, parseDecimalAmount, parseLayerswapEta, rankQuotes, type BridgeQuote,
 } from "../src/shared/bridge.js";
 import {
   encodeQuoteGasPayment, encodeTransferRemote, hyperlaneDispatchAuthority, hyperlaneNativeCollateral,
@@ -80,6 +80,17 @@ describe("bridge quotes", () => {
   it("parses amounts without floating point", () => {
     expect(parseDecimalAmount("1.25", 6)).toBe(1_250_000n);
     expect(() => parseDecimalAmount("1.1234567", 6)).toThrow(/decimal/);
+  });
+
+  it("shows Hyperlane Starknet gas in STRK, including the live 10.178 STRK quote", () => {
+    const text = bridgeFeeText({
+      route: "hyperlane",
+      feeAmount: "10178000000000000000",
+      feeSymbol: "STRK",
+      gasFee: "10178000000000000000",
+      gasSymbol: "STRK",
+    });
+    expect(text).toBe("10.178 STRK");
   });
 });
 
