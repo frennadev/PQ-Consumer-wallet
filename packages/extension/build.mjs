@@ -95,6 +95,7 @@ const common = {
     __PQ_SOLANA_RPC__: JSON.stringify(SOLANA_RPC),
     __PQ_RELAYER_URL__: JSON.stringify(RELAYER_URL),
     __AETHER_SWAP_FEE_WALLET__: JSON.stringify(SWAP_FEE_WALLET),
+    __PQ_XLAYER_TESTNET__: JSON.stringify(process.env.PQ_XLAYER_TESTNET === "1"),
   },
 };
 

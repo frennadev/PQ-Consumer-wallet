@@ -244,6 +244,10 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   xlayerChart: ({ address }) => xlayer.tokenChart(String(address ?? "")),
   xlayerActivity: ({ accountId, index }) => xlayer.listActivity(String(accountId ?? ""), Number(index) || 0),
   xlayerAddToken: ({ accountId, address }) => xlayer.addWatchedToken(String(accountId ?? ""), String(address ?? "")),
+  xlayerPqStatus: ({ index }) => import("./xlayer-pq.js").then((m) => m.pqStatus(Number(index) || 0)),
+  xlayerPrepareUpgrade: ({ index, accountId }) => import("./xlayer-pq.js").then((m) => m.prepareUpgrade(Number(index) || 0, String(accountId ?? ""))),
+  xlayerUpgrade: ({ holdId }) => import("./xlayer-pq.js").then((m) => m.runUpgrade(String(holdId ?? ""))),
+  xlayerDropUpgrade: ({ holdId }) => { void import("./xlayer-pq.js").then((m) => m.dropUpgrade(String(holdId ?? ""))); },
   solanaOverview: async ({ index, accountId }) => {
     if (await imported.importedAccount(String(accountId ?? ""))) return imported.importedOverview(String(accountId ?? ""));
     return solana.solanaOverview(Number(index) || 0, String(accountId ?? ""));

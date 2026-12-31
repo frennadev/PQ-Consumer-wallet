@@ -27,7 +27,7 @@ import {
 import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, isImportedAccount, type AccountView, type HistoryItem, type PublicState } from "../shared/types.js";
 import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
 import { MoveImportedToVault } from "./import-solana.js";
-import { XLayerReceive, XLayerSend, XLayerSwap, type XLayerOverview } from "./xlayer.js";
+import { XLayerReceive, XLayerSend, XLayerSwap, XLayerUpgrade, type XLayerOverview } from "./xlayer.js";
 import { xlayerExplorerAddress, xlayerExplorerToken } from "../shared/xlayer-net.js";
 
 export type ChainView = "all" | "solana" | "starknet" | "xlayer";
@@ -637,7 +637,7 @@ function SolanaVaultHome({
 }) {
   const [overview, setOverview] = useState<SolanaOverview | null>(null);
   const [xlayer, setXlayer] = useState<XLayerOverview | null>(null);
-  const [xlayerScreen, setXlayerScreen] = useState<"send" | "swap" | "receive" | null>(null);
+  const [xlayerScreen, setXlayerScreen] = useState<"send" | "swap" | "receive" | "upgrade" | null>(null);
   const [activity, setActivity] = useState<SolanaActivity[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<SolanaPreview | null>(null);
@@ -746,6 +746,7 @@ function SolanaVaultHome({
   if (xlayerScreen === "send" && selected) return <XLayerSend index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
   if (xlayerScreen === "swap" && selected) return <XLayerSwap index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
   if (xlayerScreen === "receive" && xlayer?.address) return <XLayerReceive address={xlayer.address} onBack={() => setXlayerScreen(null)} />;
+  if (xlayerScreen === "upgrade" && selected) return <XLayerUpgrade index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
   if (sendMint !== null) {
     return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
   }
@@ -977,8 +978,14 @@ function SolanaVaultHome({
         </nav>
       )}
       {view === "xlayer" && xlayer?.hidden?.length ? <p class="muted small">Hidden · unverified ({xlayer.hidden.length}). Often spam. Not counted in the total.</p> : null}
-      {view === "xlayer" && (
-        <p class="muted small">This X Layer account uses its usual key. Network fees are paid in OKB.</p>
+      {view === "xlayer" && xlayer?.pq?.active && (
+        <p class="muted small"><span class="badge">Post-quantum</span> This account authorizes calls with ML-DSA-65. Network fees are paid in OKB.</p>
+      )}
+      {view === "xlayer" && xlayer && !xlayer.pq?.active && (
+        <section class="stack">
+          <p class="muted small">This X Layer account uses its usual key. Network fees are paid in OKB.</p>
+          <Btn kind="ghost" onClick={() => setXlayerScreen("upgrade")}>Upgrade to post-quantum</Btn>
+        </section>
       )}
       {showSol && overview && (
         <nav class="tiles tiles--4" aria-label="Actions">
