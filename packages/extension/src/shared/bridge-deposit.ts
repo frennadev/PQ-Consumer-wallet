@@ -47,7 +47,7 @@ function memoText(data: Uint8Array): string {
 
 /** Refuse anything other than the quoted transfer and the swap memo, paid by the source account. */
 export function verifySolanaDeposit(callData: string, expect: SolanaDepositCheck): VerifiedSolanaDeposit {
-  const parsed = parseDappTransaction(decodeCallData(callData));
+  const parsed = parseDappTransaction(decodeCallData(callData), undefined, { allowUnsigned: true });
   if (!parsed.ok) throw new Error("Layerswap's deposit transaction could not be read.");
   const tx = parsed.tx;
   if (tx.lookupTables) throw new Error("Layerswap's deposit transaction uses a lookup table.");
