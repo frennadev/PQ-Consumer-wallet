@@ -6,7 +6,8 @@ import { rpc } from "./rpc.js";
 import { formatUnits, shortAddr } from "../shared/format.js";
 import { displayedSwapFee } from "../shared/solana-swap.js";
 import { HOLDER_COPY } from "../../../relayer/src/tiers.js";
-import { OKB_NATIVE, OKB_SYMBOL, XLAYER_USE_TESTNET, xlayerExplorerTx } from "../shared/xlayer-net.js";
+import { OKB_NATIVE, OKB_SYMBOL, XLAYER_KNOWN_TOKENS, XLAYER_USE_TESTNET, xlayerExplorerTx } from "../shared/xlayer-net.js";
+import { formatXlayerPrice, formatXlayerValue, holdingUsd } from "../shared/xlayer-format.js";
 import type { SwapQuote } from "../shared/xlayer-swap.js";
 
 export interface XLayerHolding {
@@ -176,20 +177,41 @@ export function XLayerSwap({ index, accountId, onBack, onRefresh }: { index: num
   const [receive, setReceive] = useState("");
   const [amount, setAmount] = useState("");
   const [slip, setSlip] = useState(50);
+  const [slipTouched, setSlipTouched] = useState(false);
   const [quote, setQuote] = useState<SwapQuote | null>(null);
   const [preview, setPreview] = useState<XLayerPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [trending, setTrending] = useState<{ address: string; symbol: string; name: string }[]>([]);
-  const [paste, setPaste] = useState("");
+  const [picking, setPicking] = useState<"pay" | "receive" | null>(null);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<{ address: string; symbol: string; name: string; decimals: number }[]>([]);
+  const [picked, setPicked] = useState<Record<string, { symbol: string; decimals: number; name: string }>>({});
   const gen = useRef(0);
   useEffect(() => {
     rpc<XLayerOverview>("xlayerOverview", { index, accountId }).then(setOverview).catch(() => {});
     rpc<{ address: string; symbol: string; name: string }[]>("xlayerTrending").then(setTrending).catch(() => {});
   }, [index, accountId]);
-  const payToken = overview?.tokens.find((row) => row.address.toLowerCase() === pay.toLowerCase())
-    ?? { address: pay || OKB_NATIVE, symbol: pay === OKB_NATIVE || !pay ? "OKB" : "Token", name: "OKB", decimals: 18, balance: overview?.okb ?? "0", native: !pay || pay === OKB_NATIVE };
-  const receiveDecimals = receive && receive.toLowerCase() !== OKB_NATIVE ? 18 : 18;
+  useEffect(() => {
+    const needle = query.trim();
+    if (!picking || needle.length < 2) { setFound([]); return; }
+    const timer = setTimeout(() => {
+      rpc<{ address: string; symbol: string; name: string; decimals: number }[]>("xlayerSearch", { query: needle }).then(setFound).catch(() => setFound([]));
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [query, picking]);
+  const metaOf = (address: string) => {
+    const held = overview?.tokens.find((row) => row.address.toLowerCase() === address.toLowerCase());
+    if (held) return held;
+    const known = XLAYER_KNOWN_TOKENS.find((row) => row.address.toLowerCase() === address.toLowerCase());
+    if (known) return { ...known, balance: "0" };
+    const extra = picked[address.toLowerCase()];
+    if (extra) return { address, ...extra, balance: "0" };
+    return { address, symbol: address === OKB_NATIVE || !address ? "OKB" : "Token", name: "Token", decimals: 18, balance: "0", native: !address || address === OKB_NATIVE };
+  };
+  const payToken = metaOf(pay || OKB_NATIVE);
+  const receiveToken = receive ? metaOf(receive) : null;
+  const receiveDecimals = quote?.tokenOutDecimals ?? receiveToken?.decimals ?? 18;
   useEffect(() => {
     setQuote(null);
     if (!payToken || !receive || !amount) return;
@@ -199,7 +221,11 @@ export function XLayerSwap({ index, accountId, onBack, onRefresh }: { index: num
     const timer = setTimeout(() => {
       setQuoting(true); setErr(null);
       rpc<SwapQuote>("xlayerQuote", { accountId, index, tokenIn: payToken.native ? "OKB" : payToken.address, tokenOut: receive === OKB_NATIVE ? "OKB" : receive, amountRaw: raw, slippageBps: slip })
-        .then((row) => { if (id === gen.current) setQuote(row); })
+        .then((row) => {
+          if (id !== gen.current) return;
+          setQuote(row);
+          if (!slipTouched && row.suggestedSlippageBps && row.suggestedSlippageBps !== slip) setSlip(row.suggestedSlippageBps);
+        })
         .catch((e) => { if (id === gen.current) setErr(e instanceof Error ? e.message : String(e)); })
         .finally(() => { if (id === gen.current) setQuoting(false); });
     }, 400);
@@ -230,29 +256,50 @@ export function XLayerSwap({ index, accountId, onBack, onRefresh }: { index: num
             <div class="swp__top"><label class="swp__label" for="xl-swap">You pay</label><span class="swp__bal">{payToken ? `Balance ${amountText(payToken.balance, payToken.decimals)}` : <Skeleton w="6ch" />}</span></div>
             <div class="swp__row">
               <input id="xl-swap" class="swp__amount" inputMode="decimal" value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} placeholder="0" />
-              <select class="field" value={pay} onChange={(e) => setPay((e.target as HTMLSelectElement).value)} aria-label="Token to pay with">
-                {(overview?.tokens?.length ? overview.tokens : [{ address: OKB_NATIVE, symbol: "OKB" }]).map((row) => <option key={row.address} value={row.address}>{row.symbol}</option>)}
-              </select>
+              <button type="button" class="field" onClick={() => { setQuery(""); setPicking("pay"); }}>{payToken.symbol}</button>
             </div>
+            {payToken.usd ? <p class="muted small">{formatXlayerPrice(payToken.usd)} · {formatXlayerValue(holdingUsd(payToken.balance, payToken.decimals, payToken.usd)) ?? ""}</p> : null}
           </section>
           <section class="swp__card swp__card--get">
             <div class="swp__top"><span class="swp__label">You receive</span><span class="swp__bal">{quoting ? "Updating…" : ""}</span></div>
             <div class="swp__row">
               <output class="swp__amount swp__amount--out">{quote ? amountText(quote.amountOut, receiveDecimals) : "0"}</output>
-              <span class="swp__pick"><TokenLogo t={{ symbol: receive ? receive.slice(0, 4) : "Token" }} size={22} /></span>
+              <button type="button" class="swp__pick" onClick={() => { setQuery(""); setPicking("receive"); }}>
+                <TokenLogo t={{ symbol: receiveToken?.symbol ?? "Token" }} size={22} />
+                <span>{receiveToken?.symbol ?? "Choose"}</span>
+              </button>
             </div>
+            {receiveToken?.usd ? <p class="muted small">{formatXlayerPrice(receiveToken.usd)}</p> : null}
           </section>
         </div>
-        <label class="label" for="xl-contract">Buy a token by contract</label>
-        <input id="xl-contract" class="field input--mono" value={paste} onInput={(e) => setPaste((e.target as HTMLInputElement).value)} placeholder="0x token contract" />
-        <Btn kind="ghost" onClick={async () => {
-          const address = ((document.getElementById("xl-contract") as HTMLInputElement | null)?.value ?? paste).trim();
-          try {
-            const meta = await rpc<{ address: string }>("xlayerLookup", { address });
-            setReceive(meta.address);
-            setErr(null);
-          } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
-        }}>Use this token</Btn>
+        {picking && (
+          <section class="stack">
+            <label class="label" for="xl-search">Search name or paste contract</label>
+            <input id="xl-search" class="field" value={query} onInput={(e) => setQuery((e.target as HTMLInputElement).value)} placeholder="Search token or paste address" />
+            <ul class="assets">
+              {(overview?.tokens ?? []).filter((row) => !query.trim() || row.symbol.toLowerCase().includes(query.trim().toLowerCase()) || row.name.toLowerCase().includes(query.trim().toLowerCase())).map((row) => (
+                <li class="asset" key={row.address}>
+                  <button type="button" class="asset__name" onClick={() => {
+                    setPicked((have) => ({ ...have, [row.address.toLowerCase()]: { symbol: row.symbol, decimals: row.decimals, name: row.name } }));
+                    if (picking === "pay") setPay(row.address); else setReceive(row.address);
+                    setPicking(null);
+                  }}><span>{row.symbol}</span><small>{amountText(row.balance, row.decimals)}{row.usd ? ` · ${formatXlayerPrice(row.usd)}` : ""}</small></button>
+                </li>
+              ))}
+              {[...XLAYER_KNOWN_TOKENS, ...trending, ...found].filter((row, i, all) => all.findIndex((item) => item.address.toLowerCase() === row.address.toLowerCase()) === i).filter((row) => !query.trim() || row.symbol.toLowerCase().includes(query.trim().toLowerCase()) || row.name.toLowerCase().includes(query.trim().toLowerCase()) || row.address.toLowerCase() === query.trim().toLowerCase()).slice(0, 12).map((row) => (
+                <li class="asset" key={`p-${row.address}`}>
+                  <button type="button" class="asset__name" onClick={() => {
+                    const decimals = "decimals" in row && typeof row.decimals === "number" ? row.decimals : 18;
+                    setPicked((have) => ({ ...have, [row.address.toLowerCase()]: { symbol: row.symbol, decimals, name: row.name } }));
+                    if (picking === "pay") setPay(row.address); else setReceive(row.address);
+                    setPicking(null);
+                  }}><span>{row.symbol}</span><small>{row.name}</small></button>
+                </li>
+              ))}
+            </ul>
+            <Btn kind="ghost" onClick={() => setPicking(null)}>Close</Btn>
+          </section>
+        )}
         {quote && (
           <section class="sol-quote swp__facts">
             <div class="preview__row"><span>Minimum received</span><b>{amountText(quote.minOut, receiveDecimals)}</b></div>
@@ -263,24 +310,14 @@ export function XLayerSwap({ index, accountId, onBack, onRefresh }: { index: num
             {quote.needsApprove && <p class="muted small">This token needs an approval before the swap. You review the approval first.</p>}
           </section>
         )}
-        {impact >= 5 && <p class="notice notice--warn" role="status"><Icon name="alert" size={16} /><span>Price impact is {quote?.priceImpactPct}%. The price moved a lot for this size. Swap less, or wait.</span></p>}
-        {trending.length > 0 && (
-          <section>
-            <h2 class="list-title">Trending</h2>
-            <ul class="assets">
-              {trending.map((row) => (
-                <li class="asset" key={row.address}>
-                  <button type="button" class="asset__name" onClick={() => setReceive(row.address)}><span>{row.symbol}</span><small>{row.name}</small></button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        {(quote?.warnings ?? []).map((warning) => (
+          <p class="notice notice--warn" role="status" key={warning.text}><Icon name="alert" size={16} /><span>{warning.text}</span></p>
+        ))}
         <label class="label">Slippage</label>
         <div class="segmented" role="radiogroup" aria-label="Slippage">
-          {[10, 50, 100].map((bps) => (
+          {[50, 100, 300, 500].map((bps) => (
             <label key={bps} class={slip === bps ? "is-on" : ""}>
-              <input type="radio" name="xl-slip" checked={slip === bps} onChange={() => setSlip(bps)} />
+              <input type="radio" name="xl-slip" checked={slip === bps} onChange={() => { setSlipTouched(true); setSlip(bps); }} />
               {bps / 100}%
             </label>
           ))}
@@ -288,7 +325,7 @@ export function XLayerSwap({ index, accountId, onBack, onRefresh }: { index: num
         <Err msg={err} />
       </div>
       <div class="swap-dock swap-dock--one">
-        <Btn disabled={!quote || quoting} onClick={review}>{quote?.needsApprove ? "Review approval" : "Review swap"}</Btn>
+        <Btn disabled={!quote || quoting || quote.sellable === false} onClick={review}>{quote?.needsApprove ? "Review approval" : "Review swap"}</Btn>
       </div>
     </main>
   );

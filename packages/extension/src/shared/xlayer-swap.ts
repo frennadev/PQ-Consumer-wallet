@@ -25,6 +25,21 @@ export interface SwapQuote {
   holderTier?: string;
   needsApprove: boolean;
   allowance: string;
+  /** Calldata route: a local router, a launch curve, or the aggregator transaction. */
+  route?: "router" | "curve" | "lifi";
+  curve?: string;
+  spender?: string;
+  txTo?: string;
+  txData?: string;
+  txValue?: string;
+  warnings?: { level: "warn" | "block"; text: string }[];
+  suggestedSlippageBps?: number;
+  sellable?: boolean;
+  taxBps?: number;
+  tokenInDecimals?: number;
+  tokenOutDecimals?: number;
+  tokenInSymbol?: string;
+  tokenOutSymbol?: string;
 }
 
 export function swapToken(address: string): string {
@@ -78,12 +93,19 @@ export function priceImpactPct(amountIn: bigint, amountOut: bigint, spotIn: bigi
   return impact.toFixed(2);
 }
 
+const USDT0 = "0x779Ded0c9e1022225f8E0630b35a9b54bE713736";
+
 export function v2Paths(tokenIn: string, tokenOut: string): string[][] {
   const a = swapToken(tokenIn);
   const b = swapToken(tokenOut);
   if (a.toLowerCase() === b.toLowerCase()) return [];
   const paths = [[a, b]];
-  if (a.toLowerCase() !== WOKB.toLowerCase() && b.toLowerCase() !== WOKB.toLowerCase()) paths.push([a, WOKB, b]);
+  const mid = (hop: string) => {
+    if (a.toLowerCase() === hop.toLowerCase() || b.toLowerCase() === hop.toLowerCase()) return;
+    paths.push([a, hop, b]);
+  };
+  mid(WOKB);
+  mid(USDT0);
   return paths;
 }
 
@@ -139,12 +161,14 @@ export function encodeV2Swap(args: {
   deadline: bigint;
   nativeIn: boolean;
   nativeOut: boolean;
+  /** Fee-on-transfer coins need the supporting swap, which checks the balance that actually arrived. */
+  feeOnTransfer?: boolean;
 }): string {
   const method = args.nativeIn
-    ? "swapExactETHForTokens(uint256,address[],address,uint256)"
+    ? (args.feeOnTransfer ? "swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)" : "swapExactETHForTokens(uint256,address[],address,uint256)")
     : args.nativeOut
-      ? "swapExactTokensForETH(uint256,uint256,address[],address,uint256)"
-      : "swapExactTokensForTokens(uint256,uint256,address[],address,uint256)";
+      ? (args.feeOnTransfer ? "swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)" : "swapExactTokensForETH(uint256,uint256,address[],address,uint256)")
+      : (args.feeOnTransfer ? "swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)" : "swapExactTokensForTokens(uint256,uint256,address[],address,uint256)");
   if (args.nativeIn) {
     return selector(method) + pad32(args.minOut) + pad32(128n) + padAddress(args.to) + pad32(args.deadline) + encodeAddressArray(args.path);
   }

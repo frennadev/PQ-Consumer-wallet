@@ -66,6 +66,7 @@ We updated the store description and the extension's summary to disclose the Aet
 - Host permission `lite-api.jup.ag`: Jupiter's swap API. Solana swap quotes, token names and prices.
 - Host permission `api.geckoterminal.com`: price charts for Solana tokens, and X Layer token prices.
 - Host permission `api.coingecko.com`: the OKB dollar price on X Layer.
+- Host permission `li.quest`: X Layer swap routes for coins the wallet's own pool quotes do not cover. No API key is sent.
 - Host permissions (`rpc.xlayer.tech`, `xlayerrpc.okx.com`, `xlayer.drpc.org`): the default X Layer RPC providers used to read the chain and send transactions.
 - Host permission `testrpc.xlayer.tech`: X Layer testnet. Store builds stay on X Layer mainnet (chain 196) and do not use this host unless a local test build sets the testnet flag.
 - Host permission `api.layerswap.io`: Layerswap quotes and USDC bridge deposits between Starknet and Solana. Hyperlane SOL quotes read the live warp contracts through the Starknet and Solana RPC hosts already listed.

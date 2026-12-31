@@ -30,6 +30,7 @@ import { MoveImportedToVault } from "./import-solana.js";
 import { XLayerReceive, XLayerSend, XLayerSwap, XLayerUpgrade, type XLayerOverview } from "./xlayer.js";
 import { bridgeFromSymbol } from "./bridge.js";
 import { XLAYER_PQ_UI_ENABLED, xlayerExplorerAddress, xlayerExplorerToken } from "../shared/xlayer-net.js";
+import { formatXlayerPrice } from "../shared/xlayer-format.js";
 
 export type ChainView = "all" | "solana" | "starknet" | "xlayer";
 
@@ -181,8 +182,8 @@ function assetNote(asset: PortfolioAsset, clusterLabel: string, testnet: boolean
     if (isZeroRaw(asset.raw)) return "Empty · close to reclaim rent";
     return shortAddr(asset.address);
   }
-  if (asset.chain === "xlayer" && asset.symbol === "OKB") return "Pays network fees";
-  if (asset.chain === "xlayer") return "X Layer";
+  if (asset.chain === "xlayer" && asset.symbol === "OKB") return asset.unitUsd ? `${formatXlayerPrice(asset.unitUsd)} · Pays network fees` : "Pays network fees";
+  if (asset.chain === "xlayer") return asset.unitUsd ? `${formatXlayerPrice(asset.unitUsd)} · X Layer` : "X Layer";
   if (asset.symbol === "STRK") return "Pays network fees";
   if (asset.symbol === "ETH") return "Ether on Starknet";
   return asset.note && asset.note !== asset.symbol ? asset.note : "Starknet";
