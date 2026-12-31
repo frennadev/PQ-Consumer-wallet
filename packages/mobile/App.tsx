@@ -25,6 +25,7 @@ import { Search } from "./src/screens/Search";
 import { Send } from "./src/screens/Send";
 import { Settings } from "./src/screens/Settings";
 import { Swap } from "./src/screens/Swap";
+import { Bridge } from "./src/screens/Bridge";
 import { TokenDetail } from "./src/screens/TokenDetail";
 import { Wallets } from "./src/screens/Wallets";
 import { approveMwaRequest, handleMwaDeepLink, peekMwaRequest, rejectMwaRequest, subscribeMwa } from "./src/seeker";
@@ -56,6 +57,7 @@ interface Open {
   send?: { mint?: string; to?: string };
   receive?: true;
   swap?: { pay?: string; receive?: string };
+  bridge?: true;
   wallets?: { start?: "create" };
   token?: TokenRow & { logo?: string; price?: number | null; change?: number | null };
   protect?: true;
@@ -87,6 +89,7 @@ function Main() {
   const needsVault = session.wallet?.kind === "vault" && session.overview != null && !session.overview.exists;
   const send = (value: NonNullable<Open["send"]> = {}) => open(needsVault ? "setup" : "send", (needsVault ? true : value) as never);
   const swap = (value: NonNullable<Open["swap"]> = {}) => open(needsVault ? "setup" : "swap", (needsVault ? true : value) as never);
+  const bridge = () => open(needsVault ? "setup" : "bridge", (needsVault ? true : true) as never);
   const openToken = useCallback((row: TokenRow) => open("token", row), [open]);
   const openMarket = useCallback((row: MarketToken) => open("token", { ...marketRowToToken(row), mint: row.mint === WSOL ? "SOL" : row.mint, logo: row.logo, price: row.price, change: row.change24h }), [open]);
   const openActivity = useCallback((row: ChainActivity) => open("activity", row), [open]);
@@ -95,6 +98,7 @@ function Main() {
   const actions = useMemo(() => [
     { id: "scan", label: "Scan", icon: "scan" as const, onPress: () => open("scan", true) },
     { id: "swap", label: COPY.swap, icon: "swap" as const, onPress: () => swap() },
+    { id: "bridge", label: COPY.bridge, icon: "chainAll" as const, onPress: () => bridge() },
     { id: "receive", label: COPY.receive, icon: "receive" as const, onPress: () => open("receive", true) },
     { id: "send", label: COPY.send, icon: "send" as const, onPress: () => send() },
   ], [needsVault]);
@@ -127,7 +131,8 @@ function Main() {
           }} /> : null}
       </Sheet>
       <Sheet full visible={!!on.protect} onClose={() => shut("protect")} title=""><Protect onClose={() => shut("protect")} onCreate={() => { shut("protect"); open("wallets", { start: "create" }); }} /></Sheet>
-      <Sheet full visible={!!on.swap} onClose={() => shut("swap")}><Swap onClose={() => shut("swap")} onReceive={() => open("receive", true)} initialPay={on.swap?.pay} initialReceive={on.swap?.receive} /></Sheet>
+      <Sheet full visible={!!on.swap} onClose={() => shut("swap")}><Swap onClose={() => shut("swap")} onReceive={() => open("receive", true)} onBridge={() => { shut("swap"); bridge(); }} initialPay={on.swap?.pay} initialReceive={on.swap?.receive} /></Sheet>
+      <Sheet full visible={!!on.bridge} onClose={() => shut("bridge")}><Bridge onClose={() => shut("bridge")} onReceive={() => open("receive", true)} /></Sheet>
       <Sheet full visible={!!on.send} onClose={() => shut("send")}><Send onClose={() => shut("send")} onReceive={() => open("receive", true)} initialMint={on.send?.mint} initialTo={on.send?.to} /></Sheet>
       <Sheet visible={!!on.setup} onClose={() => shut("setup")} title=""><VaultSetup onClose={() => shut("setup")} /></Sheet>
       <Sheet visible={!!on.receive} onClose={() => shut("receive")} title={COPY.receive}><Receive /></Sheet>

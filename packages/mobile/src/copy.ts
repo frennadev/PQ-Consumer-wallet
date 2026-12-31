@@ -29,6 +29,7 @@ export const COPY = {
   receive: "Receive",
   send: "Send",
   swap: "Swap",
+  bridge: "Bridge",
   portfolio: "Portfolio",
   activity: "Activity",
   settings: "Settings",

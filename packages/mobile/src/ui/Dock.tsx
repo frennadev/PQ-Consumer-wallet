@@ -59,7 +59,7 @@ function Orb({ open, onOrb }: { open: SharedValue<number>; onOrb: (open: boolean
   const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${open.value * 45}deg` }] }));
   const glass = useAnimatedStyle(() => ({ transform: [{ scale: 1 + open.value * 0.06 }] }));
   return (
-    <Press label="Send, receive, swap or scan" scale={0.9} onPress={() => onOrb(open.value < 0.5)} style={styles.orb}>
+    <Press label="Send, receive, swap, bridge or scan" scale={0.9} onPress={() => onOrb(open.value < 0.5)} style={styles.orb}>
       <Animated.View style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center" }, glass]}><Image source={art.discViolet} fadeDuration={0} resizeMode="contain" style={{ width: ORB, height: ORB }} /></Animated.View>
       <Animated.View style={spin}><Icon name="plus" size={26} weight={2.4} color="#ffffff" /></Animated.View>
     </Press>
