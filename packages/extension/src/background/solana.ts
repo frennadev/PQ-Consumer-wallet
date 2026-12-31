@@ -661,11 +661,30 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
 
 async function relayPayload(bytes: Uint8Array, broadcast?: boolean): Promise<string> {
   const holder = await cachedHolderProof(liveImportedSecret()).catch(() => null);
+  const transaction = bytesToBase64(bytes);
+  const auth = await relayAuth(transaction, holder).catch(() => null);
   return JSON.stringify({
-    transaction: bytesToBase64(bytes),
+    transaction,
     ...(broadcast === undefined ? {} : { broadcast }),
     ...(holder ? { holder } : {}),
+    ...(auth ? { auth } : {}),
   });
+}
+
+/** Signs the relay body with the vault identity. The published 0.3.5 build does not send this; the relayer accepts either until RELAY_REQUIRE_REQUEST_AUTH is on. */
+async function relayAuth(transaction: string, holder: unknown): Promise<{ identity: string; expires: number; signature: string } | null> {
+  if (!isUnlocked()) return null;
+  const vaults = (await store.getLocal("solanaVaults")) ?? {};
+  const rec = Object.values(vaults)[0];
+  if (!rec) return null;
+  const keys = await pair(rec.identityIndex, rec.identityIndex);
+  const expires = Math.floor(Date.now() / 1000) + 60;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${transaction}\n${JSON.stringify(holder ?? null)}`));
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const message = new TextEncoder().encode(`aetherbase-relay-v1\nexpires:${expires}\n${hex}`);
+  const signature = signEd25519(message, keys.ed.secretKey);
+  keys.ed.secretKey.fill(0);
+  return { identity: b58encode(keys.ed.publicKey), expires, signature: b58encode(signature) };
 }
 
 async function relay(url: string, bytes: Uint8Array, broadcast: boolean): Promise<{ signature?: string; transaction?: string; error?: string; ok: boolean }> {

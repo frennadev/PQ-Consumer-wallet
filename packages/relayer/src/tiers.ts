@@ -250,6 +250,14 @@ export class SponsoredQuota {
       this.rows.set(key, { day, count });
     }
   }
+
+  snapshot() {
+    return [...this.rows];
+  }
+
+  restore(rows: [string, { day: string; count: number }][] | null | undefined) {
+    if (rows) this.rows = new Map(rows);
+  }
 }
 
 export class QuotaError extends Error {}

@@ -17,6 +17,8 @@ packages/kit/wasm/.build/
 contracts/target/
 solana/target/
 packages/relayer/dist/
+packages/relayer/.relayer-state.json
+.relayer-state.json
 packages/mobile/dist/
 packages/mobile/.expo/
 packages/mobile/android/

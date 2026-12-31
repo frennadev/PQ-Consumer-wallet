@@ -6,6 +6,7 @@ import { createServer, listen } from "./server.js";
 import { RateLimits } from "./limits.js";
 import { VAULT_PROGRAM_ID } from "./policy.js";
 import { HolderService } from "./holder.js";
+import { storeFromEnv } from "./store.js";
 
 function keypairFromEnv(): Keypair | null {
   const raw = process.env.RELAYER_FEE_PAYER?.trim();
@@ -44,33 +45,58 @@ const feePayer = keypairFromEnv();
 
 const paymasterKey = process.env.PAYMASTER_API_KEY?.trim() || process.env.AVNU_PAYMASTER_API_KEY?.trim() || "";
 const paymasterUrl = process.env.PAYMASTER_URL?.trim() || "";
+const holder = new HolderService({
+  rpcUrl,
+  programId: new PublicKey(programId),
+  feeWallet: process.env.AETHER_SWAP_FEE_WALLET,
+  allowLegacySwapFees: !/^(0|false|no)$/i.test(process.env.AETHER_ALLOW_LEGACY_SWAP_FEES?.trim() || ""),
+});
+const limits = new RateLimits(
+  Number(process.env.RELAY_PER_VAULT_PER_MINUTE || 6),
+  Number(process.env.RELAY_GLOBAL_PER_MINUTE || 60),
+  Number(process.env.RELAY_INITS_PER_HOUR || 3),
+  Date.now,
+  Number(process.env.RELAY_RPC_PER_IP_PER_MINUTE || 60),
+  Number(process.env.RELAY_PER_IP_PER_MINUTE || 20),
+  Number(process.env.RELAY_INITS_PER_IP_PER_HOUR || 3),
+    Number(process.env.RELAY_INIT_LAMPORTS_PER_HOUR || 50_000_000),
+  Number(process.env.RELAY_PROTECT_PER_VAULT_PER_HOUR || 12),
+  Number(process.env.RELAY_PROTECT_LAMPORTS_PER_VAULT_PER_DAY || 500_000_000),
+  Number(process.env.RELAY_PROTECT_LAMPORTS_PER_IP_PER_HOUR || 200_000_000),
+  Number(process.env.RELAY_PROTECT_LAMPORTS_PER_HOUR || 1_000_000_000),
+  Number(process.env.RELAY_PROTECT_PER_IP_PER_HOUR || 30),
+  30,
+  120,
+  Number(process.env.RELAY_SPONSORED_LAMPORTS_PER_HOUR || 20_000_000),
+  Number(process.env.RELAY_RPC_GLOBAL_PER_MINUTE || 300),
+  Number(process.env.RELAY_HOLDER_PER_IP_PER_MINUTE || 30),
+  Number(process.env.RELAY_HOLDER_GLOBAL_PER_MINUTE || 120),
+  Number(process.env.RELAY_SIMULATE_PER_IP_PER_MINUTE || 10),
+);
+const state = storeFromEnv();
+if (state) {
+  const raw = await state.load().catch(() => null);
+  if (raw) {
+    try {
+      const saved = JSON.parse(raw) as { limits?: ReturnType<RateLimits["snapshot"]>; quota?: [string, { day: string; count: number }][] };
+      limits.restore(saved.limits);
+      holder.restoreQuota(saved.quota);
+    } catch { /* a bad file starts empty */ }
+  }
+}
 const server = createServer({
   cluster,
   programId,
   feePayer: rpcUrl ? feePayer : null,
   rpcUrl,
   paymaster: paymasterKey ? { url: paymasterUrl, apiKey: paymasterKey } : null,
-  holder: new HolderService({
-    rpcUrl,
-    programId: new PublicKey(programId),
-    feeWallet: process.env.AETHER_SWAP_FEE_WALLET,
-    allowLegacySwapFees: !/^(0|false|no)$/i.test(process.env.AETHER_ALLOW_LEGACY_SWAP_FEES?.trim() || ""),
-  }),
-  limits: new RateLimits(
-    Number(process.env.RELAY_PER_VAULT_PER_MINUTE || 6),
-    Number(process.env.RELAY_GLOBAL_PER_MINUTE || 60),
-    Number(process.env.RELAY_INITS_PER_HOUR || 3),
-    Date.now,
-    Number(process.env.RELAY_RPC_PER_IP_PER_MINUTE || 60),
-    Number(process.env.RELAY_PER_IP_PER_MINUTE || 20),
-    Number(process.env.RELAY_INITS_PER_IP_PER_HOUR || 3),
-    Number(process.env.RELAY_INIT_LAMPORTS_PER_HOUR || 1_000_000_000),
-    Number(process.env.RELAY_PROTECT_PER_VAULT_PER_HOUR || 12),
-    Number(process.env.RELAY_PROTECT_LAMPORTS_PER_VAULT_PER_DAY || 500_000_000),
-    Number(process.env.RELAY_PROTECT_LAMPORTS_PER_IP_PER_HOUR || 200_000_000),
-    Number(process.env.RELAY_PROTECT_LAMPORTS_PER_HOUR || 1_000_000_000),
-    Number(process.env.RELAY_PROTECT_PER_IP_PER_HOUR || 30),
-  ),
+  holder,
+  limits,
+  requireRequestAuth: /^(1|true|yes)$/i.test(process.env.RELAY_REQUIRE_REQUEST_AUTH?.trim() || ""),
+  requireOrigin: /^(1|true|yes)$/i.test(process.env.RELAY_REQUIRE_ORIGIN?.trim() || ""),
+  persist: state ? async () => {
+    await state.save(JSON.stringify({ limits: limits.snapshot(), quota: holder.quotaSnapshot() }));
+  } : undefined,
 });
 
 const port = listen(server);
