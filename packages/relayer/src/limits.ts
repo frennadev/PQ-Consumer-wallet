@@ -17,6 +17,13 @@ export class RateLimits {
   private protectSpends: { t: number; lamports: number }[] = [];
   private exposureIpHits = new Map<string, number[]>();
   private exposureGlobal: number[] = [];
+  private sponsoredSpends: { t: number; lamports: number }[] = [];
+  private rpcGlobal: number[] = [];
+  private holderIpHits = new Map<string, number[]>();
+  private holderGlobal: number[] = [];
+  private simulateIpHits = new Map<string, number[]>();
+  /** Standard-tier sponsored relays per IP per UTC day. A fresh vault does not reset this. */
+  private ipDay = new Map<string, { day: string; count: number }>();
 
   constructor(
     private perVaultPerMinute = 6,
@@ -37,17 +44,72 @@ export class RateLimits {
     /** Public exposure reads. Separate from relay and RPC proxy quotas. */
     private exposurePerIpPerMinute = 30,
     private exposureGlobalPerMinute = 120,
+    /** Process-wide lamports the fee payer may sponsor in one hour, not counting vault rent. */
+    private sponsoredLamportsPerHour = 20_000_000,
+    private rpcGlobalPerMinute = 300,
+    private holderPerIpPerMinute = 30,
+    private holderGlobalPerMinute = 120,
+    private simulatePerIpPerMinute = 10,
   ) {}
+
+  snapshot() {
+    return {
+      globalHits: this.globalHits,
+      vaultHits: [...this.vaultHits],
+      initHits: [...this.initHits],
+      ipHits: [...this.ipHits],
+      relayIpHits: [...this.relayIpHits],
+      initIpHits: [...this.initIpHits],
+      initSpends: this.initSpends,
+      protectVaultHits: [...this.protectVaultHits],
+      protectIpHits: [...this.protectIpHits],
+      protectVaultSpends: [...this.protectVaultSpends],
+      protectIpSpends: [...this.protectIpSpends],
+      protectSpends: this.protectSpends,
+      exposureIpHits: [...this.exposureIpHits],
+      exposureGlobal: this.exposureGlobal,
+      sponsoredSpends: this.sponsoredSpends,
+      rpcGlobal: this.rpcGlobal,
+      holderIpHits: [...this.holderIpHits],
+      holderGlobal: this.holderGlobal,
+      simulateIpHits: [...this.simulateIpHits],
+      ipDay: [...this.ipDay],
+    };
+  }
+
+  restore(raw: ReturnType<RateLimits["snapshot"]> | null | undefined) {
+    if (!raw) return;
+    this.globalHits = raw.globalHits ?? [];
+    this.vaultHits = new Map(raw.vaultHits ?? []);
+    this.initHits = new Map(raw.initHits ?? []);
+    this.ipHits = new Map(raw.ipHits ?? []);
+    this.relayIpHits = new Map(raw.relayIpHits ?? []);
+    this.initIpHits = new Map(raw.initIpHits ?? []);
+    this.initSpends = raw.initSpends ?? [];
+    this.protectVaultHits = new Map(raw.protectVaultHits ?? []);
+    this.protectIpHits = new Map(raw.protectIpHits ?? []);
+    this.protectVaultSpends = new Map(raw.protectVaultSpends ?? []);
+    this.protectIpSpends = new Map(raw.protectIpSpends ?? []);
+    this.protectSpends = raw.protectSpends ?? [];
+    this.exposureIpHits = new Map(raw.exposureIpHits ?? []);
+    this.exposureGlobal = raw.exposureGlobal ?? [];
+    this.sponsoredSpends = raw.sponsoredSpends ?? [];
+    this.rpcGlobal = raw.rpcGlobal ?? [];
+    this.holderIpHits = new Map(raw.holderIpHits ?? []);
+    this.holderGlobal = raw.holderGlobal ?? [];
+    this.simulateIpHits = new Map(raw.simulateIpHits ?? []);
+    this.ipDay = new Map(raw.ipDay ?? []);
+  }
 
   /**
    * A relay. Checked before anything is recorded: per IP, per vault, per new key,
    * and the global lamport budget for vault creates.
    */
-  hitRelay(ip: string, vaults: string[], inits: string[], initLamports: number) {
+  hitRelay(ip: string, vaults: string[], inits: string[], initLamports: number, alreadyCounted = false) {
     const t = this.now();
     const relay = this.relayIpHits.get(ip) ?? [];
     this.keep(relay, t, 60_000);
-    if (relay.length >= this.relayPerIpPerMinute) throw new RelayRefuse("too many requests from this address");
+    if (!alreadyCounted && relay.length >= this.relayPerIpPerMinute) throw new RelayRefuse("too many requests from this address");
     const ipInits = this.initIpHits.get(ip) ?? [];
     this.keep(ipInits, t, 3_600_000);
     if (inits.length && ipInits.length + inits.length > this.initsPerIpPerHour) {
@@ -58,9 +120,11 @@ export class RateLimits {
     if (initLamports > 0 && spent + initLamports > this.initLamportsPerHour) {
       throw new RelayRefuse("vault creation budget is spent");
     }
-    this.hit(vaults, inits);
-    relay.push(t);
-    this.relayIpHits.set(ip, relay);
+    this.hit(vaults, inits, alreadyCounted);
+    if (!alreadyCounted) {
+      relay.push(t);
+      this.relayIpHits.set(ip, relay);
+    }
     if (inits.length) {
       for (let i = 0; i < inits.length; i++) ipInits.push(t);
       this.initIpHits.set(ip, ipInits);
@@ -68,10 +132,10 @@ export class RateLimits {
     if (initLamports > 0) this.initSpends.push({ t, lamports: initLamports });
   }
 
-  hit(vaults: string[], inits: string[]) {
+  hit(vaults: string[], inits: string[], alreadyCounted = false) {
     const t = this.now();
     this.keep(this.globalHits, t, 60_000);
-    if (this.globalHits.length >= this.globalPerMinute) throw new RelayRefuse("too many requests");
+    if (!alreadyCounted && this.globalHits.length >= this.globalPerMinute) throw new RelayRefuse("too many requests");
     const vaultLists = vaults.map((v) => {
       const list = this.vaultHits.get(v) ?? [];
       this.keep(list, t, 60_000);
@@ -84,7 +148,7 @@ export class RateLimits {
       if (list.length >= this.initsPerHour) throw new RelayRefuse("too many new vaults for this key");
       return [id, list] as const;
     });
-    this.globalHits.push(t);
+    if (!alreadyCounted) this.globalHits.push(t);
     for (const [v, list] of vaultLists) { list.push(t); this.vaultHits.set(v, list); }
     for (const [id, list] of initLists) { list.push(t); this.initHits.set(id, list); }
   }
@@ -131,9 +195,63 @@ export class RateLimits {
    * Record a relay. A protect move is capped on its own budget first, then on the
    * shared relay limits. If the protect budget is spent, the shared counters stay put.
    */
-  admit(ip: string, seen: { vaults: string[]; inits: string[]; initLamports: number; protect?: { rentLamports: number } }) {
+  /** Count the caller before any inspect RPC. Vault caps still run after inspect. */
+  preAdmit(ip: string) {
+    const t = this.now();
+    const relay = this.relayIpHits.get(ip) ?? [];
+    this.keep(relay, t, 60_000);
+    if (relay.length >= this.relayPerIpPerMinute) throw new RelayRefuse("too many requests from this address");
+    this.keep(this.globalHits, t, 60_000);
+    if (this.globalHits.length >= this.globalPerMinute) throw new RelayRefuse("too many requests");
+    relay.push(t);
+    this.relayIpHits.set(ip, relay);
+    this.globalHits.push(t);
+  }
+
+  admit(ip: string, seen: { vaults: string[]; inits: string[]; initLamports: number; protect?: { rentLamports: number }; sponsorLamports?: number }) {
     if (seen.protect) this.hitProtect(ip, seen.vaults[0] ?? "", seen.protect.rentLamports);
-    this.hitRelay(ip, seen.vaults, seen.inits, seen.initLamports);
+    this.hitRelay(ip, seen.vaults, seen.inits, seen.initLamports, true);
+    const spend = seen.sponsorLamports ?? 0;
+    if (spend > 0) this.hitSponsored(spend);
+  }
+
+  hitSponsored(lamports: number) {
+    const t = this.now();
+    this.sponsoredSpends = this.sponsoredSpends.filter((row) => row.t > t - 3_600_000);
+    const spent = this.sponsoredSpends.reduce((sum, row) => sum + row.lamports, 0);
+    if (spent + lamports > this.sponsoredLamportsPerHour) throw new RelayRefuse("sponsored SOL budget is spent");
+    this.sponsoredSpends.push({ t, lamports });
+  }
+
+  /** Standard tier: one IP shares one daily sponsored count, even across fresh vaults. */
+  hitIpDay(ip: string, limit: number | null) {
+    if (limit == null) return;
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    const row = this.ipDay.get(ip);
+    const count = row?.day === day ? row.count : 0;
+    if (count >= limit) throw new RelayRefuse("too many sponsored transactions from this address today");
+    this.ipDay.set(ip, { day, count: count + 1 });
+  }
+
+  hitHolder(ip: string) {
+    const t = this.now();
+    this.keep(this.holderGlobal, t, 60_000);
+    if (this.holderGlobal.length >= this.holderGlobalPerMinute) throw new RelayRefuse("too many requests");
+    const list = this.holderIpHits.get(ip) ?? [];
+    this.keep(list, t, 60_000);
+    if (list.length >= this.holderPerIpPerMinute) throw new RelayRefuse("too many requests");
+    list.push(t);
+    this.holderIpHits.set(ip, list);
+    this.holderGlobal.push(t);
+  }
+
+  hitSimulate(ip: string) {
+    const t = this.now();
+    const list = this.simulateIpHits.get(ip) ?? [];
+    this.keep(list, t, 60_000);
+    if (list.length >= this.simulatePerIpPerMinute) throw new RelayRefuse("too many requests");
+    list.push(t);
+    this.simulateIpHits.set(ip, list);
   }
 
   /** A public exposure read. Does not spend the relay, protect, or RPC proxy budgets. */
@@ -152,10 +270,15 @@ export class RateLimits {
   /** One JSON-RPC call counts once. A batch counts as its length. Separate from relay quotas. */
   hitIp(ip: string, calls = 1) {
     const t = this.now();
+    this.keep(this.rpcGlobal, t, 60_000);
+    if (this.rpcGlobal.length + calls > this.rpcGlobalPerMinute) throw new RelayRefuse("too many requests");
     const list = this.ipHits.get(ip) ?? [];
     this.keep(list, t, 60_000);
     if (list.length + calls > this.perIpPerMinute) throw new RelayRefuse("too many requests");
-    for (let i = 0; i < calls; i++) list.push(t);
+    for (let i = 0; i < calls; i++) {
+      list.push(t);
+      this.rpcGlobal.push(t);
+    }
     this.ipHits.set(ip, list);
   }
 

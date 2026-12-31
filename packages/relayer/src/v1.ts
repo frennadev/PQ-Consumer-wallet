@@ -9,8 +9,10 @@ const KNOWN_MASK = 0b11111;
 
 export interface ParsedV1 {
   numRequiredSignatures: number;
+  readonlySigned: number;
+  readonlyUnsigned: number;
   addresses: PublicKey[];
-  instructions: { programId: PublicKey; keys: PublicKey[]; data: Uint8Array }[];
+  instructions: { programId: PublicKey; keys: PublicKey[]; signer: boolean[]; writable: boolean[]; data: Uint8Array }[];
   computeUnitLimit: number | null;
   loadedAccountsDataSizeLimit: number | null;
   priorityFeeLamports: bigint | null;
@@ -85,14 +87,20 @@ export function parseV1(bytes: Uint8Array): ParsedV1 {
     if (header.program >= numAddr) throw new RelayRefuse("unreadable transaction");
     if (offset + header.accounts + header.dataLen > bytes.length) throw new RelayRefuse("unreadable transaction");
     const keys: PublicKey[] = [];
+    const signer: boolean[] = [];
+    const writable: boolean[] = [];
     for (let i = 0; i < header.accounts; i++) {
       const index = bytes[offset++];
       if (index >= numAddr) throw new RelayRefuse("unreadable transaction");
       keys.push(addresses[index]);
+      signer.push(index < sigs);
+      writable.push(v1Writable(index, sigs, readonlySigned, readonlyUnsigned, numAddr));
     }
     instructions.push({
       programId: addresses[header.program],
       keys,
+      signer,
+      writable,
       data: Uint8Array.from(bytes.subarray(offset, offset + header.dataLen)),
     });
     offset += header.dataLen;
@@ -100,6 +108,8 @@ export function parseV1(bytes: Uint8Array): ParsedV1 {
   if (offset + sigs * 64 !== bytes.length) throw new RelayRefuse("unreadable transaction");
   return {
     numRequiredSignatures: sigs,
+    readonlySigned,
+    readonlyUnsigned,
     addresses,
     instructions,
     computeUnitLimit,
@@ -107,6 +117,11 @@ export function parseV1(bytes: Uint8Array): ParsedV1 {
     priorityFeeLamports,
     message: bytes.subarray(0, offset),
   };
+}
+
+function v1Writable(index: number, sigs: number, readonlySigned: number, readonlyUnsigned: number, numAddr: number): boolean {
+  if (index < sigs) return index < sigs - readonlySigned;
+  return index < numAddr - readonlyUnsigned;
 }
 
 /** Ed25519 over the message. The seed is the first 32 bytes of a Solana secret key. */
