@@ -2,17 +2,20 @@
 // Facts checked against https://web3.okx.com/onchainos/dev-docs/xlayer/developer/build-on-xlayer/network-information
 // and a live eth_chainId on 30 Dec 2026: mainnet 0xc4 (196), testnet 0x7a0 (1952).
 
-export const XLAYER_CHAIN_ID = 196;
-export const XLAYER_CHAIN_ID_HEX = "0xc4";
+export const XLAYER_MAINNET_CHAIN_ID = 196;
 export const XLAYER_TESTNET_CHAIN_ID = 1952;
 export const XLAYER_TESTNET_CHAIN_ID_HEX = "0x7a0";
-export const XLAYER_NAME = "X Layer";
+/** Local test builds set PQ_XLAYER_TESTNET=1. Store builds stay on chain 196. */
+export const XLAYER_USE_TESTNET = typeof __PQ_XLAYER_TESTNET__ !== "undefined" && __PQ_XLAYER_TESTNET__ === true;
+export const XLAYER_CHAIN_ID = XLAYER_USE_TESTNET ? XLAYER_TESTNET_CHAIN_ID : XLAYER_MAINNET_CHAIN_ID;
+export const XLAYER_CHAIN_ID_HEX = XLAYER_USE_TESTNET ? XLAYER_TESTNET_CHAIN_ID_HEX : "0xc4";
+export const XLAYER_NAME = XLAYER_USE_TESTNET ? "X Layer testnet" : "X Layer";
 export const OKB_DECIMALS = 18;
 export const OKB_SYMBOL = "OKB";
 /** Native coin sentinel used by aggregators. This wallet uses the zero address for OKB. */
 export const OKB_NATIVE = "0x0000000000000000000000000000000000000000";
 
-export const XLAYER_RPCS = [
+export const XLAYER_MAINNET_RPCS = [
   "https://rpc.xlayer.tech",
   "https://xlayerrpc.okx.com",
   "https://xlayer.drpc.org",
@@ -23,14 +26,30 @@ export const XLAYER_TESTNET_RPCS = [
   "https://xlayertestrpc.okx.com/terigon",
 ] as const;
 
+export const XLAYER_RPCS = XLAYER_USE_TESTNET ? XLAYER_TESTNET_RPCS : XLAYER_MAINNET_RPCS;
+
 /** Official explorer from the X Layer docs. OKLink also serves this chain. */
-export const XLAYER_EXPLORER = "https://web3.okx.com/explorer/xlayer";
+export const XLAYER_EXPLORER = XLAYER_USE_TESTNET
+  ? "https://web3.okx.com/explorer/xlayer-test"
+  : "https://web3.okx.com/explorer/xlayer";
 export const XLAYER_EXPLORER_TX = `${XLAYER_EXPLORER}/tx/`;
 export const XLAYER_EXPLORER_ADDRESS = `${XLAYER_EXPLORER}/address/`;
 export const XLAYER_EXPLORER_TOKEN = `${XLAYER_EXPLORER}/token/`;
 
 export const WOKB = "0xe538905cf8410324e03A5A23C1c177a474D59b2b";
 export const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
+
+/**
+ * CREATE2 factory for ML-DSA-65 accounts. Empty on a network until that factory is deployed.
+ * Testnet is filled after the testnet deploy. Mainnet stays empty until a funded deploy.
+ */
+export const XLAYER_PQ_FACTORY_MAINNET = "";
+export const XLAYER_PQ_FACTORY_TESTNET = "0xdd6dd75ce8aa447ee2af8ca5d6f60cbd6a59a5c7";
+export const XLAYER_PQ_FACTORY = XLAYER_USE_TESTNET ? XLAYER_PQ_FACTORY_TESTNET : XLAYER_PQ_FACTORY_MAINNET;
+
+/** Testnet-only swap venue. Empty until the testnet deploy. Mainnet uses the live routers. */
+export const XLAYER_TESTNET_SWAP = "0xbd05e69faf7a7351a9839aeceedb4e8dac163c70";
+export const XLAYER_TESTNET_TOKEN = "0xb71f14661146738e764b853cc2c5a8206fd92244";
 
 /**
  * EVM address that receives the Aetherbase swap fee on X Layer.
@@ -72,13 +91,17 @@ export interface XLayerVenue {
 }
 
 /** On-chain routers. Quotes are eth_call against these; no aggregator secret is used. */
-export const XLAYER_VENUES: readonly XLayerVenue[] = [
+export const XLAYER_MAINNET_VENUES: readonly XLayerVenue[] = [
   { id: "uniswap-v2", name: "Uniswap V2", kind: "v2", router: "0x182a927119d56008d921126764bf884221b10f59", factory: "0xDf38F24fE153761634Be942F9d859f3DBA857E95" },
   { id: "potato-v2", name: "PotatoSwap", kind: "v2", router: "0x881fb2f98c13d521009464e7d1cbf16e1b394e8e", factory: "0x630DB8E822805c82Ca40a54daE02dd5aC31f7fcF" },
   { id: "dyor-v2", name: "DYORSwap", kind: "v2", router: "0xfb001fbbace32f09cb6d3c449b935183de53ee96", factory: "0x2CcaDb1e437AA9cDc741574bDa154686B1F04C09" },
   { id: "uniswap-v3", name: "Uniswap V3", kind: "v3", router: "0x4f0c28f5926afda16bf2506d5d9e57ea190f9bca", factory: "0x4b2ab38dbf28d31d467aa8993f6c2585981d6804", quoter: "0x976183ac3d09840d243a88c0268badb3b3e3259f" },
   { id: "potato-v3", name: "PotatoSwap V3", kind: "v3", router: "0xB45D0149249488333E3F3f9F359807F4b810C1FC", factory: "0xa1415fAe79c4B196d087F02b8aD5a622B8A827E5", quoter: "0x5A6f3723346aF54a4D0693bfC1718D64d4915C3e" },
 ];
+
+export const XLAYER_VENUES: readonly XLayerVenue[] = XLAYER_USE_TESTNET
+  ? (XLAYER_TESTNET_SWAP ? [{ id: "aether-test", name: "Aether test swap", kind: "v2", router: XLAYER_TESTNET_SWAP }] : [])
+  : XLAYER_MAINNET_VENUES;
 
 export const V3_FEES = [100, 500, 3000, 10000] as const;
 

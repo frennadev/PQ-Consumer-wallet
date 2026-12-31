@@ -39,6 +39,7 @@ await esbuild.build({
     __PQ_SOLANA_RPC__: JSON.stringify(definedUrl("PQ_SOLANA_RPC", DEFAULT_SOLANA_RPC, network === "SN_MAIN")),
     __PQ_RELAYER_URL__: JSON.stringify(definedUrl("PQ_RELAYER_URL", DEFAULT_RELAYER_URL, network === "SN_MAIN")),
     __AETHER_SWAP_FEE_WALLET__: JSON.stringify(process.env.AETHER_SWAP_FEE_WALLET ?? ""),
+    __PQ_XLAYER_TESTNET__: JSON.stringify(process.env.PQ_XLAYER_TESTNET === "1"),
   },
 });
 writeFileSync(resolve(out, "index.html"), page(network));

@@ -6,7 +6,7 @@ import { rpc } from "./rpc.js";
 import { formatUnits, shortAddr } from "../shared/format.js";
 import { displayedSwapFee } from "../shared/solana-swap.js";
 import { HOLDER_COPY } from "../../../relayer/src/tiers.js";
-import { OKB_NATIVE, OKB_SYMBOL, xlayerExplorerTx } from "../shared/xlayer-net.js";
+import { OKB_NATIVE, OKB_SYMBOL, XLAYER_USE_TESTNET, xlayerExplorerTx } from "../shared/xlayer-net.js";
 import type { SwapQuote } from "../shared/xlayer-swap.js";
 
 export interface XLayerHolding {
@@ -21,14 +21,26 @@ export interface XLayerHolding {
   usd?: number;
   change24h?: number;
 }
+export interface XLayerPqStatus {
+  factory: string;
+  factoryReady: boolean;
+  eoa: string;
+  account: string;
+  active: boolean;
+  nonce: string;
+  publicKey: string;
+  relayer: boolean;
+}
 export interface XLayerOverview {
   chainId: number;
   label: string;
   address: string;
+  eoa?: string;
   okb: string;
   tokens: XLayerHolding[];
   hidden: XLayerHolding[];
   error?: string;
+  pq?: XLayerPqStatus;
 }
 export interface XLayerPreview {
   holdId: string;
@@ -82,7 +94,7 @@ export function XLayerPreviewCard({ preview, onBack, onDone, onRefresh }: {
           <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
         ))}
       </section>
-      <p class="muted small">This X Layer account signs with its usual key. Network fees are paid in OKB.</p>
+      <p class="muted small">{preview.lines.some((line) => line.label === "Signing" && line.value === "ML-DSA-65") ? "This call is authorized with ML-DSA-65 and checked by X Layer." : "This X Layer account signs with its usual key. Network fees are paid in OKB."}</p>
       <Err msg={err} />
       <div class="action-bar">
         <Btn kind="ghost" onClick={() => { rpc("xlayerDrop", { holdId: preview.holdId }); onBack(); }}>Cancel</Btn>
@@ -284,4 +296,80 @@ export function XLayerSwap({ index, accountId, onBack, onRefresh }: { index: num
 
 export function xlayerHoldings(overview: XLayerOverview | null): XLayerHolding[] {
   return overview?.tokens ?? [];
+}
+
+export function XLayerUpgrade({ index, accountId, onBack, onRefresh }: {
+  index: number; accountId: string; onBack: () => void; onRefresh?: () => void;
+}) {
+  const [status, setStatus] = useState<XLayerPqStatus | null>(null);
+  const [preview, setPreview] = useState<{ holdId: string; account: string; eoa: string; feeOkb: string; lines: { label: string; value: string }[] } | null>(null);
+  const [hash, setHash] = useState<string | null>(null);
+  const [moveHash, setMoveHash] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    rpc<XLayerPqStatus>("xlayerPqStatus", { index }).then(setStatus).catch((e) => setErr(e instanceof Error ? e.message : String(e)));
+  }, [index]);
+  const review = async () => {
+    setErr(null);
+    try { setPreview(await rpc("xlayerPrepareUpgrade", { index, accountId })); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
+  const confirm = async () => {
+    if (!preview) return;
+    setBusy(true); setErr(null);
+    try {
+      const result = await rpc<{ hash: string; moveHash?: string }>("xlayerUpgrade", { holdId: preview.holdId });
+      setHash(result.hash);
+      setMoveHash(result.moveHash ?? null);
+      onRefresh?.();
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  if (hash) {
+    return (
+      <main>
+        <Header title="Post-quantum" onBack={onBack} />
+        <section class="result">
+          <h2 class="result__title">Account created</h2>
+          <p class="muted small">X Layer checks ML-DSA-65 signatures for this account. The explorer tags those transactions.</p>
+          {hash && <a class="btn ghost" href={xlayerExplorerTx(hash)} target="_blank" rel="noreferrer">View upgrade on explorer<Icon name="external" size={14} /></a>}
+          {moveHash && <a class="btn ghost" href={xlayerExplorerTx(moveHash)} target="_blank" rel="noreferrer">View the fund move<Icon name="external" size={14} /></a>}
+          <Btn onClick={onBack}>Done</Btn>
+        </section>
+      </main>
+    );
+  }
+  if (preview) {
+    return (
+      <main class="review-screen">
+        <Header title="Review upgrade" onBack={() => { rpc("xlayerDropUpgrade", { holdId: preview.holdId }); setPreview(null); }} right={<span class="preview__cluster">X Layer</span>} />
+        <section class="preview">
+          {preview.lines.map((line) => (
+            <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
+          ))}
+        </section>
+        <p class="muted small">Funds move to a new address that only accepts ML-DSA-65 signatures. The current address keeps a small OKB reserve so it can submit those transactions and pay gas. A later relayer can pay gas instead. This feature is coming in our next Chrome Web Store update.</p>
+        <Err msg={err} />
+        <div class="action-bar">
+          <Btn kind="ghost" onClick={() => { rpc("xlayerDropUpgrade", { holdId: preview.holdId }); setPreview(null); }}>Cancel</Btn>
+          <Btn disabled={busy} onClick={confirm}>Upgrade now</Btn>
+        </div>
+      </main>
+    );
+  }
+  return (
+    <main>
+      <Header title="Upgrade to post-quantum" onBack={onBack} />
+      <section class="stack">
+        <p>X Layer can check ML-DSA-65 signatures. This upgrade creates a new account controlled by an ML-DSA-65 key from your recovery words, then moves your OKB onto it.</p>
+        <p class="muted small">The current address stays controlled by its usual key until an approved wallet contract retires that key. This wallet creates a new ML-DSA-65 account instead.</p>
+        {XLAYER_USE_TESTNET && <p class="notice"><Icon name="info" size={16} /><span>This build talks to X Layer testnet.</span></p>}
+        {status && !status.factoryReady && <p class="notice notice--warn"><Icon name="alert" size={16} /><span>The factory is not deployed on this network yet. The mainnet deploy is prepared and has not been sent.</span></p>}
+        {status?.active && <p class="notice"><Icon name="info" size={16} /><span>This account is already post-quantum. <span class="badge">Post-quantum</span></span></p>}
+        <Err msg={err} />
+        <Btn disabled={!status?.factoryReady || !!status?.active} onClick={review}>Review upgrade</Btn>
+      </section>
+    </main>
+  );
 }

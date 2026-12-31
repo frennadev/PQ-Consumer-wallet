@@ -1,0 +1,24 @@
+{
+  "network": "testnet",
+  "chainId": 1952,
+  "factory": {
+    "address": "0xdd6dd75ce8aa447ee2af8ca5d6f60cbd6a59a5c7",
+    "hash": "0xd82627cbf693985b95cfc2499a46c25eb25b29dd49f0fa9113f3baccbef00098",
+    "gasUsed": "1327127"
+  },
+  "deployedAt": "2026-12-31T07:17:05.024Z",
+  "token": {
+    "address": "0xb71f14661146738e764b853cc2c5a8206fd92244",
+    "hash": "0x071b9e0b6a6888a708cb5837331ecf4d397bab3a2e19bb593445a698803a7dc7",
+    "gasUsed": "460185"
+  },
+  "swap": {
+    "address": "0xbd05e69faf7a7351a9839aeceedb4e8dac163c70",
+    "hash": "0xc7aae06ed10b13e72e9c93ed4f7db29c8ffc556af9c69452b515b4e55f23ef21",
+    "gasUsed": "237912"
+  },
+  "mint": {
+    "hash": "0x5b6a5c3c3798d4d9553f167bbbc819713d17afee2fed01d1d9fcb18fe15d0342",
+    "gasUsed": "68280"
+  }
+}

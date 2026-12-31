@@ -1,6 +1,6 @@
-// X Layer reads, sends, and swaps. The account is an ordinary secp256k1 key derived from the
-// recovery words (m/44'/60'/0'/0/index). Post-quantum precompiles can verify ML-DSA-65 and
-// SLH-DSA signatures, but they do not replace EOA signing, so this file signs with ECDSA.
+// X Layer reads, sends, and swaps. Before the upgrade the account is the secp256k1 key
+// derived from the recovery words (m/44'/60'/0'/0/index). After the upgrade, funds sit on
+// an ML-DSA-65 account and every send, swap, and dapp call is authorized by that key.
 import { ethereumPrivateKey } from "@pq-vault/kit";
 import { sessionSeed, isUnlocked } from "./wallet.js";
 import * as store from "./store.js";
@@ -19,7 +19,9 @@ import {
   encodeTransfer, encodeV2Swap, encodeV3ExactInputSingle, feePlan, priceImpactPct, swapToken, v2Paths, venueById, type SwapQuote,
 } from "../shared/xlayer-swap.js";
 import { addressFromPrivateKey, personalSign, signTransaction } from "../shared/xlayer-tx.js";
-import { V3_FEES } from "../shared/xlayer-net.js";
+import { V3_FEES, XLAYER_TESTNET_SWAP, XLAYER_USE_TESTNET } from "../shared/xlayer-net.js";
+import { pqAddress, pqStatus, signAndSubmit, type PqStatus } from "./xlayer-pq.js";
+import { pad32, selector as sel } from "../shared/xlayer-codec.js";
 
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const RPC_TIMEOUT_MS = 15_000;
@@ -42,10 +44,12 @@ export interface XLayerOverview {
   chainId: number;
   label: string;
   address: string;
+  eoa?: string;
   okb: string;
   tokens: XLayerHolding[];
   hidden: XLayerHolding[];
   error?: string;
+  pq?: PqStatus;
 }
 
 export interface XLayerPreview {
@@ -130,6 +134,12 @@ async function withKey<T>(index: number, fn: (privateKey: string, address: strin
 }
 
 export async function xlayerAddress(index: number): Promise<string> {
+  const pq = await pqAddress(index).catch(() => null);
+  if (pq) return pq;
+  return withKey(index, (_key, address) => address);
+}
+
+export async function xlayerEoa(index: number): Promise<string> {
   return withKey(index, (_key, address) => address);
 }
 
@@ -237,7 +247,8 @@ export async function xlayerOverview(index: number, accountId: string): Promise<
 
 async function readOverview(index: number, accountId: string): Promise<XLayerOverview> {
   try {
-    const address = await xlayerAddress(index);
+    const pq = await pqStatus(index).catch(() => undefined);
+    const address = pq?.active ? pq.account : await xlayerEoa(index);
     const okb = hexToBig(await xlayerRpc("eth_getBalance", [address, "latest"])).toString();
     const watched = new Set((await watchedTokens(accountId)).map((item) => item.toLowerCase()));
     const addresses = await discoverTokens(address);
@@ -267,7 +278,9 @@ async function readOverview(index: number, accountId: string): Promise<XLayerOve
       chainId: XLAYER_CHAIN_ID,
       label: XLAYER_NAME,
       address,
+      eoa: pq?.eoa,
       okb,
+      pq,
       tokens: [
         { address: OKB_NATIVE, symbol: OKB_SYMBOL, name: "OKB", decimals: OKB_DECIMALS, balance: okb, native: true, verified: true, usd: okbPrice?.usd, change24h: okbPrice?.change24h },
         ...visible.filter((row) => row.balance !== "0" || row.watched),
@@ -309,15 +322,16 @@ export async function prepareSend(index: number, accountId: string, token: strin
   if (!isEvmAddress(to)) throw new Error("Enter an X Layer address.");
   const amount = BigInt(amountRaw);
   if (amount <= 0n) throw new Error("Enter an amount.");
-  return withKey(index, async (_key, address) => {
+  return withKey(index, async (_key, eoa) => {
+    const address = (await pqAddress(index).catch(() => null)) ?? eoa;
     const native = isOkb(token);
     const meta = native ? { symbol: OKB_SYMBOL, decimals: OKB_DECIMALS, address: OKB_NATIVE, name: "OKB" } : await readTokenMeta(token);
     const data = native ? "0x" : encodeTransfer(to, amount);
     const dest = native ? checksumAddress(to) : meta.address;
     const value = native ? amount : 0n;
-    const fees = await feeFor(address, dest, value, data);
+    const fees = await feeFor(eoa, dest, value, data);
     const balance = native ? hexToBig(await xlayerRpc("eth_getBalance", [address, "latest"])) : await tokenBalance(meta.address, address);
-    const okb = hexToBig(await xlayerRpc("eth_getBalance", [address, "latest"]));
+    const okb = hexToBig(await xlayerRpc("eth_getBalance", [eoa, "latest"]));
     const short = balance < amount || okb < fees.feeWei + (native ? amount : 0n);
     const holdId = hold({
       accountId, index, kind: "send",
@@ -343,6 +357,11 @@ export async function prepareSend(index: number, accountId: string, token: strin
 async function bestQuote(tokenIn: string, tokenOut: string, amountIn: bigint): Promise<{ venueId: string; path: string[]; feeTier?: number; amountOut: bigint; spotOut: bigint }> {
   const candidates: { venueId: string; path: string[]; feeTier?: number; amountOut: bigint; spotOut: bigint }[] = [];
   const spotIn = amountIn > 10n ** 15n ? 10n ** 15n : amountIn;
+  if (XLAYER_USE_TESTNET && XLAYER_TESTNET_SWAP && isOkb(tokenIn) && !isOkb(tokenOut)) {
+    const out = decodeUint(await ethCall(XLAYER_TESTNET_SWAP, sel("quoteOkbToToken(uint256)") + pad32(amountIn)));
+    const spot = decodeUint(await ethCall(XLAYER_TESTNET_SWAP, sel("quoteOkbToToken(uint256)") + pad32(spotIn)));
+    if (out > 0n) return { venueId: "aether-test", path: [tokenIn, tokenOut], amountOut: out, spotOut: spot };
+  }
   for (const venue of XLAYER_VENUES) {
     if (venue.kind === "v2") {
       for (const path of v2Paths(tokenIn, tokenOut)) {
@@ -418,7 +437,8 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
     // A moved quote is still usable if the new minimum covers the reviewed minimum.
     if (BigInt(fresh.amountOut) < BigInt(quote.minOut)) throw new Error("The price moved. Refresh the quote.");
   }
-  return withKey(index, async (_key, address) => {
+  return withKey(index, async (_key, eoa) => {
+    const address = (await pqAddress(index).catch(() => null)) ?? eoa;
     const plan = feePlan(BigInt(amountRaw), (await holderSwapFeeBps(null)).bps);
     const venue = venueById(fresh.venueId)!;
     if (fresh.needsApprove) {
@@ -440,7 +460,10 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 180);
     let data: string;
     let value = 0n;
-    if (venue.kind === "v2") {
+    if (venue.id === "aether-test") {
+      data = sel("swapOkbForToken(uint256)") + pad32(BigInt(fresh.minOut));
+      value = plan.swapAmount;
+    } else if (venue.kind === "v2") {
       data = encodeV2Swap({ amountIn: plan.swapAmount, minOut: BigInt(fresh.minOut), path: fresh.path, to: address, deadline, nativeIn, nativeOut });
       if (nativeIn) value = plan.swapAmount;
     } else {
@@ -485,11 +508,25 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
 export async function sendHeld(holdId: string): Promise<string> {
   const entry = held.get(holdId);
   if (!entry) throw new Error("This review expired. Go back and try again.");
-  return withKey(entry.index, async (privateKey, address) => {
+  return withKey(entry.index, async (privateKey, eoa) => {
+    const pq = await pqAddress(entry.index).catch(() => null);
+    if (pq) {
+      const calls = [];
+      if (entry.before) calls.push({ target: entry.before.to, value: entry.before.value, data: entry.before.data });
+      calls.push({ target: entry.tx.to, value: entry.tx.value, data: entry.tx.data });
+      const hash = await signAndSubmit(entry.index, calls);
+      held.delete(holdId);
+      const rows = ((await store.getLocal("xlayerActivity")) ?? []).filter((row) => row.hash !== hash);
+      rows.push({ hash: String(hash), accountId: entry.accountId, at: Date.now(), action: entry.label, summary: entry.summary, status: "pending" });
+      await store.setLocal("xlayerActivity", rows.slice(-40));
+      return String(hash);
+    }
+    const address = eoa;
     let nonce = hexToBig(await xlayerRpc("eth_getTransactionCount", [address, "pending"]));
     const sendOne = async (tx: { to: string; value: bigint; data: string }) => {
       const fees = await feeFor(address, tx.to, tx.value, tx.data);
       const signed = signTransaction({
+        chainId: XLAYER_CHAIN_ID,
         nonce,
         to: tx.to,
         value: tx.value,
@@ -586,8 +623,9 @@ export async function prepareDappTx(index: number, accountId: string, tx: { to?:
   if (!tx.to || !isEvmAddress(tx.to)) throw new Error("This request has no X Layer recipient.");
   const value = tx.value ? hexToBig(tx.value) : 0n;
   const data = tx.data && tx.data !== "0x" ? tx.data : "0x";
-  return withKey(index, async (_key, address) => {
-    const fees = await feeFor(address, checksumAddress(tx.to!), value, data);
+  return withKey(index, async (_key, eoa) => {
+    const address = (await pqAddress(index).catch(() => null)) ?? eoa;
+    const fees = await feeFor(eoa, checksumAddress(tx.to!), value, data);
     const holdId = hold({ accountId, index, kind: "dapp", tx: { to: checksumAddress(tx.to!), value, data }, label: "Contract call", summary: checksumAddress(tx.to!) });
     return {
       holdId, chain: XLAYER_NAME, address, feeOkb: formatOkb(fees.feeWei),
