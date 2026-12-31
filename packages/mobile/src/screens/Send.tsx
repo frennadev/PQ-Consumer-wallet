@@ -4,7 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import { formatToken, parseDecimal, sendGate } from "../../../extension/src/shared/solana-ux";
 import { applyKey, formatUsd, percentOf, shareOf, shortAddress, tokensForUsd } from "../amount";
 import { isNetworkSpend } from "../chain/network-holds";
-import { addressNetwork, bare, explorerFor, infoOf, isGasCoin, networkOf, plainError, type Network } from "../chain/networks";
+import { addressFits, addressKind, bare, coinFor, explorerFor, infoOf, isGasCoin, networkOf, plainError, type Network } from "../chain/networks";
 import { checkSideRecipient, prepareSideSend, sideRoom } from "../chain/side";
 import { prepareImportedSend } from "../chain/imported";
 import { checkRecipient, resolveRecipient } from "../chain/recipient";
@@ -44,13 +44,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
   const tokens = [...session.coins].sort((a, b) => worthOf(b) - worthOf(a));
   const imported = session.wallet?.kind === "imported";
   const [step, setStep] = useState<Step>("amount");
-  const [mint, setMint] = useState(() => {
-    if (initialMint) return initialMint;
-    // A scanned address already says which network the money goes to.
-    const place = initialTo ? addressNetwork(initialTo) ?? "solana" : null;
-    const fits = tokens.filter((row) => !place || networkOf(row.mint) === place);
-    return fits.find((row) => row.amount !== "0")?.mint ?? (place ? infoOf(place).coin : tokens[0]?.mint ?? "SOL");
-  });
+  const [mint, setMint] = useState(() => initialMint ?? (initialTo ? coinFor(initialTo, tokens) : tokens.find((row) => row.amount !== "0")?.mint ?? tokens[0]?.mint ?? "SOL"));
   const token = tokens.find((row) => row.mint === mint) ?? { mint, amount: "0", decimals: networkOf(mint) === "solana" ? 9 : 18, symbol: mint === infoOf(networkOf(mint)).coin ? infoOf(networkOf(mint)).gas : shortAddress(bare(mint)), name: "" };
   const network = networkOf(mint);
   const side = network === "solana" ? null : network;
@@ -132,7 +126,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
   // Every vault address is off the curve by design, so for the user's own wallets that is expected, not a warning.
   const mine = session.meta.wallets.some((row) => row.address === gate.address);
   const warns = gate.warns.filter((warn) => !(mine && warn.includes("curve"))).map((warn) => (warn.includes("curve") ? "This may belong to an app, not a person. Check it before sending." : warn));
-  const wrongPlace = !side && addressNetwork(to) ? `This is not a Solana address. To send there, pick a coin on ${addressNetwork(to) === "xlayer" ? "X Layer" : "Starknet"}.` : null;
+  const wrongPlace = !side && addressKind(to) ? `This is not a Solana address. To send there, pick a coin on ${addressKind(to) === "EVM" ? "Ethereum, Base or X Layer" : "Starknet"}.` : null;
   const blocked = wrongPlace ?? friendlyBlock(gate.block);
   const ready = !!gate.address && !blocked && !!(side ? answer : answer?.check);
 
@@ -189,7 +183,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
   const people = useMemo(() => {
     const seen = new Set([session.wallet?.address]);
     const rows: { address: string; name: string; kind: string }[] = [];
-    const add = (address: string, name: string, kind: string) => { if ((addressNetwork(address) ?? "solana") === network && !seen.has(address)) { seen.add(address); rows.push({ address, name, kind }); } };
+    const add = (address: string, name: string, kind: string) => { if (addressFits(address, network) && !seen.has(address)) { seen.add(address); rows.push({ address, name, kind }); } };
     session.book.forEach((row) => add(row.address, row.label, "Saved"));
     session.meta.wallets.forEach((row) => add(row.address, row.name, "Your wallet"));
     session.recents.forEach((row) => add(row.address, shortAddress(row.address), "Recent"));
@@ -246,6 +240,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
             {to.trim() && !answer && !blocked ? <T v="small">Checking the address…</T> : null}
             {ready && gate.address !== to.trim() ? <View style={{ padding: 16, borderRadius: radius.md, backgroundColor: colors.raised }}><AddressGroups address={gate.address!} /></View> : null}
             {to.trim() ? <Notice>{blocked || error || answer?.error}</Notice> : null}
+            {ready && infoOf(network).kind === "EVM" ? <T v="small">{`This goes out on ${infoOf(network).label}. Sending to an exchange? It must take ${symbol} on ${infoOf(network).label}.`}</T> : null}
             {to.trim() && !blocked ? warns.map((warn) => <Notice key={warn} tone="warning">{warn}</Notice>) : null}
             {!to.trim() && people.length ? <View>{people.map((row, i) => <Row key={row.address} title={row.name} sub={row.kind === "Recent" ? row.kind : `${row.kind} · ${shortAddress(row.address)}`} lead={<Bead seed={row.address} size={42} />} last={i === people.length - 1} onPress={() => setTo(row.address)} />)}</View> : null}
           </SheetScroll>

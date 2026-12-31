@@ -1,21 +1,24 @@
-/** Price history and numbers for coins on X Layer and Starknet, from the same public sources as Solana's. */
+/** Price history and numbers for coins on every network but Solana, from the same public sources as Solana's. */
 import { WOKB } from "../../../extension/src/shared/xlayer-net";
 import { bare, infoOf, networkOf, type SideNetwork } from "./networks";
 import type { MarketToken } from "./market";
+import { EVM, EVM_COINS, geckoIdOf, geckoRows, type EvmNetwork } from "./evm-coins";
 import { STARKNET_COINS, starknetId } from "./starknet";
 import { XLAYER_COINS } from "./xlayer";
 import { fetchChartJson, sampleChartPoints, type ChartPoint, type ChartRange, type TokenMarket } from "./token-meta";
 
 const COINS: Record<string, string> = { "xlayer:okb": "okb", [`xlayer:${WOKB.toLowerCase()}`]: "okb", "starknet:STRK": "starknet", "starknet:ETH": "ethereum" };
+const coinIdOf = (mint: string) => COINS[mint] ?? geckoIdOf(mint);
 const POOLS = "https://api.geckoterminal.com/api/v2/networks";
-const chainOf = (mint: string) => (networkOf(mint) === "xlayer" ? "x-layer" : "starknet-alpha");
+const CHAINS: Record<SideNetwork, string> = { ethereum: EVM.ethereum.pools, base: EVM.base.pools, xlayer: "x-layer", starknet: "starknet-alpha" };
+const chainOf = (mint: string) => CHAINS[networkOf(mint) as SideNetwork];
 const addressOf = (mint: string) => (networkOf(mint) === "starknet" ? `0x${bare(mint).slice(2).padStart(64, "0")}` : bare(mint));
 const DAYS: Record<ChartRange, string> = { "1H": "1", "1D": "1", "1W": "7", "1M": "30", "1Y": "365" };
 const CANDLES: Record<ChartRange, string> = { "1H": "minute?aggregate=1&limit=60", "1D": "minute?aggregate=15&limit=96", "1W": "hour?aggregate=4&limit=42", "1M": "hour?aggregate=12&limit=60", "1Y": "day?aggregate=1&limit=365" };
 const num = (value: unknown) => { const n = value == null || value === "" ? NaN : Number(value); return Number.isFinite(n) ? n : null; };
 
 export async function sideChart(mint: string, range: ChartRange): Promise<ChartPoint[]> {
-  const coin = COINS[mint];
+  const coin = coinIdOf(mint);
   if (coin) {
     const body = (await fetchChartJson(`https://api.coingecko.com/api/v3/coins/${coin}/market_chart?vs_currency=usd&days=${DAYS[range]}`)) as { prices?: [number, number][] } | null;
     const rows = (body?.prices ?? []).map(([t, p]) => ({ t, p }));
@@ -32,7 +35,9 @@ export async function sideChart(mint: string, range: ChartRange): Promise<ChartP
 
 export async function sideMarket(mint: string): Promise<TokenMarket> {
   const none: TokenMarket = { price: null, change24h: null, marketCap: null, volume24h: null, high24h: null, low24h: null, liquidity: null };
-  const coin = COINS[mint];
+  const listed = geckoIdOf(mint) ? await geckoRows().then((rows) => rows.get(geckoIdOf(mint)!)).catch(() => undefined) : undefined;
+  if (listed) return { ...none, price: listed.price, change24h: listed.change, marketCap: listed.marketCap, volume24h: listed.volume, high24h: listed.high, low24h: listed.low };
+  const coin = coinIdOf(mint);
   if (coin) {
     const body = (await fetchChartJson(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${coin}`)) as Record<string, unknown>[] | null;
     const row = Array.isArray(body) ? body[0] : null;
@@ -50,7 +55,19 @@ const safeLogo = (url: unknown) => (typeof url === "string" && /^https:\/\/\S+$/
 /** The coins worth showing on one network: its own coin, then the biggest. Throws when the prices cannot be read. */
 export async function sideList(network: SideNetwork): Promise<MarketToken[]> {
   const own = infoOf(network).coin;
-  return (network === "xlayer" ? await xlayerList() : await starknetList()).sort((a, b) => Number(b.mint === own) - Number(a.mint === own) || (b.marketCap ?? 0) - (a.marketCap ?? 0));
+  return (network === "xlayer" ? await xlayerList() : network === "starknet" ? await starknetList() : await evmList(network)).sort((a, b) => Number(b.mint === own) - Number(a.mint === own) || (b.marketCap ?? 0) - (a.marketCap ?? 0));
+}
+
+async function evmList(network: EvmNetwork): Promise<MarketToken[]> {
+  const listed = await geckoRows();
+  const rows = EVM_COINS[network].flatMap(({ gecko, ...coin }): MarketToken[] => {
+    const row = listed.get(gecko);
+    // Wrapped ETH is the same money under another name.
+    if (!row?.price || coin.symbol === "WETH") return [];
+    return [{ mint: coin.mint, symbol: coin.symbol, name: coin.name, decimals: coin.decimals, logo: coin.logo ?? row.logo, price: row.price, change24h: row.change, volume24h: row.volume, marketCap: row.marketCap }];
+  });
+  if (!rows.length) throw new Error("no prices");
+  return rows;
 }
 
 async function xlayerList(): Promise<MarketToken[]> {

@@ -20,14 +20,16 @@ import { Bead, DiscPair, type Lights } from "../ui/glass";
 import { haptic } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/icons";
 import { CoinRow } from "../ui/money";
-import { Bone, Figure, Press, Rise, Segments, spring } from "../ui/motion";
-import { Button, Card, Delta, IconButton, Notice, Section } from "../ui/primitives";
+import { Bone, Figure, Press, Rise, spring } from "../ui/motion";
+import { Button, Card, ChipRow, Delta, IconButton, Notice, Section } from "../ui/primitives";
 import { T } from "../ui/text";
 import { ActivityRow } from "./Activity";
 
 const BAR = 60;
 const PULL = 92;
-const VIEWS = [{ id: "all", label: "All" }, ...NETWORKS.map(({ id, label }) => ({ id, label }))] as { id: Network | "all"; label: string }[];
+/** By name, because that is what the row of choices shows. */
+const VIEWS = ["All", ...NETWORKS.map((row) => row.label)];
+const VIEW_ICONS: Record<string, IconName> = Object.fromEntries(NETWORKS.map((row) => [row.label, row.icon]));
 
 export interface HomeActions {
   onSend: (mint?: string) => void;
@@ -181,7 +183,7 @@ export function Home(go: HomeActions) {
                   </Rise>
                 ) : null}
 
-                {many ? <Rise index={2} style={{ marginTop: 22 }}><Segments items={VIEWS} value={view} onChange={setView} /></Rise> : null}
+                {many ? <Rise index={2} style={{ marginTop: 12, marginHorizontal: -gutter }}><ChipRow items={VIEWS} icons={VIEW_ICONS} value={shown ? infoOf(shown).label : VIEWS[0]!} onChange={(label) => setView(NETWORKS.find((row) => row.label === label)?.id ?? "all")} /></Rise> : null}
 
                 {lost.length ? <View style={{ marginTop: 14 }}><Notice tone="warning">{`Can’t reach ${lost.map((id) => infoOf(id).label).join(" or ")} right now. Your coins there are safe, but may be missing from the total.`}</Notice></View> : null}
 
@@ -198,7 +200,7 @@ export function Home(go: HomeActions) {
                 ) : null}
 
                 {listing || overview || shown ? (
-                  <Rise index={3} style={{ marginTop: many ? 18 : 26 }}>
+                  <Rise index={3} style={{ marginTop: many ? 8 : 26 }}>
                     <Section title="Your coins" right={<IconButton filled={false} icon="plus" label={COPY.addToken} onPress={go.onAddToken} />}>
                       {listing ? [0, 1, 2].map((i) => <View key={i} style={{ height: 74, flexDirection: "row", alignItems: "center", gap: 14 }}><Bone w={44} h={44} r={22} /><View style={{ flex: 1, gap: 9 }}><Bone w="40%" /><Bone w="24%" h={11} /></View><Bone w={66} /></View>) : tokens.map((token, i) => <CoinRow key={token.mint} token={token} prices={session.prices} changes={session.changes} logo={session.logos[token.mint] || session.logos[token.mint === "SOL" ? WSOL : token.mint]} hidden={hidden} chain={many && !shown} last={i === tokens.length - 1 && !spam} onPress={() => go.onToken(token)} />)}
                       {spam > 0 ? (

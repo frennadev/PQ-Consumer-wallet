@@ -7,7 +7,7 @@ import { IS_MAINNET } from "../../extension/src/shared/network";
 import { XLAYER_CHAIN_ID } from "../../extension/src/shared/xlayer-net";
 import { activityAmount, activityKind, mergeActivity } from "../src/chain/activity";
 import { closeEngine, engineFor, openEngine } from "../src/chain/engine";
-import { addressNetwork, bare, coinsUsd, networkOf, plainError } from "../src/chain/networks";
+import { addressKind, bare, coinsUsd, networkOf, plainError } from "../src/chain/networks";
 import { checkSideRecipient, prepareSideSend, readSide, sideActivity, sideAddress } from "../src/chain/side";
 import { sideList } from "../src/chain/side-market";
 import { visiblePortfolioTokens } from "../src/chain/spam";
@@ -44,7 +44,7 @@ function node(over: Record<string, (params: unknown[]) => unknown> = {}) {
 }
 afterEach(() => { vi.unstubAllGlobals(); closeEngine(); });
 
-describe("one set of words, three networks", () => {
+describe("one set of words, every network", () => {
   it("runs on the real networks", () => { expect(IS_MAINNET).toBe(true); expect(XLAYER_CHAIN_ID).toBe(196); });
 
   it("opens the standard EVM address and the extension's Starknet address", async () => {
@@ -143,7 +143,7 @@ describe("X Layer", () => {
 describe("sending to the right network", () => {
   const STARK = `0x${"1".repeat(63)}`;
   it("tells addresses apart", () => {
-    expect([addressNetwork(EVM), addressNetwork(STARK), addressNetwork("So11111111111111111111111111111111111111112"), addressNetwork("0x12")]).toEqual(["xlayer", "starknet", null, null]);
+    expect([addressKind(EVM), addressKind(STARK), addressKind("So11111111111111111111111111111111111111112"), addressKind("0x12")]).toEqual(["EVM", "Starknet", null, null]);
     expect([networkOf("SOL"), networkOf("xlayer:okb"), networkOf("starknet:STRK"), bare("starknet:0x1"), bare("SOL")]).toEqual(["solana", "xlayer", "starknet", "0x1", "SOL"]);
     expect(addressFromCode(`ethereum:${EVM}@196?value=1`)).toBe(EVM);
   });

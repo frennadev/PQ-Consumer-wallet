@@ -1,5 +1,5 @@
 /**
- * Opens and closes the shared network engine (the extension's own Starknet and X Layer code) for the
+ * Opens and closes the shared network engine (the extension's own Starknet and EVM code) for the
  * wallet on screen. It gets the seed only, keeps it in memory, and forgets it on lock.
  */
 import * as store from "../../../extension/src/background/store";

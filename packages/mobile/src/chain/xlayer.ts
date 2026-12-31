@@ -1,17 +1,15 @@
-/** X Layer, the EVM network this wallet opens. Keys, fees, signing and swap routes are the extension's own. */
+/** X Layer. Ethereum and Base are in evm.ts. Keys, fees, signing and swap routes are the extension's own. */
 import * as engine from "../../../extension/src/background/xlayer";
-import { getLocal, setLocal } from "../../../extension/src/background/store";
 import { checksumAddress, encodeCall, isEvmAddress } from "../../../extension/src/shared/xlayer-codec";
 import { encodeBalanceOf, type SwapQuote as EngineQuote } from "../../../extension/src/shared/xlayer-swap";
 import { OKB_NATIVE, WOKB, XLAYER_KNOWN_TOKENS, XLAYER_RPCS } from "../../../extension/src/shared/xlayer-net";
-import type { ChainActivity } from "../../../extension/src/shared/solana-history";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
-import type { ActivityItem } from "./activity";
 import { engineFor, stillOpen } from "./engine";
 import { onDrop, type NetworkSpend } from "./network-holds";
 import { bare, sameAddress, type NetworkRead } from "./networks";
 import type { NetworkQuote } from "./network-swap";
 import { feeText, networkPreview, type Move } from "./network-ui";
+import { sentRecords, type SentRecord } from "./sent-records";
 import type { TokenHit } from "./token-meta";
 import type { TokenRow } from "./tokens";
 
@@ -131,7 +129,7 @@ export async function xlayerFeeRoom(swap: boolean): Promise<bigint> {
   return price * (swap ? 900_000n : 120_000n) * 3n;
 }
 
-async function hold(walletId: string, at: Awaited<ReturnType<typeof engineFor>>, holdId: string, address: string, args: { moves: Move[]; warnings?: string[]; record: Omit<XlayerRecord, "hash" | "walletId" | "at">; next?: NetworkSpend["next"]; quote?: NetworkQuote }): Promise<NetworkSpend> {
+async function hold(walletId: string, at: Awaited<ReturnType<typeof engineFor>>, holdId: string, address: string, args: { moves: Move[]; warnings?: string[]; record: Omit<SentRecord, "hash" | "walletId" | "at">; next?: NetworkSpend["next"]; quote?: NetworkQuote }): Promise<NetworkSpend> {
   const drop = onDrop(() => engine.dropHeld(holdId));
   try {
     const [run, okb] = await Promise.all([engine.simulateHeld(holdId), okbOf(address)]);
@@ -145,7 +143,7 @@ async function hold(walletId: string, at: Awaited<ReturnType<typeof engineFor>>,
         stillOpen(at);
         const hash = await engine.sendHeld(holdId);
         drop();
-        await remember({ ...args.record, hash, walletId, at: Date.now() }).catch(() => undefined);
+        await RECORDS.remember({ ...args.record, hash, walletId, at: Date.now() }).catch(() => undefined);
         return hash;
       },
       ...(args.next ? { next: args.next } : {}),
@@ -210,32 +208,7 @@ async function landed(hash: string) {
   throw new Error("X Layer is slow right now. Wait a minute and try the swap again.");
 }
 
-interface XlayerRecord { hash: string; walletId: string; at: number; title: string; detail: string; mint: string; status?: "confirmed" | "failed" }
-const RECORDS = "phoneXlayerSent" as never;
-const records = async () => ((await getLocal(RECORDS)) as XlayerRecord[] | undefined) ?? [];
-let writing: Promise<unknown> = Promise.resolve();
-const change = (edit: (rows: XlayerRecord[]) => XlayerRecord[]) => {
-  const run = writing.catch(() => undefined).then(async () => setLocal(RECORDS, edit(await records()).slice(-80) as never));
-  writing = run;
-  return run;
-};
-const remember = (row: XlayerRecord) => change((rows) => [...rows, row]);
-export const forgetXlayer = (walletId: string) => change((rows) => rows.filter((row) => row.walletId !== walletId));
-
 /** What this phone sent. X Layer's public nodes cannot search for money coming in, so that is not listed. */
-export async function xlayerActivity(walletId: string): Promise<ActivityItem[]> {
-  const mine = (await records()).filter((row) => row.walletId === walletId);
-  const settled = new Map<string, "confirmed" | "failed">();
-  await Promise.all(mine.filter((row) => !row.status).slice(-8).map(async (row) => {
-    const { status } = await engine.txStatus(row.hash).catch(() => ({ status: "pending" as const }));
-    if (status !== "pending") settled.set(row.hash, status);
-  }));
-  if (settled.size) await change((rows) => rows.map((row) => ({ ...row, status: settled.get(row.hash) ?? row.status })));
-  return mine.map((row) => {
-    const status = settled.get(row.hash) ?? row.status;
-    return {
-      signature: row.hash, slot: 0, time: row.at, programs: [], network: "xlayer", mint: row.mint, pending: !status,
-      status: (status ?? "confirmed") as ChainActivity["status"], title: row.title, detail: row.detail,
-    };
-  });
-}
+const RECORDS = sentRecords("xlayer", "phoneXlayerSent", async (hash) => (await engine.txStatus(hash)).status);
+export const xlayerActivity = RECORDS.activity;
+export const forgetXlayer = RECORDS.forget;

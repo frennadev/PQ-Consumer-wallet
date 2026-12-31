@@ -4,7 +4,7 @@ import { WSOL } from "../../../extension/src/shared/solana-net";
 import { canCloseTokenAccount, formatToken } from "../../../extension/src/shared/solana-ux";
 import { formatUsd, shortAddress } from "../amount";
 import { closeTokenAccount } from "../chain/close-token";
-import { bare, explorerFor, infoOf, networkOf } from "../chain/networks";
+import { hasNoAddress, bare, explorerFor, infoOf, networkOf } from "../chain/networks";
 import { sideChart, sideMarket } from "../chain/side-market";
 import { starknetContract } from "../chain/starknet";
 import { tokenChartSeries, tokenMarket, type ChartPoint, type ChartRange, type TokenMarket } from "../chain/token-meta";
@@ -121,8 +121,8 @@ export function TokenDetail({ token, onClose, onSend, onSwap, onReceive }: { tok
           {market == null ? <View style={{ gap: 22, paddingVertical: 14 }}><Bone w="100%" /><Bone w="100%" /></View> : known.map(([label, value]) => <Line key={label} label={label} value={value} />)}
         </View>
         {side ? <Line label="Network" value={infoOf(network).label} /> : null}
-        {token.mint !== "SOL" && mint !== "xlayer:okb" ? <Row title="Coin address" sub={shortAddress(address)} icon="copy" chevron={false} onPress={() => copy(address, "Address copied")} /> : null}
-        <Row title="See it on the explorer" icon="external" last={!canClose} onPress={() => void Linking.openURL(side ? (mint === "xlayer:okb" ? explorerFor(network, "address", session.sides.xlayer.address) : explorerFor(network, "coin", address)) : explorerFor("solana", "coin", token.mint === "SOL" ? session.wallet?.address ?? mint : mint))} />
+        {!hasNoAddress(token.mint) ? <Row title="Coin address" sub={shortAddress(address)} icon="copy" chevron={false} onPress={() => copy(address, "Address copied")} /> : null}
+        <Row title="See it on the explorer" icon="external" last={!canClose} onPress={() => void Linking.openURL(side ? (hasNoAddress(mint) ? explorerFor(network, "address", session.sides[network].address) : explorerFor(network, "coin", address)) : explorerFor("solana", "coin", token.mint === "SOL" ? session.wallet?.address ?? mint : mint))} />
         {canClose ? <Row title={mint === WSOL ? "Close wrapped SOL" : "Close empty account"} icon="trash" last onPress={() => setAsking(true)} /> : null}
       </SheetScroll>
       <View style={{ flexDirection: "row", gap: 10, paddingTop: 12 }}>

@@ -10,9 +10,7 @@ import { isNetworkSpend } from "../chain/network-holds";
 import type { NetworkQuote } from "../chain/network-swap";
 import { bare, infoOf, isGasCoin, networkOf, plainError, type Network } from "../chain/networks";
 import { pricesFor } from "../chain/overview";
-import { prepareSideSwap, quoteSide, searchSide, sideRoom } from "../chain/side";
-import { STARKNET_COINS } from "../chain/starknet";
-import { XLAYER_COINS } from "../chain/xlayer";
+import { SIDE, coinsOf, prepareSideSwap, quoteSide, searchSide, sideRoom } from "../chain/side";
 import { holdAndPreview, submitHeld, type PreparedSpend } from "../chain/submit";
 import { lookupMint, searchSolanaTokens, type TokenHit } from "../chain/token-meta";
 import { decimalsFor, symbolFor } from "../chain/tokens";
@@ -40,8 +38,7 @@ const SLIPS = [10, 50, 100];
 /** The coin most people want on the other side: dollars for the network's own coin, and that coin for the rest. */
 function partnerOf(mint: string): string {
   const network = networkOf(mint);
-  if (network === "xlayer") return mint === "xlayer:okb" ? XLAYER_COINS.find((row) => row.symbol === "USDT0")!.mint : "xlayer:okb";
-  if (network === "starknet") return mint === "starknet:STRK" ? STARKNET_COINS[2]!.mint : "starknet:STRK";
+  if (network !== "solana") return mint === infoOf(network).coin ? coinsOf(network).find((row) => row.symbol === (network === "xlayer" ? "USDT0" : "USDC"))!.mint : infoOf(network).coin;
   return mint === "SOL" || mint === WSOL ? clusterMeta().usdc : "SOL";
 }
 
@@ -56,7 +53,7 @@ export function Swap({ onClose, onReceive, initialPay, initialReceive }: { onClo
   const session = useSession();
   const imported = session.wallet?.kind === "imported";
   const tokens = session.coins;
-  const popular: TokenHit[] = [...popularMints(clusterMeta().usdc).map((row) => ({ ...row, name: row.symbol })), ...XLAYER_COINS, ...STARKNET_COINS];
+  const popular: TokenHit[] = [...popularMints(clusterMeta().usdc).map((row) => ({ ...row, name: row.symbol })), ...SIDE.flatMap(coinsOf)];
   const walletId = session.wallet?.id ?? "";
   const [pay, setPay] = useState(initialPay ?? "SOL");
   const [receive, setReceive] = useState(initialReceive ?? partnerOf(initialPay ?? "SOL"));
@@ -281,7 +278,7 @@ export function Swap({ onClose, onReceive, initialPay, initialReceive }: { onClo
       {prepared ? (
         <Swapper id="review" style={{ flex: 1 }}>
           <SheetScroll style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 18 }}>
-            {allowing ? <Notice tone="quiet">{`Step 1 of 2. Let the swap use your ${from.symbol}, this amount only. You confirm the swap next.`}</Notice> : null}
+            {allowing ? <Notice tone="quiet">{(isNetworkSpend(prepared) && prepared.step) || `Step 1 of 2. Let the swap use your ${from.symbol}, this amount only. You confirm the swap next.`}</Notice> : null}
             <Leg label={COPY.sell} amount={amount} symbol={from.symbol} usd={formatUsdApprox(amount, from.decimals, pay, prices)} />
             <Leg label={COPY.buy} amount={out} symbol={into.symbol} usd={formatUsdApprox(out || "0", into.decimals, receive, prices)} />
             {unverified ? <Notice tone="warning">{COPY.unverified}</Notice> : null}
@@ -366,7 +363,7 @@ function TokenPicker({ side, network, onPick }: { side: "pay" | "receive"; netwo
   const session = useSession();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<TokenHit[] | null>(null);
-  const [starknetList, setStarknetList] = useState<TokenHit[]>(STARKNET_COINS);
+  const [starknetList, setStarknetList] = useState<TokenHit[]>(coinsOf("starknet"));
   const needle = query.trim();
   useEffect(() => {
     if (network !== "starknet" || side === "pay") return;
@@ -390,7 +387,7 @@ function TokenPicker({ side, network, onPick }: { side: "pay" | "receive"; netwo
   const held = session.coins.filter((row) => (side === "pay" ? networkOf(row.mint) === "solana" || row.amount !== "0" : networkOf(row.mint) === network));
   const base: (TokenHit & { amount?: string })[] = [
     ...held,
-    ...(side === "pay" ? [] : network === "xlayer" ? XLAYER_COINS : network === "starknet" ? starknetList : [{ mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 }, ...popularMints(clusterMeta().usdc).map((row) => ({ ...row, name: (row as { name?: string }).name ?? row.symbol })), ...session.customTokens.filter((row) => networkOf(row.mint) === "solana")]),
+    ...(side === "pay" ? [] : network === "starknet" ? starknetList : network !== "solana" ? coinsOf(network) : [{ mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 }, ...popularMints(clusterMeta().usdc).map((row) => ({ ...row, name: (row as { name?: string }).name ?? row.symbol })), ...session.customTokens.filter((row) => networkOf(row.mint) === "solana")]),
   ];
   const seen = new Set<string>();
   const rows: (TokenHit & { amount?: string })[] = (needle ? hits ?? [] : base).filter((row) => { const key = priceKey(row.mint); if (seen.has(key)) return false; seen.add(key); return true; });

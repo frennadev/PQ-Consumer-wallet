@@ -12,7 +12,7 @@ import { AETHER_MINT } from "../relayer/src/tiers";
 import { marketRowToToken, type MarketToken } from "./src/chain/market";
 import type { TokenRow } from "./src/chain/tokens";
 import type { ActivityItem } from "./src/chain/activity";
-import { addressNetwork, infoOf, networkOf, type Network } from "./src/chain/networks";
+import { coinFor, infoOf, networkOf, type Network } from "./src/chain/networks";
 import { COPY } from "./src/copy";
 import { Activity, ActivityDetail } from "./src/screens/Activity";
 import { AddToken } from "./src/screens/AddToken";
@@ -98,10 +98,11 @@ function Main() {
   const usable = session.coins.filter((row) => row.amount !== "0" && !setupFor(networkOf(row.mint)));
   const best = usable.sort((a, b) => worthOf(b, session.prices) - worthOf(a, session.prices))[0];
   const send = (value: NonNullable<Open["send"]> = {}) => {
-    const place = value.mint ? networkOf(value.mint) : value.to ? addressNetwork(value.to) ?? "solana" : best ? networkOf(best.mint) : "solana";
-    const setup = setupFor(place);
+    // A scanned address says where the money can go: start from the most valuable coin that fits it.
+    const mint = value.mint ?? (value.to ? coinFor(value.to, usable) : best?.mint);
+    const setup = setupFor(mint ? networkOf(mint) : "solana");
     if (setup) open(setup, true);
-    else open("send", value.mint || value.to ? value : { ...value, mint: best?.mint });
+    else open("send", { ...value, mint });
   };
   const swap = (value: NonNullable<Open["swap"]> = {}) => {
     const mint = value.pay ?? value.receive ?? (needsVault ? best?.mint : undefined);

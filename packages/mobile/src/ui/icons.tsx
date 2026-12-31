@@ -29,6 +29,8 @@ const nodes = {
   chainAll: (): ReactNode => [<Path key="0" d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />, <Path key="1" d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />, <Path key="2" d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />],
   chainSolana: (): ReactNode => [<Path key="0" d="M7 5h13l-3 4H4z" />, <Path key="1" d="M4 10h13l3 4H7z" />, <Path key="2" d="M7 15h13l-3 4H4z" />],
   chainStarknet: (): ReactNode => [<Path key="0" d="M12 3 20 7.5v9L12 21 4 16.5v-9z" />, <Path key="1" d="M12 3v18" />, <Path key="2" d="M4 7.5 20 16.5" />, <Path key="3" d="M20 7.5 4 16.5" />],
+  chainEthereum: (): ReactNode => [<Path key="0" d="M12 2.5 5.5 12.2 12 16l6.5-3.8z" />, <Path key="1" d="M5.5 15.6 12 21.5l6.5-5.9" />],
+  chainBase: (): ReactNode => [<Circle key="0" cx="12" cy="12" r="9" />, <Path key="1" d="M3 12h11" />],
   chainXLayer: (): ReactNode => [<Rect key="0" x="4" y="4" width="16" height="16" rx="3" />, <Path key="1" d="M8 12h8" />, <Path key="2" d="M12 8v8" />],
   simOk: (): ReactNode => [<Circle key="0" cx="12" cy="12" r="10" />, <Path key="1" d="m9 12 2 2 4-4" />],
   simFailed: (): ReactNode => [<Circle key="0" cx="12" cy="12" r="10" />, <Path key="1" d="m15 9-6 6" />, <Path key="2" d="m9 9 6 6" />],

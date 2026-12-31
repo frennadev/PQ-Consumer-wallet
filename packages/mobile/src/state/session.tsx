@@ -115,10 +115,7 @@ function secretToBase58(bytes: Uint8Array): string {
   return b58encode(bytes);
 }
 
-const NO_SIDES: Record<SideNetwork, NetworkState> = {
-  xlayer: { address: "", coins: null, error: false },
-  starknet: { address: "", coins: null, error: false },
-};
+const NO_SIDES = Object.fromEntries(SIDE.map((id) => [id, { address: "", coins: null, error: false }])) as unknown as Record<SideNetwork, NetworkState>;
 
 function yieldToUi(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -167,7 +164,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const shown = useRef(scope);
   shown.current = scope;
   const reads = useRef(0);
-  // X Layer and Starknet come from the wallet's words, and only their real networks are offered.
+  // The other networks come from the wallet's words, and only their real networks are offered.
   const wide = wallet?.kind === "vault" && meta.cluster === "mainnet-beta";
 
   useEffect(() => {

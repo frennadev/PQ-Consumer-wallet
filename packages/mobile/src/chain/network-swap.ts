@@ -1,6 +1,6 @@
 import type { SideNetwork } from "./networks";
 
-/** A price from X Layer or Starknet, in the shape the swap screen already reads from Jupiter. */
+/** A price from any network but Solana, in the shape the swap screen already reads from Jupiter. */
 export interface NetworkQuote {
   network: SideNetwork;
   outAmount: string;

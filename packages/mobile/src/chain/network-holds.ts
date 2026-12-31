@@ -2,7 +2,7 @@ import type { PreparedSpend } from "./submit";
 import type { SideNetwork } from "./networks";
 import type { NetworkQuote } from "./network-swap";
 
-/** A reviewed transaction on X Layer or Starknet. `send` signs exactly what was reviewed. */
+/** A reviewed transaction on any network but Solana. `send` signs exactly what was reviewed. */
 export interface NetworkSpend extends PreparedSpend {
   network: SideNetwork;
   /** Signed with one key. */
@@ -10,6 +10,8 @@ export interface NetworkSpend extends PreparedSpend {
   send: () => Promise<string>;
   /** Set on a first step: waits for it, then prepares the one that follows. */
   next?: (hash: string) => Promise<NetworkSpend>;
+  /** What a first step is for, when it is not the usual "let the swap use this coin". */
+  step?: string;
   /** A swap: the exact numbers this transaction was built from. */
   quote?: NetworkQuote;
 }

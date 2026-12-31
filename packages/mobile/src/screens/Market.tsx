@@ -7,6 +7,7 @@ import { formatUsd } from "../amount";
 import { MARKET_CATEGORIES, loadMarket, searchMarket, type MarketCategory, type MarketToken } from "../chain/market";
 import { marketQuotes } from "../chain/overview";
 import { infoOf, networkOf, type SideNetwork } from "../chain/networks";
+import { SIDE } from "../chain/side";
 import { sideList } from "../chain/side-market";
 import { COPY } from "../copy";
 import { formatChangePct, formatCompactUsd } from "../price";
@@ -22,10 +23,10 @@ import { Button, ChipRow, Delta, Field } from "../ui/primitives";
 import { T } from "../ui/text";
 import { TokenMark } from "../ui/TokenMark";
 
-type Tab = MarketCategory | "Saved" | "X Layer" | "Starknet";
-const SIDES: Partial<Record<Tab, SideNetwork>> = { "X Layer": "xlayer", Starknet: "starknet" };
-/** Every list but these two is Solana's. They come second, where they are seen without scrolling. */
-const tabsFor = (networks: readonly string[]): Tab[] => [MARKET_CATEGORIES[0]!, ...(["X Layer", "Starknet"] as const).filter((tab) => networks.includes(SIDES[tab]!)), ...MARKET_CATEGORIES.slice(1), "Saved"];
+type Tab = MarketCategory | "Saved" | "Ethereum" | "Base" | "X Layer" | "Starknet";
+const SIDES: Partial<Record<Tab, SideNetwork>> = { Ethereum: "ethereum", Base: "base", "X Layer": "xlayer", Starknet: "starknet" };
+/** Every list but these is Solana's. They come second, where they are seen without scrolling. */
+const tabsFor = (networks: readonly string[]): Tab[] => [MARKET_CATEGORIES[0]!, ...(Object.keys(SIDES) as Tab[]).filter((tab) => networks.includes(SIDES[tab]!)), ...MARKET_CATEGORIES.slice(1), "Saved"];
 /** One network's list, asked for once a minute at most: saved coins and search read it too. */
 const lists = new Map<SideNetwork, { at: number; rows: Promise<MarketToken[]> }>();
 function listOf(network: SideNetwork): Promise<MarketToken[]> {
@@ -107,7 +108,7 @@ async function quotesFor(rows: WatchedToken[]): Promise<{ prices: Record<string,
 
 /** The other networks' lists are short and vetted, so their matches come first. */
 async function searchAll(needle: string, networks: readonly string[]): Promise<MarketToken[]> {
-  const sides = (["xlayer", "starknet"] as const).filter((id) => networks.includes(id));
+  const sides = SIDE.filter((id) => networks.includes(id));
   const text = needle.toLowerCase();
   const [solana, ...others] = await Promise.all([searchMarket(needle), ...sides.map((id) => listOf(id).catch(() => []))]);
   return [...others.flat().filter((row) => row.symbol.toLowerCase().startsWith(text) || row.name.toLowerCase().includes(text)), ...solana];

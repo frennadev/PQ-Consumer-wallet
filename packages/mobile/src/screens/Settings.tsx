@@ -2,7 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import { armRecovery, closeVault, nextKeyIndex, recoveryStep, rotateVaultKeys, stageVaultKey } from "../chain/vault-admin";
-import { infoOf } from "../chain/networks";
+import { NETWORKS, infoOf, listOut } from "../chain/networks";
 import { COPY } from "../copy";
 import { LOCK_CHOICES, minutesLabel } from "../lock";
 import { seekerMwaStatusLabel, seekerSeedVaultStatusLabel } from "../seeker";
@@ -66,7 +66,7 @@ export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStark
           <Row icon="filter" title="Hide spam coins" right={<Toggle on={hideSpam} />} onPress={() => void session.setHideSpamTokens(!hideSpam)} last />
         </View></Section></Rise>
         <Rise index={2}><Section title="Phone and network"><View style={boxed}>
-          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? session.networks.map((id) => (id === "xlayer" ? "X Layer (EVM)" : infoOf(id).label)).join(", ") : "Solana test network"} onPress={() => setPanel("network")} />
+          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? listOut(session.networks.map((id) => infoOf(id).label)) : "Solana test network"} onPress={() => setPanel("network")} />
           <Row icon="phone" title={COPY.seekerMwa} sub={seekerMwaStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("mwa"); }} />
           <Row icon="shield" title={COPY.seekerSeed} sub={seekerSeedVaultStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("seed"); }} last />
         </View></Section></Rise>
@@ -85,7 +85,7 @@ export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStark
         {panel === "remove" ? <Ask danger label={COPY.removeWallet} lede={`${wallet?.name} leaves this phone. You need its recovery words or key to get it back.`} run={async (pass) => { if (wallet) await session.removeWallet(wallet.id, pass); }} onDone={close} /> : null}
         {panel === "rename" ? <Rename onDone={close} /> : null}
         {panel === "lock" ? LOCK_CHOICES.map((minutes, i) => <Row key={minutes} title={minutesLabel(minutes)} last={i === LOCK_CHOICES.length - 1} right={meta.autoLockMinutes === minutes ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { void session.setAutoLockMinutes(minutes); close(); }} />) : null}
-        {panel === "network" ? <View>{([["mainnet-beta", "Real networks", session.networks.length > 1 || vault ? "Solana, X Layer and Starknet" : "Solana"], ["devnet", "Solana test network", "Practice coins with no value"]] as const).map(([id, title, sub], i) => <Row key={id} title={title} sub={sub} last={i === 1} right={meta.cluster === id ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { if (meta.cluster !== id) void session.changeCluster(id); close(); }} />)}<T v="small" style={{ marginTop: 14 }}>{COPY.relayerReady}</T></View> : null}
+        {panel === "network" ? <View>{([["mainnet-beta", "Real networks", vault ? listOut(NETWORKS.map((row) => row.label)) : "Solana"], ["devnet", "Solana test network", "Practice coins with no value"]] as const).map(([id, title, sub], i) => <Row key={id} title={title} sub={sub} last={i === 1} right={meta.cluster === id ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { if (meta.cluster !== id) void session.changeCluster(id); close(); }} />)}<T v="small" style={{ marginTop: 14 }}>{COPY.relayerReady}</T></View> : null}
         {panel === "sites" ? (session.sites.length ? session.sites.map((site, i) => <Row key={site.origin} lead={<SiteMark url={site.origin} name={site.origin.replace(/^https?:\/\//, "")} size={44} />} title={site.origin.replace(/^https?:\/\//, "")} last={i === session.sites.length - 1} right={<Chip label={COPY.disconnect} onPress={() => void revokeSite(secureStore, site.origin).then(session.reloadPrefs)} />} />) : <T v="body" center style={{ paddingVertical: 26 }}>{COPY.noSites}</T>) : null}
         {panel === "mwa" || panel === "seed" ? <View style={{ gap: 12 }}><Notice tone="quiet">{panel === "mwa" ? seekerMwaStatusLabel() : seekerSeedVaultStatusLabel()}</Notice><T v="body">{panel === "mwa" ? COPY.seekerMwaLede : COPY.seekerSeedLede}</T></View> : null}
       </Sheet>
