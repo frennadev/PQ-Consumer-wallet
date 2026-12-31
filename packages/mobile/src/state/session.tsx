@@ -11,6 +11,7 @@ import { loadActivity } from "../chain/activity";
 import { logosFor } from "../chain/token-meta";
 import { setCluster, setRelayerUrl, type Cluster } from "../chain/config";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys, type VaultKeys } from "../crypto/keys";
+import { starknetAddressFromMnemonic } from "../chain/starknet-account";
 import { newMnemonic, normalizeMnemonic } from "../crypto/keys";
 import { clampAutoLock } from "../lock";
 import { dropAllHolds } from "../chain/hold";
@@ -44,6 +45,8 @@ interface SessionValue {
   idleLocked: boolean;
   meta: WalletMeta;
   wallet: WalletRecord | null;
+  /** Same Starknet address the extension derives from these words. Null when this wallet has no words. */
+  starknetAddress: string | null;
   overview: Overview | null;
   holder: HolderView | null;
   /** null until the first read finishes. */
@@ -135,6 +138,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [pendingBackup, setPendingBackup] = useState<string | null>(null);
   const [keys, setKeys] = useState<VaultKeys | null>(null);
   const [imported, setImported] = useState<Uint8Array | null>(null);
+  const [starknetAddress, setStarknetAddress] = useState<string | null>(null);
   const [recents, setRecents] = useState<RecentRecipient[]>([]);
   const [book, setBook] = useState<AddressBookEntry[]>([]);
   const [customTokens, setCustomTokens] = useState<CustomToken[]>([]);
@@ -195,10 +199,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
       const next = vaultKeysFromSeed(seedFromMnemonic(secret.mnemonic), record.identityIndex, record.signingIndex);
       adoptVault(next);
+      setStarknetAddress(starknetAddressFromMnemonic(secret.mnemonic, 0));
       return next.address;
     }
     if (!secret.importedSecret) throw new Error("This imported wallet is missing its key.");
     adoptImported(b64ToSecret(secret.importedSecret));
+    setStarknetAddress(secret.mnemonic ? starknetAddressFromMnemonic(secret.mnemonic, 0) : null);
     return record.address;
   };
 
@@ -289,6 +295,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     dropAllHolds();
     setKeys(null);
     setImported(null);
+    setStarknetAddress(null);
     setPassword("");
     setLocked(true);
     setIdleLocked(idle);
@@ -330,6 +337,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     liveSession.current = true;
     lastTouch.current = Date.now();
     adoptVault(derived);
+    setStarknetAddress(starknetAddressFromMnemonic(words, 0));
     setPassword(pass);
     setPendingBackup(words);
     setLocked(false);
@@ -345,6 +353,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       idleLocked,
       meta,
       wallet,
+      starknetAddress,
       overview,
       holder,
       activity,
@@ -434,6 +443,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         liveSession.current = true;
         lastTouch.current = Date.now();
         adoptImported(raw);
+        setStarknetAddress(secret.mnemonic ? starknetAddressFromMnemonic(secret.mnemonic, 0) : null);
         setPassword(pass);
         setLocked(false);
         setIdleLocked(false);
@@ -547,7 +557,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, prices, quoted, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
+    [ready, locked, idleLocked, meta, wallet, starknetAddress, overview, holder, activity, prices, quoted, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
   );
 
   return createElement(SessionContext.Provider, { value }, children);

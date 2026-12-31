@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GestureDetector, useNativeGesture, usePanGesture } from "react-native-gesture-handler";
@@ -23,6 +23,8 @@ import { Button, Card, Delta, IconButton, Notice, Section } from "../ui/primitiv
 import { T } from "../ui/text";
 import { ActivityRow } from "./Activity";
 import type { ChainActivity } from "../../../extension/src/shared/solana-history";
+import { formatTokenAmount } from "../../../extension/src/shared/bridge";
+import { readStarknetBalances, type StarknetCoin } from "../chain/starknet-account";
 
 const BAR = 60;
 const PULL = 92;
@@ -71,6 +73,13 @@ export function Home(go: HomeActions) {
   const total = `${parts.whole}${parts.frac}`;
 
   const [refreshing, setRefreshing] = useState(false);
+  const [starknetCoins, setStarknetCoins] = useState<StarknetCoin[] | null>(null);
+  useEffect(() => {
+    if (!session.starknetAddress) { setStarknetCoins(null); return; }
+    let live = true;
+    void readStarknetBalances(session.starknetAddress).then((rows) => { if (live) setStarknetCoins(rows); }).catch(() => { if (live) setStarknetCoins([]); });
+    return () => { live = false; };
+  }, [session.starknetAddress, overview]);
   const y = useSharedValue(0);
   const pull = useSharedValue(0);
   const armed = useSharedValue(false);
@@ -159,6 +168,18 @@ export function Home(go: HomeActions) {
                       </View>
                       <Button label={imported ? "Move to a vault" : COPY.createVault} onPress={imported ? go.onProtect : go.onSetup} />
                     </Card>
+                  </Rise>
+                ) : null}
+
+                {session.starknetAddress ? (
+                  <Rise index={2} style={{ marginTop: 18 }}>
+                    <Section title="Starknet">
+                      <T v="small">{session.starknetAddress}</T>
+                      {(starknetCoins ?? []).filter((coin) => coin.amount == null || coin.amount !== "0").map((coin) => (
+                        <T key={coin.id} v="small">{coin.amount == null ? `${coin.symbol} —` : `${formatTokenAmount(coin.amount, coin.decimals)} ${coin.symbol}`}</T>
+                      ))}
+                      {starknetCoins && starknetCoins.every((coin) => coin.amount === "0") ? <T v="small">No Starknet coins yet. Receive on this address, or bridge from Solana.</T> : null}
+                    </Section>
                   </Rise>
                 ) : null}
 

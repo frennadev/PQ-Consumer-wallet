@@ -31,7 +31,7 @@ import { T } from "../ui/text";
 
 const SLIPS = [10, 50, 100];
 
-export function Swap({ onClose, onReceive, initialPay, initialReceive }: { onClose: () => void; onReceive: () => void; initialPay?: string; initialReceive?: string }) {
+export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive }: { onClose: () => void; onReceive: () => void; onBridge?: () => void; initialPay?: string; initialReceive?: string }) {
   const session = useSession();
   const imported = session.wallet?.kind === "imported";
   const tokens = session.overview?.tokens ?? [];
@@ -218,7 +218,7 @@ export function Swap({ onClose, onReceive, initialPay, initialReceive }: { onClo
 
   return (
     <View style={{ flex: 1 }}>
-      <View style={{ marginHorizontal: -20 }}><SheetHead title={prepared ? "Check and sign" : COPY.swap} onBack={back} right={prepared ? null : <Chip label={`${slippage / 100}%`} icon="filter" onPress={() => setSlipOpen(true)} style={{ marginRight: 8 }} />} /></View>
+      <View style={{ marginHorizontal: -20 }}><SheetHead title={prepared ? "Check and sign" : COPY.swap} onBack={back} right={prepared ? null : <View style={{ flexDirection: "row", alignItems: "center" }}>{onBridge ? <Chip label={COPY.bridge} onPress={onBridge} style={{ marginRight: 8 }} /> : null}<Chip label={`${slippage / 100}%`} icon="filter" onPress={() => setSlipOpen(true)} style={{ marginRight: 8 }} /></View>} /></View>
       {prepared ? (
         <Swapper id="review" style={{ flex: 1 }}>
           <SheetScroll style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 18 }}>
