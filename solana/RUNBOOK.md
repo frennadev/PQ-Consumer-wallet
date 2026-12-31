@@ -13,10 +13,10 @@ The wallet's Solana cluster defaults to mainnet. The vault program is deployed t
 | Relayer fee payer | `D5661mMz9jxv93g22qDXLiELeCkf57EdgXfyYM2QaGpG` |
 | Crate | `solana/vault` (`aether_vault.so`) |
 | Built with | Agave 4.5.0 (`cargo-build-sbf` 4.5.0, platform-tools v1.57, SBF Rust 1.95.0) |
-| ELF size | 151,904 bytes |
-| ELF sha256 | `041fccaf82eab60e68325fcbba3441160141e645553cbf01e013d966b9369a50` |
+| ELF size | 151,904 bytes on chain today. The CPI privilege fix builds to 169,368 bytes. |
+| ELF sha256 | `041fccaf82eab60e68325fcbba3441160141e645553cbf01e013d966b9369a50` on chain. The CPI privilege fix is `995c9d39122d558a4bad134e8aec7e36d2a59366905c91b75f91c17e6a306932`. |
 | Source commit | `fff25d6` |
-| Status | On mainnet. Upgradeable. |
+| Status | On mainnet. Upgradeable. Do not upgrade until the owner approves the CPI privilege fix. |
 
 The two keypair files stay outside the repo. `solana/deploy/mainnet.sh` refuses to run unless `AETHER_DEPLOY_CONFIRM=mainnet`. It defaults to those filenames, reads `SOLANA_RPC_URL` from the environment, and does not print a secret.
 
@@ -76,7 +76,7 @@ Do not add `--final`.
 
 ### Upgrading to a larger binary
 
-The program data account is allocated for this 151,904-byte ELF. An upgrade whose ELF is longer has to grow that account first. `ADDITIONAL_BYTES` is the new length minus 151,904.
+The program data account is 169,093 bytes today, which holds a 169,048-byte ELF after the 45-byte loader header. The CPI privilege build is 169,368 bytes, so extend by at least 320 bytes before that upgrade. `ADDITIONAL_BYTES` is the new ELF length minus the bytes the account can already hold.
 
 ```bash
 solana program extend FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK "$ADDITIONAL_BYTES" \

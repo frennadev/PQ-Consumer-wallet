@@ -93,8 +93,9 @@ fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = dir.join("../..");
     let script = dir.join("scripts/sign-falcon.mts");
-    let bundle = std::env::temp_dir().join("aether-sign-falcon.mjs");
-    let req_path = std::env::temp_dir().join("aether-sign-req.txt");
+    let stamp = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let bundle = std::env::temp_dir().join(format!("aether-sign-falcon-{stamp}.mjs"));
+    let req_path = std::env::temp_dir().join(format!("aether-sign-req-{stamp}.txt"));
     std::fs::write(&req_path, &req).unwrap();
     let status = Command::new(root.join("node_modules/.bin/esbuild"))
         .arg(&script)
@@ -1040,4 +1041,85 @@ fn mldsa_vault_spends_on_local_svm() {
     assert_custom(&created, E_SCHEME);
     // A complete ML-DSA-44 verify was measured at 3,061,188 CU, above the
     // 1,400,000 limit, so tag 7 is refused instead of creating an unspendable vault.
+}
+
+#[test]
+fn cpi_refuses_a_foreign_signer_marked_writable() {
+    let owner_ed = [1u8; 32];
+    let owner_pk = ed_pub(&owner_ed);
+    let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &owner_pk).expect("pda");
+    let vault = Pubkey::new_from_array(vault_bytes);
+    let payer = Pubkey::new_from_array([9u8; 32]);
+    let probe = Pubkey::new_from_array([7u8; 32]);
+    let marker = Pubkey::new_from_array([11u8; 32]);
+    let wire = {
+        let falcon = falcon_sign(&[]);
+        falcon.pubs.get(&0).unwrap().clone()
+    };
+    let delay = 0u64;
+    let lamports = rent(VAULT_LEN);
+    let digest = init_digest(&ID_BYTES, &owner_pk, &wire, delay, lamports);
+    let mut init_msg = [0u8; 64];
+    let n = bind_message(INIT_DOMAIN, &digest, &mut init_msg);
+    let mut init_data = vec![0u8];
+    init_data.extend_from_slice(&owner_pk);
+    init_data.extend_from_slice(&wire);
+    init_data.extend_from_slice(&delay.to_le_bytes());
+    init_data.extend_from_slice(&lamports.to_le_bytes());
+    init_data.extend_from_slice(&ed_sign(&owner_ed, &init_msg[..n]));
+
+    // CPI accounts: 0 vault, 1 marker, 2 probe, 3 payer. The payer is a transaction signer.
+    let bind = {
+        let ix = ix_binding(probe.as_array(), &[(*marker.as_array(), 2), (*payer.as_array(), 3)], &[]);
+        cpi_binding(&[ix], 1)
+    };
+    let action = {
+        let mut a = vec![2u8, 1, 2, 2, 1, 2, 3, 3];
+        a.extend_from_slice(&0u16.to_le_bytes());
+        a.extend_from_slice(&bind);
+        a
+    };
+    let msg = message(&vault_bytes, 1, 0, 0, &action);
+    let falcon = falcon_sign(&[("drain", 0, &msg)]);
+    let vm = mollusk();
+    let system = system_id();
+    let (system_key, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+    assert_eq!(system_key, system);
+    let created = vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![AccountMeta::new(payer, true), AccountMeta::new(vault, false), AccountMeta::new_readonly(system, false)],
+            data: init_data,
+        },
+        &[
+            (payer, empty_account(system, 10_000_000_000)),
+            (vault, empty_account(system, 0)),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&created);
+    let vault_account = account(&created, &vault).clone();
+    let refused = vm.process_instruction(
+        &spend_ix(
+            1,
+            0,
+            0,
+            ed_sign(&owner_ed, &msg),
+            sig_of(&falcon, "drain"),
+            &action,
+            vec![
+                meta_vault(vault),
+                AccountMeta::new(marker, false),
+                AccountMeta::new_readonly(probe, false),
+                AccountMeta::new(payer, true),
+            ],
+        ),
+        &[
+            (vault, vault_account),
+            (marker, empty_account(probe, rent(4))),
+            (probe, probe_account()),
+            (payer, account(&created, &payer).clone()),
+        ],
+    );
+    assert_custom(&refused, aether_vault::E_CPI);
 }
