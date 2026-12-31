@@ -29,7 +29,8 @@ import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
 import { MoveImportedToVault } from "./import-solana.js";
 import { XLayerReceive, XLayerSend, XLayerSwap, XLayerUpgrade, type XLayerOverview } from "./xlayer.js";
 import { bridgeFromSymbol } from "./bridge.js";
-import { xlayerExplorerAddress, xlayerExplorerToken } from "../shared/xlayer-net.js";
+import { XLAYER_PQ_UI_ENABLED, xlayerExplorerAddress, xlayerExplorerToken } from "../shared/xlayer-net.js";
+import { formatXlayerPrice } from "../shared/xlayer-format.js";
 
 export type ChainView = "all" | "solana" | "starknet" | "xlayer";
 
@@ -181,8 +182,8 @@ function assetNote(asset: PortfolioAsset, clusterLabel: string, testnet: boolean
     if (isZeroRaw(asset.raw)) return "Empty · close to reclaim rent";
     return shortAddr(asset.address);
   }
-  if (asset.chain === "xlayer" && asset.symbol === "OKB") return "Pays network fees";
-  if (asset.chain === "xlayer") return "X Layer";
+  if (asset.chain === "xlayer" && asset.symbol === "OKB") return asset.unitUsd ? `${formatXlayerPrice(asset.unitUsd)} · Pays network fees` : "Pays network fees";
+  if (asset.chain === "xlayer") return asset.unitUsd ? `${formatXlayerPrice(asset.unitUsd)} · X Layer` : "X Layer";
   if (asset.symbol === "STRK") return "Pays network fees";
   if (asset.symbol === "ETH") return "Ether on Starknet";
   return asset.note && asset.note !== asset.symbol ? asset.note : "Starknet";
@@ -756,7 +757,7 @@ function SolanaVaultHome({
   if (xlayerScreen === "send" && selected) return <XLayerSend index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
   if (xlayerScreen === "swap" && selected) return <XLayerSwap index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
   if (xlayerScreen === "receive" && xlayer?.address) return <XLayerReceive address={xlayer.address} onBack={() => setXlayerScreen(null)} />;
-  if (xlayerScreen === "upgrade" && selected) return <XLayerUpgrade index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
+  if (XLAYER_PQ_UI_ENABLED && xlayerScreen === "upgrade" && selected) return <XLayerUpgrade index={index} accountId={selected.id} onBack={() => setXlayerScreen(null)} onRefresh={onRefresh} />;
   if (sendMint !== null) {
     return <SolanaSend index={index} accountId={selected?.id ?? ""} initialMint={sendMint} onBack={() => setSendMint(null)} onRefresh={onRefresh} />;
   }
@@ -989,14 +990,17 @@ function SolanaVaultHome({
         </nav>
       )}
       {view === "xlayer" && xlayer?.hidden?.length ? <p class="muted small">Hidden · unverified ({xlayer.hidden.length}). Often spam. Not counted in the total.</p> : null}
-      {view === "xlayer" && xlayer?.pq?.active && (
+      {XLAYER_PQ_UI_ENABLED && view === "xlayer" && xlayer?.pq?.active && (
         <p class="muted small"><span class="badge">Post-quantum</span> This account authorizes calls with ML-DSA-65. Network fees are paid in OKB.</p>
       )}
-      {view === "xlayer" && xlayer && !xlayer.pq?.active && (
+      {XLAYER_PQ_UI_ENABLED && view === "xlayer" && xlayer && !xlayer.pq?.active && (
         <section class="stack">
           <p class="muted small">This X Layer account uses its usual key. Network fees are paid in OKB.</p>
           <Btn kind="ghost" onClick={() => setXlayerScreen("upgrade")}>Upgrade to post-quantum</Btn>
         </section>
+      )}
+      {!XLAYER_PQ_UI_ENABLED && view === "xlayer" && xlayer && (
+        <p class="muted small">Network fees are paid in OKB.</p>
       )}
       {showSol && overview && (
         <nav class="tiles tiles--5" aria-label="Actions">

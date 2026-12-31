@@ -1,7 +1,7 @@
 # Chrome Web Store listing (mainnet build)
 
 Package: `node scripts/package-extension.mjs` builds `packages/extension/dist-mainnet` and writes
-`store/out/aetherbase-<version>.zip` plus its SHA-256. Version 0.3.5.
+`store/out/aetherbase-<version>.zip` plus its SHA-256. Version 0.3.6.
 Solana mainnet reads go through `https://aether-relayer.onrender.com/v1/rpc`. The node URL
 stays on the relayer and is not in the package. Images: save popup screenshots from
 the real mainnet extension in `store/shots/` (home.png, approve.png, connect.png, upgrade.png,
@@ -28,6 +28,8 @@ Key features:
 - Import an existing Solana wallet from its private key or 12 or 24 recovery words and keep its address. An imported wallet is not post-quantum and pays its own Solana network fees. You can move its funds into a vault at any time.
 - Starknet accounts with hybrid ECDSA + Falcon-512 signing. An existing account can be upgraded and keeps its address.
 - Unified Solana and Starknet portfolio balance on the home screen.
+- Bridge USDC between Starknet and Solana with Layerswap, and SOL with Hyperlane. The review shows the route fee, Hyperlane gas, and the network fee before you sign. Starknet to Solana Hyperlane gas is currently about 10–11 STRK.
+- X Layer accounts can hold, send, receive, and swap OKB and tokens.
 - Pre-sign preview for Solana dApp transactions, showing simulated SOL and token balance changes before you approve. If a request cannot be simulated, the wallet tells you.
 - Optional Solana test network modes for trying ML-DSA-44 signatures with test SOL.
 
@@ -62,7 +64,12 @@ We updated the store description and the extension's summary to disclose the Aet
 - Host permissions (`starknet-mainnet.g.alchemy.com`, `starknet-rpc.publicnode.com`, `api.zan.top`): the default Starknet RPC providers used to read the chain and send transactions.
 - Host permission `aether-relayer.onrender.com`: Solana account reads, the token list, blockhash and simulation go to `/v1/rpc`. Vault transactions go to `/v1/relay`. The node URL stays on the server.
 - Host permission `lite-api.jup.ag`: Jupiter's swap API. Solana swap quotes, token names and prices.
-- Host permission `api.geckoterminal.com`: price charts for Solana tokens.
+- Host permission `api.geckoterminal.com`: price charts for Solana tokens, and X Layer token prices.
+- Host permission `api.coingecko.com`: the OKB dollar price on X Layer.
+- Host permission `li.quest`: X Layer swap routes for coins the wallet's own pool quotes do not cover. No API key is sent.
+- Host permissions (`rpc.xlayer.tech`, `xlayerrpc.okx.com`, `xlayer.drpc.org`): the default X Layer RPC providers used to read the chain and send transactions.
+- Host permission `testrpc.xlayer.tech`: X Layer testnet. Store builds stay on X Layer mainnet (chain 196) and do not use this host unless a local test build sets the testnet flag.
+- Host permission `api.layerswap.io`: Layerswap quotes and USDC bridge deposits between Starknet and Solana. Hyperlane SOL quotes read the live warp contracts through the Starknet and Solana RPC hosts already listed.
 - Host permission `solana-rpc.publicnode.com`: backup for reading Solana activity when the relayer does not answer.
 - Host permission `api.devnet.solana.com`: Solana's Devnet test network. Only used when the user switches the Solana network to Devnet or to the Vector test mode, which runs on Devnet.
 - Host permission `edgenet.solana.com`: Solana's Edgenet test network. Only used when the user switches the Solana network to Edgenet, to read balances, request test SOL and send ML-DSA-44 test transfers.

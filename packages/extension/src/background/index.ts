@@ -258,6 +258,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   xlayerDrop: ({ holdId }) => { xlayer.dropHeld(String(holdId ?? "")); },
   xlayerTrending: () => xlayer.trending(),
   xlayerLookup: ({ address }) => xlayer.lookupToken(String(address ?? "")),
+  xlayerSearch: ({ query }) => xlayer.searchTokens(String(query ?? "")),
   xlayerChart: ({ address }) => xlayer.tokenChart(String(address ?? "")),
   xlayerActivity: ({ accountId, index }) => xlayer.listActivity(String(accountId ?? ""), Number(index) || 0),
   xlayerAddToken: ({ accountId, address }) => xlayer.addWatchedToken(String(accountId ?? ""), String(address ?? "")),

@@ -7,6 +7,11 @@ export const XLAYER_TESTNET_CHAIN_ID = 1952;
 export const XLAYER_TESTNET_CHAIN_ID_HEX = "0x7a0";
 /** Local test builds set PQ_XLAYER_TESTNET=1. Store builds stay on chain 196. */
 export const XLAYER_USE_TESTNET = typeof __PQ_XLAYER_TESTNET__ !== "undefined" && __PQ_XLAYER_TESTNET__ === true;
+/**
+ * ML-DSA-65 X Layer accounts are testnet-only. The mainnet factory is not deployed,
+ * so store and other mainnet builds hide the upgrade UI for this release.
+ */
+export const XLAYER_PQ_UI_ENABLED = XLAYER_USE_TESTNET;
 export const XLAYER_CHAIN_ID = XLAYER_USE_TESTNET ? XLAYER_TESTNET_CHAIN_ID : XLAYER_MAINNET_CHAIN_ID;
 export const XLAYER_CHAIN_ID_HEX = XLAYER_USE_TESTNET ? XLAYER_TESTNET_CHAIN_ID_HEX : "0xc4";
 export const XLAYER_NAME = XLAYER_USE_TESTNET ? "X Layer testnet" : "X Layer";

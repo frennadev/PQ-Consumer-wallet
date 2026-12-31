@@ -13,7 +13,7 @@ import {
 } from "../../../extension/src/shared/solana-vault";
 import { compileV1, V1_COMPUTE_UNITS, V1_LOADED_DATA } from "../../../extension/src/shared/solana-v1";
 import { signImportedTransaction } from "../../../extension/src/shared/solana-txsign";
-import { formatTokenAmount, type BridgeQuote } from "../../../extension/src/shared/bridge";
+import { bridgeFeeText, formatTokenAmount, type BridgeQuote } from "../../../extension/src/shared/bridge";
 import {
   quoteExpired, sameBridgeDestination, sequenceFromSwap, verifySolanaDeposit,
 } from "../../../extension/src/shared/bridge-deposit";
@@ -49,10 +49,7 @@ export interface PreparedBridge {
 }
 
 function feeLines(quote: BridgeQuote, to: string): Preview {
-  const feeDecimals = quote.feeSymbol === "SOL" ? 9 : quote.feeSymbol === "STRK" || quote.feeSymbol === "ETH" ? 18 : quote.from.decimals;
-  const fee = quote.route === "hyperlane"
-    ? `${formatTokenAmount(quote.feeAmount, feeDecimals)} ${quote.feeSymbol}`
-    : `${quote.feeAmount} ${quote.feeSymbol}`;
+  const fee = bridgeFeeText(quote);
   return {
     lines: [
       { label: "You pay", value: `${formatTokenAmount(quote.amountIn, quote.from.decimals)} ${quote.from.symbol}` },
@@ -67,11 +64,7 @@ function feeLines(quote: BridgeQuote, to: string): Preview {
 }
 
 export function bridgeFeeLabel(quote: BridgeQuote): string {
-  if (quote.route === "hyperlane") {
-    const decimals = quote.feeSymbol === "SOL" ? 9 : 18;
-    return `${formatTokenAmount(quote.feeAmount, decimals)} ${quote.feeSymbol}`;
-  }
-  return `${quote.feeAmount} ${quote.feeSymbol}${quote.feeUsd != null ? ` · $${quote.feeUsd.toFixed(2)}` : ""}`;
+  return bridgeFeeText(quote);
 }
 
 export function requireStarknetDestination(address: string): string {

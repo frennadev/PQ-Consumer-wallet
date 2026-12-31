@@ -26,6 +26,7 @@ import { Send } from "./src/screens/Send";
 import { Settings } from "./src/screens/Settings";
 import { Swap } from "./src/screens/Swap";
 import { Bridge } from "./src/screens/Bridge";
+import { XLayerHome, XLayerReceive, XLayerSend, XLayerSwap } from "./src/screens/XLayer";
 import { TokenDetail } from "./src/screens/TokenDetail";
 import { Wallets } from "./src/screens/Wallets";
 import { approveMwaRequest, handleMwaDeepLink, peekMwaRequest, rejectMwaRequest, subscribeMwa } from "./src/seeker";
@@ -66,6 +67,10 @@ interface Open {
   settings?: true;
   scan?: true;
   activity?: ChainActivity;
+  xlayer?: true;
+  xlayerSend?: true;
+  xlayerReceive?: true;
+  xlayerSwap?: true;
 }
 
 function Main() {
@@ -109,7 +114,7 @@ function Main() {
       onSend={() => send()} onReceive={() => open("receive", true)} onSwap={() => swap()} onScan={() => open("scan", true)}
       onWallets={() => open("wallets", {})} onSettings={() => open("settings", true)} onSearch={(at) => { setOrigin(at); setSearch(true); }}
       onToken={openToken} onProtect={() => open("protect", true)} onSetup={() => open("setup", true)} onAether={() => swap({ receive: AETHER_MINT })}
-      onAddToken={() => open("addToken", true)} onActivity={() => go("activity")} onActivityRow={openActivity} />,
+      onAddToken={() => open("addToken", true)} onActivity={() => go("activity")} onActivityRow={openActivity} onXLayer={() => open("xlayer", true)} />,
     market: () => <Market onToken={openMarket} />,
     explore: () => <Explore visible={tab === "explore"} request={site} onBrowserChange={setBrowsing} />,
     activity: () => <Activity onReceive={() => open("receive", true)} onRow={openActivity} />,
@@ -139,6 +144,12 @@ function Main() {
       <Sheet visible={!!on.wallets} onClose={() => shut("wallets")}><Wallets start={on.wallets?.start} onClose={() => shut("wallets")} /></Sheet>
       <Sheet visible={!!on.addToken} onClose={() => shut("addToken")} title={COPY.addToken}><AddToken onClose={() => shut("addToken")} /></Sheet>
       <Sheet visible={!!on.activity} onClose={() => shut("activity")} title="">{on.activity ? <ActivityDetail row={on.activity} /> : null}</Sheet>
+      <Sheet full visible={!!on.xlayer} onClose={() => shut("xlayer")} title="X Layer">
+        <XLayerHome onSend={() => open("xlayerSend", true)} onReceive={() => open("xlayerReceive", true)} onSwap={() => open("xlayerSwap", true)} />
+      </Sheet>
+      <Sheet full visible={!!on.xlayerSend} onClose={() => shut("xlayerSend")}><XLayerSend onClose={() => shut("xlayerSend")} /></Sheet>
+      <Sheet visible={!!on.xlayerReceive} onClose={() => shut("xlayerReceive")} title="Receive"><XLayerReceive /></Sheet>
+      <Sheet full visible={!!on.xlayerSwap} onClose={() => shut("xlayerSwap")}><XLayerSwap onClose={() => shut("xlayerSwap")} /></Sheet>
       <Scanner visible={!!on.scan} onClose={() => shut("scan")} onCode={(to) => { shut("scan"); send({ to }); }} />
       <Connect />
     </Animated.View>

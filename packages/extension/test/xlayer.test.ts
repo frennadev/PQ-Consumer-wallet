@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mnemonicToSeed } from "@pq-vault/kit";
 import { ethereumPrivateKey } from "@pq-vault/kit";
 import {
-  XLAYER_CHAIN_ID, XLAYER_CHAIN_ID_HEX, XLAYER_RPCS, XLAYER_SWAP_FEE_RECIPIENT, WOKB,
+  XLAYER_CHAIN_ID, XLAYER_CHAIN_ID_HEX, XLAYER_PQ_FACTORY_MAINNET, XLAYER_PQ_UI_ENABLED, XLAYER_RPCS, XLAYER_SWAP_FEE_RECIPIENT, WOKB,
   feeRecipientReady, isXLayerChainId, parseChainId, xlayerSwapFeeBps,
 } from "../src/shared/xlayer-net.js";
 import { checksumAddress, decodeString, decodeUint, encodeCall, isEvmAddress, rlpEncode } from "../src/shared/xlayer-codec.js";
@@ -24,6 +24,8 @@ describe("X Layer chain config", () => {
     expect(XLAYER_RPCS).toContain("https://xlayerrpc.okx.com");
     expect(XLAYER_RPCS).toContain("https://xlayer.drpc.org");
     expect(WOKB.toLowerCase()).toBe("0xe538905cf8410324e03a5a23c1c177a474d59b2b");
+    expect(XLAYER_PQ_FACTORY_MAINNET).toBe("");
+    expect(XLAYER_PQ_UI_ENABLED).toBe(false);
   });
 
   it("charges no fee while the recipient is unset", () => {

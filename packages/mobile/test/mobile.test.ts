@@ -18,6 +18,10 @@ import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha256 } from "@noble/hashes/sha2";
 import { falconKeygen } from "../src/crypto/falcon";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../src/crypto/keys";
+import { xlayerAddressFromMnemonic } from "../src/chain/xlayer";
+import { ethereumPrivateKey, mnemonicToSeed } from "@pq-vault/kit";
+import { addressFromPrivateKey } from "../../extension/src/shared/xlayer-tx";
+import { formatXlayerPrice } from "../../extension/src/shared/xlayer-format";
 import { buildHolderProof, clearHolderFeeCache, holderSwapFeeBps, peekHolderFeeCache } from "../src/chain/holder";
 import { sampleChartPrices, tokenChart } from "../src/chain/token-meta";
 import { explorerTx, setCluster, setRelayerUrl } from "../src/chain/config";
@@ -35,6 +39,14 @@ import { HOLDER_TIERS } from "../../relayer/src/tiers";
 import "../src/polyfills";
 
 const WORDS = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+describe("X Layer account", () => {
+  it("derives the same address as the extension", () => {
+    const seed = mnemonicToSeed(WORDS);
+    expect(xlayerAddressFromMnemonic(WORDS)).toBe(addressFromPrivateKey(ethereumPrivateKey(seed, 0)));
+    expect(formatXlayerPrice(0.0000184)).toBe("$0.0000184");
+  });
+});
 
 describe("amount keypad", () => {
   it("builds a decimal and respects token places", () => {
