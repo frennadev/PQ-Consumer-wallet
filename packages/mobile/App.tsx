@@ -45,6 +45,7 @@ import { ToastRoot } from "./src/ui/toast";
 import { VaultSetup } from "./src/ui/VaultSetup";
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+SplashScreen.setOptions({ fade: true, duration: 380 });
 
 type Tab = "home" | "market" | "explore" | "activity";
 const TABS: DockTab<Tab>[] = [

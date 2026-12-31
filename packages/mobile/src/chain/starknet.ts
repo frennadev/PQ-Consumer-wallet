@@ -34,7 +34,7 @@ export const STARKNET_COINS: TokenHit[] = [
   { mint: ETH, symbol: "ETH", name: "Ether", decimals: 18, logo: LOGOS[ETH] },
   { mint: `starknet:${USDC}`, symbol: "USDC", name: "USD Coin", decimals: 6 },
 ];
-const idOf = (token: string) => `starknet:${engine.tokenKey(token)}`;
+export const starknetId = (token: string) => `starknet:${engine.tokenKey(token)}`;
 /** The coin's contract, for the services that want one. */
 export const starknetContract = (mint: string) => ADDRESS[mint] ?? bare(mint);
 export const ONE_KEY = "This Starknet wallet still signs with one key. Turn on quantum protection to use both.";
@@ -100,7 +100,7 @@ export async function readStarknet(walletId: string, added: TokenHit[]): Promise
   for (const row of rows ?? []) {
     // A coin whose decimal places are unknown cannot be shown as an amount.
     if (row.raw) continue;
-    const mint = idOf(row.token);
+    const mint = starknetId(row.token);
     if (coins.some((coin) => coin.mint === mint)) continue;
     if (row.logo && /^https:\/\//.test(row.logo)) logos[mint] = row.logo;
     if (row.usd && row.verified !== false) usd[mint] = row.usd;
@@ -117,16 +117,16 @@ export async function lookupStarknet(walletId: string, address: string): Promise
   const acc = await engine.getAccount(walletId);
   if (acc.status !== "undeployed") {
     const row = await engine.addCustomToken(walletId, address);
-    return { mint: idOf(row.token), symbol: row.symbol, name: row.name || row.symbol, decimals: row.decimals, logo: row.logo };
+    return { mint: starknetId(row.token), symbol: row.symbol, name: row.name || row.symbol, decimals: row.decimals, logo: row.logo };
   }
   const [row] = await engine.tokenBalancesAt(acc.address, [address]);
   if (!row) throw new Error("There is no coin at that address on Starknet.");
-  return { mint: idOf(row.token), symbol: row.symbol, name: row.name || row.symbol, decimals: row.decimals };
+  return { mint: starknetId(row.token), symbol: row.symbol, name: row.name || row.symbol, decimals: row.decimals };
 }
 
 export async function searchStarknet(text: string): Promise<TokenHit[]> {
   const rows = await findTokens(text, "popular");
-  return rows.filter((row) => row.verified).map((row) => ({ mint: idOf(row.token), symbol: row.symbol, name: row.name, decimals: row.decimals, ...(row.logo && /^https:/.test(row.logo) ? { logo: row.logo } : {}) }));
+  return rows.filter((row) => row.verified).map((row) => ({ mint: starknetId(row.token), symbol: row.symbol, name: row.name, decimals: row.decimals, ...(row.logo && /^https:/.test(row.logo) ? { logo: row.logo } : {}) }));
 }
 
 export async function starknetRecipient(walletId: string, address: string): Promise<{ block?: string; warn?: string }> {
@@ -262,7 +262,7 @@ function rowOf(item: HistoryItem): ActivityItem {
   const failed = item.status === "reverted" || item.status === "failed";
   return {
     signature: item.hash, slot: item.block, time: item.time ? item.time * 1000 : null, programs: [], network: "starknet",
-    ...(item.token ? { mint: idOf(item.token) } : {}), pending: item.status === "pending",
+    ...(item.token ? { mint: starknetId(item.token) } : {}), pending: item.status === "pending",
     status: failed ? "failed" : "confirmed",
     title: failed ? "Failed transaction" : upgrade ? "Quantum protection on" : item.kind === "call" || !amount ? "App transaction" : `${{ send: "Sent", receive: "Received", swap: "Swapped" }[item.kind]} ${amount}`,
     detail: item.kind === "swap" ? (got ? `For ${got}` : "Swap") : item.counterparty && item.kind !== "call" ? `${item.kind === "receive" ? "From" : "To"} ${item.counterparty}` : "",

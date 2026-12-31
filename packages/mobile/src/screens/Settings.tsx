@@ -66,7 +66,7 @@ export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStark
           <Row icon="filter" title="Hide spam coins" right={<Toggle on={hideSpam} />} onPress={() => void session.setHideSpamTokens(!hideSpam)} last />
         </View></Section></Rise>
         <Rise index={2}><Section title="Phone and network"><View style={boxed}>
-          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? session.networks.map((id) => infoOf(id).label).join(", ") : "Solana test network"} onPress={() => setPanel("network")} />
+          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? session.networks.map((id) => (id === "xlayer" ? "X Layer (EVM)" : infoOf(id).label)).join(", ") : "Solana test network"} onPress={() => setPanel("network")} />
           <Row icon="phone" title={COPY.seekerMwa} sub={seekerMwaStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("mwa"); }} />
           <Row icon="shield" title={COPY.seekerSeed} sub={seekerSeedVaultStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("seed"); }} last />
         </View></Section></Rise>

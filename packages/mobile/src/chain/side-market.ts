@@ -1,6 +1,9 @@
 /** Price history and numbers for coins on X Layer and Starknet, from the same public sources as Solana's. */
 import { WOKB } from "../../../extension/src/shared/xlayer-net";
-import { bare, networkOf } from "./networks";
+import { bare, infoOf, networkOf, type SideNetwork } from "./networks";
+import type { MarketToken } from "./market";
+import { STARKNET_COINS, starknetId } from "./starknet";
+import { XLAYER_COINS } from "./xlayer";
 import { fetchChartJson, sampleChartPoints, type ChartPoint, type ChartRange, type TokenMarket } from "./token-meta";
 
 const COINS: Record<string, string> = { "xlayer:okb": "okb", [`xlayer:${WOKB.toLowerCase()}`]: "okb", "starknet:STRK": "starknet", "starknet:ETH": "ethereum" };
@@ -38,4 +41,45 @@ export async function sideMarket(mint: string): Promise<TokenMarket> {
   const body = (await fetchChartJson(`${POOLS}/${chainOf(mint)}/tokens/${addressOf(mint)}`)) as { data?: { attributes?: { price_usd?: string; market_cap_usd?: string; fdv_usd?: string; volume_usd?: { h24?: string }; total_reserve_in_usd?: string } } } | null;
   const row = body?.data?.attributes;
   return row ? { ...none, price: num(row.price_usd), marketCap: num(row.market_cap_usd) ?? num(row.fdv_usd), volume24h: num(row.volume_usd?.h24), liquidity: num(row.total_reserve_in_usd) } : none;
+}
+
+/** Less than this to trade against and the price is not one anybody can get. */
+const REAL_USD = 50_000;
+const safeLogo = (url: unknown) => (typeof url === "string" && /^https:\/\/\S+$/.test(url) && !/missing/.test(url) ? url : undefined);
+
+/** The coins worth showing on one network: its own coin, then the biggest. Throws when the prices cannot be read. */
+export async function sideList(network: SideNetwork): Promise<MarketToken[]> {
+  const own = infoOf(network).coin;
+  return (network === "xlayer" ? await xlayerList() : await starknetList()).sort((a, b) => Number(b.mint === own) - Number(a.mint === own) || (b.marketCap ?? 0) - (a.marketCap ?? 0));
+}
+
+async function xlayerList(): Promise<MarketToken[]> {
+  const coins = XLAYER_COINS.filter((row) => row.mint !== "xlayer:okb" && row.mint !== `xlayer:${WOKB.toLowerCase()}`);
+  const [okb, body] = await Promise.all([
+    sideMarket("xlayer:okb").catch(() => null),
+    fetchChartJson(`${POOLS}/x-layer/tokens/multi/${coins.map((row) => bare(row.mint)).join(",")}`) as Promise<{ data?: { attributes?: { address?: string; price_usd?: string; image_url?: string; market_cap_usd?: string; volume_usd?: { h24?: string }; total_reserve_in_usd?: string } }[] } | null>,
+  ]);
+  const found = new Map((body?.data ?? []).map((row) => [`xlayer:${row.attributes?.address?.toLowerCase()}`, row.attributes!]));
+  const rows = coins.flatMap((coin): MarketToken[] => {
+    const row = found.get(coin.mint);
+    const price = num(row?.price_usd);
+    if (!row || !price || (num(row.total_reserve_in_usd) ?? 0) < REAL_USD) return [];
+    return [{ mint: coin.mint, symbol: coin.symbol, name: coin.name, decimals: coin.decimals, logo: safeLogo(row.image_url), price, change24h: null, volume24h: num(row.volume_usd?.h24), marketCap: num(row.market_cap_usd) }];
+  });
+  const own = XLAYER_COINS[0]!;
+  if (okb?.price) rows.push({ mint: own.mint, symbol: own.symbol, name: own.name, decimals: own.decimals, logo: own.logo, price: okb.price, change24h: okb.change24h, volume24h: okb.volume24h, marketCap: okb.marketCap });
+  if (!rows.length) throw new Error("no prices");
+  return rows;
+}
+
+async function starknetList(): Promise<MarketToken[]> {
+  const body = (await fetchChartJson("https://starknet.impulse.avnu.fi/v1/tokens?page=0&size=40")) as { address?: string; symbol?: string; name?: string; decimals?: number; logoUri?: string; verified?: boolean; market?: { currentPrice?: number; marketCap?: number; starknetTvl?: number; starknetVolume24h?: number; priceChangePercentage24h?: number } }[] | null;
+  const rows = (Array.isArray(body) ? body : []).flatMap((row): MarketToken[] => {
+    const price = num(row.market?.currentPrice);
+    if (!row.verified || !row.address || !row.symbol || typeof row.decimals !== "number" || !price || (num(row.market?.starknetTvl) ?? 0) < REAL_USD || /legacy/i.test(row.symbol)) return [];
+    const mint = starknetId(row.address);
+    return [{ mint, symbol: row.symbol, name: row.name || row.symbol, decimals: row.decimals, logo: STARKNET_COINS.find((coin) => coin.mint === mint)?.logo ?? safeLogo(row.logoUri), price, change24h: num(row.market?.priceChangePercentage24h), volume24h: num(row.market?.starknetVolume24h), marketCap: num(row.market?.marketCap) }];
+  });
+  if (!rows.length) throw new Error("no prices");
+  return rows;
 }

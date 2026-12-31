@@ -12,6 +12,8 @@
       "versionCode": 1,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/brand/app-icon-front.png",
+        "monochromeImage": "./assets/brand/app-icon-mono.png",
         "backgroundColor": "#0b0c0e"
       },
       "permissions": [
@@ -50,7 +52,15 @@
         }
       ],
       "expo-font",
-      "expo-splash-screen"
-    ]
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/brand/splash.png",
+          "imageWidth": 152,
+          "backgroundColor": "#0b0c0e"
+        }
+      ]
+    ],
+    "icon": "./assets/brand/app-icon.png"
   }
 }

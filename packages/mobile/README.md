@@ -24,7 +24,8 @@ Android-first React Native wallet for Solana, X Layer (EVM) and Starknet. It reu
 - Wallets imported from a single private key stay Solana only.
 - X Layer and Starknet are hidden while the app is on Solana's test network.
 - X Layer's public nodes cannot search by address, so Activity lists what this phone sent there, not what arrived.
-- Market and Explore are Solana only.
+- Market lists X Layer and Starknet coins from GeckoTerminal, CoinGecko and AVNU, leaving out coins with little to trade against. Explore is Solana only.
+- X Layer is the only EVM network. The address is a standard EVM one, but coins sent to it on Ethereum or elsewhere are not shown.
 - Hermes has no WebAssembly. `metro.config.js` points the kit's Falcon at `src/crypto/falcon.ts`, which falls back to `@noble/post-quantum`.
 - The seed is handed to the engine in memory on unlock and wiped on lock. It is never written by it.
 

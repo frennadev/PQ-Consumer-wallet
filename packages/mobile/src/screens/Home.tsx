@@ -11,7 +11,7 @@ import { portfolioDelta } from "../chain/overview";
 import { visiblePortfolioTokens } from "../chain/spam";
 import type { TokenRow } from "../chain/tokens";
 import type { ActivityItem } from "../chain/activity";
-import { NETWORKS, infoOf, networkOf, type Network } from "../chain/networks";
+import { NETWORKS, infoOf, kindsOf, networkOf, type Network } from "../chain/networks";
 import { COPY, HOLDER_COPY } from "../copy";
 import { formatChangePct, usdPriceFor } from "../price";
 import { useSession } from "../state/session";
@@ -68,9 +68,9 @@ export function Home(go: HomeActions) {
   const beside = session.coins.filter((token) => networkOf(token.mint) !== "solana");
   const everything = [...onSolana, ...beside];
   const worth = (token: TokenRow) => (Number(token.amount) / 10 ** token.decimals) * (usdPriceFor(token.mint, session.prices) ?? 0);
-  // Together, the coins you have come first, and an empty one from another network waits under that network.
+  // Together, the coins you have come first. Each network keeps its own coin in the list even when empty, so all of them are in sight.
   const held = shown ? everything.filter((token) => networkOf(token.mint) === shown)
-    : many ? [...everything.filter((token) => networkOf(token.mint) === "solana" || !/^0*$/.test(token.amount) || session.customTokens.some((row) => row.mint === token.mint))].sort((a, b) => worth(b) - worth(a)) : onSolana;
+    : many ? [...everything.filter((token) => networkOf(token.mint) === "solana" || infoOf(networkOf(token.mint)).coin === token.mint || !/^0*$/.test(token.amount) || session.customTokens.some((row) => row.mint === token.mint))].sort((a, b) => worth(b) - worth(a)) : onSolana;
   /** With one network chosen, Send and Swap start there: from its most valuable coin, or its own when there is none. */
   const from = shown ? held.filter((token) => !/^0*$/.test(token.amount)).sort((a, b) => worth(b) - worth(a))[0]?.mint ?? infoOf(shown).coin : undefined;
   const waiting = session.networks.filter((id) => id !== "solana" && session.sides[id].coins == null && !session.sides[id].error);
@@ -244,8 +244,8 @@ export function Home(go: HomeActions) {
             <Bead seed={wallet?.address ?? ""} size={38} />
             <View style={{ flexShrink: 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}><T v="row" numberOfLines={1} maxFontSizeMultiplier={1.15} style={{ flexShrink: 1 }}>{wallet?.name}</T><Icon name="chevron" size={15} color={colors.muted} /></View>
-              <View style={{ height: 18, minWidth: 110 }}>
-                <Animated.View style={[{ position: "absolute" }, line1]}><T v="small" maxFontSizeMultiplier={1.1}>{shortAddress(wallet?.address ?? "")}</T></Animated.View>
+              <View style={{ height: 18, minWidth: many ? 170 : 110 }}>
+                <Animated.View style={[{ position: "absolute" }, line1]}><T v="small" maxFontSizeMultiplier={1.1}>{many ? kindsOf(session.networks) : shortAddress(wallet?.address ?? "")}</T></Animated.View>
                 <Animated.View style={[{ position: "absolute" }, line2]}><T v="small" maxFontSizeMultiplier={1.1} c={colors.text}>{hidden ? "••••" : pending ? "" : total}</T></Animated.View>
               </View>
             </View>

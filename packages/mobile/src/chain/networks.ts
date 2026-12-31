@@ -14,10 +14,13 @@ export type Network = "solana" | "xlayer" | "starknet";
 export type SideNetwork = Exclude<Network, "solana">;
 
 export const NETWORKS = [
-  { id: "solana", label: "Solana", icon: "chainSolana", coin: "SOL", gas: "SOL" },
-  { id: "xlayer", label: "X Layer", icon: "chainXLayer", coin: "xlayer:okb", gas: "OKB" },
-  { id: "starknet", label: "Starknet", icon: "chainStarknet", coin: "starknet:STRK", gas: "STRK" },
-] as const satisfies readonly { id: Network; label: string; icon: string; coin: string; gas: string }[];
+  { id: "solana", label: "Solana", kind: "Solana", icon: "chainSolana", coin: "SOL", gas: "SOL" },
+  { id: "xlayer", label: "X Layer", kind: "EVM", icon: "chainXLayer", coin: "xlayer:okb", gas: "OKB" },
+  { id: "starknet", label: "Starknet", kind: "Starknet", icon: "chainStarknet", coin: "starknet:STRK", gas: "STRK" },
+] as const satisfies readonly { id: Network; label: string; /** What people call this sort of address. */ kind: string; icon: string; coin: string; gas: string }[];
+
+/** "Solana · EVM · Starknet" */
+export const kindsOf = (networks: readonly Network[]) => networks.map((id) => infoOf(id).kind).join(" · ");
 
 export const infoOf = (network: Network) => NETWORKS.find((row) => row.id === network)!;
 

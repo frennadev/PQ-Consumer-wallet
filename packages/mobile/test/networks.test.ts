@@ -9,9 +9,11 @@ import { activityAmount, activityKind, mergeActivity } from "../src/chain/activi
 import { closeEngine, engineFor, openEngine } from "../src/chain/engine";
 import { addressNetwork, bare, coinsUsd, networkOf, plainError } from "../src/chain/networks";
 import { checkSideRecipient, prepareSideSend, readSide, sideActivity, sideAddress } from "../src/chain/side";
+import { sideList } from "../src/chain/side-market";
 import { visiblePortfolioTokens } from "../src/chain/spam";
 import { falconKeygen, forgetFalcon } from "../src/crypto/falcon";
 import { seedFromMnemonic } from "../src/crypto/keys";
+import { qrShape } from "../src/ui/qr-shape";
 import { createHost } from "../src/host";
 import { addressFromCode } from "../src/amount";
 
@@ -187,4 +189,33 @@ it("gives back its own copy of stored data, and survives a broken file", async (
   ((await local.get("list")).list as number[]).push(2);
   expect((await local.get("list")).list).toEqual([1]);
   expect(await local.get("bad")).toEqual({});
+});
+
+describe("market lists of the other networks", () => {
+  const answer = (body: (url: string) => unknown) => vi.stubGlobal("fetch", async (url: string) => ({ ok: true, status: 200, json: async () => body(String(url)) }));
+  const row = (symbol: string, address: string, price: number, starknetTvl: number, verified = true) => ({ symbol, name: symbol, address, decimals: 18, verified, market: { currentPrice: price, marketCap: symbol === "EKUBO" ? 9e9 : starknetTvl, starknetTvl } });
+
+  it("leaves out unverified coins and prices nobody can trade at", async () => {
+    answer(() => [row("AAVE", "0x1", 0.0046, 0.2), row("FAKE", "0x2", 1, 9e6, false), row("EKUBO", "0x3", 1.2, 1e7), row("STRK", "0x4718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d", 0.08, 3e8)]);
+    // The gas coin keeps the id the rest of the app knows it by, so its balance and page match.
+    expect((await sideList("starknet")).map((coin) => coin.mint)).toEqual(["starknet:STRK", "starknet:0x3"]);
+  });
+
+  it("lists OKB beside X Layer's coins, and says so when nothing could be read", async () => {
+    answer((url) => (url.includes("coingecko") ? [{ current_price: 91, market_cap: 1e9, price_change_percentage_24h: 5 }] : { data: [{ attributes: { address: "0xe7b000003a45145decf8a28fc755ad5ec5ea025a", price_usd: "1630", market_cap_usd: "12000000", total_reserve_in_usd: "1700000" } }] }));
+    expect((await sideList("xlayer")).map((coin) => coin.symbol)).toEqual(["OKB", "xETH"]);
+    answer(() => ({}));
+    await expect(sideList("xlayer")).rejects.toThrow();
+    await expect(sideList("starknet")).rejects.toThrow();
+  });
+});
+
+it("keeps the gap in the QR code small and in the middle, so it still scans", () => {
+  for (const value of [EVM, `0x${"a1".repeat(32)}`, "EC1absWbz2P9moz89NfRKbqVwgAzbgTDxLdWUAnhxop1"]) {
+    const { n, hole, body } = qrShape(value);
+    expect((n - hole) % 2).toBe(0);
+    // Level Q recovers about 25% of the code. The gap must stay far below that.
+    expect((hole * hole) / (n * n)).toBeLessThan(0.06);
+    expect(body).not.toMatch(/NaN|undefined/);
+  }
 });

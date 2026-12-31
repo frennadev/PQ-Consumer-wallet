@@ -12,7 +12,7 @@ export const APP_VERSION = "0.1.0";
 
 export const COPY = {
   welcomeTitle: "Safe from tomorrow.",
-  welcomeLede: "A wallet that signs with two keys, so even a quantum computer can't get in.",
+  welcomeLede: "One wallet for Solana, EVM and Starknet. A second key protects your Solana and Starknet money from quantum computers.",
   createWallet: "Create a new wallet",
   createNewWallet: "Create new wallet",
   importWallet: "Import an existing wallet",
