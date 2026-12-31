@@ -7,6 +7,7 @@ import { RateLimits } from "./limits.js";
 import { signV1Untouched } from "./v1.js";
 import { createExposureCache, readExposure, rpcSources, type ExposureReport } from "./exposure.js";
 import type { HolderProof, HolderService } from "./holder.js";
+import { readRelayAuth, requireRelayAuth } from "./auth.js";
 
 export interface RelayerOptions {
   cluster: string;
@@ -29,6 +30,14 @@ export interface RelayerOptions {
   paymaster?: { url: string; apiKey: string; forward?: (url: string, body: string, apiKey: string) => Promise<string> } | null;
   /** Tier check. Production always sets this. Tests that omit it keep the previous sponsor rules. */
   holder?: HolderService | null;
+  /** Simulate the unsigned transaction before the fee payer signs. Tests stub this. */
+  simulate?: (bytes: Uint8Array) => Promise<void>;
+  /** When true, /v1/relay requires a vault-owner signature over the body. Off until the store build ships it. */
+  requireRequestAuth?: boolean;
+  /** When true, /v1/relay and /v1/rpc refuse a missing Origin. Off so the published extension and the mobile app keep working. */
+  requireOrigin?: boolean;
+  /** Called after a limit or quota changes, so a restart can reload the counters. */
+  persist?: () => Promise<void>;
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown, extra?: Record<string, string>) {
@@ -187,6 +196,32 @@ async function loadAccountData(rpcUrl: string, key: PublicKey): Promise<Uint8Arr
   }
 }
 
+async function loadLamports(rpcUrl: string, key: PublicKey): Promise<number | null> {
+  try {
+    const info = await new Connection(rpcUrl, "confirmed").getAccountInfo(key);
+    return info ? info.lamports : null;
+  } catch {
+    throw new RelayRefuse("could not check the purse");
+  }
+}
+
+async function simulateRpc(rpcUrl: string, bytes: Uint8Array): Promise<void> {
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "simulateTransaction",
+      params: [Buffer.from(bytes).toString("base64"), { encoding: "base64", sigVerify: false, commitment: "confirmed" }],
+    }),
+  });
+  const body = await res.json() as { result?: { value?: { err?: unknown } }; error?: { message?: string } };
+  if (body.error || body.result?.value?.err) {
+    throw new RelayRefuse("the cluster rejected the transaction");
+  }
+}
+
 async function loadOwner(rpcUrl: string, key: PublicKey): Promise<string | null> {
   try {
     const info = await new Connection(rpcUrl, "confirmed").getAccountInfo(key);
@@ -226,7 +261,7 @@ export function createServer(opts: RelayerOptions) {
       if ((req.method === "POST" || req.method === "OPTIONS") && url === "/v1/rpc") {
         const cors = corsHeaders(req);
         const origin = originOf(req);
-        if (origin && !originAllowed(origin)) {
+        if ((origin && !originAllowed(origin)) || (!origin && opts.requireOrigin)) {
           json(res, 403, rpcError("origin is not allowed", 403));
           return;
         }
@@ -246,6 +281,7 @@ export function createServer(opts: RelayerOptions) {
           if (batch.length < 1 || batch.length > RPC_BATCH_LIMIT) throw new RelayRefuse("bad request");
           opts.limits.hitIp(clientAddress(req), batch.length);
           const calls = batch.map((call, index) => normalizeCall(call, index));
+          if (calls.some((call) => call.method === "simulateTransaction")) opts.limits.hitSimulate(clientAddress(req));
           const payload = JSON.stringify(Array.isArray(parsed) ? calls : calls[0]);
           const upstream = opts.rpcForward
             ? sanitizeRpcBody(await opts.rpcForward(payload))
@@ -294,7 +330,7 @@ export function createServer(opts: RelayerOptions) {
       if ((req.method === "POST" || req.method === "OPTIONS") && (url === "/v1/holder" || url === "/v1/relay")) {
         const cors = corsHeaders(req);
         const origin = originOf(req);
-        if (origin && !originAllowed(origin)) {
+        if ((origin && !originAllowed(origin)) || (!origin && opts.requireOrigin && url === "/v1/relay")) {
           json(res, 403, { error: "origin is not allowed" }, cors ?? undefined);
           return;
         }
@@ -305,14 +341,18 @@ export function createServer(opts: RelayerOptions) {
         }
         if (url === "/v1/holder") {
           if (!opts.holder) return json(res, 503, { error: "relayer is not configured" }, cors ?? undefined);
+          opts.limits.hitHolder(clientAddress(req));
           const payload = JSON.parse(await readBody(req, RELAY_BODY_LIMIT, "request is too large")) as { proof?: unknown };
           const view = await opts.holder.status(readProof(payload.proof));
           json(res, 200, view, cors ?? undefined);
           return;
         }
         if (!opts.feePayer || !opts.rpcUrl) return json(res, 503, { error: "relayer is not configured" }, cors ?? undefined);
-        const payload = JSON.parse(await readBody(req, RELAY_BODY_LIMIT, "request is too large")) as { transaction?: string; broadcast?: boolean; holder?: unknown };
+        const payload = JSON.parse(await readBody(req, RELAY_BODY_LIMIT, "request is too large")) as { transaction?: string; broadcast?: boolean; holder?: unknown; auth?: unknown };
         if (!payload.transaction) throw new RelayRefuse("missing transaction");
+        requireRelayAuth(readRelayAuth(payload.auth), payload.transaction, payload.holder, Math.floor(Date.now() / 1000), !!opts.requireRequestAuth);
+        const ip = clientAddress(req);
+        opts.limits.preAdmit(ip);
         const bytes = Buffer.from(payload.transaction, "base64");
         const rpcUrl = opts.rpcUrl;
         const seen = await inspect(
@@ -323,13 +363,18 @@ export function createServer(opts: RelayerOptions) {
           (owner) => loadTokenAccounts(rpcUrl, owner),
           (key) => loadOwner(rpcUrl, key),
           (key) => loadAccountData(rpcUrl, key),
+          (key) => loadLamports(rpcUrl, key),
         );
-        opts.limits.admit(clientAddress(req), seen);
+        opts.limits.admit(ip, seen);
         if (opts.holder) {
-          await opts.holder.admit({ proof: readProof(payload.holder), vaults: seen.vaults, bytes: Uint8Array.from(bytes) });
+          await opts.holder.admit({ proof: readProof(payload.holder), vaults: seen.vaults, bytes: Uint8Array.from(bytes), ip });
         }
         const txBytes = Uint8Array.from(bytes);
+        if (opts.simulate) await opts.simulate(txBytes);
+        else if (!opts.send) await simulateRpc(rpcUrl, txBytes);
         const signed = signUntouched(txBytes, opts.feePayer);
+        if (opts.persist) await opts.persist();
+        // Published wallets ask for a signature without a broadcast. Simulate first, then return the bytes.
         if (payload.broadcast === false) {
           json(res, 200, { signature: feePayerSignature(signed), transaction: Buffer.from(signed).toString("base64") }, cors ?? undefined);
           return;

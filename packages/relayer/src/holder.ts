@@ -372,6 +372,14 @@ export class HolderService {
   private allowLegacySwapFees: boolean;
   private perOwner = new Map<string, { at: number; amount: bigint }>();
   private supplyCache: { at: number; raw: bigint } | null = null;
+  quotaSnapshot() {
+    return this.quota.snapshot();
+  }
+
+  restoreQuota(rows: [string, { day: string; count: number }][] | null | undefined) {
+    this.quota.restore(rows);
+  }
+
   constructor(private opts: HolderOptions) {
     this.now = opts.now ?? Date.now;
     this.quota = new SponsoredQuota(this.now);
@@ -396,7 +404,7 @@ export class HolderService {
    * platform fee for the tier. `waiver` is set only after this service already
    * decided the fee route does not fit in the vault.
    */
-  async admit(args: { proof: HolderProof | null; vaults: string[]; bytes: Uint8Array }) {
+  async admit(args: { proof: HolderProof | null; vaults: string[]; bytes: Uint8Array; ip?: string }) {
     const proved = this.readProof(args.proof);
     if (proved && args.vaults.length && !args.vaults.every((vault) => proved.includes(vault))) {
       // The binding is for other accounts. It does not raise this vault's tier.
@@ -417,6 +425,7 @@ export class HolderService {
       }
     }
     const keys = quotaKeys(args.vaults, proved);
+    if (args.ip && tier.dailySponsored != null) keys.push(`ip:${args.ip}`);
     try {
       this.quota.assertWithin(keys, tier.dailySponsored, supply, this.now());
     } catch (error) {
