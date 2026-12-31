@@ -6,7 +6,11 @@ import { DEFAULT_SLIPPAGE_BPS, QUOTE_TTL_MS, formatImpact, formatToken, parseDec
 import { applyKey, flipSwapAmount, percentOf, swapRoom, shareOf } from "../amount";
 import { clusterMeta } from "../chain/config";
 import { prepareImportedSwap } from "../chain/imported";
+import { isNetworkSpend } from "../chain/network-holds";
+import type { NetworkQuote } from "../chain/network-swap";
+import { bare, infoOf, isGasCoin, networkOf, plainError, type Network } from "../chain/networks";
 import { pricesFor } from "../chain/overview";
+import { SIDE, coinsOf, prepareSideSwap, quoteSide, searchSide, sideRoom } from "../chain/side";
 import { holdAndPreview, submitHeld, type PreparedSpend } from "../chain/submit";
 import { lookupMint, searchSolanaTokens, type TokenHit } from "../chain/token-meta";
 import { decimalsFor, symbolFor } from "../chain/tokens";
@@ -31,13 +35,29 @@ import { T } from "../ui/text";
 
 const SLIPS = [10, 50, 100];
 
-export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive }: { onClose: () => void; onReceive: () => void; onBridge?: () => void; initialPay?: string; initialReceive?: string }) {
+/** The coin most people want on the other side: dollars for the network's own coin, and that coin for the rest. */
+function partnerOf(mint: string): string {
+  const network = networkOf(mint);
+  if (network !== "solana") return mint === infoOf(network).coin ? coinsOf(network).find((row) => row.symbol === (network === "xlayer" ? "USDT0" : "USDC"))!.mint : infoOf(network).coin;
+  return mint === "SOL" || mint === WSOL ? clusterMeta().usdc : "SOL";
+}
+
+type SideQuote = SwapQuote & { side?: NetworkQuote };
+/** Another network's price, in the shape this screen reads. */
+const asSwapQuote = (row: NetworkQuote): SwapQuote => ({
+  outAmount: row.outAmount, otherAmountThreshold: row.otherAmountThreshold, priceImpactPct: row.priceImpactPct,
+  routePlan: [{ swapInfo: { label: row.route } }], aetherFee: null, actionsFree: true, side: row,
+}) as unknown as SwapQuote;
+
+export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive }: { onClose: () => void; onReceive: (network?: Network) => void; onBridge?: () => void; initialPay?: string; initialReceive?: string }) {
   const session = useSession();
   const imported = session.wallet?.kind === "imported";
-  const tokens = session.overview?.tokens ?? [];
-  const popular = popularMints(clusterMeta().usdc);
+  const tokens = session.coins;
+  const popular: TokenHit[] = [...popularMints(clusterMeta().usdc).map((row) => ({ ...row, name: row.symbol })), ...SIDE.flatMap(coinsOf)];
+  const walletId = session.wallet?.id ?? "";
   const [pay, setPay] = useState(initialPay ?? "SOL");
-  const [receive, setReceive] = useState(initialReceive ?? (initialPay && initialPay !== "SOL" ? "SOL" : clusterMeta().usdc));
+  const [receive, setReceive] = useState(initialReceive ?? partnerOf(initialPay ?? "SOL"));
+  const [picked, setPicked] = useState<TokenHit[]>([]);
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState<SwapQuote | null>(null);
   const [quotedAt, setQuotedAt] = useState(0);
@@ -61,22 +81,29 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
   const turns = useSharedValue(0);
   const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turns.value * 180}deg` }] }));
 
-  const infoOf = (mint: string) => {
+  const coinOf = (mint: string) => {
     const sol = mint === "SOL" || mint === WSOL;
     const held = tokens.find((row) => row.mint === mint);
-    const known = popular.find((row) => row.mint === mint) ?? session.customTokens.find((row) => row.mint === mint);
+    const known = popular.find((row) => row.mint === mint) ?? session.customTokens.find((row) => row.mint === mint) ?? picked.find((row) => row.mint === mint);
     return {
       mint,
       amount: held?.amount ?? "0",
       decimals: sol ? 9 : held?.decimals ?? known?.decimals ?? decimalsFor(mint),
-      symbol: sol ? "SOL" : held?.symbol ?? known?.symbol ?? symbolFor(mint),
+      symbol: sol ? "SOL" : held?.symbol ?? known?.symbol ?? symbolFor(bare(mint)),
+      name: held?.name ?? known?.name ?? "",
     };
   };
-  const from = infoOf(pay);
-  const into = infoOf(receive);
+  const from = coinOf(pay);
+  const into = coinOf(receive);
+  const network = networkOf(pay);
+  const side = network === "solana" ? null : network;
+  const said = (err: unknown, sending = false) => (side ? plainError(err, side, sending) : err instanceof Error ? err.message : String(err));
   const balance = BigInt(from.amount || "0");
   const raw = parseDecimal(amount || "0", from.decimals);
-  const room = swapRoom(balance, imported && pay === "SOL");
+  const [limit, setLimit] = useState<{ key: string; max: bigint } | null>(null);
+  const limitKey = `${pay}:${receive}:${slippage}:${from.amount}`;
+  // Before the fee is known the whole balance is offered; the review checks again before anything is signed.
+  const room = side ? (limit?.key === limitKey ? limit.max : balance) : swapRoom(balance, imported && pay === "SOL");
   const over = raw != null && raw > room;
   const out = quote?.outAmount ? formatToken(BigInt(quote.outAmount), into.decimals) : "";
   const impact = quote?.priceImpactPct == null ? null : Number(quote.priceImpactPct);
@@ -96,6 +123,13 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
   }, [pay, receive]);
 
   useEffect(() => {
+    if (!side || !isGasCoin(pay) || balance === 0n) return;
+    let live = true;
+    void sideRoom(walletId, from, receive, slippage).then((max) => { if (live) setLimit({ key: limitKey, max }); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [limitKey, side, walletId]);
+
+  useEffect(() => {
     setPrepared(null);
     const seq = ++quoteSeq.current;
     setError("");
@@ -107,7 +141,8 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
     }
     setQuoting(true);
     const timer = setTimeout(() => {
-      jupiterQuote(keysRef.current(), pay === "SOL" ? WSOL : pay, receive === "SOL" ? WSOL : receive, units.toString(), slippage)
+      const asked = side ? quoteSide(walletId, from, into, units, slippage).then(asSwapQuote) : jupiterQuote(keysRef.current(), pay === "SOL" ? WSOL : pay, receive === "SOL" ? WSOL : receive, units.toString(), slippage);
+      asked
         .then((next) => {
           if (seq !== quoteSeq.current) return;
           if (!next?.outAmount || next.outAmount === "0") throw new Error(COPY.quoteFailed);
@@ -117,7 +152,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
         .catch((err) => {
           if (seq !== quoteSeq.current) return;
           setQuote(null);
-          setError((err instanceof Error ? err.message : String(err)) || COPY.quoteFailed);
+          setError(said(err) || COPY.quoteFailed);
         })
         .finally(() => { if (seq === quoteSeq.current) setQuoting(false); });
     }, 450);
@@ -146,7 +181,14 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
     setError("");
     try {
       if (!quoteFresh(quotedAt, Date.now())) throw new Error("The price moved past your slippage. Refresh the quote and try again.");
-      if (!imported) {
+      if (side) {
+        const known = quote as SideQuote | null;
+        if (!known?.side || !raw) throw new Error(COPY.quoteFailed);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const made = await prepareSideSwap(walletId, from, into, raw, slippage, known.side);
+        setPrepared(made);
+        if (made.quote) setQuote(asSwapQuote(made.quote));
+      } else if (!imported) {
         const keys = session.vaultKeys();
         if (!keys) throw new Error("Unlock the wallet first.");
         const made = await prepareVaultSwap(keys, amount, pay, receive, slippage);
@@ -161,7 +203,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
       }
     } catch (err) {
       haptic.reject();
-      setError(err instanceof Error ? err.message : String(err));
+      setError(said(err, true));
     } finally {
       setBusy(false);
     }
@@ -172,13 +214,24 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
     setBusy(true);
     setError("");
     try {
-      await submitHeld(prepared.holdId, session.vaultKeys(), session.importedSecret());
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      if (isNetworkSpend(prepared)) {
+        const hash = await prepared.send();
+        if (prepared.next) {
+          // Allowing was the first of two steps. The swap itself is reviewed and signed on its own.
+          const next = await prepared.next(hash);
+          setPrepared(next);
+          if (next.quote) setQuote(asSwapQuote(next.quote));
+          haptic.confirm();
+          return;
+        }
+      } else await submitHeld(prepared.holdId, session.vaultKeys(), session.importedSecret());
       setDone(true);
       haptic.confirm();
       void session.refresh();
     } catch (err) {
       haptic.reject();
-      setError(err instanceof Error ? err.message : String(err));
+      setError(said(err));
     } finally {
       setBusy(false);
     }
@@ -187,10 +240,11 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
   const pick = async (row: TokenHit) => {
     const side = picker;
     setPicker(null);
+    setPicked((rows) => [row, ...rows.filter((item) => item.mint !== row.mint)].slice(0, 12));
     // Choosing the coin already on the other side means "the other way round".
-    if (side === "pay") { if (priceKey(row.mint) === priceKey(receive)) setReceive(pay); setPay(row.mint); setAmount(""); }
+    if (side === "pay") { if (priceKey(row.mint) === priceKey(receive)) setReceive(pay); else if (networkOf(row.mint) !== networkOf(receive)) setReceive(partnerOf(row.mint)); setPay(row.mint); setAmount(""); }
     else { if (priceKey(row.mint) === priceKey(pay)) { setPay(receive); setAmount(""); } setReceive(row.mint); }
-    const known = row.mint === "SOL" || popular.some((item) => item.mint === row.mint) || tokens.some((item) => item.mint === row.mint);
+    const known = row.mint === "SOL" || networkOf(row.mint) === "starknet" || popular.some((item) => item.mint === row.mint) || tokens.some((item) => item.mint === row.mint);
     setUnverified(!known);
     if (!session.wallet || known) return;
     const token = row.name ? row : await lookupMint(row.mint).catch(() => null);
@@ -207,11 +261,13 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
     );
   }
 
+  const allowing = isNetworkSpend(prepared) && !!prepared.next;
   const details = quote ? (
     <View style={{ backgroundColor: colors.raised, borderRadius: radius.md, paddingHorizontal: 16, paddingVertical: 7 }}>
       <Line label="You get at least" value={minReceived} />
       <Line label="Price impact" value={impact == null ? "—" : formatImpact(impact)} tone={impactLevel === "ok" || impactLevel === "unknown" ? undefined : colors.warning} />
-      <Line label="Aetherbase fee" value={fee ? fee.value : session.holder?.tierShort ?? "—"} />
+      <Line label="Aetherbase fee" value={side ? "Free" : fee ? fee.value : session.holder?.tierShort ?? "—"} />
+      {session.networks.length > 1 ? <Line label="Network" value={infoOf(network).label} /> : null}
       <Line label="Route" value={routeLabel(quote.routePlan as { swapInfo?: { label?: string } }[])} />
     </View>
   ) : null;
@@ -222,6 +278,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
       {prepared ? (
         <Swapper id="review" style={{ flex: 1 }}>
           <SheetScroll style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 18 }}>
+            {allowing ? <Notice tone="quiet">{(isNetworkSpend(prepared) && prepared.step) || `Step 1 of 2. Let the swap use your ${from.symbol}, this amount only. You confirm the swap next.`}</Notice> : null}
             <Leg label={COPY.sell} amount={amount} symbol={from.symbol} usd={formatUsdApprox(amount, from.decimals, pay, prices)} />
             <Leg label={COPY.buy} amount={out} symbol={into.symbol} usd={formatUsdApprox(out || "0", into.decimals, receive, prices)} />
             {unverified ? <Notice tone="warning">{COPY.unverified}</Notice> : null}
@@ -230,7 +287,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
             <SignPreviewCard preview={prepared.signPreview} loading={false} />
             <Notice>{error}</Notice>
           </SheetScroll>
-          <SlideToSign label="Slide to swap" busyLabel="Swapping" busy={busy} single={imported} onSign={() => void submit()} />
+          <SlideToSign key={prepared.holdId} label={allowing ? "Slide to allow" : "Slide to swap"} busyLabel={allowing ? "Allowing" : "Swapping"} busy={busy} single={isNetworkSpend(prepared) ? prepared.single : imported} onSign={() => void submit()} />
         </Swapper>
       ) : (
         <Swapper id="edit" style={{ flex: 1 }}>
@@ -260,13 +317,13 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
             {short && error ? <Press label={`${error} Tap to close`} onPress={() => setError("")} style={{ position: "absolute", left: 0, right: 0, top: 0, borderRadius: radius.md, backgroundColor: colors.surface }}><Notice>{error}</Notice></Press> : null}
           </View>
           {room <= 0n
-            ? <Button style={{ marginTop: 14 }} icon="receive" label={`Add ${from.symbol} first`} onPress={onReceive} />
+            ? <Button style={{ marginTop: 14 }} icon="receive" label={`Add ${from.symbol} first`} onPress={() => onReceive(network)} />
             : <Button style={{ marginTop: 14 }} busy={busy} label={busy ? "Getting it ready" : over ? `Not enough ${from.symbol}` : quoting && !quote ? "Finding the best price" : COPY.reviewSwap} disabled={!raw || over || quoting || !quote} onPress={() => void review()} />}
         </Swapper>
       )}
 
       <Sheet visible={!!picker} onClose={() => setPicker(null)} title={picker === "pay" ? COPY.sell : COPY.buy} full>
-        <TokenPicker side={picker ?? "receive"} onPick={(row) => void pick(row)} />
+        <TokenPicker side={picker ?? "receive"} network={network} onPick={(row) => void pick(row)} />
       </Sheet>
       <Sheet visible={slipOpen} onClose={() => setSlipOpen(false)} title={COPY.slippage}>
         <T v="body" center style={{ marginBottom: 18 }}>If the price moves more than this, the swap is cancelled.</T>
@@ -302,22 +359,35 @@ function Leg({ label, amount, symbol, usd }: { label: string; amount: string; sy
   );
 }
 
-function TokenPicker({ side, onPick }: { side: "pay" | "receive"; onPick: (row: TokenHit) => void }) {
+function TokenPicker({ side, network, onPick }: { side: "pay" | "receive"; network: Network; onPick: (row: TokenHit) => void }) {
   const session = useSession();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<TokenHit[] | null>(null);
+  const [starknetList, setStarknetList] = useState<TokenHit[]>(coinsOf("starknet"));
   const needle = query.trim();
+  useEffect(() => {
+    if (network !== "starknet" || side === "pay") return;
+    let live = true;
+    void searchSide("starknet", session.wallet?.id ?? "", "").then((rows) => { if (live && rows.length) setStarknetList(rows); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [network, side]);
   useEffect(() => {
     setHits(null);
     if (!needle) return;
     let live = true;
-    const timer = setTimeout(() => { void searchSolanaTokens(needle).then((rows) => { if (live) setHits(rows); }); }, 250);
+    const timer = setTimeout(() => {
+      const low = needle.toLowerCase();
+      const mine = session.coins.filter((row) => row.symbol.toLowerCase().includes(low) || row.name.toLowerCase().includes(low));
+      // You can only pay with what you have. What you get is looked for on the same network.
+      const found = side === "pay" ? Promise.resolve(mine) : network === "solana" ? searchSolanaTokens(needle) : searchSide(network, session.wallet?.id ?? "", needle);
+      void found.catch(() => []).then((rows) => { if (live) setHits(rows); });
+    }, 250);
     return () => { live = false; clearTimeout(timer); };
   }, [needle]);
-  const held = session.overview?.tokens ?? [];
+  const held = session.coins.filter((row) => (side === "pay" ? networkOf(row.mint) === "solana" || row.amount !== "0" : networkOf(row.mint) === network));
   const base: (TokenHit & { amount?: string })[] = [
     ...held,
-    ...(side === "pay" ? [] : [{ mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 }, ...popularMints(clusterMeta().usdc).map((row) => ({ ...row, name: (row as { name?: string }).name ?? row.symbol })), ...session.customTokens]),
+    ...(side === "pay" ? [] : network === "starknet" ? starknetList : network !== "solana" ? coinsOf(network) : [{ mint: "SOL", symbol: "SOL", name: "Solana", decimals: 9 }, ...popularMints(clusterMeta().usdc).map((row) => ({ ...row, name: (row as { name?: string }).name ?? row.symbol })), ...session.customTokens.filter((row) => networkOf(row.mint) === "solana")]),
   ];
   const seen = new Set<string>();
   const rows: (TokenHit & { amount?: string })[] = (needle ? hits ?? [] : base).filter((row) => { const key = priceKey(row.mint); if (seen.has(key)) return false; seen.add(key); return true; });
@@ -327,7 +397,7 @@ function TokenPicker({ side, onPick }: { side: "pay" | "receive"; onPick: (row: 
       <SheetScroll style={{ flex: 1, marginTop: 8 }} contentContainerStyle={{ paddingBottom: 24 }}>
         {needle && !hits ? [0, 1, 2, 3].map((i) => <View key={i} style={{ height: 74, flexDirection: "row", gap: 14, alignItems: "center" }}><Bone w={44} h={44} r={22} /><Bone w="44%" /></View>) : null}
         {needle && hits && !rows.length ? <T v="body" center style={{ paddingVertical: 40 }}>{COPY.marketEmpty}</T> : null}
-        {rows.map((row, i) => <CoinRow key={row.mint} token={row} prices={session.prices} logo={session.logos[row.mint]} last={i === rows.length - 1} onPress={() => onPick(row)} />)}
+        {rows.map((row, i) => <CoinRow key={row.mint} token={row} chain={session.networks.length > 1} prices={session.prices} logo={session.logos[row.mint]} last={i === rows.length - 1} onPress={() => onPick(row)} />)}
       </SheetScroll>
     </View>
   );

@@ -19,9 +19,19 @@ The lattice of glass cubes is the lock: it assembles as the password is typed an
 - Four tabs, always in the dock: Home, Market, Explore, Activity.
 - The orb beside them opens Send, Receive, Swap and Scan from any tab.
 - Everything else is a sheet over where you were. Closing it returns you there.
-- Anything with side-by-side pages can be swiped: the four tabs, Activity, Market and Explore. Use `Pager`. An inner pager hands the swipe to the tabs at its last page.
+- Anything with side-by-side pages can be swiped: the four tabs, Activity, Market, Explore, and the networks in Receive. Use `Pager`. An inner pager hands the swipe to the tabs at its last page.
 - A row that scrolls sideways inside a page uses `SideScroll`, so dragging it never turns the page.
 - One main button per screen, at the bottom, full width, frost white.
+
+## Networks
+
+- The person has one wallet. Every network shares one balance and one coin list; the row of networks on Home only narrows it.
+- A coin that is not on Solana always carries a small network badge on its mark. In the list of all networks every coin does, so two USDCs can be told apart.
+- Never ask someone to choose a network in order to send. The coin decides, and an address from another network is stopped in plain words.
+- Networks that share an address share one page in Receive, which names all of them. Three identical addresses would look like a choice.
+- An EVM address does not say which network it is for. Start from the most valuable coin that can go there, and name the network before and on the review.
+- A network that cannot be reached says so and keeps its last known coins. It never shows as empty.
+- Starknet has two steps, one at a time: switch it on, then protect it.
 
 ## Rules
 

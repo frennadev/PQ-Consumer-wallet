@@ -7,11 +7,12 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, { FadeIn, useSharedValue } from "react-native-reanimated";
 import { moves } from "./src/ui/motion";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import type { ChainActivity } from "../extension/src/shared/solana-history";
 import { WSOL } from "../extension/src/shared/solana-net";
 import { AETHER_MINT } from "../relayer/src/tiers";
 import { marketRowToToken, type MarketToken } from "./src/chain/market";
 import type { TokenRow } from "./src/chain/tokens";
+import type { ActivityItem } from "./src/chain/activity";
+import { coinFor, infoOf, networkOf, type Network } from "./src/chain/networks";
 import { COPY } from "./src/copy";
 import { Activity, ActivityDetail } from "./src/screens/Activity";
 import { AddToken } from "./src/screens/AddToken";
@@ -24,9 +25,10 @@ import { Receive } from "./src/screens/Receive";
 import { Search } from "./src/screens/Search";
 import { Send } from "./src/screens/Send";
 import { Settings } from "./src/screens/Settings";
+import { Starknet } from "./src/screens/Starknet";
 import { Swap } from "./src/screens/Swap";
 import { Bridge } from "./src/screens/Bridge";
-import { XLayerHome, XLayerReceive, XLayerSend, XLayerSwap } from "./src/screens/XLayer";
+import { usdPriceFor } from "./src/price";
 import { TokenDetail } from "./src/screens/TokenDetail";
 import { Wallets } from "./src/screens/Wallets";
 import { approveMwaRequest, handleMwaDeepLink, peekMwaRequest, rejectMwaRequest, subscribeMwa } from "./src/seeker";
@@ -44,6 +46,7 @@ import { ToastRoot } from "./src/ui/toast";
 import { VaultSetup } from "./src/ui/VaultSetup";
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+SplashScreen.setOptions({ fade: true, duration: 380 });
 
 type Tab = "home" | "market" | "explore" | "activity";
 const TABS: DockTab<Tab>[] = [
@@ -56,7 +59,7 @@ const TABS: DockTab<Tab>[] = [
 /** Every sheet that can be open, with what it was opened with. They stack, so closing one returns to the last. */
 interface Open {
   send?: { mint?: string; to?: string };
-  receive?: true;
+  receive?: { network?: Network };
   swap?: { pay?: string; receive?: string };
   bridge?: true;
   wallets?: { start?: "create" };
@@ -66,12 +69,11 @@ interface Open {
   addToken?: true;
   settings?: true;
   scan?: true;
-  activity?: ChainActivity;
-  xlayer?: true;
-  xlayerSend?: true;
-  xlayerReceive?: true;
-  xlayerSwap?: true;
+  activity?: ActivityItem;
+  starknet?: true;
 }
+
+const worthOf = (row: TokenRow, prices: Record<string, number>) => (Number(row.amount) / 10 ** row.decimals) * (usdPriceFor(row.mint, prices) ?? 0);
 
 function Main() {
   const session = useSession();
@@ -92,32 +94,49 @@ function Main() {
   useBack(tab !== "home" && !browsing, () => setTab("home"));
 
   const needsVault = session.wallet?.kind === "vault" && session.overview != null && !session.overview.exists;
-  const send = (value: NonNullable<Open["send"]> = {}) => open(needsVault ? "setup" : "send", (needsVault ? true : value) as never);
-  const swap = (value: NonNullable<Open["swap"]> = {}) => open(needsVault ? "setup" : "swap", (needsVault ? true : value) as never);
-  const bridge = () => open(needsVault ? "setup" : "bridge", (needsVault ? true : true) as never);
+  const stage = session.sides.starknet.stage;
+  /** Money on a network waits for that network's own setup, and never for another's. */
+  const setupFor = (network: Network): "setup" | "starknet" | null => (network === "solana" ? (needsVault ? "setup" : null) : network === "starknet" && (stage === "off" || stage === "repair") ? "starknet" : null);
+  const usable = session.coins.filter((row) => row.amount !== "0" && !setupFor(networkOf(row.mint)));
+  const best = usable.sort((a, b) => worthOf(b, session.prices) - worthOf(a, session.prices))[0];
+  const send = (value: NonNullable<Open["send"]> = {}) => {
+    // A scanned address says where the money can go: start from the most valuable coin that fits it.
+    const mint = value.mint ?? (value.to ? coinFor(value.to, usable) : best?.mint);
+    const setup = setupFor(mint ? networkOf(mint) : "solana");
+    if (setup) open(setup, true);
+    else open("send", { ...value, mint });
+  };
+  const swap = (value: NonNullable<Open["swap"]> = {}) => {
+    const mint = value.pay ?? value.receive ?? (needsVault ? best?.mint : undefined);
+    const setup = setupFor(mint ? networkOf(mint) : "solana");
+    if (setup) open(setup, true);
+    else open("swap", value.pay || value.receive ? value : { pay: mint });
+  };
+  const receive = (network?: Network) => open("receive", { network });
+  const bridge = () => open(needsVault ? "setup" : "bridge", true);
   const openToken = useCallback((row: TokenRow) => open("token", row), [open]);
   const openMarket = useCallback((row: MarketToken) => open("token", { ...marketRowToToken(row), mint: row.mint === WSOL ? "SOL" : row.mint, logo: row.logo, price: row.price, change: row.change24h }), [open]);
-  const openActivity = useCallback((row: ChainActivity) => open("activity", row), [open]);
+  const openActivity = useCallback((row: ActivityItem) => open("activity", row), [open]);
   const openSite = (url: string, title?: string) => { setSearch(false); go("explore"); setSite((cur) => ({ url, title, n: (cur?.n ?? 0) + 1 })); };
 
   const actions = useMemo(() => [
     { id: "scan", label: "Scan", icon: "scan" as const, onPress: () => open("scan", true) },
     { id: "swap", label: COPY.swap, icon: "swap" as const, onPress: () => swap() },
     { id: "bridge", label: COPY.bridge, icon: "chainAll" as const, onPress: () => bridge() },
-    { id: "receive", label: COPY.receive, icon: "receive" as const, onPress: () => open("receive", true) },
+    { id: "receive", label: COPY.receive, icon: "receive" as const, onPress: () => receive() },
     { id: "send", label: COPY.send, icon: "send" as const, onPress: () => send() },
-  ], [needsVault]);
+  ], [needsVault, stage, best?.mint]);
 
   const token = on.token;
   const screens: Record<Tab, () => React.ReactNode> = {
     home: () => <Home
-      onSend={() => send()} onReceive={() => open("receive", true)} onSwap={() => swap()} onScan={() => open("scan", true)}
+      onSend={(mint) => send({ mint })} onReceive={receive} onStarknet={() => open("starknet", true)} onSwap={(pay) => swap({ pay })} onScan={() => open("scan", true)}
       onWallets={() => open("wallets", {})} onSettings={() => open("settings", true)} onSearch={(at) => { setOrigin(at); setSearch(true); }}
       onToken={openToken} onProtect={() => open("protect", true)} onSetup={() => open("setup", true)} onAether={() => swap({ receive: AETHER_MINT })}
-      onAddToken={() => open("addToken", true)} onActivity={() => go("activity")} onActivityRow={openActivity} onXLayer={() => open("xlayer", true)} />,
+      onAddToken={() => open("addToken", true)} onActivity={() => go("activity")} onActivityRow={openActivity} />,
     market: () => <Market onToken={openMarket} />,
     explore: () => <Explore visible={tab === "explore"} request={site} onBrowserChange={setBrowsing} />,
-    activity: () => <Activity onReceive={() => open("receive", true)} onRow={openActivity} />,
+    activity: () => <Activity onReceive={() => receive()} onRow={openActivity} />,
   };
 
   return (
@@ -127,29 +146,25 @@ function Main() {
       <OrbMenu visible={orb} open={spread} actions={actions} onClose={() => setOrb(false)} />
 
       <Reveal visible={search} origin={origin} onClose={() => setSearch(false)}><Search onClose={() => setSearch(false)} onToken={openToken} onMarket={openMarket} onApp={openSite} /></Reveal>
-      <Sheet full visible={!!on.settings} onClose={() => shut("settings")} title={COPY.settings}><Settings onSetup={() => open("setup", true)} /></Sheet>
+      <Sheet full visible={!!on.settings} onClose={() => shut("settings")} title={COPY.settings}><Settings onSetup={() => open("setup", true)} onStarknet={() => open("starknet", true)} /></Sheet>
       <Sheet full visible={!!token} onClose={() => shut("token")}>
-        {token ? <TokenDetail token={token} onClose={() => shut("token")} onReceive={() => open("receive", true)} onSend={() => send({ mint: token.mint })}
+        {token ? <TokenDetail token={token} onClose={() => shut("token")} onReceive={() => receive(networkOf(token.mint))} onSend={() => send({ mint: token.mint })}
           onSwap={() => {
-            const held = session.overview?.tokens?.some((row) => row.mint === token.mint && row.amount !== "0");
-            swap(held || token.mint === "SOL" ? { pay: token.mint } : { pay: "SOL", receive: token.mint });
+            const held = session.coins.some((row) => row.mint === token.mint && row.amount !== "0");
+            const own = infoOf(networkOf(token.mint)).coin;
+            swap(held || token.mint === own ? { pay: token.mint } : { pay: own, receive: token.mint });
           }} /> : null}
       </Sheet>
       <Sheet full visible={!!on.protect} onClose={() => shut("protect")} title=""><Protect onClose={() => shut("protect")} onCreate={() => { shut("protect"); open("wallets", { start: "create" }); }} /></Sheet>
-      <Sheet full visible={!!on.swap} onClose={() => shut("swap")}><Swap onClose={() => shut("swap")} onReceive={() => open("receive", true)} onBridge={() => { shut("swap"); bridge(); }} initialPay={on.swap?.pay} initialReceive={on.swap?.receive} /></Sheet>
-      <Sheet full visible={!!on.bridge} onClose={() => shut("bridge")}><Bridge onClose={() => shut("bridge")} onReceive={() => open("receive", true)} /></Sheet>
-      <Sheet full visible={!!on.send} onClose={() => shut("send")}><Send onClose={() => shut("send")} onReceive={() => open("receive", true)} initialMint={on.send?.mint} initialTo={on.send?.to} /></Sheet>
+      <Sheet full visible={!!on.swap} onClose={() => shut("swap")}><Swap onClose={() => shut("swap")} onReceive={receive} onBridge={() => { shut("swap"); bridge(); }} initialPay={on.swap?.pay} initialReceive={on.swap?.receive} /></Sheet>
+      <Sheet full visible={!!on.bridge} onClose={() => shut("bridge")}><Bridge onClose={() => shut("bridge")} onReceive={() => receive()} /></Sheet>
+      <Sheet full visible={!!on.send} onClose={() => shut("send")}><Send onClose={() => shut("send")} onReceive={receive} initialMint={on.send?.mint} initialTo={on.send?.to} /></Sheet>
       <Sheet visible={!!on.setup} onClose={() => shut("setup")} title=""><VaultSetup onClose={() => shut("setup")} /></Sheet>
-      <Sheet visible={!!on.receive} onClose={() => shut("receive")} title={COPY.receive}><Receive /></Sheet>
+      <Sheet visible={!!on.receive} onClose={() => shut("receive")} title={COPY.receive}><Receive start={on.receive?.network} /></Sheet>
+      <Sheet visible={!!on.starknet} onClose={() => shut("starknet")} title=""><Starknet onClose={() => shut("starknet")} onReceive={() => receive("starknet")} /></Sheet>
       <Sheet visible={!!on.wallets} onClose={() => shut("wallets")}><Wallets start={on.wallets?.start} onClose={() => shut("wallets")} /></Sheet>
       <Sheet visible={!!on.addToken} onClose={() => shut("addToken")} title={COPY.addToken}><AddToken onClose={() => shut("addToken")} /></Sheet>
       <Sheet visible={!!on.activity} onClose={() => shut("activity")} title="">{on.activity ? <ActivityDetail row={on.activity} /> : null}</Sheet>
-      <Sheet full visible={!!on.xlayer} onClose={() => shut("xlayer")} title="X Layer">
-        <XLayerHome onSend={() => open("xlayerSend", true)} onReceive={() => open("xlayerReceive", true)} onSwap={() => open("xlayerSwap", true)} />
-      </Sheet>
-      <Sheet full visible={!!on.xlayerSend} onClose={() => shut("xlayerSend")}><XLayerSend onClose={() => shut("xlayerSend")} /></Sheet>
-      <Sheet visible={!!on.xlayerReceive} onClose={() => shut("xlayerReceive")} title="Receive"><XLayerReceive /></Sheet>
-      <Sheet full visible={!!on.xlayerSwap} onClose={() => shut("xlayerSwap")}><XLayerSwap onClose={() => shut("xlayerSwap")} /></Sheet>
       <Scanner visible={!!on.scan} onClose={() => shut("scan")} onCode={(to) => { shut("scan"); send({ to }); }} />
       <Connect />
     </Animated.View>

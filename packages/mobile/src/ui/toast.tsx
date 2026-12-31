@@ -28,6 +28,22 @@ export function ToastRoot({ children }: { children: ReactNode }) {
 
 export const useToast = () => useContext(ToastContext);
 
+const SECRET_MS = 60_000;
+
+/** Copies recovery words or a key, then empties the clipboard after a minute if they are still on it. */
+export function useCopySecret() {
+  const toast = useToast();
+  return useCallback((text: string, said = "Copied. Keep it somewhere safe.") => {
+    // Sensitive: Android then hides the words in the preview it shows over the app.
+    void Clipboard.setStringAsync(text, { android: { isSensitive: true } }).then(() => {
+      toast(said);
+      setTimeout(() => {
+        void Clipboard.getStringAsync().then((now) => { if (now === text) return Clipboard.setStringAsync(""); }).catch(() => undefined);
+      }, SECRET_MS);
+    });
+  }, [toast]);
+}
+
 export function useCopy() {
   const toast = useToast();
   return useMemo(() => (text: string, said = "Copied") => { void Clipboard.setStringAsync(text).then(() => toast(said)); }, [toast]);

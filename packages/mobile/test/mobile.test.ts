@@ -18,7 +18,7 @@ import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha256 } from "@noble/hashes/sha2";
 import { falconKeygen } from "../src/crypto/falcon";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../src/crypto/keys";
-import { xlayerAddressFromMnemonic } from "../src/chain/xlayer";
+import { xlayerAddressFromMnemonic } from "../src/chain/xlayer-phone";
 import { ethereumPrivateKey, mnemonicToSeed } from "@pq-vault/kit";
 import { addressFromPrivateKey } from "../../extension/src/shared/xlayer-tx";
 import { formatXlayerPrice } from "../../extension/src/shared/xlayer-format";

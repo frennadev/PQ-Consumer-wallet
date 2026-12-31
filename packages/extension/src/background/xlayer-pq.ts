@@ -110,6 +110,8 @@ export async function pqStatus(index: number): Promise<PqStatus> {
 }
 
 export async function pqAddress(index: number): Promise<string | null> {
+  // No factory on this network means no such account: skip the key generation.
+  if (!factoryReady()) return null;
   const status = await pqStatus(index);
   return status.active ? status.account : null;
 }

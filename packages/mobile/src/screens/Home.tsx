@@ -10,8 +10,10 @@ import { formatUsd, formatUsdParts, shortAddress } from "../amount";
 import { portfolioDelta } from "../chain/overview";
 import { visiblePortfolioTokens } from "../chain/spam";
 import type { TokenRow } from "../chain/tokens";
+import type { ActivityItem } from "../chain/activity";
+import { NETWORKS, infoOf, kindsOf, networkOf, type Network } from "../chain/networks";
 import { COPY, HOLDER_COPY } from "../copy";
-import { formatChangePct } from "../price";
+import { formatChangePct, usdPriceFor } from "../price";
 import { useSession } from "../state/session";
 import { colors, dockPad, gutter, radius } from "../theme";
 import { Bead, DiscPair, type Lights } from "../ui/glass";
@@ -19,20 +21,20 @@ import { haptic } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/icons";
 import { CoinRow } from "../ui/money";
 import { Bone, Figure, Press, Rise, spring } from "../ui/motion";
-import { Button, Card, Delta, IconButton, Notice, Section } from "../ui/primitives";
+import { Button, Card, ChipRow, Delta, IconButton, Notice, Section } from "../ui/primitives";
 import { T } from "../ui/text";
 import { ActivityRow } from "./Activity";
-import type { ChainActivity } from "../../../extension/src/shared/solana-history";
-import { formatTokenAmount } from "../../../extension/src/shared/bridge";
-import { readStarknetBalances, type StarknetCoin } from "../chain/starknet-account";
 
 const BAR = 60;
 const PULL = 92;
+/** By name, because that is what the row of choices shows. */
+const VIEWS = ["All", ...NETWORKS.map((row) => row.label)];
+const VIEW_ICONS: Record<string, IconName> = Object.fromEntries(NETWORKS.map((row) => [row.label, row.icon]));
 
 export interface HomeActions {
-  onSend: () => void;
-  onReceive: () => void;
-  onSwap: () => void;
+  onSend: (mint?: string) => void;
+  onReceive: (network?: Network) => void;
+  onSwap: (pay?: string) => void;
   onScan: () => void;
   onWallets: () => void;
   onSettings: () => void;
@@ -43,8 +45,8 @@ export interface HomeActions {
   onAether: () => void;
   onAddToken: () => void;
   onActivity: () => void;
-  onActivityRow: (row: ChainActivity) => void;
-  onXLayer?: () => void;
+  onActivityRow: (row: ActivityItem) => void;
+  onStarknet: () => void;
 }
 
 export function Home(go: HomeActions) {
@@ -61,25 +63,35 @@ export function Home(go: HomeActions) {
   const status = imported ? "Standard" : ready ? "Quantum-safe" : overview == null ? (loading ? "Checking" : "Not connected") : "Not protected yet";
 
   const sol: TokenRow = { mint: "SOL", amount: overview?.sol || "0", decimals: 9, symbol: "SOL", name: "Solana" };
-  const held = overview?.tokens?.length ? (overview.tokens.some((token) => token.mint === "SOL") ? overview.tokens : [sol, ...overview.tokens]) : [sol];
+  const [view, setView] = useState<Network | "all">("all");
+  const many = session.networks.length > 1;
+  const shown = many && view !== "all" ? view : null;
+  const onSolana = overview?.tokens?.length ? (overview.tokens.some((token) => token.mint === "SOL") ? overview.tokens : [sol, ...overview.tokens]) : [sol];
+  const beside = session.coins.filter((token) => networkOf(token.mint) !== "solana");
+  const everything = [...onSolana, ...beside];
+  const worth = (token: TokenRow) => (Number(token.amount) / 10 ** token.decimals) * (usdPriceFor(token.mint, session.prices) ?? 0);
+  // Together, the coins you have come first. Each network keeps its own coin in the list even when empty, so all of them are in sight.
+  const held = shown ? everything.filter((token) => networkOf(token.mint) === shown)
+    : many ? [...everything.filter((token) => networkOf(token.mint) === "solana" || infoOf(networkOf(token.mint)).coin === token.mint || !/^0*$/.test(token.amount) || session.customTokens.some((row) => row.mint === token.mint))].sort((a, b) => worth(b) - worth(a)) : onSolana;
+  /** With one network chosen, Send and Swap start there: from its most valuable coin, or its own when there is none. */
+  const from = shown ? held.filter((token) => !/^0*$/.test(token.amount)).sort((a, b) => worth(b) - worth(a))[0]?.mint ?? infoOf(shown).coin : undefined;
+  const waiting = session.networks.filter((id) => id !== "solana" && session.sides[id].coins == null && !session.sides[id].error);
+  const lost = session.networks.filter((id) => id !== "solana" && session.sides[id].error && (!shown || shown === id));
+  const listing = shown && shown !== "solana" ? waiting.includes(shown) : loading;
+  const stage = session.sides.starknet.stage;
+  const starknetHeld = beside.some((token) => networkOf(token.mint) === "starknet" && !/^0*$/.test(token.amount));
+  const askStarknet = many && !!stage && stage !== "safe" && stage !== "blocked" && (shown === "starknet" || stage === "repair" || (!shown && starknetHeld));
   const hideSpam = session.meta.hideSpamTokens !== false;
   const tokens = visiblePortfolioTokens(held, session.prices, hideSpam);
   const spam = held.length - visiblePortfolioTokens(held, session.prices, true).length;
-  const delta = overview ? portfolioDelta(overview, session.prices, session.changes) : null;
+  const delta = overview ? portfolioDelta({ tokens: everything }, session.prices, session.changes) : null;
   // Never show a zero we do not know to be true: wait for prices, then fall back to the coin itself.
-  const empty = overview != null && held.every((token) => /^0*$/.test(token.amount));
-  const pending = loading || (overview != null && session.usd == null && !empty && !session.quoted);
+  const empty = overview != null && !waiting.length && !lost.length && everything.every((token) => /^0*$/.test(token.amount));
+  const pending = loading || (waiting.length > 0 && !(session.usd! > 0)) || (overview != null && session.usd == null && !empty && !session.quoted);
   const parts = session.usd != null || empty ? formatUsdParts(session.usd ?? 0) : { whole: overview ? formatToken(BigInt(sol.amount), 9) : "—", frac: overview ? " SOL" : "" };
   const total = `${parts.whole}${parts.frac}`;
 
   const [refreshing, setRefreshing] = useState(false);
-  const [starknetCoins, setStarknetCoins] = useState<StarknetCoin[] | null>(null);
-  useEffect(() => {
-    if (!session.starknetAddress) { setStarknetCoins(null); return; }
-    let live = true;
-    void readStarknetBalances(session.starknetAddress).then((rows) => { if (live) setStarknetCoins(rows); }).catch(() => { if (live) setStarknetCoins([]); });
-    return () => { live = false; };
-  }, [session.starknetAddress, overview]);
   const y = useSharedValue(0);
   const pull = useSharedValue(0);
   const armed = useSharedValue(false);
@@ -148,15 +160,15 @@ export function Home(go: HomeActions) {
                 </Animated.View>
 
                 <Rise index={1} style={{ flexDirection: "row", gap: 10 }}>
-                  <Tile icon="send" label={COPY.send} onPress={go.onSend} primary />
-                  <Tile icon="receive" label={COPY.receive} onPress={go.onReceive} />
-                  <Tile icon="swap" label={COPY.swap} onPress={go.onSwap} />
+                  <Tile icon="send" label={COPY.send} onPress={() => go.onSend(from)} primary />
+                  <Tile icon="receive" label={COPY.receive} onPress={() => go.onReceive(shown ?? undefined)} />
+                  <Tile icon="swap" label={COPY.swap} onPress={() => go.onSwap(from)} />
                   <Tile icon="scan" label="Scan" onPress={go.onScan} />
                 </Rise>
 
                 {session.error ? <View style={{ marginTop: 16, gap: 10 }}><Notice>{session.error}</Notice><Button kind="secondary" icon="rotate" label="Try again" onPress={() => void session.refresh()} /></View> : null}
 
-                {needsVault || imported ? (
+                {(needsVault && (!shown || shown === "solana")) || imported ? (
                   <Rise index={2} style={{ marginTop: 16 }}>
                     <Card style={{ padding: 20, gap: 16 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
@@ -171,22 +183,26 @@ export function Home(go: HomeActions) {
                   </Rise>
                 ) : null}
 
-                {session.starknetAddress ? (
-                  <Rise index={2} style={{ marginTop: 18 }}>
-                    <Section title="Starknet">
-                      <T v="small">{session.starknetAddress}</T>
-                      {(starknetCoins ?? []).filter((coin) => coin.amount == null || coin.amount !== "0").map((coin) => (
-                        <T key={coin.id} v="small">{coin.amount == null ? `${coin.symbol} —` : `${formatTokenAmount(coin.amount, coin.decimals)} ${coin.symbol}`}</T>
-                      ))}
-                      {starknetCoins && starknetCoins.every((coin) => coin.amount === "0") ? <T v="small">No Starknet coins yet. Receive on this address, or bridge from Solana.</T> : null}
-                    </Section>
+                {many ? <Rise index={2} style={{ marginTop: 12, marginHorizontal: -gutter }}><ChipRow items={VIEWS} icons={VIEW_ICONS} value={shown ? infoOf(shown).label : VIEWS[0]!} onChange={(label) => setView(NETWORKS.find((row) => row.label === label)?.id ?? "all")} /></Rise> : null}
+
+                {lost.length ? <View style={{ marginTop: 14 }}><Notice tone="warning">{`Can’t reach ${lost.map((id) => infoOf(id).label).join(" or ")} right now. Your coins there are safe, but may be missing from the total.`}</Notice></View> : null}
+
+                {askStarknet ? (
+                  <Rise index={2} style={{ marginTop: 16 }}>
+                    <Card style={{ padding: 20, gap: 16 }}>
+                      <View style={{ gap: 6 }}>
+                        <T v="headline" maxFontSizeMultiplier={1.15}>{stage === "off" ? "Switch on Starknet" : "Make Starknet quantum-safe"}</T>
+                        <T v="body">{stage === "off" ? "One small fee, once. Then you can send and swap here." : stage === "repair" ? "Its new key is not in place yet. Finish this now." : "Right now one key guards your money there."}</T>
+                      </View>
+                      <Button kind={needsVault && !shown ? "secondary" : "primary"} label={stage === "off" ? "Switch on" : stage === "repair" ? "Finish now" : "Add the second key"} onPress={go.onStarknet} />
+                    </Card>
                   </Rise>
                 ) : null}
 
-                {loading || overview ? (
-                  <Rise index={3} style={{ marginTop: 26 }}>
+                {listing || overview || shown ? (
+                  <Rise index={3} style={{ marginTop: many ? 8 : 26 }}>
                     <Section title="Your coins" right={<IconButton filled={false} icon="plus" label={COPY.addToken} onPress={go.onAddToken} />}>
-                      {loading ? [0, 1, 2].map((i) => <View key={i} style={{ height: 74, flexDirection: "row", alignItems: "center", gap: 14 }}><Bone w={44} h={44} r={22} /><View style={{ flex: 1, gap: 9 }}><Bone w="40%" /><Bone w="24%" h={11} /></View><Bone w={66} /></View>) : tokens.map((token, i) => <CoinRow key={token.mint} token={token} prices={session.prices} changes={session.changes} logo={session.logos[token.mint] || session.logos[token.mint === "SOL" ? WSOL : token.mint]} hidden={hidden} last={i === tokens.length - 1 && !spam} onPress={() => go.onToken(token)} />)}
+                      {listing ? [0, 1, 2].map((i) => <View key={i} style={{ height: 74, flexDirection: "row", alignItems: "center", gap: 14 }}><Bone w={44} h={44} r={22} /><View style={{ flex: 1, gap: 9 }}><Bone w="40%" /><Bone w="24%" h={11} /></View><Bone w={66} /></View>) : tokens.map((token, i) => <CoinRow key={token.mint} token={token} prices={session.prices} changes={session.changes} logo={session.logos[token.mint] || session.logos[token.mint === "SOL" ? WSOL : token.mint]} hidden={hidden} chain={many && !shown} last={i === tokens.length - 1 && !spam} onPress={() => go.onToken(token)} />)}
                       {spam > 0 ? (
                         <Press onPress={() => void session.setHideSpamTokens(!hideSpam)} style={{ minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }}>
                           <Icon name={hideSpam ? "eye" : "eyeOff"} size={17} color={colors.muted} />
@@ -197,13 +213,7 @@ export function Home(go: HomeActions) {
                   </Rise>
                 ) : null}
 
-                {!imported && go.onXLayer ? (
-                  <Rise index={4} style={{ marginTop: 18 }}>
-                    <Button kind="secondary" label="X Layer" onPress={go.onXLayer} />
-                  </Rise>
-                ) : null}
-
-                {!imported ? (
+                {!imported && (!shown || shown === "solana") ? (
                   <Rise index={4} style={{ marginTop: 18 }}>
                     <Press onPress={go.onAether} label={`${HOLDER_COPY.yourTier}. ${session.holder?.tierShort ?? "Standard"}. ${HOLDER_COPY.swapInto}`} scale={0.985} style={{ flexDirection: "row", alignItems: "center", gap: 14, padding: 18, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line }}>
                       <View style={{ flex: 1, gap: 3 }}>
@@ -236,8 +246,8 @@ export function Home(go: HomeActions) {
             <Bead seed={wallet?.address ?? ""} size={38} />
             <View style={{ flexShrink: 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}><T v="row" numberOfLines={1} maxFontSizeMultiplier={1.15} style={{ flexShrink: 1 }}>{wallet?.name}</T><Icon name="chevron" size={15} color={colors.muted} /></View>
-              <View style={{ height: 18, minWidth: 110 }}>
-                <Animated.View style={[{ position: "absolute" }, line1]}><T v="small" maxFontSizeMultiplier={1.1}>{shortAddress(wallet?.address ?? "")}</T></Animated.View>
+              <View style={{ height: 18, minWidth: many ? 170 : 110 }}>
+                <Animated.View style={[{ position: "absolute" }, line1]}><T v="small" maxFontSizeMultiplier={1.1}>{many ? kindsOf(session.networks) : shortAddress(wallet?.address ?? "")}</T></Animated.View>
                 <Animated.View style={[{ position: "absolute" }, line2]}><T v="small" maxFontSizeMultiplier={1.1} c={colors.text}>{hidden ? "••••" : pending ? "" : total}</T></Animated.View>
               </View>
             </View>

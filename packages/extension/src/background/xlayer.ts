@@ -30,6 +30,8 @@ import { pad32, selector as sel } from "../shared/xlayer-codec.js";
 
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const RPC_TIMEOUT_MS = 15_000;
+/** The node understood and said no. Asking another one gives the same answer, only later. */
+const ANSWERED = /revert|invalid opcode|execution error|EVM error|insufficient funds|nonce too|already known|underpriced|intrinsic gas/i;
 const breaker = new Map<string, { fails: number; until: number }>();
 
 export interface XLayerHolding {
@@ -64,6 +66,8 @@ export interface XLayerPreview {
   lines: { label: string; value: string }[];
   feeOkb: string;
   explorer?: string;
+  /** Swaps only: the quote this transaction was built from, which can differ from the one asked for. */
+  quote?: SwapQuote;
 }
 
 interface Held {
@@ -103,17 +107,14 @@ export async function xlayerRpc(method: string, params: unknown[] = []): Promise
     try {
       const body = await post(url, { jsonrpc: "2.0", id: 1, method, params });
       if (body?.error) {
-        const message = String(body.error.message || "RPC error");
-        // A reverted eth_call is an answer from a healthy node, not an endpoint failure.
-        if (/revert|invalid opcode|execution error/i.test(message)) throw new Error(message);
-        throw new Error(message);
+        throw new Error(String(body.error.message || "RPC error"));
       }
       breaker.delete(url);
       return body.result;
     } catch (error) {
       last = error;
       const message = error instanceof Error ? error.message : String(error);
-      if (/revert|invalid opcode|execution error/i.test(message)) throw error;
+      if (ANSWERED.test(message)) throw error;
       const fails = (breaker.get(url)?.fails ?? 0) + 1;
       breaker.set(url, { fails, until: fails >= 3 ? now + 30_000 : 0 });
     }
@@ -386,6 +387,19 @@ function hold(entry: Held): string {
   return holdId;
 }
 
+/**
+ * Runs a held transaction against the latest block without sending it, and returns its fee.
+ * Throws when it would revert, so a review never offers something that can only fail.
+ */
+export async function simulateHeld(holdId: string): Promise<{ feeWei: bigint; value: bigint }> {
+  const entry = held.get(holdId);
+  if (!entry) throw new Error("This review expired. Go back and try again.");
+  const from = await xlayerAddress(entry.index);
+  const { to, value, data } = entry.tx;
+  await xlayerRpc("eth_call", [{ from, to, value: "0x" + value.toString(16), data }, "latest"]);
+  return { feeWei: (await feeFor(from, to, value, data)).feeWei, value };
+}
+
 export function dropHeld(holdId: string) {
   held.delete(holdId);
 }
@@ -434,28 +448,35 @@ async function bestQuote(tokenIn: string, tokenOut: string, amountIn: bigint): P
     const spot = decodeUint(await ethCall(XLAYER_TESTNET_SWAP, sel("quoteOkbToToken(uint256)") + pad32(spotIn)));
     if (out > 0n) return { venueId: "aether-test", path: [tokenIn, tokenOut], amountOut: out, spotOut: spot };
   }
+  // Every venue is asked at once: one after another took over ten seconds.
+  const tries: Promise<void>[] = [];
   for (const venue of XLAYER_VENUES) {
     if (venue.kind === "v2") {
       for (const path of v2Paths(tokenIn, tokenOut)) {
-        try {
-          const amounts = decodeAmountsOut(await ethCall(venue.router, encodeGetAmountsOut(amountIn, path)));
-          const spot = decodeAmountsOut(await ethCall(venue.router, encodeGetAmountsOut(spotIn, path)));
+        tries.push(Promise.all([
+          ethCall(venue.router, encodeGetAmountsOut(amountIn, path)),
+          ethCall(venue.router, encodeGetAmountsOut(spotIn, path)),
+        ]).then(([full, small]) => {
+          const amounts = decodeAmountsOut(full);
+          const spot = decodeAmountsOut(small);
           const amountOut = amounts[amounts.length - 1] ?? 0n;
-          const spotOut = spot[spot.length - 1] ?? 0n;
-          if (amountOut > 0n) candidates.push({ venueId: venue.id, path, amountOut, spotOut });
-        } catch { /* this venue has no route */ }
+          if (amountOut > 0n) candidates.push({ venueId: venue.id, path, amountOut, spotOut: spot[spot.length - 1] ?? 0n });
+        }));
       }
     } else if (venue.quoter) {
+      const quoter = venue.quoter;
       for (const fee of V3_FEES) {
-        try {
-          const raw = await ethCall(venue.quoter, encodeQuoteExactInputSingle(swapToken(tokenIn), swapToken(tokenOut), amountIn, fee));
-          const spot = await ethCall(venue.quoter, encodeQuoteExactInputSingle(swapToken(tokenIn), swapToken(tokenOut), spotIn, fee));
-          const amountOut = decodeUint(raw);
-          if (amountOut > 0n) candidates.push({ venueId: venue.id, path: [swapToken(tokenIn), swapToken(tokenOut)], feeTier: fee, amountOut, spotOut: decodeUint(spot) });
-        } catch { /* no pool at this fee */ }
+        tries.push(Promise.all([
+          ethCall(quoter, encodeQuoteExactInputSingle(swapToken(tokenIn), swapToken(tokenOut), amountIn, fee)),
+          ethCall(quoter, encodeQuoteExactInputSingle(swapToken(tokenIn), swapToken(tokenOut), spotIn, fee)),
+        ]).then(([full, small]) => {
+          const amountOut = decodeUint(full);
+          if (amountOut > 0n) candidates.push({ venueId: venue.id, path: [swapToken(tokenIn), swapToken(tokenOut)], feeTier: fee, amountOut, spotOut: decodeUint(small) });
+        }));
       }
     }
   }
+  await Promise.allSettled(tries); // a rejected one is a venue with no route
   candidates.sort((a, b) => (a.amountOut === b.amountOut ? 0 : a.amountOut > b.amountOut ? -1 : 1));
   const best = candidates[0];
   if (!best) throw new Error(`No X Layer route for this pair (${tokenIn} to ${tokenOut}, ${amountIn.toString()}).`);
@@ -630,7 +651,7 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
       const fees = await feeFor(address, swapToken(tokenIn), 0n, data);
       const holdId = hold({ accountId, index, kind: "approve", tx: { to: swapToken(tokenIn), value: 0n, data }, label: "Approve", summary: `Approve ${knownToken(tokenIn)?.symbol ?? "token"}` });
       return {
-        holdId, chain: XLAYER_NAME, address, feeOkb: formatOkb(fees.feeWei),
+        holdId, quote: fresh, chain: XLAYER_NAME, address, feeOkb: formatOkb(fees.feeWei),
         lines: [
           { label: "Action", value: "Approve the swap" },
           { label: "Token", value: swapToken(tokenIn) },
@@ -713,7 +734,7 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
       summary: `${formatUnits(amountRaw, isOkb(tokenIn) ? 18 : (knownToken(tokenIn)?.decimals ?? 18), 6)} → ${fresh.venue}`,
     });
     return {
-      holdId, chain: XLAYER_NAME, address, feeOkb: formatOkb(fees.feeWei),
+      holdId, quote: fresh, chain: XLAYER_NAME, address, feeOkb: formatOkb(fees.feeWei),
       lines: [
         { label: "You pay", value: formatUnits(amountRaw, fresh.tokenInDecimals ?? (isOkb(tokenIn) ? 18 : (knownToken(tokenIn)?.decimals ?? 18)), 6) },
         { label: "You receive", value: formatUnits(fresh.amountOut, fresh.tokenOutDecimals ?? (isOkb(tokenOut) ? 18 : (knownToken(tokenOut)?.decimals ?? 18)), 6) },
@@ -759,7 +780,17 @@ export async function sendHeld(holdId: string): Promise<string> {
           : { gasPrice: fees.gasPrice }),
       }, privateKey);
       nonce += 1n;
-      return String(await xlayerRpc("eth_sendRawTransaction", [signed.raw]));
+      try {
+        return String(await xlayerRpc("eth_sendRawTransaction", [signed.raw]));
+      } catch (error) {
+        // A node that never answered may still have it, and the next node then says "already known".
+        // Follow the hash: calling this a failure would invite a second payment at the next nonce.
+        const message = error instanceof Error ? error.message : String(error);
+        if (/already known|already exists|known transaction|timeout|timed out|abort|network|fetch|RPC 5\d\d/i.test(message)) return signed.hash;
+        // The nonce is used: by this very transaction, or by another one that went first.
+        if (/nonce too low/i.test(message) && await xlayerRpc("eth_getTransactionByHash", [signed.hash]).catch(() => null)) return signed.hash;
+        throw error;
+      }
     };
     if (entry.before) await sendOne(entry.before);
     const hash = await sendOne(entry.tx);

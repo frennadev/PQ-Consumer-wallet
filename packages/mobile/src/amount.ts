@@ -95,7 +95,7 @@ export function shareOf(raw: bigint | null, max: bigint): number {
 /** Pulls an address or .sol name out of a scanned code: plain, `solana:` pay links, or with a query. */
 export function addressFromCode(data: string): string {
   const text = data.trim();
-  return (text.replace(/^solana:(\/\/)?/i, "").split("?")[0] ?? text).trim();
+  return (text.replace(/^(solana|ethereum|starknet):(\/\/)?(pay-)?/i, "").split(/[?@/]/)[0] ?? text).trim();
 }
 
 /** An ordinary wallet pays its own way: the network fee, and the deposits on the two coin accounts a swap may open. */

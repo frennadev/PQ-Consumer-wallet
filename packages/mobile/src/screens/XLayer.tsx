@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { formatXlayerPrice, formatXlayerValue, holdingUsd } from "../../../extension/src/shared/xlayer-format";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
-import { loadXLayer, quoteXLayer, sendXLayer, swapXLayer, xlayerAddressFromMnemonic, type XLayerCoin, type XLayerPhoneQuote } from "../chain/xlayer";
+import { loadXLayer, quoteXLayer, sendXLayer, swapXLayer, xlayerAddressFromMnemonic, type XLayerCoin, type XLayerPhoneQuote } from "../chain/xlayer-phone";
 import { useSession } from "../state/session";
 import { colors } from "../theme";
 import { Button, Field, Notice } from "../ui/primitives";

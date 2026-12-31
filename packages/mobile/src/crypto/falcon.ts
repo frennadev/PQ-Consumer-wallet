@@ -18,7 +18,26 @@ function wasmAvailable(): boolean {
   return wasmOk;
 }
 
+/** The last pair made, so opening Solana and Starknet from one seed makes the key once. Wiped on lock. */
+let last: { seed: Uint8Array; publicKey: Uint8Array; secretKey: Uint8Array } | null = null;
+
+export function forgetFalcon(): void {
+  last?.seed.fill(0);
+  last?.secretKey.fill(0);
+  last = null;
+}
+
 export function falconKeygen(seed: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  if (!last || last.seed.length !== seed.length || !last.seed.every((byte, i) => byte === seed[i])) {
+    const pair = makePair(seed);
+    forgetFalcon();
+    last = { seed: seed.slice(), publicKey: pair.publicKey, secretKey: pair.secretKey };
+  }
+  // Copies: whoever wipes theirs must not wipe anyone else's.
+  return { publicKey: last.publicKey.slice(), secretKey: last.secretKey.slice() };
+}
+
+function makePair(seed: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array } {
   if (wasmAvailable()) {
     try {
       return wasmKeygen(seed);

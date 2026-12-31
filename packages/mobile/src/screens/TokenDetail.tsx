@@ -4,7 +4,9 @@ import { WSOL } from "../../../extension/src/shared/solana-net";
 import { canCloseTokenAccount, formatToken } from "../../../extension/src/shared/solana-ux";
 import { formatUsd, shortAddress } from "../amount";
 import { closeTokenAccount } from "../chain/close-token";
-import { explorerAddress } from "../chain/config";
+import { hasNoAddress, bare, explorerFor, infoOf, networkOf } from "../chain/networks";
+import { sideChart, sideMarket } from "../chain/side-market";
+import { starknetContract } from "../chain/starknet";
 import { tokenChartSeries, tokenMarket, type ChartPoint, type ChartRange, type TokenMarket } from "../chain/token-meta";
 import type { TokenRow } from "../chain/tokens";
 import { COPY } from "../copy";
@@ -31,6 +33,9 @@ export function TokenDetail({ token, onClose, onSend, onSwap, onReceive }: { tok
   const copy = useCopy();
   const watch = useWatch();
   const mint = token.mint === "SOL" ? WSOL : token.mint;
+  const network = networkOf(mint);
+  const side = network !== "solana";
+  const address = network === "starknet" ? starknetContract(mint) : bare(mint);
   const [range, setRange] = useState<ChartRange>("1D");
   const [chart, setChart] = useState<{ range: ChartRange; rows: ChartPoint[] } | null>(null);
   const [market, setMarket] = useState<TokenMarket | null>(null);
@@ -38,24 +43,24 @@ export function TokenDetail({ token, onClose, onSend, onSwap, onReceive }: { tok
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const held = session.overview?.tokens.find((row) => row.mint === token.mint || (mint === WSOL && row.mint === "SOL"));
+  const held = session.coins.find((row) => row.mint === token.mint || (mint === WSOL && row.mint === "SOL"));
   const raw = BigInt(held?.amount ?? token.amount ?? "0");
   const live = usdPriceFor(token.mint, session.prices) ?? market?.price ?? token.price ?? null;
   const price = scrub?.p ?? live;
   const first = chart?.rows[0]?.p;
   // The change follows the range on screen, and the finger while it is on the chart.
   const change = first && price != null && chart?.range === range ? ((price - first) / first) * 100 : range === "1D" ? change24hFor(token.mint, session.changes) ?? market?.change24h ?? token.change ?? null : null;
-  const canClose = session.wallet?.kind === "vault" && !!held && canCloseTokenAccount({ chain: "solana", mint, native: token.mint === "SOL", amount: raw });
+  const canClose = !side && session.wallet?.kind === "vault" && !!held && canCloseTokenAccount({ chain: "solana", mint, native: token.mint === "SOL", amount: raw });
   const on = watch.has(mint);
 
   useEffect(() => {
     let alive = true;
-    tokenChartSeries(mint, range).then((rows) => { if (alive) setChart({ range, rows }); }).catch(() => { if (alive) setChart({ range, rows: [] }); });
+    (side ? sideChart : tokenChartSeries)(mint, range).then((rows) => { if (alive) setChart({ range, rows }); }).catch(() => { if (alive) setChart({ range, rows: [] }); });
     return () => { alive = false; };
   }, [mint, range]);
   useEffect(() => {
     let alive = true;
-    tokenMarket(mint).then((row) => { if (alive) setMarket(row); }).catch(() => { if (alive) setMarket(NONE); });
+    (side ? sideMarket : tokenMarket)(mint).then((row) => { if (alive) setMarket(row); }).catch(() => { if (alive) setMarket(NONE); });
     return () => { alive = false; };
   }, [mint]);
 
@@ -115,8 +120,9 @@ export function TokenDetail({ token, onClose, onSend, onSwap, onReceive }: { tok
         <View style={{ marginTop: 14 }}>
           {market == null ? <View style={{ gap: 22, paddingVertical: 14 }}><Bone w="100%" /><Bone w="100%" /></View> : known.map(([label, value]) => <Line key={label} label={label} value={value} />)}
         </View>
-        {token.mint !== "SOL" ? <Row title="Coin address" sub={shortAddress(mint)} icon="copy" chevron={false} onPress={() => copy(mint, "Address copied")} /> : null}
-        <Row title="See it on the explorer" icon="external" last={!canClose} onPress={() => void Linking.openURL(explorerAddress(token.mint === "SOL" ? session.wallet?.address ?? mint : mint))} />
+        {side ? <Line label="Network" value={infoOf(network).label} /> : null}
+        {!hasNoAddress(token.mint) ? <Row title="Coin address" sub={shortAddress(address)} icon="copy" chevron={false} onPress={() => copy(address, "Address copied")} /> : null}
+        <Row title="See it on the explorer" icon="external" last={!canClose} onPress={() => void Linking.openURL(side ? (hasNoAddress(mint) ? explorerFor(network, "address", session.sides[network].address) : explorerFor(network, "coin", address)) : explorerFor("solana", "coin", token.mint === "SOL" ? session.wallet?.address ?? mint : mint))} />
         {canClose ? <Row title={mint === WSOL ? "Close wrapped SOL" : "Close empty account"} icon="trash" last onPress={() => setAsking(true)} /> : null}
       </SheetScroll>
       <View style={{ flexDirection: "row", gap: 10, paddingTop: 12 }}>

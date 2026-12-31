@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, View } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -6,8 +6,12 @@ import { WSOL } from "../../../extension/src/shared/solana-net";
 import { formatUsd } from "../amount";
 import { MARKET_CATEGORIES, loadMarket, searchMarket, type MarketCategory, type MarketToken } from "../chain/market";
 import { marketQuotes } from "../chain/overview";
+import { infoOf, networkOf, type SideNetwork } from "../chain/networks";
+import { SIDE } from "../chain/side";
+import { sideList } from "../chain/side-market";
 import { COPY } from "../copy";
 import { formatChangePct, formatCompactUsd } from "../price";
+import { useSession } from "../state/session";
 import { useWatch } from "../state/watch";
 import type { WatchedToken } from "../storage/watch";
 import { colors, dockPad, gutter, radius } from "../theme";
@@ -19,8 +23,20 @@ import { Button, ChipRow, Delta, Field } from "../ui/primitives";
 import { T } from "../ui/text";
 import { TokenMark } from "../ui/TokenMark";
 
-type Tab = MarketCategory | "Saved";
-const TABS: Tab[] = [...MARKET_CATEGORIES, "Saved"];
+type Tab = MarketCategory | "Saved" | "Ethereum" | "Base" | "X Layer" | "Starknet";
+const SIDES: Partial<Record<Tab, SideNetwork>> = { Ethereum: "ethereum", Base: "base", "X Layer": "xlayer", Starknet: "starknet" };
+/** Every list but these is Solana's. They come second, where they are seen without scrolling. */
+const tabsFor = (networks: readonly string[]): Tab[] => [MARKET_CATEGORIES[0]!, ...(Object.keys(SIDES) as Tab[]).filter((tab) => networks.includes(SIDES[tab]!)), ...MARKET_CATEGORIES.slice(1), "Saved"];
+/** One network's list, asked for once a minute at most: saved coins and search read it too. */
+const lists = new Map<SideNetwork, { at: number; rows: Promise<MarketToken[]> }>();
+function listOf(network: SideNetwork): Promise<MarketToken[]> {
+  const last = lists.get(network);
+  if (last && Date.now() - last.at < 60_000) return last.rows;
+  const rows = sideList(network);
+  lists.set(network, { at: Date.now(), rows });
+  rows.catch(() => lists.delete(network));
+  return rows;
+}
 /** Below this a coin can multiply in a day on a few trades. Those are not put on the front shelf. */
 const SHELF_CAP = 5_000_000;
 /** Past this in a day it is a coin that has just appeared, or one being pushed. Not something to put on a shelf. */
@@ -36,7 +52,7 @@ export const MarketRow = memo(function MarketRow({ token, on, onPress, onStar }:
         <TokenMark symbol={token.symbol} mint={token.mint} logo={token.logo} size={44} />
         <View style={{ flex: 1, gap: 3 }}>
           <T v="row" numberOfLines={1}>{token.name}</T>
-          <T v="small" numberOfLines={1}>{token.symbol}{token.marketCap != null ? `  ${formatCompactUsd(token.marketCap)}` : ""}</T>
+          <T v="small" numberOfLines={1}>{token.symbol}{networkOf(token.mint) !== "solana" ? ` on ${infoOf(networkOf(token.mint)).label}` : ""}{token.marketCap != null ? `  ${formatCompactUsd(token.marketCap)}` : ""}</T>
         </View>
         <View style={{ alignItems: "flex-end", gap: 3 }}>
           <T v="row" style={{ fontVariant: ["tabular-nums"] }}>{token.price == null ? "—" : formatUsd(token.price)}</T>
@@ -52,6 +68,8 @@ export const MarketRow = memo(function MarketRow({ token, on, onPress, onStar }:
 
 export function Market({ onToken }: { onToken: (token: MarketToken) => void }) {
   const insets = useSafeAreaInsets();
+  const { networks } = useSession();
+  const TABS = useMemo(() => tabsFor(networks), [networks.join()]);
   const { watched, has, toggle } = useWatch();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
@@ -68,7 +86,7 @@ export function Market({ onToken }: { onToken: (token: MarketToken) => void }) {
           <Press label={query ? "Clear" : "Search"} onPress={query ? () => setQuery("") : undefined} style={{ width: 46, height: 46, alignItems: "center", justifyContent: "center" }}><Icon name={query ? "x" : "search"} size={20} color={colors.muted} /></Press>
         } />
       </View>
-      {needle ? <View style={{ height: 10 }} /> : <ChipRow items={TABS} value={TABS[index]!} onChange={(tab) => setIndex(TABS.indexOf(tab))} icons={{ Saved: "star" }} />}
+      {needle ? <View style={{ height: 10 }} /> : <ChipRow items={TABS} value={TABS[Math.min(index, TABS.length - 1)]!} onChange={(tab) => setIndex(TABS.indexOf(tab))} icons={{ Saved: "star" }} />}
       {needle ? <MarketList {...shared} tab="Trending" needle={needle} active /> : (
         <Pager count={TABS.length} index={index} onIndex={setIndex} at={at} render={(i, active) => <MarketList {...shared} tab={TABS[i]!} needle="" active={active} />} />
       )}
@@ -76,8 +94,29 @@ export function Market({ onToken }: { onToken: (token: MarketToken) => void }) {
   );
 }
 
+/** Prices for saved coins, wherever they live. A network that does not answer leaves its coins without one. */
+async function quotesFor(rows: WatchedToken[]): Promise<{ prices: Record<string, number>; changes: Record<string, number> }> {
+  const sides = [...new Set(rows.map((row) => networkOf(row.mint)))].filter((id): id is SideNetwork => id !== "solana");
+  const [solana, ...others] = await Promise.all([rows.length ? marketQuotes(rows.map((row) => row.mint)) : { prices: {}, changes: {} }, ...sides.map((id) => listOf(id).catch(() => []))]);
+  const out = { prices: { ...solana.prices }, changes: { ...solana.changes } };
+  for (const row of others.flat()) {
+    if (row.price != null) out.prices[row.mint] = row.price;
+    if (row.change24h != null) out.changes[row.mint] = row.change24h;
+  }
+  return out;
+}
+
+/** The other networks' lists are short and vetted, so their matches come first. */
+async function searchAll(needle: string, networks: readonly string[]): Promise<MarketToken[]> {
+  const sides = SIDE.filter((id) => networks.includes(id));
+  const text = needle.toLowerCase();
+  const [solana, ...others] = await Promise.all([searchMarket(needle), ...sides.map((id) => listOf(id).catch(() => []))]);
+  return [...others.flat().filter((row) => row.symbol.toLowerCase().startsWith(text) || row.name.toLowerCase().includes(text)), ...solana];
+}
+
 function MarketList({ tab, needle, active, watched, has, onToken, onStar }: { tab: Tab; needle: string; active: boolean; watched: WatchedToken[]; has: (mint: string) => boolean; onToken: (token: MarketToken) => void; onStar: (token: MarketToken) => void }) {
   const insets = useSafeAreaInsets();
+  const session = useSession();
   const [rows, setRows] = useState<MarketToken[] | null>(() => (needle ? null : kept.get(tab)?.rows ?? null));
   const [error, setError] = useState("");
   const [tries, setTries] = useState(0);
@@ -91,9 +130,10 @@ function MarketList({ tab, needle, active, watched, has, onToken, onStar }: { ta
     // A page waiting off screen loads once. On screen it refreshes, unless it only just did.
     if (last && !tries && (!active || (!saved && Date.now() - last.at < FRESH_MS))) return;
     const timer = setTimeout(() => {
-      const run: Promise<MarketToken[]> = needle ? searchMarket(needle) : tab === "Saved"
-        ? (watched.length ? marketQuotes(watched.map((row) => row.mint)) : Promise.resolve({ prices: {}, changes: {} })).then((q: { prices: Record<string, number>; changes: Record<string, number> }) => watched.map((row) => ({ ...row, price: q.prices[row.mint] ?? null, change24h: q.changes[row.mint] ?? null, volume24h: null, marketCap: null })))
-        : loadMarket(tab);
+      const side = SIDES[tab];
+      const run: Promise<MarketToken[]> = needle ? searchAll(needle, session.networks) : side ? listOf(side) : tab === "Saved"
+        ? quotesFor(watched).then((q: { prices: Record<string, number>; changes: Record<string, number> }) => watched.map((row) => ({ ...row, price: q.prices[row.mint] ?? session.prices[row.mint] ?? null, change24h: q.changes[row.mint] ?? session.changes[row.mint] ?? null, volume24h: null, marketCap: null })))
+        : loadMarket(tab as MarketCategory);
       run.then((next) => { if (live) { setRows(next); if (!needle && next.length) kept.set(tab, { rows: next, at: Date.now() }); } })
         .catch(() => { if (live) { setRows((cur) => cur ?? []); setError(COPY.marketUnavailable); } });
     }, needle ? 220 : 0);

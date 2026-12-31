@@ -1,311 +1,214 @@
-// X Layer on the phone. The account is the same secp256k1 key the extension derives
-// from the recovery words, so both apps show the same address. Public RPCs only.
-import { ethereumPrivateKey, mnemonicToSeed } from "@pq-vault/kit";
-import { checksumAddress, decodeString, decodeUint, isEvmAddress, padAddress, selector } from "../../../extension/src/shared/xlayer-codec";
-import { quoteFees, formatOkb, hexToBig } from "../../../extension/src/shared/xlayer-gas";
-import {
-  OKB_DECIMALS, OKB_NATIVE, OKB_SYMBOL, WOKB, XLAYER_KNOWN_TOKENS, XLAYER_RPCS, knownToken, isOkb,
-} from "../../../extension/src/shared/xlayer-net";
-import { hideXlayerSpam, priceFromStableQuote } from "../../../extension/src/shared/xlayer-format";
-import { LIFI_ROUTES_URL, LIFI_TOKENS_URL, lifiQuoteUrl, lifiRoutesBody, readLifiQuote, readLifiRoutes } from "../../../extension/src/shared/xlayer-lifi";
-import {
-  SIZE_LAUNCH_FACTORY, decodeLaunchedToken, encodeCurveBuy, encodeCurveSell, encodeGetLaunchedToken, quoteCurveBuy, quoteCurveSell,
-} from "../../../extension/src/shared/xlayer-curve";
-import { applySlippage, encodeAllowance, encodeApprove, encodeBalanceOf } from "../../../extension/src/shared/xlayer-swap";
-import { addressFromPrivateKey, signTransaction } from "../../../extension/src/shared/xlayer-tx";
-import { suggestedSlippageBps, swapWarnings } from "../../../extension/src/shared/xlayer-format";
+/** X Layer. Ethereum and Base are in evm.ts. Keys, fees, signing and swap routes are the extension's own. */
+import * as engine from "../../../extension/src/background/xlayer";
+import { checksumAddress, encodeCall, isEvmAddress } from "../../../extension/src/shared/xlayer-codec";
+import { encodeBalanceOf, type SwapQuote as EngineQuote } from "../../../extension/src/shared/xlayer-swap";
+import { OKB_NATIVE, WOKB, XLAYER_KNOWN_TOKENS, XLAYER_RPCS } from "../../../extension/src/shared/xlayer-net";
+import { formatToken } from "../../../extension/src/shared/solana-ux";
+import { engineFor, stillOpen } from "./engine";
+import { onDrop, type NetworkSpend } from "./network-holds";
+import { bare, sameAddress, type NetworkRead } from "./networks";
+import type { NetworkQuote } from "./network-swap";
+import { feeText, networkPreview, type Move } from "./network-ui";
+import { sentRecords, type SentRecord } from "./sent-records";
+import type { TokenHit } from "./token-meta";
+import type { TokenRow } from "./tokens";
 
-const USDT0 = "0x779Ded0c9e1022225f8E0630b35a9b54bE713736";
+export const OKB = "xlayer:okb";
+const idOf = (address: string) => `xlayer:${address.toLowerCase()}`;
+const contractOf = (mint: string) => (mint === OKB ? OKB_NATIVE : checksumAddress(bare(mint)));
+const LOGO = "https://coin-images.coingecko.com/coins/images/4463/large/WeChat_Image_20220118095654.png";
 
-export interface XLayerCoin {
-  address: string;
-  symbol: string;
-  name: string;
-  decimals: number;
-  balance: string;
-  native?: boolean;
-  usd?: number;
+export const XLAYER_COINS: TokenHit[] = [
+  { mint: OKB, symbol: "OKB", name: "OKB", decimals: 18, logo: LOGO },
+  ...XLAYER_KNOWN_TOKENS.map((row) => ({ mint: idOf(row.address), symbol: row.symbol, name: row.name, decimals: row.decimals })),
+];
+
+type Read = { method: string; params: unknown[] };
+
+async function readMany(url: string, calls: Read[]): Promise<(string | null)[]> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(calls.map((call, id) => ({ jsonrpc: "2.0", id, ...call }))),
+    signal: AbortSignal.timeout(9_000),
+  });
+  const rows = (await res.json()) as { id: number; result?: string }[];
+  if (!res.ok || !Array.isArray(rows)) throw new Error("X Layer did not answer.");
+  const by = new Map(rows.map((row) => [row.id, row.result]));
+  return calls.map((_, i) => by.get(i) ?? null);
 }
 
-export interface XLayerPhoneQuote {
-  amountOut: string;
-  minOut: string;
-  priceImpactPct: string;
-  venue: string;
-  route: "curve" | "lifi";
-  curve?: string;
-  needsApprove: boolean;
-  spender?: string;
-  warnings: { level: "warn" | "block"; text: string }[];
-  suggestedSlippageBps: number;
-  sellable: boolean;
-  tokenOutDecimals: number;
-  tokenOutSymbol: string;
-}
-
-async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
+/** Many reads at once. An answer is null when that one read failed; the first must succeed. */
+async function batch(calls: Read[]): Promise<(string | null)[]> {
   let last: unknown;
   for (const url of XLAYER_RPCS) {
+    // The most one request may carry: ten on X Layer's own node, three on the public backup.
+    const size = url === XLAYER_RPCS[0] ? 10 : 3;
+    const parts = Array.from({ length: Math.ceil(calls.length / size) }, (_, i) => calls.slice(i * size, (i + 1) * size));
     try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      });
-      const body = await res.json() as { result?: unknown; error?: { message?: string } };
-      if (body.error) throw new Error(body.error.message || "RPC error");
-      return body.result;
-    } catch (error) {
-      last = error;
-    }
+      const rows = (await Promise.all(parts.map((part, i) => readMany(url, part).catch((err) => { if (i === 0) throw err; return part.map(() => null); })))).flat();
+      if (rows[0] == null) throw new Error("X Layer did not answer.");
+      return rows;
+    } catch (err) { last = err; }
   }
   throw last instanceof Error ? last : new Error("Could not reach X Layer.");
 }
 
-async function call(to: string, data: string): Promise<string> {
-  const result = await rpc("eth_call", [{ to, data }, "latest"]);
-  if (typeof result !== "string") throw new Error("call failed");
-  return result;
-}
+const whole = (hex: string | null) => (hex && /^0x[0-9a-fA-F]+$/.test(hex) ? BigInt(hex.length > 66 ? hex.slice(0, 66) : hex) : null);
 
-export function xlayerAddressFromMnemonic(mnemonic: string, index = 0): string {
-  const seed = mnemonicToSeed(mnemonic);
-  try {
-    return addressFromPrivateKey(ethereumPrivateKey(seed, index));
-  } finally {
-    seed.fill(0);
-  }
-}
-
-async function tokenMeta(address: string): Promise<XLayerCoin> {
-  const known = knownToken(address);
-  if (known) return { ...known, balance: "0" };
-  const [symbolRaw, decimalsRaw, nameRaw] = await Promise.all([
-    call(address, selector("symbol()")).catch(() => "0x"),
-    call(address, selector("decimals()")).catch(() => "0x"),
-    call(address, selector("name()")).catch(() => "0x"),
+async function market(addresses: string[]): Promise<Pick<NetworkRead, "prices" | "changes" | "logos">> {
+  const out: Pick<NetworkRead, "prices" | "changes" | "logos"> = { prices: {}, changes: {}, logos: { [OKB]: LOGO } };
+  const ask = async (url: string) => { const res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(9_000) }); if (!res.ok) throw new Error("no quote"); return res.json(); };
+  const [coin, list] = await Promise.allSettled([
+    ask("https://api.coingecko.com/api/v3/simple/price?ids=okb&vs_currencies=usd&include_24hr_change=true") as Promise<{ okb?: { usd?: number; usd_24h_change?: number } }>,
+    ask(`https://api.geckoterminal.com/api/v2/networks/x-layer/tokens/multi/${[WOKB, ...addresses].slice(0, 30).join(",")}`) as Promise<{ data?: { attributes?: { address?: string; price_usd?: string; image_url?: string } }[] }>,
   ]);
-  let decimals = 18;
-  try { decimals = Number(decodeUint(decimalsRaw || "0x")); } catch { decimals = 18; }
-  return {
-    address: checksumAddress(address),
-    symbol: decodeString(symbolRaw) || "Coin",
-    name: decodeString(nameRaw) || "Coin",
-    decimals: Number.isInteger(decimals) && decimals >= 0 && decimals <= 36 ? decimals : 18,
-    balance: "0",
-  };
-}
-
-async function geckoPrices(addresses: string[]): Promise<Record<string, number>> {
-  const out: Record<string, number> = {};
-  const ids = [...new Set(addresses.filter(isEvmAddress))];
-  for (let i = 0; i < ids.length; i += 30) {
-    try {
-      const res = await fetch(`https://api.geckoterminal.com/api/v2/simple/networks/x-layer/token_price/${ids.slice(i, i + 30).join(",")}`, { headers: { accept: "application/json" } });
-      if (!res.ok) continue;
-      const body = await res.json() as { data?: { attributes?: { token_prices?: Record<string, string> } } };
-      for (const [key, value] of Object.entries(body.data?.attributes?.token_prices ?? {})) {
-        const usd = Number(value);
-        if (usd > 0) out[key.toLowerCase()] = usd;
-      }
-    } catch { /* next batch */ }
+  if (list.status === "fulfilled") for (const { attributes: row } of list.value.data ?? []) {
+    if (!row?.address) continue;
+    const id = idOf(row.address);
+    const price = Number(row.price_usd);
+    if (Number.isFinite(price) && price > 0) out.prices[id] = price;
+    if (/^https:\/\/\S+$/.test(row.image_url ?? "") && !/missing/.test(row.image_url!)) out.logos[id] = row.image_url!;
   }
-  try {
-    const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=okb&vs_currencies=usd");
-    if (res.ok) {
-      const body = await res.json() as { okb?: { usd?: number } };
-      if (body.okb?.usd) out[WOKB.toLowerCase()] = body.okb.usd;
-    }
-  } catch { /* keep gecko */ }
+  const okb = coin.status === "fulfilled" ? coin.value.okb : undefined;
+  const price = okb?.usd ?? out.prices[idOf(WOKB)];
+  if (price) out.prices[OKB] = price;
+  if (typeof okb?.usd_24h_change === "number") out.changes[OKB] = out.changes[idOf(WOKB)] = okb.usd_24h_change;
   return out;
 }
 
-async function fallbackPrice(address: string, decimals: number): Promise<number | undefined> {
-  try {
-    const res = await fetch(`https://api.geckoterminal.com/api/v2/networks/x-layer/tokens/${address}/pools?page=1`, { headers: { accept: "application/json" } });
-    if (res.ok) {
-      const body = await res.json() as { data?: { attributes?: { base_token_price_usd?: string } }[] };
-      const usd = Number(body.data?.[0]?.attributes?.base_token_price_usd);
-      if (usd > 0) return usd;
-    }
-  } catch { /* quote */ }
-  const sample = 10n ** BigInt(Math.min(decimals, 18));
-  try {
-    const res = await fetch(LIFI_ROUTES_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(lifiRoutesBody(address, USDT0, sample.toString(), 300)) });
-    if (!res.ok) return undefined;
-    const route = readLifiRoutes(await res.json());
-    if (!route) return undefined;
-    return priceFromStableQuote(sample, decimals, BigInt(route.toAmount), 6, 1) ?? undefined;
-  } catch {
-    return undefined;
-  }
+export async function xlayerAddressOf(walletId: string): Promise<string> {
+  return engine.xlayerAddress((await engineFor(walletId)).index);
 }
 
-export async function loadXLayer(mnemonic: string, hideSpam: boolean): Promise<{ address: string; coins: XLayerCoin[]; hidden: number }> {
-  const address = xlayerAddressFromMnemonic(mnemonic);
-  const okb = hexToBig(await rpc("eth_getBalance", [address, "latest"])).toString();
-  const listed = new Set(XLAYER_KNOWN_TOKENS.map((row) => row.address.toLowerCase()));
-  try {
-    const res = await fetch(LIFI_TOKENS_URL);
-    if (res.ok) {
-      const body = await res.json() as { tokens?: Record<string, { address?: string }[]> };
-      for (const row of body.tokens?.["196"] ?? []) if (row.address && isEvmAddress(row.address)) listed.add(row.address.toLowerCase());
-    }
-  } catch { /* known coins still load */ }
-  const prices = await geckoPrices([WOKB, USDT0, ...listed]);
-  const coins: XLayerCoin[] = [{ address: OKB_NATIVE, symbol: OKB_SYMBOL, name: "OKB", decimals: OKB_DECIMALS, balance: okb, native: true, usd: prices[WOKB.toLowerCase()] }];
-  let hidden = 0;
-  for (const item of listed) {
-    try {
-      const meta = await tokenMeta(item);
-      const balance = decodeUint(await call(meta.address, encodeBalanceOf(address))).toString();
-      if (balance === "0" && !knownToken(meta.address)) continue;
-      let usd = prices[meta.address.toLowerCase()];
-      if (!usd && balance !== "0") usd = (await fallbackPrice(meta.address, meta.decimals)) ?? usd;
-      const row = { ...meta, balance, usd };
-      if (hideSpam && hideXlayerSpam({ ...row, verified: !!knownToken(meta.address) })) { hidden += 1; continue; }
-      if (balance !== "0" || knownToken(meta.address)) coins.push(row);
-    } catch { /* skip */ }
-  }
-  return { address, coins, hidden };
-}
-
-async function curveAmount(tokenIn: string, tokenOut: string, amountIn: bigint, recipient: string): Promise<{ amountOut: bigint; curve: string } | null> {
-  const buy = isOkb(tokenIn) && !isOkb(tokenOut);
-  const sell = !isOkb(tokenIn) && isOkb(tokenOut);
-  if (!buy && !sell) return null;
-  const token = buy ? tokenOut : tokenIn;
-  const launch = decodeLaunchedToken(await call(SIZE_LAUNCH_FACTORY, encodeGetLaunchedToken(token)).catch(() => "0x"));
-  if (!launch?.exists || launch.phase !== 0) return null;
-  const curve = checksumAddress(launch.curve);
-  const reserves = await call(curve, selector("getReserves()"));
-  const feeBps = decodeUint(await call(curve, selector("feeBps()")));
-  const taxBps = decodeUint(await call(curve, selector("creatorTaxBps()")));
-  if (buy) {
-    const sellable = decodeUint(await call(curve, selector("sellableTokens()")));
-    const snipe = decodeUint(await call(curve, selector("currentSnipeTaxBps(address)") + padAddress(recipient)).catch(() => "0x" + "0".repeat(64)));
-    const quoted = quoteCurveBuy({ quoteIn: amountIn, quoteReserve: decodeUint(reserves, 0), tokenReserve: decodeUint(reserves, 1), feeBps, taxBps, snipeBps: snipe, sellable });
-    return quoted.tokensOut > 0n ? { amountOut: quoted.tokensOut, curve } : null;
-  }
-  const quoted = quoteCurveSell({ tokensIn: amountIn, quoteReserve: decodeUint(reserves, 0), tokenReserve: decodeUint(reserves, 1), feeBps, taxBps });
-  return quoted.quoteOut > 0n ? { amountOut: quoted.quoteOut, curve } : null;
-}
-
-async function lifiOut(tokenIn: string, tokenOut: string, amountIn: bigint, slippageBps: number): Promise<bigint | null> {
-  const res = await fetch(LIFI_ROUTES_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(lifiRoutesBody(tokenIn, tokenOut, amountIn.toString(), slippageBps)) });
-  if (!res.ok) return null;
-  const route = readLifiRoutes(await res.json());
-  return route ? BigInt(route.toAmount) : null;
-}
-
-export async function quoteXLayer(mnemonic: string, tokenIn: string, tokenOut: string, amountRaw: string, slippageBps: number): Promise<XLayerPhoneQuote> {
-  const amountIn = BigInt(amountRaw);
-  if (amountIn <= 0n) throw new Error("Enter an amount.");
-  const address = xlayerAddressFromMnemonic(mnemonic);
-  const out = isOkb(tokenOut) ? { symbol: OKB_SYMBOL, decimals: 18 } : await tokenMeta(tokenOut);
-  const curve = await curveAmount(tokenIn, tokenOut, amountIn, address).catch(() => null);
-  const remote = await lifiOut(tokenIn, tokenOut, amountIn, slippageBps).catch(() => null);
-  const useCurve = !!curve && (!remote || curve.amountOut >= remote);
-  const amountOut = useCurve ? curve!.amountOut : remote;
-  if (!amountOut) throw new Error("No X Layer route for this pair.");
-  const spotIn = amountIn > 10n ** 15n ? 10n ** 15n : amountIn;
-  const spot = useCurve
-    ? (await curveAmount(tokenIn, tokenOut, spotIn, address))?.amountOut ?? amountOut
-    : (await lifiOut(tokenIn, tokenOut, spotIn, slippageBps).catch(() => null)) ?? amountOut;
-  const executed = Number(amountOut) / Number(amountIn);
-  const spotRate = Number(spot) / Number(spotIn);
-  const impact = spotRate > 0 ? Math.max(0, (1 - executed / spotRate) * 100) : 0;
-  const probe = amountOut > 100n ? amountOut / 100n : amountOut;
-  const sellBack = useCurve ? true : !!(await lifiOut(tokenOut, tokenIn, probe, Math.max(slippageBps, 300)).catch(() => null));
-  const slip = slippageBps || suggestedSlippageBps(impact);
-  let needsApprove = false;
-  if (!isOkb(tokenIn) && useCurve && curve) {
-    const allowance = decodeUint(await call(tokenIn, encodeAllowance(address, curve.curve)).catch(() => "0x" + "0".repeat(64)));
-    needsApprove = allowance < amountIn;
-  } else if (!isOkb(tokenIn)) {
-    needsApprove = true;
-  }
-  return {
-    amountOut: amountOut.toString(),
-    minOut: applySlippage(amountOut, slip).toString(),
-    priceImpactPct: impact.toFixed(2),
-    venue: useCurve ? "Launch curve" : "Best route",
-    route: useCurve ? "curve" : "lifi",
-    curve: curve?.curve,
-    needsApprove,
-    spender: useCurve ? curve?.curve : undefined,
-    warnings: swapWarnings({ priceImpactPct: impact, sellable: sellBack, curve: useCurve }),
-    suggestedSlippageBps: suggestedSlippageBps(impact),
-    sellable: sellBack,
-    tokenOutDecimals: out.decimals,
-    tokenOutSymbol: out.symbol,
-  };
-}
-
-async function sendTx(mnemonic: string, tx: { to: string; value: bigint; data: string }): Promise<string> {
-  const seed = mnemonicToSeed(mnemonic);
-  const key = ethereumPrivateKey(seed, 0);
-  seed.fill(0);
-  const from = addressFromPrivateKey(key);
-  const nonce = hexToBig(await rpc("eth_getTransactionCount", [from, "pending"]));
-  let estimated = 120_000n;
-  try { estimated = hexToBig(await rpc("eth_estimateGas", [{ from, to: tx.to, value: "0x" + tx.value.toString(16), data: tx.data }])); } catch { /* review still needs a fee */ }
-  const block = await rpc("eth_getBlockByNumber", ["latest", false]) as { baseFeePerGas?: string } | null;
-  const fees = quoteFees({
-    estimatedGas: estimated,
-    baseFeePerGas: block?.baseFeePerGas ? hexToBig(block.baseFeePerGas) : null,
-    priorityFeePerGas: 1n,
-    gasPrice: hexToBig(await rpc("eth_gasPrice")),
+export async function readXlayer(walletId: string, added: TokenHit[]): Promise<NetworkRead> {
+  const address = await xlayerAddressOf(walletId);
+  const known = [...XLAYER_COINS.slice(1), ...added.filter((row) => !XLAYER_COINS.some((coin) => coin.mint === row.mint))];
+  const reads = [
+    { method: "eth_getBalance", params: [address, "latest"] },
+    ...known.map((row) => ({ method: "eth_call", params: [{ to: bare(row.mint), data: encodeBalanceOf(address) }, "latest"] })),
+  ];
+  const [amounts, quotes] = await Promise.all([batch(reads), market(known.map((row) => bare(row.mint)))]);
+  const coins: TokenRow[] = [{ mint: OKB, symbol: "OKB", name: "OKB", decimals: 18, amount: BigInt(amounts[0]!).toString() }];
+  known.forEach((row, i) => {
+    const raw = whole(amounts[i + 1] ?? null);
+    if (raw == null || (raw === 0n && !added.some((coin) => coin.mint === row.mint))) return;
+    coins.push({ mint: row.mint, symbol: row.symbol, name: row.name, decimals: row.decimals, amount: raw.toString() });
   });
-  const signed = signTransaction({
-    nonce,
-    to: tx.to,
-    value: tx.value,
-    data: tx.data,
-    gasLimit: fees.gasLimit,
-    ...(fees.eip1559 ? { maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas } : { gasPrice: fees.gasPrice }),
-  }, key);
-  return String(await rpc("eth_sendRawTransaction", [signed.raw]));
+  return { address, coins, ...quotes };
 }
 
-export async function sendXLayer(mnemonic: string, token: string, to: string, amountRaw: string): Promise<string> {
-  if (!isEvmAddress(to)) throw new Error("Enter an X Layer address.");
-  const amount = BigInt(amountRaw);
-  if (isOkb(token)) return sendTx(mnemonic, { to: checksumAddress(to), value: amount, data: "0x" });
-  const { encodeTransfer } = await import("../../../extension/src/shared/xlayer-swap");
-  return sendTx(mnemonic, { to: checksumAddress(token), value: 0n, data: encodeTransfer(to, amount) });
+export async function lookupXlayer(address: string): Promise<TokenHit> {
+  if (!isEvmAddress(address)) throw new Error("That is not an X Layer coin address.");
+  const known = XLAYER_COINS.find((row) => row.mint === idOf(address));
+  if (known) return known;
+  const code = await engine.xlayerRpc("eth_getCode", [address, "latest"]);
+  if (!code || code === "0x") throw new Error("There is no coin at that address on X Layer.");
+  // The engine fills in a guess when a contract does not answer; a guessed decimal place would misstate every amount.
+  const decimals = whole(await engine.xlayerRpc("eth_call", [{ to: address, data: encodeCall("decimals()", []) }, "latest"]).catch(() => null));
+  if (decimals == null || decimals > 36n) throw new Error("There is no coin at that address on X Layer.");
+  const row = await engine.lookupToken(address);
+  return { mint: idOf(address), symbol: row.symbol.slice(0, 16), name: row.name.slice(0, 40), decimals: Number(decimals) };
 }
 
-export async function swapXLayer(mnemonic: string, tokenIn: string, tokenOut: string, amountRaw: string, slippageBps: number, quote: XLayerPhoneQuote): Promise<{ hash: string; approved?: boolean }> {
-  const address = xlayerAddressFromMnemonic(mnemonic);
-  const amount = BigInt(amountRaw);
-  if (quote.needsApprove && quote.route === "curve" && quote.curve) {
-    const hash = await sendTx(mnemonic, { to: checksumAddress(tokenIn), value: 0n, data: encodeApprove(quote.curve, amount) });
-    return { hash, approved: true };
+/** What sits at an address: a wallet, a coin (money sent there is lost) or an app. */
+export async function xlayerRecipient(address: string): Promise<{ block?: string; warn?: string }> {
+  if (XLAYER_KNOWN_TOKENS.some((row) => sameAddress(row.address, address))) return { block: "This is a coin address, not a wallet. Money sent there is lost." };
+  const code = await engine.xlayerRpc("eth_getCode", [address, "latest"]);
+  if (!code || code === "0x") return {};
+  const decimals = await engine.xlayerRpc("eth_call", [{ to: address, data: encodeCall("decimals()", []) }, "latest"]).catch(() => "0x");
+  if (whole(decimals) != null) return { block: "This is a coin address, not a wallet. Money sent there is lost." };
+  return { warn: "This may belong to an app, not a person. Check it before sending." };
+}
+
+const okbOf = async (address: string) => BigInt(await engine.xlayerRpc("eth_getBalance", [address, "latest"]));
+
+/** What a normal send costs, with room for the price of gas to move. */
+export async function xlayerFeeRoom(swap: boolean): Promise<bigint> {
+  const price = BigInt(await engine.xlayerRpc("eth_gasPrice"));
+  return price * (swap ? 900_000n : 120_000n) * 3n;
+}
+
+async function hold(walletId: string, at: Awaited<ReturnType<typeof engineFor>>, holdId: string, address: string, args: { moves: Move[]; warnings?: string[]; record: Omit<SentRecord, "hash" | "walletId" | "at">; next?: NetworkSpend["next"]; quote?: NetworkQuote }): Promise<NetworkSpend> {
+  const drop = onDrop(() => engine.dropHeld(holdId));
+  try {
+    const [run, okb] = await Promise.all([engine.simulateHeld(holdId), okbOf(address)]);
+    if (okb < run.value + run.feeWei) throw new Error("insufficient funds");
+    stillOpen(at);
+    return {
+      holdId, network: "xlayer", single: true,
+      preview: { lines: [], signatures: [], feePayer: address },
+      signPreview: networkPreview({ moves: args.moves, fee: feeText(run.feeWei, "OKB"), warnings: args.warnings }),
+      send: async () => {
+        stillOpen(at);
+        const hash = await engine.sendHeld(holdId);
+        drop();
+        await RECORDS.remember({ ...args.record, hash, walletId, at: Date.now() }).catch(() => undefined);
+        return hash;
+      },
+      ...(args.next ? { next: args.next } : {}),
+      ...(args.quote ? { quote: args.quote } : {}),
+    };
+  } catch (err) {
+    drop();
+    engine.dropHeld(holdId);
+    throw err;
   }
-  if (quote.route === "curve" && quote.curve) {
-    if (isOkb(tokenIn)) return { hash: await sendTx(mnemonic, { to: quote.curve, value: amount, data: encodeCurveBuy(amount, BigInt(quote.minOut), address) }) };
-    return { hash: await sendTx(mnemonic, { to: quote.curve, value: 0n, data: encodeCurveSell(amount, BigInt(quote.minOut), address) }) };
-  }
-  const res = await fetch(lifiQuoteUrl(tokenIn, tokenOut, amountRaw, address, slippageBps));
-  const built = res.ok ? readLifiQuote(await res.json()) : null;
-  if (!built) throw new Error("The route could not be built. Refresh the quote.");
-  if (!isOkb(tokenIn)) {
-    const allowance = decodeUint(await call(tokenIn, encodeAllowance(address, built.approvalAddress)).catch(() => "0x" + "0".repeat(64)));
-    if (allowance < amount) {
-      const hash = await sendTx(mnemonic, { to: checksumAddress(tokenIn), value: 0n, data: encodeApprove(built.approvalAddress, amount) });
-      return { hash, approved: true };
-    }
-  }
-  return { hash: await sendTx(mnemonic, { to: built.to, value: hexToBig(built.value), data: built.data }) };
 }
 
-export async function xlayerFeePreview(mnemonic: string): Promise<string> {
-  const address = xlayerAddressFromMnemonic(mnemonic);
-  const block = await rpc("eth_getBlockByNumber", ["latest", false]) as { baseFeePerGas?: string } | null;
-  const fees = quoteFees({ estimatedGas: 21_000n, baseFeePerGas: block?.baseFeePerGas ? hexToBig(block.baseFeePerGas) : null, priorityFeePerGas: 1n, gasPrice: hexToBig(await rpc("eth_gasPrice")) });
-  void address;
-  return formatOkb(fees.feeWei);
+export async function prepareXlayerSend(walletId: string, coin: TokenRow, to: string, raw: bigint): Promise<NetworkSpend> {
+  const at = await engineFor(walletId);
+  const review = await engine.prepareSend(at.index, walletId, contractOf(coin.mint), to, raw.toString());
+  return hold(walletId, at, review.holdId, review.address, {
+    moves: [{ ...coin, raw, direction: "out" }],
+    record: { title: `Sent ${formatToken(raw, coin.decimals)} ${coin.symbol}`, detail: `To ${to}`, mint: coin.mint },
+  });
 }
 
-export { OKB_NATIVE };
+export async function quoteXlayer(walletId: string, from: TokenHit, into: TokenHit, raw: bigint, slippageBps: number): Promise<NetworkQuote> {
+  const at = await engineFor(walletId);
+  const quote = await engine.quoteSwap(walletId, at.index, contractOf(from.mint), contractOf(into.mint), raw.toString(), slippageBps);
+  return shown(quote);
+}
+
+const shown = (quote: EngineQuote): NetworkQuote => ({
+  network: "xlayer", outAmount: quote.amountOut, otherAmountThreshold: quote.minOut,
+  // The engine gives percent; the screen, like Jupiter, takes a fraction.
+  priceImpactPct: String(Number(quote.priceImpactPct) / 100), route: quote.venue, fee: "Free", ref: quote,
+});
+
+export async function prepareXlayerSwap(walletId: string, from: TokenHit, into: TokenHit, raw: bigint, slippageBps: number, quote: NetworkQuote): Promise<NetworkSpend> {
+  const at = await engineFor(walletId);
+  const known = quote.ref as EngineQuote;
+  const review = await engine.prepareSwap(at.index, walletId, contractOf(from.mint), contractOf(into.mint), raw.toString(), slippageBps, known);
+  const built = review.quote ? shown(review.quote) : quote;
+  const approve = review.lines.some((line) => line.value === "Approve the swap");
+  if (approve) {
+    return hold(walletId, at, review.holdId, review.address, {
+      moves: [],
+      record: { title: "Allowed a swap", detail: `${formatToken(raw, from.decimals)} ${from.symbol}`, mint: from.mint },
+      quote: built,
+      next: async (hash) => { await landed(hash); return prepareXlayerSwap(walletId, from, into, raw, slippageBps, built); },
+    });
+  }
+  return hold(walletId, at, review.holdId, review.address, {
+    moves: [{ ...from, raw, direction: "out" }, { ...into, raw: BigInt(built.outAmount), direction: "in" }],
+    quote: built,
+    record: { title: `Swapped ${formatToken(raw, from.decimals)} ${from.symbol}`, detail: `For ${into.symbol}`, mint: from.mint },
+  });
+}
+
+async function landed(hash: string) {
+  for (let i = 0; i < 40; i++) {
+    const { status } = await engine.txStatus(hash).catch(() => ({ status: "pending" as const }));
+    if (status === "failed") throw new Error("X Layer did not accept this.");
+    if (status === "confirmed") return;
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+  }
+  throw new Error("X Layer is slow right now. Wait a minute and try the swap again.");
+}
+
+/** What this phone sent. X Layer's public nodes cannot search for money coming in, so that is not listed. */
+const RECORDS = sentRecords("xlayer", "phoneXlayerSent", async (hash) => (await engine.txStatus(hash)).status);
+export const xlayerActivity = RECORDS.activity;
+export const forgetXlayer = RECORDS.forget;

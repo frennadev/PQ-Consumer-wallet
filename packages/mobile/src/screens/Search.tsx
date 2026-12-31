@@ -31,7 +31,7 @@ export function Search({ onClose, onToken, onMarket, onApp }: { onClose: () => v
     const timer = setTimeout(() => { void searchMarket(needle).then((next) => { if (live) setRows(next.slice(0, 12)); }).catch(() => { if (live) setRows([]); }); }, 220);
     return () => { live = false; clearTimeout(timer); };
   }, [needle]);
-  const mine = (session.overview?.tokens ?? []).filter((row) => !low || row.symbol.toLowerCase().includes(low) || row.name.toLowerCase().includes(low)).slice(0, 5);
+  const mine = session.coins.filter((row) => !low || row.symbol.toLowerCase().includes(low) || row.name.toLowerCase().includes(low)).slice(0, 5);
   const apps = filterDapps(needle, "All").slice(0, needle ? 4 : 5);
   const site = needle.includes(".") ? normalizeDappUrl(needle) : null;
   // An app you typed the name of comes before the many coins that share it.

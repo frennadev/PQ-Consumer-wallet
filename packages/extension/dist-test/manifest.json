@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "AetherBase",
+  "short_name": "AetherBase",
+  "version": "0.2.1",
+  "description": "The post-quantum wallet for Starknet. Protect your crypto from quantum computers. Same address, same funds, nothing to move.",
+  "minimum_chrome_version": "116",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AetherBase"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "activeTab",
+    "favicon"
+  ],
+  "host_permissions": [
+    "https://api.zan.top/*",
+    "https://starknet-rpc.publicnode.com/*",
+    "https://solana-rpc.publicnode.com/*",
+    "https://api.devnet.solana.com/*",
+    "https://lite-api.jup.ag/*",
+    "https://aether-relayer.onrender.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "inpage.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxCnXI40VuiWsDHIuDeCoSR6REMdOp0uejMuungfXOlVe2nKQExfNMnONL+B1iDHGjEyorlp+X5E1yZ7m1TYzSkjXWtXjn+hPRipzUry2Jd9o6B+jpIK32FkGk7//81BMD4WUIsbLQsCN5dvGmnKwVMjeoEx+CCpvodmgFNf11qPsJDjN8vLW0JD0dTKexxVQWLXpuMpH5CfUYjlr7z1+34HDvJx6YS9jtI8ikaCCwJL+V86Rt99Cgp4KErfZeflGROVdOqBT3f7l93GJ+PU7OF/w+/mlUPFVxNBRxTrdD0rCf0ARuFiObXOOc7Bonw9PDnbV4okanMnV5BmcgitrRQIDAQAB"
+}

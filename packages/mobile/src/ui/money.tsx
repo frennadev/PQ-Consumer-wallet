@@ -2,6 +2,7 @@ import { useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeInDown, useAnimatedStyle, useSharedValue, withSequence, withTiming } from "react-native-reanimated";
 import { useEffect, type ReactNode } from "react";
+import { infoOf, networkOf } from "../chain/networks";
 import { WSOL } from "../../../extension/src/shared/solana-net";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
 import { formatUsd } from "../amount";
@@ -69,7 +70,7 @@ export function TokenButton({ symbol, mint, logo, onPress, note, wide }: { symbo
 export interface CoinLike { mint: string; symbol: string; name?: string; decimals: number; amount?: string; logo?: string }
 
 /** A coin in a list. What it is worth comes first; how many comes second. */
-export function CoinRow({ token, prices, changes, logo, hidden, onPress, right, last, action }: { token: CoinLike; prices: Record<string, number>; changes?: Record<string, number>; logo?: string; hidden?: boolean; onPress: () => void; right?: ReactNode; last?: boolean; action?: string }) {
+export function CoinRow({ token, prices, changes, logo, hidden, onPress, right, last, action, chain }: { token: CoinLike; chain?: boolean; prices: Record<string, number>; changes?: Record<string, number>; logo?: string; hidden?: boolean; onPress: () => void; right?: ReactNode; last?: boolean; action?: string }) {
   const price = usdPriceFor(token.mint, prices);
   const change = changes ? change24hFor(token.mint, changes) : null;
   const held = token.amount != null;
@@ -77,8 +78,8 @@ export function CoinRow({ token, prices, changes, logo, hidden, onPress, right, 
   const worth = price == null ? null : (Number(raw) / 10 ** token.decimals) * price;
   const count = `${formatToken(raw, token.decimals)} ${token.symbol}`;
   return (
-    <Press onPress={onPress} scale={0.985} label={`${action ?? ""}${token.name ?? token.symbol}. ${hidden || !held ? "" : `${worth == null ? "" : formatUsd(worth)}, ${count}`}`} style={{ minHeight: 74, flexDirection: "row", alignItems: "center", gap: 14, borderBottomWidth: last ? 0 : 1, borderBottomColor: colors.line }}>
-      <TokenMark symbol={token.symbol} mint={token.mint === "SOL" ? WSOL : token.mint} logo={token.logo ?? logo} size={44} />
+    <Press onPress={onPress} scale={0.985} label={`${action ?? ""}${token.name ?? token.symbol}${networkOf(token.mint) === "solana" ? "" : ` on ${infoOf(networkOf(token.mint)).label}`}. ${hidden || !held ? "" : `${worth == null ? "" : formatUsd(worth)}, ${count}`}`} style={{ minHeight: 74, flexDirection: "row", alignItems: "center", gap: 14, borderBottomWidth: last ? 0 : 1, borderBottomColor: colors.line }}>
+      <TokenMark symbol={token.symbol} mint={token.mint === "SOL" ? WSOL : token.mint} logo={token.logo ?? logo} size={44} chain={chain} />
       <View style={{ flex: 1, gap: 3 }}>
         <T v="row" numberOfLines={1}>{token.name || token.symbol}</T>
         <View style={{ flexDirection: "row", gap: 8 }}>

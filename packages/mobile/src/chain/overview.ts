@@ -11,6 +11,7 @@ import {
 } from "../../../extension/src/shared/solana-vault";
 import { rentExemptLamports } from "../../../extension/src/shared/solana-swap";
 import { clusterMeta } from "./config";
+import { networkOf } from "./networks";
 import { base64ToBytes, rpc } from "./rpc";
 import { nameFor, solRow, symbolFor, type TokenRow } from "./tokens";
 
@@ -114,7 +115,7 @@ export async function pricesFor(mints: string[]): Promise<Record<string, number>
 }
 
 export async function marketQuotes(mints: string[]): Promise<{ prices: Record<string, number>; changes: Record<string, number> }> {
-  const ids = [...new Set(mints.filter(Boolean))];
+  const ids = [...new Set(mints.filter((mint) => mint && networkOf(mint) === "solana"))];
   if (!ids.length) return { prices: {}, changes: {} };
   try {
     const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids.map(encodeURIComponent).join(",")}`, {
@@ -137,7 +138,7 @@ export async function marketQuotes(mints: string[]): Promise<{ prices: Record<st
 }
 
 export function portfolioDelta(
-  overview: Overview,
+  overview: Partial<Overview> & Pick<Overview, "tokens">,
   prices: Record<string, number>,
   changes: Record<string, number>,
 ): { usd: number; pct: number } | null {
