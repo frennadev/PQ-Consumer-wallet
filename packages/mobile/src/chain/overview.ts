@@ -71,7 +71,7 @@ export async function vaultOverview(address: string): Promise<Overview> {
       base.exists = true;
       const vault = b58decode(address);
       const purse = b58encode(findPursePda(vault).address);
-      const purseLamports = await lamportsOf(purse).catch(() => 0n);
+      const purseLamports = await lamportsOf(purse);
       const vaultLamports = BigInt(info.value.lamports);
       const raw = base64ToBytes(info.value.data[0] ?? "");
       let vaultRent = BigInt(VAULT_RENT);

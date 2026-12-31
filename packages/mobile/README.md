@@ -39,3 +39,7 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Or run `npx expo run:android` from `packages/mobile` with an emulator already open.
+
+`expo start` rewrites `tsconfig.json`. Set `EXPO_NO_TYPESCRIPT_SETUP=1` to leave it alone.
+
+How the app should look and move is in [DESIGN.md](DESIGN.md).

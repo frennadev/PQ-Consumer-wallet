@@ -74,3 +74,35 @@ export function formatUsdParts(value: number | null | undefined): { whole: strin
   if (dot < 0) return { whole: text, frac: "" };
   return { whole: text.slice(0, dot), frac: text.slice(dot) };
 }
+
+/** Dollars typed on the keypad, as token text the send and swap builders accept. Rounds down, so it never exceeds what was typed. */
+export function tokensForUsd(usd: string, price: number | null, decimals: number): string {
+  const value = Number(usd);
+  if (!usd || !Number.isFinite(value) || value <= 0 || price == null || !(price > 0)) return "";
+  const places = Math.min(decimals, 9);
+  const units = value / price;
+  if (!Number.isFinite(units) || units >= 1e15) return "";
+  const text = (Math.floor(units * 10 ** places) / 10 ** places).toFixed(places);
+  return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+}
+
+/** How much of a balance an amount is, 0..100, for the share slider. */
+export function shareOf(raw: bigint | null, max: bigint): number {
+  if (raw == null || raw <= 0n || max <= 0n) return 0;
+  return raw >= max ? 100 : Number((raw * 100n) / max);
+}
+
+/** Pulls an address or .sol name out of a scanned code: plain, `solana:` pay links, or with a query. */
+export function addressFromCode(data: string): string {
+  const text = data.trim();
+  return (text.replace(/^solana:(\/\/)?/i, "").split("?")[0] ?? text).trim();
+}
+
+/** An ordinary wallet pays its own way: the network fee, and the deposits on the two coin accounts a swap may open. */
+const SWAP_RESERVE = 5_000_000n;
+
+/** The most that can go into a swap. A vault's SOL balance already leaves out what it must keep. */
+export function swapRoom(balance: bigint, paysOwnFee: boolean): bigint {
+  if (!paysOwnFee) return balance;
+  return balance > SWAP_RESERVE ? balance - SWAP_RESERVE : 0n;
+}

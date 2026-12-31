@@ -1,134 +1,128 @@
-import { useMemo, useRef, useState } from "react";
-import { PanResponder, StyleSheet, Text, View } from "react-native";
-import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop } from "react-native-svg";
-import { colors } from "../theme";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { View } from "react-native";
+import { Canvas, Circle, Group, LinearGradient, Path, Skia, vec } from "@shopify/react-native-skia";
+import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import Animated, { FadeIn, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withTiming } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import type { ChartPoint } from "../chain/token-meta";
 import { formatUsd } from "../amount";
-import { ShimmerBar } from "./motion";
 import { COPY } from "../copy";
+import { colors } from "../theme";
+import { haptic } from "./haptics";
+import { Bone, ease, moves } from "./motion";
+import { T } from "./text";
 
-const H = 168;
-const PAD_Y = 16;
+const N = 90;
+const H = 200;
+const TOP = 22;
+const LOW = 26;
 
-function pathFor(points: { x: number; y: number }[], close: boolean, width: number): string {
-  if (!points.length) return "";
-  const line = points.map((pt, i) => `${i === 0 ? "M" : "L"}${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(" ");
-  if (!close) return line;
-  return `${line} L${width.toFixed(1)} ${H} L0 ${H} Z`;
+/** Same number of points for every range, so one range can melt into the next. */
+export function resample(points: ChartPoint[], n = N): number[] {
+  if (points.length < 2) return [];
+  const prices = points.map((row) => row.p);
+  const min = Math.min(...prices), span = Math.max(...prices) - min;
+  return Array.from({ length: n }, (_, i) => {
+    const at = (i / (n - 1)) * (prices.length - 1), lo = Math.floor(at), hi = Math.min(prices.length - 1, lo + 1);
+    const p = prices[lo]! + (prices[hi]! - prices[lo]!) * (at - lo);
+    return span > 0 ? (p - min) / span : 0.5;
+  });
 }
 
-export function PriceChart({
-  points,
-  loading,
-  onScrub,
-}: {
-  points: ChartPoint[] | null;
-  loading: boolean;
-  onScrub: (point: ChartPoint | null) => void;
-}) {
-  const [width, setWidth] = useState(320);
-  const [scrub, setScrub] = useState<number | null>(null);
-  const widthRef = useRef(320);
-  const pointsRef = useRef(points);
-  const onScrubRef = useRef(onScrub);
-  pointsRef.current = points;
-  onScrubRef.current = onScrub;
+export function PriceChart({ points, loading, onScrub }: { points: ChartPoint[] | null; loading: boolean; onScrub: (point: ChartPoint | null) => void }) {
+  const [width, setWidth] = useState(0);
+  const flat = useMemo(() => Array.from({ length: N }, () => 0.5), []);
+  const from = useSharedValue<number[]>(flat);
+  const to = useSharedValue<number[]>(flat);
+  const t = useSharedValue(1);
+  const finger = useSharedValue(-1);
+  const shown = useSharedValue(0);
+  const latest = useRef({ points, onScrub });
+  latest.current = { points, onScrub };
 
-  const mapped = useMemo(() => {
-    if (!points || points.length < 2) return null;
-    const min = Math.min(...points.map((row) => row.p));
-    const max = Math.max(...points.map((row) => row.p));
-    const span = max - min || 1;
-    const coords = points.map((row, i) => ({
-      x: (i / (points.length - 1)) * width,
-      y: PAD_Y + (1 - (row.p - min) / span) * (H - PAD_Y * 2),
-      row,
-    }));
-    return { min, max, coords };
-  }, [points, width]);
+  useEffect(() => {
+    if (!points || points.length < 2) return;
+    const f = from.value, g = to.value, k = t.value;
+    from.value = f.map((v, i) => v + (g[i]! - v) * k);
+    to.value = resample(points);
+    t.value = 0;
+    t.value = withTiming(1, { duration: 620, easing: ease });
+    shown.value = withTiming(1, { duration: 300 });
+  }, [points, from, to, t, shown]);
 
-  const pick = (x: number) => {
-    const series = pointsRef.current;
-    if (!series?.length) return;
-    const ratio = Math.max(0, Math.min(1, x / Math.max(widthRef.current, 1)));
-    const index = Math.round(ratio * (series.length - 1));
-    setScrub(index);
-    onScrubRef.current(series[index] ?? null);
+  // Read the shared values here, not in a helper: Reanimated only follows the ones it sees in the worklet itself.
+  const ys = useDerivedValue(() => {
+    const a = from.value, b = to.value, k = t.value;
+    return a.map((v, i) => TOP + (1 - (v + (b[i]! - v) * k)) * (H - TOP - LOW));
+  });
+  const line = useDerivedValue(() => {
+    const b = Skia.PathBuilder.Make();
+    const dx = Math.max(1, width - 10) / (N - 1);
+    const y = ys.value;
+    b.moveTo(0, y[0]!);
+    for (let i = 1; i < N; i++) { const x0 = (i - 1) * dx, x1 = i * dx, y0 = y[i - 1]!, y1 = y[i]!; b.cubicTo((x0 + x1) / 2, y0, (x0 + x1) / 2, y1, x1, y1); }
+    return b.detach();
+  });
+  const area = useDerivedValue(() => {
+    const b = Skia.PathBuilder.Make();
+    b.addPath(line.value);
+    b.lineTo(Math.max(1, width - 10), H);
+    b.lineTo(0, H);
+    b.close();
+    return b.detach();
+  });
+  const at = useDerivedValue(() => (finger.value < 0 ? N - 1 : Math.round(Math.max(0, Math.min(1, finger.value / Math.max(1, width - 10))) * (N - 1))));
+  const cx = useDerivedValue(() => at.value * (Math.max(1, width - 10) / (N - 1)));
+  const cy = useDerivedValue(() => ys.value[at.value]!);
+  const rule = useDerivedValue(() => { const b = Skia.PathBuilder.Make(); b.moveTo(cx.value, 4); b.lineTo(cx.value, H - 4); return b.detach(); });
+  const ruleOn = useDerivedValue(() => (finger.value < 0 ? 0 : 0.5));
+  const rest = useDerivedValue(() => (finger.value < 0 ? 0 : 0.62));
+  const clip = useDerivedValue(() => Skia.XYWHRect(cx.value, 0, Math.max(0, width - cx.value), H));
+
+  const report = (index: number) => {
+    const series = latest.current.points;
+    if (index < 0 || !series?.length) return latest.current.onScrub(null);
+    haptic.tick();
+    latest.current.onScrub(series[Math.round((index / (N - 1)) * (series.length - 1))] ?? null);
   };
-
-  const pan = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: (evt) => pick(evt.nativeEvent.locationX),
-      onPanResponderMove: (evt) => pick(evt.nativeEvent.locationX),
-      onPanResponderRelease: () => {
-        setScrub(null);
-        onScrubRef.current(null);
-      },
-      onPanResponderTerminate: () => {
-        setScrub(null);
-        onScrubRef.current(null);
-      },
-    }),
-  ).current;
-
-  if (loading || points == null) {
-    return (
-      <View style={styles.wrap}>
-        <ShimmerBar height={14} />
-        <View style={{ height: 10 }} />
-        <ShimmerBar height={H - 24} />
-      </View>
-    );
-  }
-  if (!mapped) {
-    return (
-      <View style={[styles.wrap, styles.empty]}>
-        <Text style={styles.note}>{COPY.chartUnavailable}</Text>
-      </View>
-    );
-  }
-
-  const active = scrub != null ? mapped.coords[scrub] : null;
+  useAnimatedReaction(() => (finger.value < 0 ? -1 : at.value), (now, before) => { if (before != null && now !== before) scheduleOnRN(report, now); });
+  const pan = usePanGesture({
+    activeOffsetX: [-6, 6],
+    failOffsetY: [-14, 14],
+    onActivate: (e) => { finger.value = Math.max(0, e.x); },
+    onUpdate: (e) => { finger.value = Math.max(0, e.x); },
+    onFinalize: () => { finger.value = -1; },
+  });
+  const fade = useAnimatedStyle(() => ({ opacity: shown.value * (loading ? 0.4 : 1) }));
+  const prices = points?.map((row) => row.p) ?? [];
+  const top = prices.length > 1 ? formatUsd(Math.max(...prices)) : "";
+  const low = prices.length > 1 ? formatUsd(Math.min(...prices)) : "";
+  const none = !loading && (!points || points.length < 2);
 
   return (
-    <View
-      style={styles.wrap}
-      onLayout={(e) => {
-        const next = Math.max(240, Math.round(e.nativeEvent.layout.width));
-        widthRef.current = next;
-        setWidth(next);
-      }}
-      {...pan.panHandlers}
-    >
-      <Text style={styles.max}>{formatUsd(mapped.max)}</Text>
-      <Svg width={width} height={H}>
-        <Defs>
-          <LinearGradient id="area" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor="#8B7CFF" stopOpacity="0.38" />
-            <Stop offset="1" stopColor="#8B7CFF" stopOpacity="0.02" />
-          </LinearGradient>
-        </Defs>
-        <Path d={pathFor(mapped.coords, true, width)} fill="url(#area)" />
-        <Path d={pathFor(mapped.coords, false, width)} stroke="#A78BFA" strokeWidth="2.2" fill="none" />
-        {active ? (
-          <>
-            <Line x1={active.x} y1={8} x2={active.x} y2={H - 4} stroke="#C4B3FF" strokeWidth="1" />
-            <Circle cx={active.x} cy={active.y} r="7" fill="rgba(139,124,255,0.28)" />
-            <Circle cx={active.x} cy={active.y} r="3.4" fill="#F2F3F5" />
-          </>
-        ) : null}
-      </Svg>
-      <Text style={styles.min}>{formatUsd(mapped.min)}</Text>
+    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ height: H }}>
+      {none ? <Animated.View entering={moves(FadeIn)} style={{ flex: 1, alignItems: "center", justifyContent: "center" }}><T v="small">{COPY.chartUnavailable}</T></Animated.View> : null}
+      {!points && loading ? <View style={{ flex: 1, justifyContent: "center" }}><Bone w="100%" h={3} /></View> : null}
+      {width > 0 && !none ? (
+        <GestureDetector gesture={pan}>
+          <Animated.View accessible accessibilityLabel={prices.length ? `Price chart. Low ${formatUsd(Math.min(...prices))}, high ${formatUsd(Math.max(...prices))}` : "Price chart"} style={[{ position: "absolute", left: 0, top: 0, width, height: H }, fade]}>
+            <Canvas style={{ width, height: H }}>
+              <Path path={area}><LinearGradient start={vec(0, TOP)} end={vec(0, H)} colors={["rgba(242,243,245,0.16)", "rgba(242,243,245,0)"]} /></Path>
+              <Path path={line} style="stroke" strokeWidth={2.4} strokeJoin="round" strokeCap="round" color={colors.text} />
+              <Group clip={clip} opacity={rest}><Path path={area} color={colors.ground} /><Path path={line} style="stroke" strokeWidth={4} color={colors.ground} /></Group>
+              <Path path={rule} style="stroke" strokeWidth={1} color={colors.muted} opacity={ruleOn} />
+              <Circle cx={cx} cy={cy} r={9} color="rgba(242,243,245,0.2)" />
+              <Circle cx={cx} cy={cy} r={4.5} color="#ffffff" />
+            </Canvas>
+          </Animated.View>
+        </GestureDetector>
+      ) : null}
+      {prices.length > 1 ? (
+        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, justifyContent: "space-between" }}>
+          <T v="small" c={colors.subtle}>{top}</T>
+          <T v="small" c={colors.subtle}>{low === top ? "" : low}</T>
+        </View>
+      ) : null}
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  wrap: { minHeight: H + 28, justifyContent: "center" },
-  empty: { alignItems: "center" },
-  note: { color: colors.muted, fontSize: 13 },
-  max: { color: colors.subtle, fontSize: 11, marginBottom: 4 },
-  min: { color: colors.subtle, fontSize: 11, marginTop: 4, alignSelf: "flex-end" },
-});

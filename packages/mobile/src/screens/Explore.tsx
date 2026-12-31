@@ -1,45 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, Share, TextInput, View } from "react-native";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { COPY } from "../copy";
+import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import type { SignPreviewJson } from "../../../extension/src/shared/solana-preview";
 import { shortAddress } from "../amount";
-import { bytesToBase64 } from "../chain/rpc";
 import { prepareImportedDapp, prepareVaultDapp, signDappMessage, submitDappHold } from "../chain/dapp";
-import {
-  DAPP_CATEGORIES,
-  dappForUrl,
-  domainOf,
-  filterDapps,
-  isHttps,
-  normalizeDappUrl,
-  normalizeOrigin,
-  originOf,
-  shortPlaceTitle,
-  type CuratedDapp,
-  type DappFilter,
-} from "../dapp/catalog";
-import { grantSite, hasSiteGrant, revokeSite } from "../storage/prefs";
-import { listBookmarks, listHistory, rememberVisit, toggleBookmark, type BrowserPlace } from "../storage/browser";
-import { secureStore } from "../storage/secure";
+import { bytesToBase64 } from "../chain/rpc";
+import { COPY } from "../copy";
+import { DAPP_CATEGORIES, dappForUrl, domainOf, filterDapps, isHttps, normalizeDappUrl, normalizeOrigin, originOf, shortPlaceTitle, type CuratedDapp, type DappFilter } from "../dapp/catalog";
 import { injectedProvider } from "../dapp/inject";
 import { useSession } from "../state/session";
-import { colors, dockPad, radius } from "../theme";
-import { ErrorText, PrimaryButton } from "../ui/primitives";
+import { listBookmarks, listHistory, rememberVisit, toggleBookmark, type BrowserPlace } from "../storage/browser";
+import { grantSite, hasSiteGrant, revokeSite } from "../storage/prefs";
+import { secureStore } from "../storage/secure";
+import { colors, dockPad, gutter, radius, type } from "../theme";
+import { Art, Bead } from "../ui/glass";
+import { haptic } from "../ui/haptics";
+import { Icon } from "../ui/icons";
+import { Press, Rise, moves } from "../ui/motion";
+import { Sheet, SheetScroll, useBack } from "../ui/overlay";
+import { Pager } from "../ui/Pager";
+import { Button, Chip, Field, Notice, Row } from "../ui/primitives";
 import { SignPreviewCard } from "../ui/SignPreview";
-import {
-  BackIcon,
-  ForwardIcon,
-  LockIcon,
-  ReloadIcon,
-  ShareIcon,
-  ShieldIcon,
-  StarIcon,
-  StopIcon,
-} from "../ui/icons";
-
-import { AnimatedBottomSheet, FadeSlideIn, LatticeHeroBackdrop, SpringPressable } from "../ui/motion";
-import type { SignPreviewJson } from "../../../extension/src/shared/solana-preview";
+import { SiteMark } from "../ui/SiteMark";
+import { SlideToSign } from "../ui/SlideToSign";
+import { T } from "../ui/text";
 
 type Approval =
   | { kind: "connect"; origin: string; id: string; tabId: string }
@@ -57,22 +43,12 @@ interface BrowserTab {
   progress: number;
 }
 
-function DappMark({ dapp }: { dapp: CuratedDapp }) {
-  const [failed, setFailed] = useState(false);
-  if (!failed && dapp.icon) {
-    return (
-      <Image
-        source={{ uri: dapp.icon }}
-        style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  return (
-    <View style={[styles.dappMark, { backgroundColor: `${dapp.tint}22`, borderColor: `${dapp.tint}66` }]}>
-      <Text style={[styles.dappMarkText, { color: dapp.tint }]}>{dapp.mark}</Text>
-    </View>
-  );
+function DappList({ rows, onOpen }: { rows: CuratedDapp[]; onOpen: (url: string, title?: string) => void }) {
+  return rows.map((dapp, i) => (
+    <Rise key={dapp.url} index={i + 1}>
+      <Row title={dapp.name} sub={dapp.blurb} lead={<SiteMark url={dapp.url} name={dapp.name} size={50} />} last={i === rows.length - 1} onPress={() => onOpen(dapp.url, dapp.name)} />
+    </Rise>
+  ));
 }
 
 function newTabId(): string {
@@ -94,7 +70,7 @@ function fromUnknown(value: unknown): string {
   throw new Error("transaction is missing");
 }
 
-export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean) => void }) {
+export function Explore({ visible, request, onBrowserChange }: { visible: boolean; request?: { url: string; title?: string; n: number }; onBrowserChange?: (open: boolean) => void }) {
   const session = useSession();
   const insets = useSafeAreaInsets();
   const webs = useRef<Record<string, WebView<object> | null>>({});
@@ -104,6 +80,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const [freshTab, setFreshTab] = useState(false);
   const [hubQuery, setHubQuery] = useState("");
   const [category, setCategory] = useState<DappFilter>("All");
+  const at = useSharedValue(0);
   const [bookmarks, setBookmarks] = useState<BrowserPlace[]>([]);
   const [history, setHistory] = useState<BrowserPlace[]>([]);
   const [tabSheet, setTabSheet] = useState(false);
@@ -113,14 +90,14 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const [busy, setBusy] = useState(false);
   const [connected, setConnected] = useState(false);
   const [urlFocused, setUrlFocused] = useState(false);
-  const progressAnim = useRef(new Animated.Value(0)).current;
+  const progress = useSharedValue(0);
+  const loadBar = useAnimatedStyle(() => ({ width: `${progress.value * 100}%` }));
   const tabsRef = useRef<BrowserTab[]>([]);
   tabsRef.current = tabs;
   const address = session.wallet?.address ?? null;
   const injected = useMemo(() => injectedProvider(null), []);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const browsing = !!active && !hubOpen;
-  const openTabs = tabs;
   const shownDapps = filterDapps(hubQuery, category);
 
   useEffect(() => {
@@ -155,8 +132,8 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   }, [active?.url, hubOpen, session.wallet, session.sites]);
 
   useEffect(() => {
-    Animated.timing(progressAnim, { toValue: active?.progress ?? 0, duration: 160, useNativeDriver: false }).start();
-  }, [active?.progress, progressAnim]);
+    progress.value = withTiming(active?.progress ?? 0, { duration: 180 });
+  }, [active?.progress, progress]);
 
   const patchTab = (id: string, patch: Partial<BrowserTab>) => {
     setTabs((cur) => cur.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
@@ -222,8 +199,10 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const onMessage = async (tabId: string, event: WebViewMessageEvent) => {
     const tab = tabsRef.current.find((row) => row.id === tabId);
     const pageUrl = tab?.url || event.nativeEvent.url || "";
+    let asked = "";
     try {
       const msg = JSON.parse(event.nativeEvent.data) as { id: string; method: string; params: Record<string, unknown> };
+      asked = msg.id;
       const origin = normalizeOrigin(pageUrl) || originOf(pageUrl);
       if (msg.method === "connect" || msg.method === "standard:connect") {
         if (session.wallet && origin && (await hasSiteGrant(secureStore, origin, session.wallet.id))) {
@@ -283,7 +262,10 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
         tabId,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setError(message);
+      // Answer the page too, or it waits on this request for ever.
+      if (asked) reply(tabId, asked, false, message);
     }
   };
 
@@ -320,6 +302,7 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   const reject = () => {
     if (approval) reply(approval.tabId, approval.id, false, "Rejected");
     setApproval(null);
+    setError("");
   };
 
   const submitDraft = () => {
@@ -329,147 +312,99 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
   };
 
   const bookmarked = !!active && bookmarks.some((row) => row.url === active.url);
-
-  const PlaceStrip = ({ label, rows }: { label: string; rows: BrowserPlace[] }) => {
-    if (!rows.length) return null;
-    return (
-      <View style={{ marginBottom: 14 }}>
-        <Text style={styles.section}>{label.toUpperCase()}</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-          {rows.map((row) => (
-            <SpringPressable key={`${label}-${row.url}`} onPress={() => openUrl(row.url, row.title)} style={styles.place}>
-              <Text style={styles.placeTitle} numberOfLines={1}>{shortPlaceTitle(row.title, row.url)}</Text>
-              <Text style={styles.placeHost} numberOfLines={1}>{domainOf(row.url)}</Text>
-            </SpringPressable>
-          ))}
-        </ScrollView>
-      </View>
-    );
+  const goBack = () => {
+    if (active?.canGoBack) webs.current[active.id]?.goBack();
+    else setHubOpen(true);
   };
+  useBack(visible && browsing, goBack);
+
+  const wanted = useRef(0);
+  useEffect(() => {
+    if (!request || request.n === wanted.current) return;
+    wanted.current = request.n;
+    openUrl(request.url, request.title);
+  }, [request]);
+
+  const typedUrl = normalizeDappUrl(hubQuery);
+  const places = [...bookmarks, ...history.filter((row) => !bookmarks.some((mark) => domainOf(mark.url) === domainOf(row.url)))]
+    .filter((row, i, all) => all.findIndex((other) => domainOf(other.url) === domainOf(row.url)) === i).slice(0, 8);
 
   return (
-    <View style={[styles.wrap, { paddingBottom: browsing ? Math.max(insets.bottom, 8) : dockPad }]}>
+    <View style={{ flex: 1, backgroundColor: colors.ground, paddingTop: insets.top + (browsing ? 4 : 10) }}>
       {browsing && active ? (
-        <>
-          <View style={styles.chrome}>
-            <SpringPressable
-              onPress={() => {
-                if (active.canGoBack) webs.current[active.id]?.goBack();
-                else setHubOpen(true);
-              }}
-              style={styles.iconBtn}
-            >
-              <BackIcon />
-            </SpringPressable>
-            <View style={styles.urlWrap}>
-              {isHttps(active.url) ? <LockIcon size={14} color={colors.success} /> : null}
+        <View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, height: 56 }}>
+            <Press label="Close the browser" onPress={() => setHubOpen(true)} style={tool}><Icon name="x" size={22} color={colors.soft} /></Press>
+            <View style={{ flex: 1, height: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: urlFocused ? colors.focus : colors.line }}>
+              {!urlFocused ? <Icon name={isHttps(active.url) ? "lock" : "alert"} size={15} color={isHttps(active.url) ? colors.muted : colors.warning} /> : null}
               <TextInput
+                accessibilityLabel="Site address"
                 value={urlFocused ? active.draft : domainOf(active.url)}
                 onChangeText={(text) => patchTab(active.id, { draft: text })}
-                onFocus={() => {
-                  setUrlFocused(true);
-                  patchTab(active.id, { draft: active.url });
-                }}
+                onFocus={() => { setUrlFocused(true); patchTab(active.id, { draft: active.url }); }}
                 onBlur={() => setUrlFocused(false)}
-                onSubmitEditing={() => {
-                  submitDraft();
-                  setUrlFocused(false);
-                }}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={styles.url}
-                placeholder={COPY.exploreSearch}
-                placeholderTextColor={colors.subtle}
+                onSubmitEditing={() => { submitDraft(); setUrlFocused(false); }}
+                selectTextOnFocus autoCapitalize="none" autoCorrect={false} keyboardType="url" returnKeyType="go"
+                cursorColor={colors.focus} style={[type.label, { flex: 1, padding: 0, textAlign: urlFocused ? "left" : "center" }]}
               />
             </View>
-            <SpringPressable onPress={() => setTabSheet(true)} style={styles.tabCount}>
-              <Text style={styles.tabText}>{Math.max(openTabs.length, 1)}</Text>
-            </SpringPressable>
+            <Press label={connected ? "Connected. Manage" : "Not connected"} disabled={!connected} onPress={() => setSiteSheet(true)} style={tool}>
+              <Bead seed={address ?? ""} size={28} />
+              <View style={{ position: "absolute", right: 8, bottom: 8, width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: colors.ground, backgroundColor: connected ? colors.success : colors.subtle }} />
+            </Press>
           </View>
-          {connected ? (
-            <SpringPressable onPress={() => setSiteSheet(true)} style={styles.connectedBar}>
-              <View style={styles.connectedPill}>
-                <View style={styles.dot} />
-                <Text style={styles.connectedText}>
-                  {COPY.connected}
-                  {session.wallet ? ` · ${shortAddress(session.wallet.address)}` : ""}
-                </Text>
-              </View>
-            </SpringPressable>
-          ) : null}
-          <View style={styles.progressTrack}>
-            <Animated.View
-              style={[
-                styles.progressBar,
-                {
-                  width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
-                  opacity: active.loading ? 1 : 0,
-                },
-              ]}
-            />
-          </View>
-        </>
+          <View style={{ height: 2, backgroundColor: colors.line }}>{active.loading ? <Animated.View style={[{ height: 2, backgroundColor: colors.focus }, loadBar]} /> : null}</View>
+        </View>
       ) : (
-        <View style={styles.hubHead}>
-          <LatticeHeroBackdrop height={120} />
-          <View style={styles.hubTop}>
-            <Text style={styles.hubTitle}>{COPY.explore}</Text>
-            <SpringPressable onPress={() => setTabSheet(true)} style={styles.tabCount}>
-              <Text style={styles.tabText}>{openTabs.length}</Text>
-            </SpringPressable>
+        <View style={{ paddingHorizontal: gutter, gap: 14, paddingBottom: 14 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <T v="display" accessibilityRole="header">{COPY.explore}</T>
+            {tabs.length ? <TabCount n={tabs.length} onPress={() => setTabSheet(true)} /> : null}
           </View>
-          <View style={styles.search}>
-            <TextInput
-              value={hubQuery}
-              onChangeText={setHubQuery}
-              onSubmitEditing={() => {
-                const next = normalizeDappUrl(hubQuery);
-                if (next) openUrl(next);
-              }}
-              autoCapitalize="none"
-              placeholder={COPY.exploreSearch}
-              placeholderTextColor={colors.subtle}
-              style={styles.searchInput}
-            />
-          </View>
+          <Field value={hubQuery} onChangeText={setHubQuery} placeholder="Search apps or type a site" autoCapitalize="none" autoCorrect={false} returnKeyType="go"
+            onSubmitEditing={() => { if (typedUrl) openUrl(typedUrl); }}
+            actions={<Press label={hubQuery ? "Clear" : "Search"} onPress={hubQuery ? () => setHubQuery("") : undefined} style={{ width: 46, height: 46, alignItems: "center", justifyContent: "center" }}><Icon name={hubQuery ? "x" : "search"} size={20} color={colors.muted} /></Press>} />
         </View>
       )}
 
       {!browsing ? (
-        <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 16 }}>
-          <PlaceStrip label={COPY.favorites} rows={bookmarks} />
-          <PlaceStrip label={COPY.recent} rows={history} />
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pills}>
-            {DAPP_CATEGORIES.map((item) => (
-              <SpringPressable key={item} onPress={() => setCategory(item)} style={[styles.pill, category === item && styles.pillOn]}>
-                <Text style={[styles.pillText, category === item && styles.pillTextOn]}>{item === "All" ? COPY.allCategory : item === "DeFi" ? COPY.defiCategory : item === "NFTs" ? COPY.nftsCategory : COPY.toolsCategory}</Text>
-              </SpringPressable>
-            ))}
-          </ScrollView>
-          <Text style={styles.section}>{COPY.curatedDapps.toUpperCase()}</Text>
-          {shownDapps.map((dapp, index) => (
-            <FadeSlideIn key={dapp.url} index={index}>
-              <SpringPressable onPress={() => openUrl(dapp.url, dapp.name)} style={styles.dapp}>
-                <DappMark dapp={dapp} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.dappName}>{dapp.name}</Text>
-                  <Text style={styles.dappBlurb}>{dapp.blurb}</Text>
-                </View>
-                <View style={styles.tag}>
-                  <Text style={styles.tagText}>{dapp.category}</Text>
-                </View>
-              </SpringPressable>
-            </FadeSlideIn>
-          ))}
+        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: gutter, paddingBottom: dockPad + insets.bottom }}>
+          {hubQuery && typedUrl ? <Row icon="globe" title={`Open ${domainOf(typedUrl)}`} onPress={() => openUrl(typedUrl)} last={!shownDapps.length} /> : null}
+          {!hubQuery && places.length ? (
+            <Rise>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", rowGap: 18, marginBottom: 26, marginTop: 6 }}>
+                {places.map((row) => {
+                  const name = shortPlaceTitle(row.title, row.url);
+                  return (
+                    <Press key={row.url} label={name} onPress={() => openUrl(row.url, row.title)} style={{ width: "25%", alignItems: "center", gap: 8 }}>
+                      <SiteMark url={row.url} name={name} size={60} />
+                      <T v="small" numberOfLines={1} center style={{ width: "92%" }}>{name}</T>
+                      {bookmarks.some((mark) => mark.url === row.url) ? <View style={{ position: "absolute", top: -5, right: 8, padding: 4, borderRadius: 9, backgroundColor: colors.ground }}><Icon name="star" size={13} solid color={colors.text} /></View> : null}
+                    </Press>
+                  );
+                })}
+              </View>
+            </Rise>
+          ) : null}
+          {!hubQuery ? (
+            <View style={{ flexDirection: "row", gap: 8, marginBottom: 6 }}>
+              {DAPP_CATEGORIES.map((item) => <Chip key={item} label={item} on={category === item} onPress={() => setCategory(item)} />)}
+            </View>
+          ) : null}
+          {hubQuery ? <DappList rows={shownDapps} onOpen={openUrl} /> : (
+            <View style={{ marginHorizontal: -gutter }}>
+              <Pager fit count={DAPP_CATEGORIES.length} index={DAPP_CATEGORIES.indexOf(category)} onIndex={(i) => setCategory(DAPP_CATEGORIES[i]!)} at={at}
+                render={(i) => <View style={{ paddingHorizontal: gutter }}><DappList rows={filterDapps("", DAPP_CATEGORIES[i]!)} onOpen={openUrl} /></View>} />
+            </View>
+          )}
+          {!shownDapps.length && !typedUrl ? <T v="body" center style={{ paddingVertical: 48 }}>No app with that name.</T> : null}
         </ScrollView>
       ) : null}
 
       {tabs.map((tab) => (
-        <View key={tab.id} style={browsing && tab.id === activeId ? styles.web : styles.webHidden}>
+        <View key={tab.id} style={browsing && tab.id === activeId ? { flex: 1 } : { display: "none" }}>
           <WebView<object>
-            ref={(node) => {
-              webs.current[tab.id] = node;
-            }}
+            ref={(node) => { webs.current[tab.id] = node; }}
             source={{ uri: tab.url }}
             style={{ flex: 1, backgroundColor: colors.ground }}
             injectedJavaScriptBeforeContentLoaded={injected}
@@ -482,21 +417,13 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
             onLoadEnd={() => {
               patchTab(tab.id, { loading: false, progress: 1 });
               if (connected && address && tab.id === activeId) {
-                webs.current[tab.id]?.injectJavaScript(
-                  `try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(address)})}catch(e){} true;`,
-                );
+                webs.current[tab.id]?.injectJavaScript(`try{window.__aetherSetAddress&&window.__aetherSetAddress(${JSON.stringify(address)})}catch(e){} true;`);
               }
             }}
             onNavigationStateChange={(nav: WebViewNavigation) => {
               if (!nav.url) return;
               const title = shortPlaceTitle(nav.title || dappForUrl(nav.url)?.name || domainOf(nav.url), nav.url);
-              patchTab(tab.id, {
-                url: nav.url,
-                draft: nav.url,
-                title,
-                canGoBack: !!nav.canGoBack,
-                canGoForward: !!nav.canGoForward,
-              });
+              patchTab(tab.id, { url: nav.url, draft: nav.url, title, canGoBack: !!nav.canGoBack, canGoForward: !!nav.canGoForward });
               void rememberVisit(secureStore, { url: nav.url, title }).then(setHistory);
             }}
             setSupportMultipleWindows={false}
@@ -505,234 +432,96 @@ export function Explore({ onBrowserChange }: { onBrowserChange?: (open: boolean)
       ))}
 
       {browsing && active ? (
-        <View style={styles.toolbar}>
-          <SpringPressable
-            onPress={() => {
-              if (active.canGoBack) webs.current[active.id]?.goBack();
-              else setHubOpen(true);
-            }}
-            style={styles.tool}
-          >
-            <BackIcon />
-          </SpringPressable>
-          <SpringPressable onPress={() => active.canGoForward && webs.current[active.id]?.goForward()} style={[styles.tool, !active.canGoForward && styles.toolOff]}>
-            <ForwardIcon color={active.canGoForward ? colors.text : colors.subtle} />
-          </SpringPressable>
-          <SpringPressable
-            onPress={() => {
-              if (active.loading) webs.current[active.id]?.stopLoading();
-              else webs.current[active.id]?.reload();
-            }}
-            style={styles.tool}
-          >
-            {active.loading ? <StopIcon /> : <ReloadIcon />}
-          </SpringPressable>
-          <SpringPressable
-            onPress={async () => {
-              const next = await toggleBookmark(secureStore, { url: active.url, title: active.title });
-              setBookmarks(next);
-            }}
-            style={styles.tool}
-          >
-            <StarIcon filled={bookmarked} color={bookmarked ? colors.amethystSoft : colors.text} />
-          </SpringPressable>
-          <SpringPressable onPress={() => setTabSheet(true)} style={styles.tabCount}>
-            <Text style={styles.tabText}>{Math.max(openTabs.length, 1)}</Text>
-          </SpringPressable>
-          <SpringPressable onPress={() => Share.share({ message: active.url, title: active.title })} style={styles.tool}>
-            <ShareIcon />
-          </SpringPressable>
-        </View>
+        <Animated.View entering={moves(FadeIn)} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingTop: 6, paddingBottom: Math.max(insets.bottom, 8), borderTopWidth: 1, borderTopColor: colors.line }}>
+          <Press label="Back" onPress={goBack} style={tool}><Icon name="back" size={23} color={colors.text} /></Press>
+          <Press label="Forward" disabled={!active.canGoForward} onPress={() => webs.current[active.id]?.goForward()} style={tool}><Icon name="forward" size={23} color={active.canGoForward ? colors.text : colors.lineStrong} /></Press>
+          <Press label={active.loading ? "Stop" : "Reload"} onPress={() => { if (active.loading) webs.current[active.id]?.stopLoading(); else webs.current[active.id]?.reload(); }} style={tool}><Icon name={active.loading ? "x" : "rotate"} size={22} color={colors.text} /></Press>
+          <Press label={bookmarked ? "Remove favourite" : "Add favourite"} state={{ selected: bookmarked }} onPress={async () => { haptic.confirm(); setBookmarks(await toggleBookmark(secureStore, { url: active.url, title: active.title })); }} style={tool}><Icon name="star" size={22} solid={bookmarked} color={colors.text} /></Press>
+          <Press label={COPY.share} onPress={() => void Share.share({ message: active.url, title: active.title })} style={tool}><Icon name="share" size={22} color={colors.text} /></Press>
+          <TabCount n={tabs.length} onPress={() => setTabSheet(true)} />
+        </Animated.View>
       ) : null}
 
-      <ErrorText>{error}</ErrorText>
-
-      <AnimatedBottomSheet visible={tabSheet} onClose={() => setTabSheet(false)}>
-        <Text style={styles.sheetTitle}>Tabs</Text>
-        <ScrollView style={{ maxHeight: 360 }}>
-          {openTabs.length === 0 ? <Text style={styles.emptyTabs}>No open dApps yet.</Text> : null}
-          {openTabs.map((tab) => (
-            <SpringPressable
-              key={tab.id}
-              onPress={() => {
-                setActiveId(tab.id);
-                setHubOpen(false);
-                setFreshTab(false);
-                setTabSheet(false);
-              }}
-              style={[styles.tabCard, tab.id === activeId && !hubOpen && styles.tabCardOn]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.dappName}>{tab.title}</Text>
-                <Text style={styles.placeHost}>{domainOf(tab.url)}</Text>
-              </View>
-              <Pressable onPress={() => closeTab(tab.id)} style={styles.closeTab}>
-                <Text style={styles.closeTabText}>×</Text>
-              </Pressable>
-            </SpringPressable>
+      <Sheet visible={tabSheet} onClose={() => setTabSheet(false)} title="Open tabs">
+        <SheetScroll style={{ maxHeight: 420 }}>
+          {!tabs.length ? <T v="body" center style={{ paddingVertical: 30 }}>No open tabs.</T> : null}
+          {tabs.map((tab, i) => (
+            <Row key={tab.id} title={tab.title} sub={domainOf(tab.url)} lead={<SiteMark url={tab.url} name={tab.title} size={46} />} last={i === tabs.length - 1}
+              onPress={() => { setActiveId(tab.id); setHubOpen(false); setFreshTab(false); setTabSheet(false); }}
+              right={<Press label={`Close ${tab.title}`} onPress={() => closeTab(tab.id)} style={tool}><Icon name="x" size={19} color={colors.muted} /></Press>} />
           ))}
-        </ScrollView>
-        <View style={styles.tabActions}>
-          <SpringPressable onPress={openHubTab} style={styles.footerBtn}>
-            <Text style={styles.footerText}>+ {COPY.newTab}</Text>
-          </SpringPressable>
-          <SpringPressable
-            onPress={() => {
-              setTabs([]);
-              setActiveId(null);
-              setHubOpen(true);
-              setFreshTab(false);
-              setTabSheet(false);
-            }}
-            style={[styles.footerBtn, styles.footerGhost]}
-          >
-            <Text style={styles.footerGhostText}>{COPY.closeAll}</Text>
-          </SpringPressable>
+        </SheetScroll>
+        <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
+          <Button style={{ flex: 1 }} icon="plus" label={COPY.newTab} onPress={openHubTab} />
+          {tabs.length ? <Button style={{ flex: 1 }} kind="secondary" label={COPY.closeAll} onPress={() => { setTabs([]); setActiveId(null); setHubOpen(true); setFreshTab(false); setTabSheet(false); }} /> : null}
         </View>
-      </AnimatedBottomSheet>
+      </Sheet>
 
-      <AnimatedBottomSheet visible={siteSheet} onClose={() => setSiteSheet(false)}>
-        <Text style={styles.sheetTitle}>{COPY.connected}</Text>
-        <Text style={styles.placeHost}>{active ? normalizeOrigin(active.url) : ""}</Text>
-        <View style={styles.siteCard}>
-          <Text style={styles.dappName}>{session.wallet?.name}</Text>
-          <Text style={styles.walletAddr}>{session.wallet ? shortAddress(session.wallet.address) : ""}</Text>
-          <View style={styles.badge}>
-            <ShieldIcon size={14} color={colors.amethystSoft} />
-            <Text style={styles.badgeText}>{session.wallet?.kind === "vault" ? COPY.hybridPqVault : COPY.schemeImported}</Text>
-          </View>
-        </View>
-        <PrimaryButton
-          label={COPY.disconnect}
-          onPress={async () => {
-            if (!active) return;
-            const origin = normalizeOrigin(active.url);
-            await revokeSite(secureStore, origin);
-            await session.reloadPrefs();
-            setConnected(false);
-            webs.current[active.id]?.injectJavaScript("try{window.__aetherSetAddress&&window.__aetherSetAddress(null);window.solana&&window.solana.disconnect&&window.solana.disconnect()}catch(e){} true;");
-            setSiteSheet(false);
-          }}
-        />
-      </AnimatedBottomSheet>
+      <Sheet visible={siteSheet} onClose={() => setSiteSheet(false)} title={active ? domainOf(active.url) : ""}>
+        <Row title={session.wallet?.name ?? ""} sub={shortAddress(address ?? "")} lead={<Bead seed={address ?? ""} size={46} />} last right={<T v="label" c={colors.success}>{COPY.connected}</T>} />
+        <Button style={{ marginTop: 12 }} kind="danger" label={COPY.disconnect} onPress={async () => {
+          if (!active) return;
+          const origin = normalizeOrigin(active.url);
+          await revokeSite(secureStore, origin);
+          await session.reloadPrefs();
+          setConnected(false);
+          webs.current[active.id]?.injectJavaScript("try{window.__aetherSetAddress&&window.__aetherSetAddress(null);window.solana&&window.solana.disconnect&&window.solana.disconnect()}catch(e){} true;");
+          setSiteSheet(false);
+        }} />
+      </Sheet>
 
-      <Modal visible={!!approval} animationType="slide" transparent onRequestClose={reject}>
-        <View style={styles.scrim}>
-          <View style={styles.sheet}>
-            {approval?.kind === "connect" ? (
-              <>
-                <Text style={styles.title}>{COPY.connectSite}</Text>
-                <Text style={styles.lede}>{session.wallet?.kind === "vault" ? COPY.connectVault : COPY.connectImported}</Text>
-                <Text style={styles.origin}>{approval.origin}</Text>
-              </>
-            ) : null}
-            {approval?.kind === "message" ? (
-              <>
-                <Text style={styles.title}>Sign message</Text>
-                <Text style={styles.lede}>{COPY.signMessage}</Text>
-              </>
-            ) : null}
-            {approval?.kind === "tx" ? (
-              <>
-                <Text style={styles.title}>Approve transaction</Text>
-                {approval.blocked ? <Text style={styles.lede}>{approval.blocked}</Text> : <SignPreviewCard preview={approval.preview} loading={!approval.preview} />}
-              </>
-            ) : null}
-            <ErrorText>{error}</ErrorText>
-            <PrimaryButton label={busy ? "Working…" : COPY.confirm} disabled={busy || (approval?.kind === "tx" && !!approval.blocked)} onPress={approve} />
-            <Pressable onPress={reject}><Text style={styles.reject}>{COPY.reject}</Text></Pressable>
+      <Sheet visible={!!approval} onClose={reject} locked={busy} title={approval ? domainOf(approval.origin) : ""}>
+        {approval?.kind === "connect" ? (
+          <View style={{ gap: 14 }}>
+            <Art name="connect" size={150} />
+            <T v="display" center>Connect to this app?</T>
+            <T v="body" center>{session.wallet?.kind === "vault" ? "It can see your address and ask you to sign. It can never move money on its own." : COPY.connectImported}</T>
+            <Notice>{error}</Notice>
+            <Button label={COPY.connectSite} busy={busy} onPress={() => void approve()} />
+            <Button kind="ghost" label={COPY.reject} disabled={busy} onPress={reject} />
           </View>
-        </View>
-      </Modal>
+        ) : null}
+        {approval?.kind === "message" ? (
+          <View style={{ gap: 14 }}>
+            <T v="display" center>Sign this message?</T>
+            <T v="body" center>Signing it can't move your money.</T>
+            <SheetScroll style={{ maxHeight: 200 }}><T v="mono" style={{ backgroundColor: colors.raised, borderRadius: radius.md, padding: 16, overflow: "hidden" }}>{messageText(approval.message)}</T></SheetScroll>
+            <Notice>{error}</Notice>
+            <Button label="Sign" busy={busy} onPress={() => void approve()} />
+            <Button kind="ghost" label={COPY.reject} disabled={busy} onPress={reject} />
+          </View>
+        ) : null}
+        {approval?.kind === "tx" ? (
+          <View style={{ gap: 14 }}>
+            <T v="display" center>Approve this?</T>
+            {approval.blocked ? <Notice>{approval.blocked}</Notice> : <SheetScroll style={{ maxHeight: 330 }}><SignPreviewCard preview={approval.preview} loading={!approval.preview} /></SheetScroll>}
+            <Notice>{error}</Notice>
+            {approval.blocked ? null : <SlideToSign label="Slide to approve" busyLabel="Signing" busy={busy} single={session.wallet?.kind === "imported"} onSign={() => void approve()} />}
+            <Button kind="ghost" label={approval.blocked ? "Close" : COPY.reject} disabled={busy} onPress={reject} />
+          </View>
+        ) : null}
+      </Sheet>
+      <Sheet visible={!!error && !approval} onClose={() => setError("")} title="That didn't work">
+        <T v="body" center style={{ marginBottom: 18 }}>{error}</T>
+        <Button label="OK" onPress={() => setError("")} />
+      </Sheet>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: colors.ground },
-  hubHead: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8, overflow: "hidden" },
-  hubTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
-  hubTitle: { color: colors.text, fontSize: 22, fontWeight: "700" },
-  search: { backgroundColor: colors.glass, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, paddingHorizontal: 12, height: 46, justifyContent: "center" },
-  searchInput: { color: colors.text, fontSize: 15 },
-  chrome: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: colors.surface,
-  },
-  iconBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" },
-  urlWrap: { flex: 1, height: 36, borderRadius: radius.md, backgroundColor: colors.raised, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", gap: 6 },
-  url: { flex: 1, color: colors.text, paddingVertical: 0 },
-  tabCount: { minWidth: 28, height: 28, borderRadius: 8, borderWidth: 1, borderColor: colors.violetLine, backgroundColor: colors.violetSoft, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 },
-  tabText: { color: colors.text, fontWeight: "700", fontSize: 12 },
-  progressTrack: { height: 2, backgroundColor: "rgba(139,124,255,0.12)" },
-  progressBar: { height: 2, backgroundColor: colors.amethyst },
-  web: { flex: 1 },
-  webHidden: { height: 0, overflow: "hidden" },
-  toolbar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderTopWidth: 1,
-    borderTopColor: colors.line,
-    backgroundColor: colors.surface,
-  },
-  tool: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
-  toolOff: { opacity: 0.4 },
-  connectedBar: { paddingHorizontal: 12, paddingBottom: 8, backgroundColor: colors.surface },
-  connectedPill: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, backgroundColor: colors.successSoft, borderRadius: radius.pill, paddingHorizontal: 10, height: 30, borderWidth: 1, borderColor: "rgba(134,232,189,0.45)" },
-  connectedText: { color: colors.success, fontSize: 11, fontWeight: "700" },
-  dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.success },
-  section: { color: colors.subtle, fontSize: 11, letterSpacing: 1.1, fontWeight: "700", marginBottom: 8, marginTop: 4 },
-  pills: { gap: 8, paddingBottom: 12 },
-  pill: { height: 34, paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" },
-  pillOn: { backgroundColor: colors.violetSoft, borderColor: colors.violetLine },
-  pillText: { color: colors.muted, fontWeight: "700", fontSize: 12 },
-  pillTextOn: { color: colors.focus },
-  dapp: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    padding: 12,
-    marginBottom: 8,
-    backgroundColor: colors.glass,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  dappMark: { width: 42, height: 42, borderRadius: 14, alignItems: "center", justifyContent: "center", borderWidth: 1 },
-  dappMarkText: { fontWeight: "800", fontSize: 13 },
-  dappName: { color: colors.text, fontWeight: "700" },
-  dappBlurb: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  tag: { borderRadius: radius.pill, backgroundColor: colors.violetSoft, paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1, borderColor: colors.violetLine },
-  tagText: { color: colors.focus, fontSize: 11, fontWeight: "700" },
-  place: { width: 132, backgroundColor: colors.glass, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 10 },
-  placeTitle: { color: colors.text, fontWeight: "700", fontSize: 13 },
-  placeHost: { color: colors.muted, fontSize: 11, marginTop: 3 },
-  sheetTitle: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 10 },
-  emptyTabs: { color: colors.muted, marginBottom: 12 },
-  tabCard: { flexDirection: "row", alignItems: "center", gap: 10, padding: 12, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.glass, marginBottom: 8 },
-  tabCardOn: { borderColor: colors.violetLine, backgroundColor: colors.violetSoft },
-  closeTab: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.raised },
-  closeTabText: { color: colors.text, fontSize: 18, lineHeight: 20 },
-  tabActions: { gap: 8, marginTop: 8 },
-  footerBtn: { height: 46, borderRadius: radius.md, backgroundColor: colors.primaryBg, alignItems: "center", justifyContent: "center" },
-  footerText: { color: colors.primaryText, fontWeight: "700" },
-  footerGhost: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.lineStrong },
-  footerGhostText: { color: colors.text, fontWeight: "700" },
-  siteCard: { backgroundColor: colors.glass, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 12, marginVertical: 12 },
-  walletAddr: { color: colors.muted, fontFamily: "monospace", marginTop: 4 },
-  badge: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 },
-  badgeText: { color: colors.focus, fontWeight: "700", fontSize: 12 },
-  scrim: { flex: 1, backgroundColor: colors.trayScrim, justifyContent: "flex-end" },
-  sheet: { backgroundColor: colors.surface, padding: 18, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
-  title: { color: colors.text, fontSize: 18, fontWeight: "700", marginBottom: 8 },
-  lede: { color: colors.muted, fontSize: 13, lineHeight: 18, marginBottom: 8 },
-  origin: { color: colors.focus, marginBottom: 12 },
-  reject: { color: colors.focus, textAlign: "center", marginTop: 12, fontWeight: "700" },
-});
+const tool = { width: 48, height: 48, alignItems: "center", justifyContent: "center" } as const;
+
+function TabCount({ n, onPress }: { n: number; onPress: () => void }) {
+  return <Press label={`${n} open tabs`} onPress={onPress} style={tool}><View style={{ minWidth: 26, height: 26, borderRadius: 8, borderWidth: 2, borderColor: colors.text, alignItems: "center", justifyContent: "center" }}><T v="nav" maxFontSizeMultiplier={1}>{n}</T></View></Press>;
+}
+
+/** Shows the words when the message is text, and says so when it is not. */
+function messageText(bytes: Uint8Array): string {
+  try {
+    const text = decodeURIComponent(Array.from(bytes, (b) => `%${b.toString(16).padStart(2, "0")}`).join(""));
+    if (!/[\u0000-\u0008\u000e-\u001f]/.test(text)) return text;
+  } catch {
+    /* not UTF-8 */
+  }
+  return `Data, not text (${bytes.length} bytes)`;
+}

@@ -1,117 +1,133 @@
 import { useEffect, useMemo, useState } from "react";
-import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { Linking, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
-import { CameraView, useCameraPermissions } from "expo-camera";
-import { COPY } from "../copy";
-import { applyKey, percentOf, shortAddress } from "../amount";
+import { formatToken, parseDecimal, sendGate } from "../../../extension/src/shared/solana-ux";
+import { applyKey, formatUsd, percentOf, shareOf, shortAddress, tokensForUsd } from "../amount";
+import { explorerTx } from "../chain/config";
 import { prepareImportedSend } from "../chain/imported";
-import { prepareVaultSend } from "../chain/vault";
 import { checkRecipient, resolveRecipient } from "../chain/recipient";
 import { holdAndPreview, submitHeld, type PreparedSpend } from "../chain/submit";
+import { prepareVaultSend } from "../chain/vault";
+import { COPY } from "../copy";
+import { usdPriceFor } from "../price";
 import { useSession } from "../state/session";
 import { colors, radius } from "../theme";
-import { Keypad, PercentRow } from "../ui/Keypad";
-import { ErrorText, PrimaryButton } from "../ui/primitives";
-import { ScanIcon } from "../ui/icons";
+import { Art, Bead } from "../ui/glass";
+import { haptic } from "../ui/haptics";
+import { Icon } from "../ui/icons";
+import { Keypad, ShareSlider } from "../ui/Keypad";
+import { BigAmount, CoinRow, Finish, TokenButton, MaxButton, useKeyHeight, useShort } from "../ui/money";
+import { Press, Swapper } from "../ui/motion";
+import { Sheet, SheetHead, SheetScroll, useBack, useSheetLock } from "../ui/overlay";
+import { AddressGroups, Button, Chip, Field, Notice, Row } from "../ui/primitives";
+import { Scanner } from "../ui/Scanner";
 import { SignPreviewCard } from "../ui/SignPreview";
+import { SlideToSign } from "../ui/SlideToSign";
+import { T } from "../ui/text";
 import { TokenMark } from "../ui/TokenMark";
-import { formatToken, parseDecimal, sendGate } from "../../../extension/src/shared/solana-ux";
 
 function friendlyBlock(block: string | null): string | null {
   if (!block) return null;
-  if (block.toLowerCase().includes("mint")) return "This is a token address, not a wallet. A send here would not reach a wallet.";
+  if (block.toLowerCase().includes("mint")) return "This is a coin address, not a wallet. A send here would not reach a wallet.";
   return block;
 }
 
-export function Send({ onClose, initialMint }: { onClose: () => void; initialMint?: string }) {
+type Step = "amount" | "to" | "review" | "done";
+/** The answer for one exact text. A changed address has no answer until it has been looked up itself. */
+interface Looked { to: string; mint: string; address: string | null; missing: boolean; error: string; check: Awaited<ReturnType<typeof checkRecipient>> | null }
+
+export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onClose: () => void; initialMint?: string; initialTo?: string; onReceive: () => void }) {
   const session = useSession();
   const tokens = session.overview?.tokens ?? [];
+  const imported = session.wallet?.kind === "imported";
+  const [step, setStep] = useState<Step>("amount");
   const [mint, setMint] = useState(initialMint ?? tokens[0]?.mint ?? "SOL");
-  const token = tokens.find((row) => row.mint === mint) ?? tokens[0];
-  const [to, setTo] = useState("");
-  const [amount, setAmount] = useState("");
+  const token = tokens.find((row) => row.mint === mint) ?? { mint, amount: "0", decimals: 9, symbol: mint === "SOL" ? "SOL" : shortAddress(mint), name: "" };
+  const [typed, setTyped] = useState("");
+  const [inUsd, setInUsd] = useState(false);
+  const [to, setTo] = useState(initialTo);
+  const [looked, setLooked] = useState<Looked | null>(null);
+  const [prepared, setPrepared] = useState<PreparedSpend | null>(null);
+  const [signature, setSignature] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [scan, setScan] = useState(false);
-  const [permission, requestPermission] = useCameraPermissions();
-  const [done, setDone] = useState("");
-  const [prepared, setPrepared] = useState<PreparedSpend | null>(null);
-  const [resolved, setResolved] = useState<string | null>(null);
-  const [domainMissing, setDomainMissing] = useState(false);
-  const [check, setCheck] = useState<Awaited<ReturnType<typeof checkRecipient>> | null>(null);
   const [picker, setPicker] = useState(false);
+  const keyHeight = useKeyHeight(610);
+  const short = useShort();
 
-  const balance = BigInt(token?.amount || "0");
-  const decimals = token?.decimals ?? 9;
-  const feeNote = session.wallet?.kind === "vault"
-    ? `${COPY.networkFeeRelayer}. ${session.holder?.remainingLine ?? session.holder?.statusLine ?? "Standard tier. 20 sponsored transactions a day."}`
-    : COPY.networkFeeSelf;
+  const { decimals, symbol } = token;
+  const balance = BigInt(token.amount || "0");
+  const maxRaw = imported && mint === "SOL" ? (balance > 5000n ? balance - 5000n : 0n) : balance;
+  const price = usdPriceFor(mint, session.prices);
+  const amount = inUsd ? tokensForUsd(typed, price, decimals) : typed;
+  const raw = parseDecimal(amount || "0", decimals);
+  const over = raw != null && raw > maxRaw;
+  const worth = raw == null || price == null ? null : (Number(raw) / 10 ** decimals) * price;
 
-  const maxRaw = useMemo(() => {
-    if (session.wallet?.kind === "imported" && mint === "SOL") return balance > 5000n ? balance - 5000n : 0n;
-    return balance;
-  }, [balance, mint, session.wallet?.kind]);
+  useSheetLock(busy);
+  const back = step === "review" ? () => { setPrepared(null); setError(""); setStep("to"); } : step === "to" ? () => { setError(""); setStep("amount"); } : undefined;
+  useBack(!!back && !busy, () => back?.());
 
   useEffect(() => {
     let live = true;
-    const handle = setTimeout(() => {
-      resolveRecipient(to).then(async (next) => {
-        if (!live) return;
-        setResolved(next.address);
-        setDomainMissing(next.domainMissing);
-        setError(next.error ?? "");
-        if (next.address) setCheck(await checkRecipient(next.address, mint));
-        else setCheck(null);
-      });
-    }, 300);
-    return () => {
-      live = false;
-      clearTimeout(handle);
-    };
+    const text = to.trim();
+    if (!text) { setLooked(null); return; }
+    const timer = setTimeout(async () => {
+      try {
+        const next = await resolveRecipient(text);
+        let check: Looked["check"] = null;
+        let failed = next.error ?? "";
+        if (next.address) check = await checkRecipient(next.address, mint).catch(() => { failed = "Could not check this address. Try again."; return null; });
+        if (live) setLooked({ to: text, mint, address: next.address, missing: next.domainMissing, error: failed, check });
+      } catch (err) {
+        if (live) setLooked({ to: text, mint, address: null, missing: false, error: err instanceof Error ? err.message : String(err), check: null });
+      }
+    }, 250);
+    return () => { live = false; clearTimeout(timer); };
   }, [to, mint]);
 
-  const rawAmount = parseDecimal(amount || "0", decimals);
+  const answer = looked && looked.to === to.trim() && looked.mint === mint ? looked : null;
   const gate = sendGate({
     raw: to,
-    resolved,
-    domainMissing,
+    resolved: answer?.address ?? null,
+    domainMissing: answer?.missing ?? false,
     self: session.wallet?.address ?? "",
-    check,
+    check: answer?.check ?? null,
     recents: session.recents.map((row) => row.address),
-    amount: rawAmount,
-    amountInvalid: !!amount && rawAmount == null,
+    amount: raw,
+    amountInvalid: !!amount && raw == null,
     spendable: maxRaw,
-    symbol: token?.symbol ?? "SOL",
+    symbol,
     sol: mint === "SOL",
     decimals,
   });
+  // Every vault address is off the curve by design, so for the user's own wallets that is expected, not a warning.
+  const mine = session.meta.wallets.some((row) => row.address === gate.address);
+  const warns = gate.warns.filter((warn) => !(mine && warn.includes("curve"))).map((warn) => (warn.includes("curve") ? "This may belong to an app, not a person. Check it before sending." : warn));
+  const blocked = friendlyBlock(gate.block);
+  const ready = !!gate.address && !gate.block && !!answer?.check;
 
-  const openReview = async () => {
-    setError("");
-    if (!gate.address) {
-      setError(friendlyBlock(gate.block) || "Enter a recipient address.");
-      return;
-    }
-    if (gate.block) {
-      setError(friendlyBlock(gate.block) || "");
-      return;
-    }
+  const review = async () => {
+    if (!gate.address || !ready) return;
     setBusy(true);
+    setError("");
     try {
-      if (session.wallet?.kind === "vault") {
+      if (!imported) {
         const keys = session.vaultKeys();
         if (!keys) throw new Error("Unlock the wallet first.");
         if (!session.overview?.exists) throw new Error("Set up the hybrid vault before sending.");
-        const preparedSend = await prepareVaultSend(keys, gate.address, amount, mint);
-        setPrepared(await holdAndPreview({ bytes: preparedSend.bytes, owner: keys.address, imported: false, preview: preparedSend.preview }));
+        const made = await prepareVaultSend(keys, gate.address, amount, mint);
+        setPrepared(await holdAndPreview({ bytes: made.bytes, owner: keys.address, imported: false, preview: made.preview }));
       } else {
         const secret = session.importedSecret();
         if (!secret || !session.wallet) throw new Error("Unlock the wallet first.");
-        const preparedSend = await prepareImportedSend(secret, session.wallet.address, gate.address, amount, mint);
-        setPrepared(await holdAndPreview({ bytes: preparedSend.bytes, owner: session.wallet.address, imported: true, preview: preparedSend.preview }));
+        const made = await prepareImportedSend(secret, session.wallet.address, gate.address, amount, mint);
+        setPrepared(await holdAndPreview({ bytes: made.bytes, owner: session.wallet.address, imported: true, preview: made.preview }));
       }
+      setStep("review");
     } catch (err) {
+      haptic.reject();
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -120,192 +136,116 @@ export function Send({ onClose, initialMint }: { onClose: () => void; initialMin
 
   const submit = async () => {
     if (!prepared || !gate.address) return;
+    const address = gate.address;
     setBusy(true);
     setError("");
     try {
-      const signature = await submitHeld(prepared.holdId, session.vaultKeys(), session.importedSecret());
-      await session.rememberSend(gate.address);
-      setDone(signature);
-      await session.refresh();
+      setSignature(await submitHeld(prepared.holdId, session.vaultKeys(), session.importedSecret()));
+      setStep("done");
+      haptic.confirm();
+      void session.rememberSend(address).catch(() => undefined);
+      void session.refresh();
     } catch (err) {
+      haptic.reject();
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const openScan = async () => {
-    if (!permission?.granted) await requestPermission();
-    setScan(true);
-  };
+  const people = useMemo(() => {
+    const seen = new Set([session.wallet?.address]);
+    const rows: { address: string; name: string; kind: string }[] = [];
+    const add = (address: string, name: string, kind: string) => { if (!seen.has(address)) { seen.add(address); rows.push({ address, name, kind }); } };
+    session.book.forEach((row) => add(row.address, row.label, "Saved"));
+    session.meta.wallets.forEach((row) => add(row.address, row.name, "Your wallet"));
+    session.recents.forEach((row) => add(row.address, shortAddress(row.address), "Recent"));
+    return rows.slice(0, 12);
+  }, [session.book, session.meta.wallets, session.recents, session.wallet?.address]);
+  const name = people.find((row) => row.address === gate.address)?.name;
 
-  const suggestions = [...session.book, ...session.recents.map((row) => ({ address: row.address, label: "Recent" }))];
-  const insets = useSafeAreaInsets();
+  if (step === "done") {
+    return (
+      <Finish art={<Art name="sent" size={240} />} title="Sent" note={`${amount} ${symbol} is on its way to ${name ?? shortAddress(gate.address ?? "")}.`}>
+        <Button label="Done" onPress={onClose} />
+        <Button kind="ghost" icon="external" label="View transaction" onPress={() => void Linking.openURL(explorerTx(signature))} />
+      </Finish>
+    );
+  }
 
   return (
-    <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
-    <KeyboardAvoidingView style={styles.wrap} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={8}>
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={[styles.scroll, { paddingBottom: 16 + insets.bottom }]}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-      >
-      <View style={styles.top}>
-        <Pressable onPress={onClose}><Text style={styles.close}>✕</Text></Pressable>
-        <Text style={styles.title}>Send {token?.symbol ?? "SOL"}</Text>
-        <Pressable onPress={async () => setTo(await Clipboard.getStringAsync())}><Text style={styles.paste}>{COPY.paste}</Text></Pressable>
-      </View>
-
-      <View style={styles.recipient}>
-        <TextInput
-          value={to}
-          onChangeText={(value) => {
-            setTo(value);
-            setPrepared(null);
-          }}
-          placeholder={COPY.recipientHint}
-          placeholderTextColor={colors.subtle}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          blurOnSubmit
-          onSubmitEditing={() => Keyboard.dismiss()}
-          style={styles.recipientInput}
-        />
-        <Pressable onPress={openScan} style={styles.scanBtn} accessibilityLabel={COPY.scanQr}>
-          <ScanIcon />
-        </Pressable>
-      </View>
-      {suggestions.length && !prepared ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 40, marginBottom: 8 }}>
-          {suggestions.slice(0, 8).map((row) => (
-            <Pressable key={`${row.label}-${row.address}`} onPress={() => setTo(row.address)} style={styles.chip}>
-              <Text style={styles.chipText}>{row.label || shortAddress(row.address)}</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      ) : null}
-
-      <Pressable onPress={() => setPicker(true)} style={styles.tokenPill}>
-        <TokenMark symbol={token?.symbol ?? "SOL"} mint={mint === "SOL" ? undefined : mint} logo={session.logos[mint]} size={22} />
-        <Text style={styles.tokenPillText}>
-          {token?.symbol ?? "SOL"} · {formatToken(balance, decimals)} available
-        </Text>
-      </Pressable>
-
-      <Text style={styles.amount}>{amount || "0"}</Text>
-      <Text style={styles.fee}>{feeNote}</Text>
-      {gate.warns.map((warn) => (
-        <Text key={warn} style={styles.warn}>{warn}</Text>
-      ))}
-      <ErrorText>{error}</ErrorText>
-      {done ? <Text style={styles.done}>Sent. {done.slice(0, 8)}…</Text> : null}
-      {prepared && !done ? (
-        <ScrollView style={{ maxHeight: 220 }}>
-          {prepared.preview.lines.map((line) => (
-            <Text key={line.label} style={styles.reviewLine}>{line.label}: {line.value}</Text>
-          ))}
-          <SignPreviewCard preview={prepared.signPreview} loading={false} />
-          <Pressable onPress={() => setPrepared(null)}>
-            <Text style={styles.cancel}>{COPY.cancel}</Text>
-          </Pressable>
-        </ScrollView>
-      ) : null}
-
-      <PercentRow onPick={(pct) => { Keyboard.dismiss(); setAmount(percentOf(maxRaw, pct, decimals)); }} />
-      <Keypad onKey={(key) => { Keyboard.dismiss(); setAmount((cur) => applyKey(cur, key, decimals)); }} />
-      <PrimaryButton
-        label={busy ? "Working…" : done ? "Close" : prepared ? COPY.confirm : COPY.review}
-        disabled={busy || (!done && !prepared && !!gate.block)}
-        onPress={() => {
-          Keyboard.dismiss();
-          if (done) onClose();
-          else if (prepared) void submit();
-          else void openReview();
-        }}
-      />
-      </ScrollView>
-
-      <Modal visible={scan} animationType="slide" onRequestClose={() => setScan(false)}>
-        <View style={{ flex: 1, backgroundColor: colors.ground }}>
-          <CameraView
-            style={{ flex: 1 }}
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onBarcodeScanned={({ data }) => {
-              setTo(data.replace(/^solana:/, "").split("?")[0] ?? data);
-              setScan(false);
-            }}
-          />
-          <Pressable onPress={() => setScan(false)} style={styles.scanClose}>
-            <Text style={styles.close}>Close scanner</Text>
-          </Pressable>
-        </View>
-      </Modal>
-      <Modal visible={picker} animationType="slide" transparent onRequestClose={() => setPicker(false)}>
-        <View style={styles.scrim}>
-          <View style={styles.sheet}>
-            <Text style={styles.title}>Choose a token</Text>
-            {tokens.map((row) => (
-              <Pressable key={row.mint} onPress={() => { setMint(row.mint); setPicker(false); setPrepared(null); }} style={styles.pick}>
-                <TokenMark symbol={row.symbol} mint={row.mint === "SOL" ? undefined : row.mint} logo={session.logos[row.mint]} size={28} />
-                <Text style={styles.pickText}>{row.symbol}</Text>
-              </Pressable>
-            ))}
-            <Pressable onPress={() => setPicker(false)}><Text style={styles.cancel}>Close</Text></Pressable>
+    <View style={{ flex: 1 }}>
+      <View style={{ marginHorizontal: -20 }}><SheetHead title={step === "review" ? "Check and sign" : step === "to" ? "Who gets it?" : COPY.send} onBack={back} /></View>
+      {step === "amount" ? (
+        <Swapper id="amount" style={{ flex: 1 }}>
+          <TokenButton wide symbol={symbol} mint={mint} logo={session.logos[mint]} note={`${formatToken(balance, decimals)} available`} onPress={() => setPicker(true)} />
+          <View style={{ flex: 1, minHeight: 116, alignItems: "center", justifyContent: "center" }}>
+            <BigAmount text={typed} prefix={inUsd ? "$" : ""} suffix={inUsd ? undefined : symbol} wrong={over} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            {price != null ? (
+              <Press label={inUsd ? `Type in ${symbol}` : "Type in dollars"} onPress={() => { setTyped(inUsd ? amount : worth ? worth.toFixed(2) : ""); setInUsd(!inUsd); }} style={{ flexDirection: "row", alignItems: "center", gap: 7, height: 44, paddingHorizontal: 14 }}>
+                <T v="row" c={colors.muted}>{inUsd ? `${amount || "0"} ${symbol}` : formatUsd(worth ?? 0)}</T>
+                <Icon name="swap" size={16} color={colors.muted} />
+              </Press>
+            ) : null}
+              {short && maxRaw > 0n ? <MaxButton onPress={() => { setInUsd(false); setTyped(percentOf(maxRaw, 100, decimals)); }} /> : null}
+            </View>
           </View>
-        </View>
-      </Modal>
-    </KeyboardAvoidingView>
-    </SafeAreaView>
+          {short ? null : <ShareSlider percent={shareOf(raw, maxRaw)} onChange={(pct) => { setInUsd(false); setTyped(pct ? percentOf(maxRaw, pct, decimals) : ""); }} />}
+          <View style={{ height: 8 }} />
+          <Keypad height={keyHeight} onKey={(key) => setTyped((cur) => applyKey(cur, key, inUsd ? 2 : decimals))} onClear={() => setTyped("")} />
+          {maxRaw <= 0n
+            ? <Button style={{ marginTop: 14 }} icon="receive" label={`Add ${symbol} first`} onPress={onReceive} />
+            : <Button style={{ marginTop: 14 }} label={over ? `Not enough ${symbol}` : COPY.continue} disabled={!raw || over} onPress={() => setStep("to")} />}
+        </Swapper>
+      ) : null}
+
+      {step === "to" ? (
+        <Swapper id="to" style={{ flex: 1 }}>
+          <Field value={to} onChangeText={(text) => { setTo(text); setError(""); }} placeholder={COPY.recipientHint} autoFocus={!to && !people.length} autoCapitalize="none" autoCorrect={false} spellCheck={false} mono={to.length > 20} editable={!busy} actions={
+            to ? <Press label="Clear" onPress={() => setTo("")} style={{ width: 46, height: 46, alignItems: "center", justifyContent: "center" }}><Icon name="x" size={18} color={colors.muted} /></Press> : null
+          } />
+          <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
+            <Chip icon="copy" label={COPY.paste} style={{ flex: 1, height: 48 }} onPress={async () => setTo((await Clipboard.getStringAsync()).trim())} />
+            <Chip icon="scan" label="Scan" style={{ flex: 1, height: 48 }} onPress={() => setScan(true)} />
+          </View>
+          <SheetScroll style={{ flex: 1, marginTop: 14 }} contentContainerStyle={{ gap: 10, paddingBottom: 16 }}>
+            {to.trim() && !answer && !blocked ? <T v="small">Checking the address…</T> : null}
+            {ready && gate.address !== to.trim() ? <View style={{ padding: 16, borderRadius: radius.md, backgroundColor: colors.raised }}><AddressGroups address={gate.address!} /></View> : null}
+            {to.trim() ? <Notice>{blocked || error || answer?.error}</Notice> : null}
+            {to.trim() && !blocked ? warns.map((warn) => <Notice key={warn} tone="warning">{warn}</Notice>) : null}
+            {!to.trim() && people.length ? <View>{people.map((row, i) => <Row key={row.address} title={row.name} sub={row.kind === "Recent" ? row.kind : `${row.kind} · ${shortAddress(row.address)}`} lead={<Bead seed={row.address} size={42} />} last={i === people.length - 1} onPress={() => setTo(row.address)} />)}</View> : null}
+          </SheetScroll>
+          <Button label={busy ? "Getting it ready" : COPY.review} busy={busy} disabled={!ready} onPress={() => void review()} />
+        </Swapper>
+      ) : null}
+
+      {step === "review" && prepared ? (
+        <Swapper id="review" style={{ flex: 1 }}>
+          <SheetScroll style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 18 }}>
+            <View style={{ alignItems: "center", paddingVertical: 12, gap: 6 }}>
+              <TokenMark symbol={symbol} mint={mint} logo={session.logos[mint]} size={58} />
+              <BigAmount text={amount} suffix={symbol} />
+              {worth != null ? <T v="row" c={colors.muted}>{formatUsd(worth)}</T> : null}
+            </View>
+            <View style={{ padding: 18, borderRadius: radius.lg, backgroundColor: colors.raised, gap: 10 }}>
+              <T v="label" c={colors.muted}>{name ? `To ${name}` : "To"}</T>
+              <AddressGroups address={gate.address ?? ""} />
+            </View>
+            {warns.map((warn) => <Notice key={warn} tone="warning">{warn}</Notice>)}
+            <SignPreviewCard preview={prepared.signPreview} loading={false} extra={prepared.preview.lines.filter((line) => line.label === "Balance after")} />
+            <Notice>{error}</Notice>
+          </SheetScroll>
+          <SlideToSign label="Slide to send" busyLabel="Sending" busy={busy} single={imported} onSign={() => void submit()} />
+        </Swapper>
+      ) : null}
+
+      <Scanner visible={scan} onClose={() => setScan(false)} onCode={(text) => { setTo(text); setScan(false); }} />
+      <Sheet visible={picker} onClose={() => setPicker(false)} title="Choose a coin">
+        <SheetScroll style={{ maxHeight: 520 }}>
+          {tokens.map((row, i) => <CoinRow key={row.mint} token={row} prices={session.prices} logo={session.logos[row.mint]} last={i === tokens.length - 1} onPress={() => { setMint(row.mint); setTyped(""); setInUsd(false); setPicker(false); }} />)}
+        </SheetScroll>
+      </Sheet>
+    </View>
   );
 }
-
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.ground },
-  wrap: { flex: 1, backgroundColor: colors.ground },
-  scroll: { flexGrow: 1, padding: 16, paddingTop: 18 },
-  top: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
-  close: { color: colors.text, fontSize: 20 },
-  paste: { color: colors.focus, fontWeight: "700" },
-  title: { color: colors.text, fontSize: 16, fontWeight: "700" },
-  recipient: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    paddingLeft: 14,
-    marginBottom: 10,
-  },
-  recipientInput: { flex: 1, height: 48, color: colors.text, fontSize: 15 },
-  scanBtn: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
-  chip: { borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, paddingHorizontal: 10, paddingVertical: 6, marginRight: 8 },
-  chipText: { color: colors.soft, fontSize: 12, fontWeight: "700" },
-  tokenPill: {
-    alignSelf: "center",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    backgroundColor: colors.raised,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 8,
-  },
-  tokenPillText: { color: colors.soft, fontWeight: "700", fontSize: 13 },
-  amount: { color: colors.text, fontSize: 52, fontWeight: "700", textAlign: "center", letterSpacing: -1.4, marginTop: 8 },
-  fee: { color: colors.soft, textAlign: "center", marginVertical: 10, fontSize: 13 },
-  warn: { color: colors.warning, textAlign: "center", fontSize: 12, marginBottom: 4 },
-  done: { color: colors.success, textAlign: "center", marginBottom: 8 },
-  reviewLine: { color: colors.soft, fontSize: 13, marginBottom: 4 },
-  cancel: { color: colors.focus, fontWeight: "700", marginTop: 8, textAlign: "center" },
-  scanClose: { padding: 20, alignItems: "center" },
-  scrim: { flex: 1, backgroundColor: colors.trayScrim, justifyContent: "flex-end" },
-  sheet: { backgroundColor: colors.surface, padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: "70%" },
-  pick: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.line },
-  pickText: { color: colors.text, fontWeight: "700" },
-});
