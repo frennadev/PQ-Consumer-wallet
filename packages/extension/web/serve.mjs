@@ -31,6 +31,8 @@ const ctx = await esbuild.context({
     __PQ_SOLANA_RPC__: JSON.stringify(process.env.PQ_SOLANA_RPC ?? ""),
     __PQ_RELAYER_URL__: JSON.stringify(process.env.PQ_RELAYER_URL ?? ""),
     __AETHER_SWAP_FEE_WALLET__: JSON.stringify(process.env.AETHER_SWAP_FEE_WALLET ?? ""),
+    __PQ_LAYERSWAP_API_KEY__: JSON.stringify(process.env.PQ_LAYERSWAP_API_KEY ?? ""),
+    __PQ_NETWORK__: JSON.stringify(process.env.PQ_NETWORK || "SN_SEPOLIA"),
     __PQ_XLAYER_TESTNET__: JSON.stringify(process.env.PQ_XLAYER_TESTNET === "1"),
   },
 });
