@@ -17,6 +17,7 @@ import * as vector from "./vector.js";
 import * as activity from "./activity.js";
 import * as xlayer from "./xlayer.js";
 import * as imported from "./imported.js";
+import * as bridge from "./bridge.js";
 import { isImportedAccount } from "../shared/types.js";
 
 const EXT_ORIGIN = `chrome-extension://${chrome.runtime.id}`;
@@ -133,6 +134,22 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   maxSwap: ({ id, buyToken, slippage }) => wallet.maxSwap(String(id), String(buyToken), Number(slippage)),
   quoteSwap: ({ id, sellToken, buyToken, sellAmountWei, slippage }) =>
     wallet.quoteSwap(String(id), String(sellToken), String(buyToken), String(sellAmountWei), Number(slippage)),
+  bridgeQuote: ({ fromId, toId, amount, starknetAddress, solanaAddress }) =>
+    bridge.quoteBridge({ fromId: String(fromId ?? ""), toId: String(toId ?? ""), amount: String(amount ?? ""), starknetAddress: String(starknetAddress ?? ""), solanaAddress: String(solanaAddress ?? "") }),
+  bridgePrepare: async ({ quoteId, accountId, index, starknetAddress, solanaAddress }) => {
+    const prepared = await bridge.prepareBridge({ quoteId: String(quoteId ?? ""), accountId: String(accountId ?? ""), index: Number(index) || 0, starknetAddress: String(starknetAddress ?? ""), solanaAddress: String(solanaAddress ?? "") });
+    if (prepared.starknet?.prepId) {
+      pendingSends.set(prepared.starknet.prepId, {
+        accountId: String(accountId ?? ""),
+        label: `Bridged ${prepared.quote.from.symbol} to ${prepared.quote.to.chain === "solana" ? "Solana" : "Starknet"}`,
+        extra: { kind: "call" },
+      });
+    }
+    return prepared;
+  },
+  bridgeSendSolana: ({ holdId }) => bridge.sendBridgeSolana(String(holdId ?? "")),
+  bridgeDrop: ({ holdId }) => { bridge.dropBridgeHold(String(holdId ?? "")); },
+  bridgeStatus: ({ id, hash }) => bridge.bridgeStatus({ id: String(id ?? ""), hash: hash ? String(hash) : undefined }),
   prepareSwap: async ({ id, quoteId, slippage }) => {
     const q = await wallet.prepareSwap(String(id), String(quoteId), Number(slippage));
     pendingSends.set(q.prepId, { accountId: String(id), label: q.historyLabel, extra: { kind: "swap", token: wallet.tokenKey(q.sellToken), amount: q.sellAmount, inToken: wallet.tokenKey(q.buyToken) } });

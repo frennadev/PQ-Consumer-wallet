@@ -16,6 +16,7 @@ import { reviewRpcLines } from "../shared/rpc-urls.js";
 import { distinctProviders } from "../shared/network.js";
 import { AddToken } from "./tokens.js";
 import { Swap } from "./swap.js";
+import { Bridge } from "./bridge.js";
 import { Stake } from "./stake.js";
 import { History, RecentActivity } from "./activity.js";
 import { ActivityScreen, PopupTabs } from "./activity-feed.js";
@@ -27,7 +28,7 @@ import { CORE_TOKENS } from "../shared/tokens.js";
 import { ImportSolanaAccount } from "./import-solana.js";
 
 type Screen =
-  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" } | { name: "activity" }
+  | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "bridge"; from?: string } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" } | { name: "activity" }
   | { name: "sol-send" } | { name: "sol-swap" };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -161,6 +162,7 @@ function App() {
     case "tokens": return selected ? <TokenList account={selected} onBack={back} onAdd={() => go("add-token")} /> : null;
     case "migrate": return selected ? <Migrate account={selected} onBack={back} /> : null;
     case "swap": return selected ? <Swap account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
+    case "bridge": return <BridgeScreen account={selected} initialFrom={screen.name === "bridge" ? screen.from : undefined} onBack={back} onRefresh={() => { reload(); bumpSol(); }} />;
     case "stake": return selected ? <Stake account={selected} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "send": return selected ? <Send account={selected} token={screen.token} onBack={back} onUpgrade={() => go("migrate")} onRefresh={() => reload()} /> : null;
     case "receive": return selected ? <Receive account={selected} onBack={back} /> : null;
@@ -171,9 +173,20 @@ function App() {
     case "settings": return <Settings state={state} selected={selected} onBack={back} onReset={() => reload()} onRefresh={bumpSol} />;
     default: return !selected
       ? <Home state={state} selected={selected} go={go} reload={reload} onView={setChainView} />
-      : <SolanaHome state={state} selected={selected} view={isImportedAccount(selected) ? "solana" : chainView} onView={setChainView} go={go} onActivity={() => go("activity")} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={isImportedAccount(selected) ? null : <StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} view={chainView} />} />;
+      : <SolanaHome state={state} selected={selected} view={isImportedAccount(selected) ? "solana" : chainView} onView={setChainView} go={go} onActivity={() => go("activity")} onBridge={(from) => { document.body.dataset.dir = "fwd"; setScreen({ name: "bridge", from }); }} onStarknet={(action, token) => { document.body.dataset.dir = "fwd"; if (action === "send") setScreen({ name: "send", token }); else if (action === "swap") setScreen({ name: "swap" }); else setScreen({ name: "receive" }); }} onStarknetScreen={(name) => go(name)} reload={reload} refresh={solTick} onRefresh={bumpSol} startImport={openProtect} onImportClosed={() => { setOpenProtect(false); if (location.hash === PROTECT_HASH) history.replaceState(null, "", location.pathname); }} accountPanel={isImportedAccount(selected) ? null : <StarknetAccountPanel state={state} selected={selected} go={go} reload={reload} view={chainView} />} />;
   }
   }
+}
+
+function BridgeScreen({ account, initialFrom, onBack, onRefresh }: { account: AccountView | null; initialFrom?: string; onBack: () => void; onRefresh?: () => void }) {
+  const [solanaAddress, setSolanaAddress] = useState("");
+  useEffect(() => {
+    if (!account) return;
+    rpc<{ address?: string }>("solanaOverview", { index: account.keyIndex, accountId: account.id })
+      .then((row) => setSolanaAddress(row.address ?? ""))
+      .catch(() => setSolanaAddress(""));
+  }, [account?.id, account?.keyIndex]);
+  return <Bridge account={account && !isImportedAccount(account) ? account : account} solanaAddress={solanaAddress || account?.solanaAddress || ""} initialFrom={initialFrom} onBack={onBack} onRefresh={onRefresh} />;
 }
 
 // ---------------------------------------------------------------- onboarding
@@ -905,6 +918,7 @@ function Tiles({ account: a, go }: { account: AccountView; go: (n: Screen["name"
     else if (!a.cannotSign) {
       tiles.push(<Tile key="send" icon="send" label="Send" primary onClick={() => go("send")} />);
       tiles.push(<Tile key="swap" icon="swap" label="Swap" onClick={() => go("swap")} />);
+      tiles.push(<Tile key="bridge" icon="bridge" label="Bridge" onClick={() => go("bridge")} />);
       if (IS_MAINNET) tiles.push(<Tile key="stake" icon="stake" label="Stake" onClick={() => go("stake")} />);
     }
     tiles.push(<Tile key="receive" icon="receive" label="Receive" onClick={() => go("receive")} />);

@@ -28,6 +28,7 @@ import { EXPLORER_CONTRACT, EXPLORER_TX, IS_MAINNET, isImportedAccount, type Acc
 import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
 import { MoveImportedToVault } from "./import-solana.js";
 import { XLayerReceive, XLayerSend, XLayerSwap, XLayerUpgrade, type XLayerOverview } from "./xlayer.js";
+import { bridgeFromSymbol } from "./bridge.js";
 import { xlayerExplorerAddress, xlayerExplorerToken } from "../shared/xlayer-net.js";
 
 export type ChainView = "all" | "solana" | "starknet" | "xlayer";
@@ -237,7 +238,7 @@ export function useStarknetTokenLines(accountId: string | undefined, symbol: str
 
 /** One token: balance, mint or contract, and the actions that already exist. */
 export function TokenPage({
-  symbol, chain, balance, raw, decimals, usd: givenUsd, address, addressLabel, explorerHref, explorerName, activity, accountId, onBack, onSend, onSwap, onReceive, onCloseAccount, notice,
+  symbol, chain, balance, raw, decimals, usd: givenUsd, address, addressLabel, explorerHref, explorerName, activity, accountId, onBack, onSend, onSwap, onBridge, onReceive, onCloseAccount, notice,
 }: {
   symbol: string;
   chain: "solana" | "starknet";
@@ -254,6 +255,7 @@ export function TokenPage({
   onBack: () => void;
   onSend: () => void;
   onSwap?: () => void;
+  onBridge?: () => void;
   onReceive: () => void;
   onCloseAccount?: () => void | Promise<void>;
   /** Shown on this page. The home screen's error is not visible while a token is open. */
@@ -310,6 +312,12 @@ export function TokenPage({
           <button type="button" class="tile" onClick={onSwap}>
             <span class="tile__icon"><Icon name="swap" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Swap</span></span>
+          </button>
+        )}
+        {onBridge && (
+          <button type="button" class="tile" onClick={onBridge}>
+            <span class="tile__icon"><Icon name="bridge" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Bridge</span></span>
           </button>
         )}
         <button type="button" class="tile" onClick={onReceive}>
@@ -583,8 +591,9 @@ export function SolanaHome(props: {
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
   onActivity?: () => void;
+  onBridge?: (from?: string) => void;
   onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
-  onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens") => void;
+  onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens" | "bridge") => void;
   /** Starknet account status: deploy, upgrade, and the test transfer. The balance above it stays combined. */
   accountPanel?: ComponentChildren;
   reload: (b?: boolean) => Promise<void>;
@@ -615,7 +624,7 @@ export function SolanaHome(props: {
 }
 
 function SolanaVaultHome({
-  state, selected, view, onView, go, onActivity, onStarknet, onStarknetScreen, accountPanel, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
+  state, selected, view, onView, go, onActivity, onBridge, onStarknet, onStarknetScreen, accountPanel, reload, refresh = 0, onRefresh, startImport = false, onImportClosed,
 }: {
   state: PublicState;
   selected: AccountView | null;
@@ -623,9 +632,10 @@ function SolanaVaultHome({
   onView: (v: ChainView) => void;
   go: (name: "sol-send" | "sol-swap" | "settings" | "add") => void;
   onActivity?: () => void;
+  onBridge?: (from?: string) => void;
   /** Starknet send, swap, or receive, used when the open token is on Starknet. */
   onStarknet?: (action: "send" | "swap" | "receive", token?: string) => void;
-  onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens") => void;
+  onStarknetScreen?: (name: "send" | "swap" | "stake" | "receive" | "history" | "migrate" | "tokens" | "bridge") => void;
   accountPanel?: ComponentChildren;
   reload: (b?: boolean) => Promise<void>;
   /** Bumped on popup open, unlock, and after a relay, so a stale overview is fetched again. */
@@ -847,6 +857,7 @@ function SolanaVaultHome({
           else setSendMint(held.symbol === "SOL" ? "SOL" : held.address);
         }}
         onSwap={swap ? () => { if (held.chain === "starknet") onStarknet?.("swap", held.symbol); else setTokenSwap(true); } : undefined}
+        onBridge={bridgeFromSymbol(held.chain, held.symbol) ? () => onBridge?.(bridgeFromSymbol(held.chain, held.symbol)) : undefined}
         onReceive={() => { if (held.chain === "starknet") onStarknet?.("receive"); else setReceiving(true); }}
         onCloseAccount={!imported && canCloseTokenAccount({ chain: held.chain, mint: held.address, native: held.native, amount: BigInt(held.raw || "0") }) ? async () => {
           setCloseErr(null);
@@ -889,7 +900,7 @@ function SolanaVaultHome({
   ) : null;
   const starknetCanMove = !!selected && selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign;
   const starknetTileCount = selected
-    ? (starknetCanMove ? 2 + (IS_MAINNET ? 1 : 0) : 0) + 1 + (selected.status !== "undeployed" ? 1 : 0)
+    ? (starknetCanMove ? 3 + (IS_MAINNET ? 1 : 0) : 0) + 1 + (selected.status !== "undeployed" ? 1 : 0)
     : 0;
   return (
     <main class="home solana-home">
@@ -988,7 +999,7 @@ function SolanaVaultHome({
         </section>
       )}
       {showSol && overview && (
-        <nav class="tiles tiles--4" aria-label="Actions">
+        <nav class="tiles tiles--5" aria-label="Actions">
           <button type="button" class="tile tile--primary" onClick={() => go("sol-send")}>
             <span class="tile__icon"><Icon name="send" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Send</span></span>
@@ -1000,6 +1011,10 @@ function SolanaVaultHome({
           <button type="button" class="tile" onClick={() => go("sol-swap")}>
             <span class="tile__icon"><Icon name="swap" size={20} /></span>
             <span class="tile__text"><span class="tile__label">Swap</span></span>
+          </button>
+          <button type="button" class="tile" onClick={() => onBridge?.("sol-sol")}>
+            <span class="tile__icon"><Icon name="bridge" size={20} /></span>
+            <span class="tile__text"><span class="tile__label">Bridge</span></span>
           </button>
           <button type="button" class="tile" onClick={() => onActivity?.()}>
             <span class="tile__icon"><Icon name="history" size={20} /></span>
@@ -1048,6 +1063,12 @@ function SolanaVaultHome({
             <button type="button" class="tile" onClick={() => onStarknetScreen?.("swap")}>
               <span class="tile__icon"><Icon name="swap" size={20} /></span>
               <span class="tile__text"><span class="tile__label">Swap</span></span>
+            </button>
+          )}
+          {starknetCanMove && (
+            <button type="button" class="tile" onClick={() => onBridge?.("sn-usdc")}>
+              <span class="tile__icon"><Icon name="bridge" size={20} /></span>
+              <span class="tile__text"><span class="tile__label">Bridge</span></span>
             </button>
           )}
           {IS_MAINNET && starknetCanMove && (

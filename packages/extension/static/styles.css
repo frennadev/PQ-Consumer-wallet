@@ -938,6 +938,11 @@ main.swap-screen { height: 580px; max-height: 100vh; box-sizing: border-box; ove
 .tiles--5 .tile { grid-column: span 2; }
 .tiles--5 .tile:nth-child(n + 4) { grid-column: span 3; flex-direction: row; justify-content: flex-start; min-height: 56px; padding: 10px 12px; gap: 10px; }
 .tiles--5 .tile:nth-child(n + 4) .tile__text { align-items: flex-start; text-align: left; }
+.tiles--6 { grid-template-columns: repeat(3, 1fr); }
+.bridge-routes { display: flex; flex-direction: column; gap: 8px; }
+.bridge-route { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 12px 14px; border: 0; border-radius: var(--r-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.bridge-route.is-on { box-shadow: inset 0 0 0 1px var(--violet-line); background: var(--violet-soft); }
+.tok-btn select { appearance: none; background: transparent; color: inherit; border: 0; font: inherit; font-weight: 700; }
 
 .stk { gap: 10px; }
 .stk-summary { display: flex; flex-direction: column; gap: 4px; padding: 16px; border-radius: var(--r-lg); background: var(--surface); }
