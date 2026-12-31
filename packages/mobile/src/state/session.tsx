@@ -3,11 +3,15 @@ import { COPY } from "../copy";
 import { AppState } from "react-native";
 import { keyFromMnemonic, keyFromPrivate, publicFromSecret } from "../../../extension/src/shared/solana-import";
 import { b58encode } from "../../../extension/src/shared/solana-vault";
-import { importedOverview, marketQuotes, overviewUsd, vaultOverview, type Overview } from "../chain/overview";
+import { importedOverview, marketQuotes, vaultOverview, type Overview } from "../chain/overview";
+import { closeEngine, openEngine } from "../chain/engine";
+import { coinsUsd, networkOf, type Network, type NetworkState, type SideNetwork } from "../chain/networks";
+import { SIDE, forgetSide, readSide, sideActivity, sideAddress } from "../chain/side";
+import type { TokenRow } from "../chain/tokens";
 import { USDT_MINT, USDC_MINT } from "../../../extension/src/shared/solana-swap";
 import { AETHER_MINT } from "../../../relayer/src/tiers";
 import { fetchHolderStatus, buildHolderProof, type HolderView } from "../chain/holder";
-import { loadActivity } from "../chain/activity";
+import { loadActivity, mergeActivity, type ActivityItem } from "../chain/activity";
 import { logosFor } from "../chain/token-meta";
 import { setCluster, setRelayerUrl, type Cluster } from "../chain/config";
 import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys, type VaultKeys } from "../crypto/keys";
@@ -36,7 +40,6 @@ import {
   type WalletMeta,
   type WalletRecord,
 } from "../storage/vault";
-import type { ChainActivity } from "../../../extension/src/shared/solana-history";
 
 interface SessionValue {
   ready: boolean;
@@ -46,8 +49,15 @@ interface SessionValue {
   wallet: WalletRecord | null;
   overview: Overview | null;
   holder: HolderView | null;
-  /** null until the first read finishes. */
-  activity: ChainActivity[] | null;
+  /** The networks this wallet lives on. One made from a single imported Solana key has only Solana. */
+  networks: Network[];
+  sides: Record<SideNetwork, NetworkState>;
+  /** Every coin on every network that has answered. */
+  coins: TokenRow[];
+  /** What one network's coins are worth. Null while it is not known. */
+  usdOf: (network: Network) => number | null;
+  /** All networks together. null until the first read finishes. */
+  activity: ActivityItem[] | null;
   prices: Record<string, number>;
   /** Prices have been asked for at least once. Until then an unknown value is still loading, not missing. */
   quoted: boolean;
@@ -105,6 +115,11 @@ function secretToBase58(bytes: Uint8Array): string {
   return b58encode(bytes);
 }
 
+const NO_SIDES: Record<SideNetwork, NetworkState> = {
+  xlayer: { address: "", coins: null, error: false },
+  starknet: { address: "", coins: null, error: false },
+};
+
 function yieldToUi(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -126,7 +141,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   });
   const [overview, setOverview] = useState<Overview | null>(null);
   const [holder, setHolder] = useState<HolderView | null>(null);
-  const [activity, setActivity] = useState<ChainActivity[] | null>(null);
+  const [solActivity, setActivity] = useState<ActivityItem[] | null>(null);
+  const [sideRows, setSideRows] = useState<Partial<Record<SideNetwork, ActivityItem[]>>>({});
+  const [sides, setSides] = useState(NO_SIDES);
   const [prices, setPrices] = useState<Record<string, number>>({});
   const [quoted, setQuoted] = useState(false);
   const [changes, setChanges] = useState<Record<string, number>>({});
@@ -150,6 +167,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const shown = useRef(scope);
   shown.current = scope;
   const reads = useRef(0);
+  // X Layer and Starknet come from the wallet's words, and only their real networks are offered.
+  const wide = wallet?.kind === "vault" && meta.cluster === "mainnet-beta";
 
   useEffect(() => {
     let alive = true;
@@ -193,10 +212,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const secret = await loadWalletSecret(secureStore, record.id, pass);
     if (record.kind === "vault") {
       if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
-      const next = vaultKeysFromSeed(seedFromMnemonic(secret.mnemonic), record.identityIndex, record.signingIndex);
+      const seed = seedFromMnemonic(secret.mnemonic);
+      const next = vaultKeysFromSeed(seed, record.identityIndex, record.signingIndex);
+      void openEngine({ walletId: record.id, name: record.name, index: record.identityIndex, seed }).catch(() => undefined);
+      seed.fill(0);
       adoptVault(next);
       return next.address;
     }
+    closeEngine();
     if (!secret.importedSecret) throw new Error("This imported wallet is missing its key.");
     adoptImported(b64ToSecret(secret.importedSecret));
     return record.address;
@@ -229,10 +252,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .catch(() => { if (current()) setActivity((rows) => rows ?? []); });
     void reloadPrefs().catch(() => undefined);
     if (keys && keys.address === wallet.address) void readHolder(keys, current);
+    const beside = wide ? Promise.all(SIDE.map((network) => readBeside(network, wallet.id, current))) : Promise.resolve();
     try {
       const [next, extras] = await Promise.all([
         wallet.kind === "vault" ? vaultOverview(wallet.address) : importedOverview(wallet.address),
-        listCustomTokens(secureStore, wallet.id),
+        listCustomTokens(secureStore, wallet.id).then((rows) => rows.filter((row) => networkOf(row.mint) === "solana")),
       ]);
       if (!current()) return;
       // A failed read comes back as zero with an error on it. Treat it as unknown: zero would say the money is gone,
@@ -251,18 +275,40 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         AETHER_MINT,
         ...next.tokens.map((token) => (token.mint === "SOL" ? "So11111111111111111111111111111111111111112" : token.mint)),
       ];
-      void logosFor(next.tokens.map((token) => token.mint)).then((rows) => { if (current()) setLogos(rows); }).catch(() => undefined);
+      void logosFor(next.tokens.map((token) => token.mint)).then((rows) => { if (current()) setLogos((cur) => ({ ...cur, ...rows })); }).catch(() => undefined);
       const quotes = await marketQuotes(mints);
       if (!current()) return;
       // A failed quote comes back empty. Keep the last prices rather than showing the wallet as worth nothing.
       if (Object.keys(quotes.prices).length) {
-        setPrices(quotes.prices);
-        setChanges(quotes.changes);
+        setPrices((cur) => ({ ...cur, ...quotes.prices }));
+        setChanges((cur) => ({ ...cur, ...quotes.changes }));
       }
     } catch {
       if (current()) setError(COPY.offline);
     } finally {
       if (current()) setQuoted(true);
+    }
+    await beside;
+  };
+
+  /** One other network. It never holds up Solana, and a failed read keeps the last coins on screen. */
+  const readBeside = async (network: SideNetwork, id: string, current: () => boolean) => {
+    const put = (patch: Partial<NetworkState>) => { if (current()) setSides((cur) => ({ ...cur, [network]: { ...cur[network], ...patch } })); };
+    void sideActivity(network, id)
+      .then((rows) => { if (current()) setSideRows((cur) => ({ ...cur, [network]: rows })); })
+      .catch(() => undefined);
+    try {
+      // The address comes from the keys alone, so Receive works before the network has answered.
+      put({ address: await sideAddress(network, id) });
+      const added = (await listCustomTokens(secureStore, id)).filter((row) => networkOf(row.mint) === network);
+      const next = await readSide(network, id, added);
+      if (!current()) return;
+      setPrices((cur) => ({ ...cur, ...next.prices }));
+      setChanges((cur) => ({ ...cur, ...next.changes }));
+      setLogos((cur) => ({ ...cur, ...next.logos }));
+      put({ address: next.address, coins: next.coins, stage: next.stage, error: false });
+    } catch {
+      put({ error: true });
     }
   };
 
@@ -278,6 +324,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setOverview(null);
     setActivity(null);
+    setSideRows({});
+    setSides(NO_SIDES);
     setHolder(null);
     setError("");
     if (!locked && wallet) void refresh();
@@ -287,6 +335,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (keys) wipeKeys(keys);
     imported?.fill(0);
     dropAllHolds();
+    closeEngine();
     setKeys(null);
     setImported(null);
     setPassword("");
@@ -313,7 +362,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const createVaultWallet = async (pass: string, name?: string) => {
     await yieldToUi();
     const words = newMnemonic();
-    const derived = vaultKeysFromSeed(seedFromMnemonic(words), 0);
+    const seed = seedFromMnemonic(words);
+    const derived = vaultKeysFromSeed(seed, 0);
     const id = newWalletId();
     const record: WalletRecord = {
       id,
@@ -327,6 +377,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await saveWalletSecret(secureStore, id, pass, { mnemonic: words });
     const next = { ...meta, wallets: [...meta.wallets, record], selectedId: id };
     await persist(next);
+    void openEngine({ walletId: id, name: record.name, index: 0, seed }).catch(() => undefined);
+    seed.fill(0);
     liveSession.current = true;
     lastTouch.current = Date.now();
     adoptVault(derived);
@@ -337,6 +389,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setError("");
     return words;
   };
+
+  const networks = useMemo<Network[]>(() => (wide ? ["solana", ...SIDE] : ["solana"]), [wide]);
+  const coins = useMemo(() => [...(overview?.tokens ?? []), ...(wide ? SIDE.flatMap((id) => sides[id].coins ?? []) : [])], [overview, sides, wide]);
+  // Every history that has answered. Nothing yet is not the same as nothing ever: null until one has.
+  const activity = useMemo(() => {
+    const beside = wide ? SIDE.map((id) => sideRows[id] ?? null) : [];
+    return solActivity || beside.some((rows) => rows?.length) ? mergeActivity(solActivity, ...beside) : null;
+  }, [solActivity, sideRows, wide]);
+  const usdOf = (network: Network): number | null => {
+    if (network !== "solana") return sides[network].coins ? coinsUsd(sides[network].coins!, prices) : null;
+    // A test network's coins are worth nothing, whatever the real ones cost.
+    return overview && meta.cluster === "mainnet-beta" ? coinsUsd(overview.tokens, prices) : null;
+  };
+  const known = networks.map(usdOf).filter((value) => value != null);
+  const usd = known.length ? known.reduce((sum, value) => sum + value, 0) : null;
 
   const value = useMemo<SessionValue>(
     () => ({
@@ -352,7 +419,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       quoted,
       changes,
       logos,
-      usd: overview ? overviewUsd(overview, prices) : null,
+      networks,
+      sides,
+      coins,
+      usdOf,
+      usd,
       error,
       pendingBackup,
       recents,
@@ -433,6 +504,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await persist({ ...meta, wallets: [...meta.wallets, record], selectedId: id });
         liveSession.current = true;
         lastTouch.current = Date.now();
+        closeEngine();
         adoptImported(raw);
         setPassword(pass);
         setLocked(false);
@@ -464,6 +536,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       removeWallet: async (id, pass) => {
         await loadWalletSecret(secureStore, id, pass);
         await removeWalletSecret(secureStore, id);
+        await forgetSide(id).catch(() => undefined);
         const wallets = meta.wallets.filter((row) => row.id !== id);
         await persist({ ...meta, wallets, selectedId: wallets[0]?.id ?? null });
         if (!wallets.length) {
@@ -547,7 +620,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, prices, quoted, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
+    [ready, locked, idleLocked, meta, wallet, overview, holder, activity, networks, sides, coins, usd, prices, quoted, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],
   );
 
   return createElement(SessionContext.Provider, { value }, children);

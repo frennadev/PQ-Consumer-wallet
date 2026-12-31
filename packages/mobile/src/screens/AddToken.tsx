@@ -2,6 +2,8 @@ import { useState } from "react";
 import { View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { COPY } from "../copy";
+import { addressNetwork, plainError } from "../chain/networks";
+import { lookupSide } from "../chain/side";
 import { lookupMint } from "../chain/token-meta";
 import { saveCustomToken } from "../storage/prefs";
 import { secureStore } from "../storage/secure";
@@ -20,7 +22,9 @@ export function AddToken({ onClose }: { onClose: () => void }) {
     setError("");
     try {
       if (!session.wallet) throw new Error("Unlock the wallet first.");
-      const token = await lookupMint(value.trim());
+      const side = addressNetwork(value);
+      if (side && !session.networks.includes(side)) throw new Error("This wallet only holds Solana coins.");
+      const token = side ? await lookupSide(side, session.wallet.id, value.trim()).catch((err) => { throw new Error(plainError(err, side)); }) : await lookupMint(value.trim());
       await saveCustomToken(secureStore, { walletId: session.wallet.id, mint: token.mint, symbol: token.symbol, name: token.name, decimals: token.decimals, logo: token.logo });
       toast(`${token.symbol} added`);
       onClose();

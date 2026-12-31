@@ -13,8 +13,18 @@ config.resolver.nodeModulesPaths = [
 config.resolver.disableHierarchicalLookup = false;
 config.resolver.unstable_enablePackageExports = true;
 
+// Hermes has no WebAssembly, so the kit's Falcon goes through this app's version of the same functions.
+const falconRef = path.resolve(workspaceRoot, "packages/kit/src/falcon_ref.ts");
+const phoneFalcon = path.resolve(projectRoot, "src/crypto/falcon.ts");
+
 const defaultResolve = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  const found = find(context, moduleName, platform);
+  if (found.type === "sourceFile" && found.filePath === falconRef && context.originModulePath !== phoneFalcon) return { ...found, filePath: phoneFalcon };
+  return found;
+};
+
+function find(context, moduleName, platform) {
   const resolve = defaultResolve ?? context.resolveRequest;
   const fromWorkspace = (context.originModulePath || "").includes("/packages/") && !(context.originModulePath || "").includes("/node_modules/");
   if (fromWorkspace && moduleName.startsWith(".") && moduleName.endsWith(".js")) {
@@ -32,6 +42,6 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     }
   }
   return resolve(context, moduleName, platform);
-};
+}
 
 module.exports = config;

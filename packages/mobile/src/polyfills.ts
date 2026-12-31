@@ -1,3 +1,5 @@
+import { createHost, phoneDisk } from "./host";
+
 /** Hermes and Metro need the same browser primitives the extension already uses. */
 const g = globalThis as typeof globalThis & {
   atob?: (data: string) => string;
@@ -53,3 +55,33 @@ if (!g.crypto || typeof g.crypto.getRandomValues !== "function") {
   };
   g.crypto = { getRandomValues } as Crypto;
 }
+
+const web = globalThis as unknown as {
+  __PQ_NETWORK__?: string;
+  chrome?: { storage?: unknown };
+  crypto: { randomUUID?: () => string; getRandomValues: (bytes: Uint8Array) => Uint8Array };
+  AbortSignal?: { timeout?: (ms: number) => AbortSignal };
+};
+
+// Read once, when the network modules load: this app runs on Starknet mainnet.
+web.__PQ_NETWORK__ = "SN_MAIN";
+
+if (typeof web.crypto.randomUUID !== "function") {
+  web.crypto.randomUUID = () => {
+    const b = web.crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6]! & 15) | 64;
+    b[8] = (b[8]! & 63) | 128;
+    const h = Array.from(b, (n) => n.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  };
+}
+
+if (web.AbortSignal && typeof web.AbortSignal.timeout !== "function") {
+  web.AbortSignal.timeout = (ms) => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), ms);
+    return stop.signal;
+  };
+}
+
+if (!web.chrome?.storage) web.chrome = createHost(phoneDisk()) as never;

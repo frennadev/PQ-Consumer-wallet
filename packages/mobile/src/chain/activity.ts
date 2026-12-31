@@ -3,6 +3,16 @@ import { rpc } from "./rpc";
 import { symbolFor } from "./tokens";
 import { formatUsd } from "../amount";
 import { usdPriceFor } from "../price";
+import type { Network } from "./networks";
+
+/** A row from any of the three networks. No `network` means Solana. */
+export interface ActivityItem extends ChainActivity {
+  network?: Network;
+  /** The coin that moved, when it is known by address and not only by its symbol. */
+  mint?: string;
+  /** Sent, and not confirmed yet. */
+  pending?: boolean;
+}
 
 export async function loadActivity(address: string): Promise<ChainActivity[]> {
   const list = await rpc<unknown>("getSignaturesForAddress", [address, { limit: 20 }]);
@@ -58,20 +68,20 @@ export function activityKind(row: ChainActivity): ActivityKind {
 }
 
 export function activityAmount(row: ChainActivity): string {
-  const match = row.title.match(/^(?:Sent|Received|Swapped)\s+([0-9.<]+)\s+([A-Za-z$]+)/);
+  const match = row.title.match(/^(?:Sent|Received|Swapped)\s+([0-9.,<]+)\s+(\S+)/);
   if (!match) return row.title;
   const sign = activityKind(row) === "received" ? "+" : activityKind(row) === "sent" ? "−" : "";
   return `${sign}${match[1]} ${match[2]}`;
 }
 
-export function activityUsd(row: ChainActivity, prices: Record<string, number>): string | null {
-  const match = row.title.match(/^(?:Sent|Received|Swapped)\s+([0-9.]+)\s+([A-Za-z$]+)/);
+export function activityUsd(row: ActivityItem, prices: Record<string, number>): string | null {
+  const match = row.title.match(/^(?:Sent|Received|Swapped)\s+([0-9.,]+)\s+(\S+)/);
   if (!match) return null;
-  const amount = Number(match[1]);
+  const amount = Number(match[1]!.replace(/,/g, ""));
   if (!Number.isFinite(amount) || amount <= 0) return null;
   const symbol = match[2]!.toUpperCase();
   const mint = symbol === "SOL" ? "SOL" : symbol === "USDC" ? "USDC" : symbol;
-  const price = usdPriceFor(mint === "USDC" ? "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" : mint, prices);
+  const price = usdPriceFor(row.mint ? row.mint : mint === "USDC" ? "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" : mint, prices);
   if (price == null) return null;
   return formatUsd(amount * price);
 }
@@ -100,8 +110,8 @@ export function activityDateLabel(time: number | null, now = Date.now()): string
   return new Date(time).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-export function groupActivityByDate(rows: ChainActivity[], now = Date.now()): { label: string; rows: ChainActivity[] }[] {
-  const groups: { label: string; rows: ChainActivity[] }[] = [];
+export function groupActivityByDate<R extends ChainActivity>(rows: R[], now = Date.now()): { label: string; rows: R[] }[] {
+  const groups: { label: string; rows: R[] }[] = [];
   for (const row of rows) {
     const label = activityDateLabel(row.time, now);
     const last = groups[groups.length - 1];
@@ -109,4 +119,9 @@ export function groupActivityByDate(rows: ChainActivity[], now = Date.now()): { 
     else groups.push({ label, rows: [row] });
   }
   return groups;
+}
+
+/** Newest first. A row whose time is not known yet goes last, under "Earlier". */
+export function mergeActivity(...lists: (ActivityItem[] | null)[]): ActivityItem[] {
+  return lists.flatMap((rows) => rows ?? []).sort((a, b) => (b.time ?? 0) - (a.time ?? 0));
 }

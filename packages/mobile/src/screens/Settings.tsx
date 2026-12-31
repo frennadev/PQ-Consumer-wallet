@@ -2,6 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import { armRecovery, closeVault, nextKeyIndex, recoveryStep, rotateVaultKeys, stageVaultKey } from "../chain/vault-admin";
+import { infoOf } from "../chain/networks";
 import { COPY } from "../copy";
 import { LOCK_CHOICES, minutesLabel } from "../lock";
 import { seekerMwaStatusLabel, seekerSeedVaultStatusLabel } from "../seeker";
@@ -18,7 +19,7 @@ import { Button, Chip, Field, Notice, PasswordField, Row, Section, Toggle } from
 import { SiteMark } from "../ui/SiteMark";
 import { SlideToSign } from "../ui/SlideToSign";
 import { T } from "../ui/text";
-import { useCopy, useToast } from "../ui/toast";
+import { useCopySecret, useToast } from "../ui/toast";
 import { AddressBook } from "./AddressBook";
 
 type Panel = "words" | "key" | "finger" | "rename" | "remove" | "lock" | "vault" | "sites" | "book" | "network" | "mwa" | "seed";
@@ -28,12 +29,13 @@ const TITLES: Record<Panel, string> = {
 };
 const boxed = { backgroundColor: colors.raised, borderRadius: radius.lg, paddingHorizontal: 16 } as const;
 
-export function Settings({ onSetup }: { onSetup: () => void }) {
+export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStarknet: () => void }) {
   const session = useSession();
   const [panel, setPanel] = useState<Panel | null>(null);
   const [note, setNote] = useState("");
   const { wallet, meta } = session;
   const vault = wallet?.kind === "vault";
+  const stage = session.sides.starknet.stage;
   const hideSpam = meta.hideSpamTokens !== false;
   const close = () => setPanel(null);
 
@@ -51,10 +53,11 @@ export function Settings({ onSetup }: { onSetup: () => void }) {
       <SheetScroll style={{ flex: 1 }} contentContainerStyle={{ gap: 26, paddingBottom: 20 }}>
         <Rise><Section title="Safety"><View style={boxed}>
           {vault && session.overview ? <Row icon={session.overview.exists ? "shieldCheck" : "shield"} title={session.overview.exists ? "Vault keys" : "Turn on quantum protection"} sub={session.overview.exists ? "Change or back up your keys" : "Two keys instead of one"} onPress={session.overview.exists ? () => setPanel("vault") : onSetup} /> : null}
+          {stage && stage !== "blocked" ? <Row icon={stage === "safe" ? "shieldCheck" : "shield"} title="Starknet" sub={stage === "safe" ? "Needs both keys" : stage === "off" ? "Not switched on yet" : "Turn on quantum protection"} chevron={stage !== "safe"} onPress={stage === "safe" ? undefined : onStarknet} /> : null}
           <Row icon="fingerprint" title="Fingerprint unlock" right={<Toggle on={meta.biometric} />} onPress={() => void finger()} />
           <Row icon="clock" title={COPY.autoLock} sub={`After ${minutesLabel(meta.autoLockMinutes)}`} onPress={() => setPanel("lock")} />
           <Row icon="book" title={COPY.exportWords} onPress={() => setPanel("words")} />
-          <Row icon="key" title={COPY.exportKey} onPress={() => setPanel("key")} last />
+          <Row icon="key" title={COPY.exportKey} sub={vault ? "For Solana only" : undefined} onPress={() => setPanel("key")} last />
         </View>{note ? <View style={{ marginTop: 10 }}><Notice tone="warning">{note}</Notice></View> : null}</Section></Rise>
         <Rise index={1}><Section title="Wallet"><View style={boxed}>
           <Row icon="pencil" title="Name" sub={wallet?.name} onPress={() => setPanel("rename")} />
@@ -63,7 +66,7 @@ export function Settings({ onSetup }: { onSetup: () => void }) {
           <Row icon="filter" title="Hide spam coins" right={<Toggle on={hideSpam} />} onPress={() => void session.setHideSpamTokens(!hideSpam)} last />
         </View></Section></Rise>
         <Rise index={2}><Section title="Phone and network"><View style={boxed}>
-          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? "Solana" : "Solana test network"} onPress={() => setPanel("network")} />
+          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? session.networks.map((id) => infoOf(id).label).join(", ") : "Solana test network"} onPress={() => setPanel("network")} />
           <Row icon="phone" title={COPY.seekerMwa} sub={seekerMwaStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("mwa"); }} />
           <Row icon="shield" title={COPY.seekerSeed} sub={seekerSeedVaultStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("seed"); }} last />
         </View></Section></Rise>
@@ -82,7 +85,7 @@ export function Settings({ onSetup }: { onSetup: () => void }) {
         {panel === "remove" ? <Ask danger label={COPY.removeWallet} lede={`${wallet?.name} leaves this phone. You need its recovery words or key to get it back.`} run={async (pass) => { if (wallet) await session.removeWallet(wallet.id, pass); }} onDone={close} /> : null}
         {panel === "rename" ? <Rename onDone={close} /> : null}
         {panel === "lock" ? LOCK_CHOICES.map((minutes, i) => <Row key={minutes} title={minutesLabel(minutes)} last={i === LOCK_CHOICES.length - 1} right={meta.autoLockMinutes === minutes ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { void session.setAutoLockMinutes(minutes); close(); }} />) : null}
-        {panel === "network" ? <View>{([["mainnet-beta", "Solana", "Real money"], ["devnet", "Test network", "Practice coins with no value"]] as const).map(([id, title, sub], i) => <Row key={id} title={title} sub={sub} last={i === 1} right={meta.cluster === id ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { if (meta.cluster !== id) void session.changeCluster(id); close(); }} />)}<T v="small" style={{ marginTop: 14 }}>{COPY.relayerReady}</T></View> : null}
+        {panel === "network" ? <View>{([["mainnet-beta", "Real networks", session.networks.length > 1 || vault ? "Solana, X Layer and Starknet" : "Solana"], ["devnet", "Solana test network", "Practice coins with no value"]] as const).map(([id, title, sub], i) => <Row key={id} title={title} sub={sub} last={i === 1} right={meta.cluster === id ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { if (meta.cluster !== id) void session.changeCluster(id); close(); }} />)}<T v="small" style={{ marginTop: 14 }}>{COPY.relayerReady}</T></View> : null}
         {panel === "sites" ? (session.sites.length ? session.sites.map((site, i) => <Row key={site.origin} lead={<SiteMark url={site.origin} name={site.origin.replace(/^https?:\/\//, "")} size={44} />} title={site.origin.replace(/^https?:\/\//, "")} last={i === session.sites.length - 1} right={<Chip label={COPY.disconnect} onPress={() => void revokeSite(secureStore, site.origin).then(session.reloadPrefs)} />} />) : <T v="body" center style={{ paddingVertical: 26 }}>{COPY.noSites}</T>) : null}
         {panel === "mwa" || panel === "seed" ? <View style={{ gap: 12 }}><Notice tone="quiet">{panel === "mwa" ? seekerMwaStatusLabel() : seekerSeedVaultStatusLabel()}</Notice><T v="body">{panel === "mwa" ? COPY.seekerMwaLede : COPY.seekerSeedLede}</T></View> : null}
       </Sheet>
@@ -111,7 +114,7 @@ function Ask({ label, lede, danger, run, onDone }: { label: string; lede?: strin
 
 function Secret({ kind }: { kind: "words" | "key" }) {
   const session = useSession();
-  const copy = useCopy();
+  const copy = useCopySecret();
   const [shown, setShown] = useState("");
   if (!shown) {
     return <Ask label="Show it" lede={kind === "words" ? "Anyone who sees these words can take your money. Check nobody is watching." : "Anyone who sees this key can take your money. Check nobody is watching."} run={async (pass) => setShown(kind === "words" ? await session.revealWords(pass) : await session.revealPrivateKey(pass))} onDone={() => undefined} />;

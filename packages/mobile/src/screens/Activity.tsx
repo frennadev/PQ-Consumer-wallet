@@ -2,9 +2,8 @@ import { memo, useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSharedValue } from "react-native-reanimated";
-import type { ChainActivity } from "../../../extension/src/shared/solana-history";
-import { activityAmount, activityKind, activityParty, activityUsd, groupActivityByDate, type ActivityKind } from "../chain/activity";
-import { explorerTx } from "../chain/config";
+import { activityAmount, activityKind, activityParty, activityUsd, groupActivityByDate, type ActivityItem, type ActivityKind } from "../chain/activity";
+import { explorerFor, infoOf } from "../chain/networks";
 import { COPY } from "../copy";
 import { useSession } from "../state/session";
 import { colors, dockPad, gutter } from "../theme";
@@ -25,26 +24,27 @@ const LOOK: Record<ActivityKind, { icon: IconName; name: string; color: string; 
   failed: { icon: "alert", name: "Failed", color: colors.danger, bg: colors.dangerSoft },
 };
 /** The reader calls anything it cannot place a vault transaction. On an account without a vault that is just an app at work. */
-function lookOf(row: ChainActivity, vault: boolean) {
+function lookOf(row: ActivityItem, vault: boolean) {
   const kind = activityKind(row);
-  return kind === "vault" && !vault ? { icon: "plug" as IconName, name: "App", color: colors.text, bg: colors.raised } : LOOK[kind];
+  if (kind === "vault" && row.title === "Quantum protection on") return { ...LOOK.vault, name: "Protected" };
+  return kind === "vault" && (!vault || row.network) ? { icon: "plug" as IconName, name: "App", color: colors.text, bg: colors.raised } : LOOK[kind];
 }
-const nameOf = (row: ChainActivity, vault: boolean) => (row.title === "Vault transaction" && !vault ? "App transaction" : row.title);
+const nameOf = (row: ActivityItem, vault: boolean) => (row.title === "Vault transaction" && !vault ? "App transaction" : row.title);
 const clock = (time: number | null) => (time == null ? "" : new Date(time).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }));
 const FILTERS = [{ id: "all", label: "All" }, { id: "received", label: "In" }, { id: "sent", label: "Out" }, { id: "swapped", label: "Swaps" }] as const;
 type Filter = (typeof FILTERS)[number]["id"];
 
-export const ActivityRow = memo(function ActivityRow({ row, prices, hidden, last, vault = false, onPress }: { row: ChainActivity; vault?: boolean; prices: Record<string, number>; hidden?: boolean; last?: boolean; onPress: () => void }) {
+export const ActivityRow = memo(function ActivityRow({ row, prices, hidden, last, vault = false, onPress }: { row: ActivityItem; vault?: boolean; prices: Record<string, number>; hidden?: boolean; last?: boolean; onPress: () => void }) {
   const kind = activityKind(row);
   const look = lookOf(row, vault);
   const amount = activityAmount(row);
   const plain = amount === row.title;
   const usd = activityUsd(row, prices);
   const party = activityParty(row);
-  const sub = kind === "received" ? `From ${party}` : kind === "sent" ? `To ${party}` : [/\w{20,}/.test(row.detail) ? "" : row.detail, clock(row.time)].filter(Boolean).join("  ") || party;
+  const sub = kind === "received" ? `From ${party}` : kind === "sent" ? `To ${party}` : [/\w{20,}/.test(row.detail) ? "" : row.detail, row.pending ? "On its way" : clock(row.time)].filter(Boolean).join("  ") || party;
   return (
     <Press onPress={onPress} scale={0.985} label={`${row.title}. ${sub}`} style={{ minHeight: 72, flexDirection: "row", alignItems: "center", gap: 14, borderBottomWidth: last ? 0 : 1, borderBottomColor: colors.line }}>
-      <View style={{ width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: look.bg }}><Icon name={look.icon} size={21} color={look.color} /></View>
+      <View style={{ width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: look.bg }}><Icon name={look.icon} size={21} color={look.color} />{row.network ? <View style={{ position: "absolute", right: -4, bottom: -4, width: 19, height: 19, borderRadius: 6.5, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.lineStrong, alignItems: "center", justifyContent: "center" }}><Icon name={infoOf(row.network).icon} size={12} color={colors.text} /></View> : null}</View>
       <View style={{ flex: 1, gap: 3 }}><T v="row" numberOfLines={1}>{plain ? nameOf(row, vault) : look.name}</T><T v="small" numberOfLines={1}>{sub}</T></View>
       {plain ? null : (
         <View style={{ alignItems: "flex-end", gap: 3 }}>
@@ -56,7 +56,7 @@ export const ActivityRow = memo(function ActivityRow({ row, prices, hidden, last
   );
 });
 
-export function Activity({ onReceive, onRow }: { onReceive: () => void; onRow: (row: ChainActivity) => void }) {
+export function Activity({ onReceive, onRow }: { onReceive: () => void; onRow: (row: ActivityItem) => void }) {
   const insets = useSafeAreaInsets();
   const [index, setIndex] = useState(0);
   const at = useSharedValue(0);
@@ -71,7 +71,7 @@ export function Activity({ onReceive, onRow }: { onReceive: () => void; onRow: (
   );
 }
 
-function ActivityList({ filter, onReceive, onRow }: { filter: Filter; onReceive: () => void; onRow: (row: ChainActivity) => void }) {
+function ActivityList({ filter, onReceive, onRow }: { filter: Filter; onReceive: () => void; onRow: (row: ActivityItem) => void }) {
   const session = useSession();
   const insets = useSafeAreaInsets();
   const rows = session.activity?.filter((row) => filter === "all" || activityKind(row) === filter) ?? null;
@@ -83,7 +83,7 @@ function ActivityList({ filter, onReceive, onRow }: { filter: Filter; onReceive:
           <Art name="empty" size={150} />
           <T v="headline" center>{session.error ? "Can’t load this right now" : filter === "all" ? COPY.emptyActivityTitle : "Nothing here yet"}</T>
           {session.error ? <Button kind="secondary" style={{ alignSelf: "center", paddingHorizontal: 30, marginTop: 8 }} icon="rotate" label="Try again" onPress={() => void session.refresh()} /> : <><T v="body" center>{filter === "sent" ? "What you send shows up here." : filter === "swapped" ? "Your swaps show up here." : "Your first coin shows up here."}</T>
-          {filter === "all" || filter === "received" ? <Button style={{ alignSelf: "center", paddingHorizontal: 30, marginTop: 8 }} icon="receive" label={COPY.receiveSol} onPress={onReceive} /> : null}</>}
+          {filter === "all" || filter === "received" ? <Button style={{ alignSelf: "center", paddingHorizontal: 30, marginTop: 8 }} icon="receive" label={COPY.receive} onPress={onReceive} /> : null}</>}
         </View>
       ) : null}
       {rows ? groupActivityByDate(rows).map((group, i) => (
@@ -96,7 +96,7 @@ function ActivityList({ filter, onReceive, onRow }: { filter: Filter; onReceive:
   );
 }
 
-export function ActivityDetail({ row }: { row: ChainActivity }) {
+export function ActivityDetail({ row }: { row: ActivityItem }) {
   const session = useSession();
   const copy = useCopy();
   const vault = session.wallet?.kind === "vault";
@@ -112,12 +112,13 @@ export function ActivityDetail({ row }: { row: ChainActivity }) {
         {usd ? <T v="row" c={colors.muted}>{usd}</T> : null}
       </View>
       <View>
-        <Line label="Status" value={row.status === "failed" ? "Failed" : "Done"} tone={row.status === "failed" ? colors.danger : colors.success} />
+        <Line label="Status" value={row.status === "failed" ? "Failed" : row.pending ? "On its way" : "Done"} tone={row.status === "failed" ? colors.danger : row.pending ? undefined : colors.success} />
+        <Line label="Network" value={infoOf(row.network ?? "solana").label} />
         {row.time != null ? <Line label="When" value={new Date(row.time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} /> : null}
         {party ? <Line label={party[1]!} value={activityParty(row)} /> : row.detail && !/\w{20,}/.test(row.detail) ? <Line label="Details" value={row.detail} /> : null}
       </View>
       <View style={{ gap: 10 }}>
-        <Button icon="external" label="View on the explorer" onPress={() => void Linking.openURL(explorerTx(row.signature))} />
+        <Button icon="external" label="View on the explorer" onPress={() => void Linking.openURL(explorerFor(row.network ?? "solana", "tx", row.signature))} />
         <Button kind="secondary" icon="copy" label="Copy transaction ID" onPress={() => copy(row.signature)} />
       </View>
     </View>

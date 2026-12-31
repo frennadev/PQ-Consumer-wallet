@@ -8,6 +8,7 @@ import { MARKET_CATEGORIES, loadMarket, searchMarket, type MarketCategory, type 
 import { marketQuotes } from "../chain/overview";
 import { COPY } from "../copy";
 import { formatChangePct, formatCompactUsd } from "../price";
+import { useSession } from "../state/session";
 import { useWatch } from "../state/watch";
 import type { WatchedToken } from "../storage/watch";
 import { colors, dockPad, gutter, radius } from "../theme";
@@ -78,6 +79,7 @@ export function Market({ onToken }: { onToken: (token: MarketToken) => void }) {
 
 function MarketList({ tab, needle, active, watched, has, onToken, onStar }: { tab: Tab; needle: string; active: boolean; watched: WatchedToken[]; has: (mint: string) => boolean; onToken: (token: MarketToken) => void; onStar: (token: MarketToken) => void }) {
   const insets = useSafeAreaInsets();
+  const session = useSession();
   const [rows, setRows] = useState<MarketToken[] | null>(() => (needle ? null : kept.get(tab)?.rows ?? null));
   const [error, setError] = useState("");
   const [tries, setTries] = useState(0);
@@ -92,7 +94,7 @@ function MarketList({ tab, needle, active, watched, has, onToken, onStar }: { ta
     if (last && !tries && (!active || (!saved && Date.now() - last.at < FRESH_MS))) return;
     const timer = setTimeout(() => {
       const run: Promise<MarketToken[]> = needle ? searchMarket(needle) : tab === "Saved"
-        ? (watched.length ? marketQuotes(watched.map((row) => row.mint)) : Promise.resolve({ prices: {}, changes: {} })).then((q: { prices: Record<string, number>; changes: Record<string, number> }) => watched.map((row) => ({ ...row, price: q.prices[row.mint] ?? null, change24h: q.changes[row.mint] ?? null, volume24h: null, marketCap: null })))
+        ? (watched.length ? marketQuotes(watched.map((row) => row.mint)) : Promise.resolve({ prices: {}, changes: {} })).then((q: { prices: Record<string, number>; changes: Record<string, number> }) => watched.map((row) => ({ ...row, price: q.prices[row.mint] ?? session.prices[row.mint] ?? null, change24h: q.changes[row.mint] ?? session.changes[row.mint] ?? null, volume24h: null, marketCap: null })))
         : loadMarket(tab);
       run.then((next) => { if (live) { setRows(next); if (!needle && next.length) kept.set(tab, { rows: next, at: Date.now() }); } })
         .catch(() => { if (live) { setRows((cur) => cur ?? []); setError(COPY.marketUnavailable); } });

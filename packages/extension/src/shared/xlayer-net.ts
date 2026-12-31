@@ -17,8 +17,9 @@ export const OKB_NATIVE = "0x0000000000000000000000000000000000000000";
 
 export const XLAYER_MAINNET_RPCS = [
   "https://rpc.xlayer.tech",
-  "https://xlayerrpc.okx.com",
   "https://xlayer.drpc.org",
+  // Last: from some networks it accepts the connection and then never answers.
+  "https://xlayerrpc.okx.com",
 ] as const;
 
 export const XLAYER_TESTNET_RPCS = [

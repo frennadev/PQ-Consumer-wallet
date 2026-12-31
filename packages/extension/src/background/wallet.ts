@@ -150,6 +150,18 @@ export async function unlock(password: string) {
   resumeKeyChanges().catch(() => {});
 }
 
+/**
+ * For a host that keeps the encrypted words itself (the phone app): opens a session from the BIP39
+ * seed alone, so the words never enter this module. Whatever was open before is wiped first.
+ */
+export async function unlockWithSeed(bytes: Uint8Array) {
+  await lock();
+  const epoch = lockEpoch;
+  seedCache = bytes.slice();
+  await store.setSessionUnlocked();
+  if (epoch !== lockEpoch) { await lock(); throw lockedError(); }
+}
+
 function checkPassword(password: string) {
   return withPassword(password, async (s) => s);
 }
@@ -474,7 +486,7 @@ export function createNewAccount() {
 }
 
 /** The OpenZeppelin counterfactual address a vault account gets for its first ECDSA key. */
-const vaultAddress = (ecdsaPublicKey: string) => num.toHex(hash.calculateContractAddressFromHash(ecdsaPublicKey, OZ_ACCOUNT_CLASS, [ecdsaPublicKey], 0));
+export const vaultAddress = (ecdsaPublicKey: string) => num.toHex(hash.calculateContractAddressFromHash(ecdsaPublicKey, OZ_ACCOUNT_CLASS, [ecdsaPublicKey], 0));
 
 /**
  * Key indices below this are the ones restoring from the words looks at (scanCreatedAccounts,
@@ -807,6 +819,19 @@ export async function balancesOf(address: string): Promise<{ STRK: string; ETH: 
     const [strk, eth] = await Promise.all([balanceOf(p, TOKENS.STRK.address, owner), balanceOf(p, TOKENS.ETH.address, owner)]);
     return { STRK: strk, ETH: eth };
   });
+}
+
+/**
+ * What an address holds of the given tokens, deployed or not (a new account can be paid before it is
+ * switched on). A contract that does not answer as a token is left out.
+ */
+export async function tokenBalancesAt(address: string, tokens: string[]): Promise<TokenBalance[]> {
+  const owner = num.toHex(address);
+  const rows = await Promise.allSettled(tokens.map(async (token) => {
+    const info = await readErc20(token);
+    return { ...info, balance: await withProvider((p) => balanceOf(p, info.token, owner)) };
+  }));
+  return rows.flatMap((row) => (row.status === "fulfilled" ? [row.value] : []));
 }
 
 async function upgradeFlag(accountId: string) {

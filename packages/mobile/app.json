@@ -39,7 +39,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Aetherbase uses the camera to scan a Solana address."
+          "cameraPermission": "Aetherbase uses the camera to scan an address."
         }
       ],
       "expo-secure-store",

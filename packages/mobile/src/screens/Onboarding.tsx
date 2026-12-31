@@ -15,6 +15,7 @@ import { Press, Rise, Shy, useKeyboard, moves } from "../ui/motion";
 import { useBack } from "../ui/overlay";
 import { Button, Notice, PasswordField, Steps } from "../ui/primitives";
 import { T } from "../ui/text";
+import { useCopySecret } from "../ui/toast";
 
 type Step = "welcome" | "import" | "password" | "words" | "quiz" | "finger";
 
@@ -45,6 +46,7 @@ function Setup() {
   const session = useSession();
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const copySecret = useCopySecret();
   const [step, setStep] = useState<Step>(session.pendingBackup ? "words" : "welcome");
   const [pick, setPick] = useState(NO_IMPORT);
   const [importing, setImporting] = useState(false);
@@ -150,7 +152,8 @@ function Setup() {
           <Art name="words" size={92} />
         </View>
         <T v="body">On paper, in order. Whoever has them has your money, and nobody can get them back for you.</T>
-        <View style={{ flexDirection: "row", backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, paddingVertical: 10 }}>
+        <View style={{ backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, overflow: "hidden" }}>
+        <View style={{ flexDirection: "row", paddingVertical: 10 }}>
           {[words.slice(0, half), words.slice(half)].map((column, side) => (
             <View key={side} style={{ flex: 1, paddingHorizontal: 16, borderLeftWidth: side, borderLeftColor: colors.line }}>
               {column.map((word, i) => (
@@ -161,6 +164,11 @@ function Setup() {
               ))}
             </View>
           ))}
+        </View>
+        <Press label="Copy all the words" scale={0.985} onPress={() => copySecret(words.join(" "), "Words copied")} style={{ height: 54, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 9, borderTopWidth: 1, borderTopColor: colors.line }}>
+          <Icon name="copy" size={18} color={colors.text} />
+          <T v="row">Copy</T>
+        </Press>
         </View>
       </Page>
     );

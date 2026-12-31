@@ -10,7 +10,7 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["react"],
+    "types": ["react", "chrome", "node"],
     "baseUrl": ".",
     "paths": {
       "@pq-vault/kit": ["../kit/src/index.ts"],

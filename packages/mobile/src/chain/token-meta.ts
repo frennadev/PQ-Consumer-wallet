@@ -90,7 +90,7 @@ export async function lookupMint(mint: string): Promise<TokenHit> {
 
 const CHART_TIMEOUT_MS = 8_000;
 
-async function fetchChartJson(url: string): Promise<unknown> {
+export async function fetchChartJson(url: string): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), CHART_TIMEOUT_MS);
   try {
