@@ -20,6 +20,10 @@ import {
   hyperlaneTokenPda, type BuiltIx,
 } from "../shared/hyperlane.js";
 import { b58decode, b58encode } from "../shared/solana-vault.js";
+import {
+  quoteExpired, sameBridgeDestination, sequenceFromSwap, verifySolanaDeposit, verifyStarknetDeposit,
+} from "../shared/bridge-deposit.js";
+import { compileLegacy } from "../shared/solana-tx.js";
 import { compileV1, V1_COMPUTE_UNITS } from "../shared/solana-v1.js";
 import { configuredSolanaRpc } from "../shared/solana-net.js";
 import { isImportedAccount, type FeeQuote } from "../shared/types.js";
@@ -61,8 +65,8 @@ interface HeldBridge {
   createdAt: number;
 }
 
-const heldQuotes = new Map<string, BridgeQuote & { amountRaw: string; fromAddress: string; toAddress: string }>();
-const tracking = new Map<string, HeldBridge>();
+const heldQuotes = new Map<string, BridgeQuote & { amountRaw: string; fromAddress: string; toAddress: string; at: number }>();
+const tracking = new Map<string, HeldBridge & { destBefore?: bigint }>();
 const solHolds = new Map<string, { bytes: Uint8Array; imported: boolean; accountId: string }>();
 
 function layerswapHeaders(): Record<string, string> {
@@ -131,8 +135,10 @@ async function quoteLayerswap(from: BridgeAsset, to: BridgeAsset, amountRaw: big
   try {
     const body = await fetchJson(`${LAYERSWAP}/quote?${params}`);
     return parseLayerswapQuote(body, from, to, amountRaw);
-  } catch {
-    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (/route not found/i.test(message)) return null;
+    throw new Error("Layerswap is unavailable.");
   }
 }
 
@@ -273,23 +279,61 @@ export async function quoteBridge(req: BridgeQuoteRequest): Promise<{ quotes: Br
       if (!layerswapPair(from, to)) throw error;
     }
   }
-  const layerswap = await quoteLayerswap(from, to, amountRaw);
-  if (layerswap) quotes.push(layerswap);
+  let layerswapDown = false;
+  try {
+    const layerswap = await quoteLayerswap(from, to, amountRaw);
+    if (layerswap) quotes.push(layerswap);
+  } catch (error) {
+    layerswapDown = true;
+    if (!quotes.length && !(from.symbol === "SOL" && to.chain === "starknet")) throw error;
+  }
   if (!quotes.length && from.symbol === "SOL" && to.chain === "starknet") {
     const usdc = asset("sn-usdc");
-    const converted = await quoteLayerswap(from, usdc, amountRaw);
-    if (converted) quotes.push(converted);
+    try {
+      const converted = await quoteLayerswap(from, usdc, amountRaw);
+      if (converted) quotes.push(converted);
+    } catch (error) {
+      if (!quotes.length) throw error;
+    }
   }
-  if (!quotes.length) throw new Error("No bridge route is available for that pair right now.");
+  if (!quotes.length) throw new Error(layerswapDown ? "Layerswap is unavailable." : "No bridge route is available for that pair right now.");
   const ranked = rankQuotes(quotes);
   const fromAddress = from.chain === "starknet" ? req.starknetAddress : req.solanaAddress;
   const toAddress = to.chain === "starknet" ? req.starknetAddress : req.solanaAddress;
-  for (const quote of ranked) heldQuotes.set(quote.id, { ...quote, amountRaw: amountRaw.toString(), fromAddress, toAddress });
+  const at = Date.now();
+  for (const [id, row] of heldQuotes) if (quoteExpired(row.at)) heldQuotes.delete(id);
+  for (const quote of ranked) heldQuotes.set(quote.id, { ...quote, amountRaw: amountRaw.toString(), fromAddress, toAddress, at });
   return { quotes: ranked, destination: to };
 }
 
 function cairoCalldata(words: string[]): string[] {
   return words.map((word) => num.toHex(word));
+}
+
+const STRK = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
+
+/** Exact STRK approve for the quoted gas payment, then the warp transfer. Never an unlimited allowance. */
+export function hyperlaneStarknetCalls(gas: bigint, transferCalldata: string[]): { contractAddress: string; entrypoint: string; calldata: string[] }[] {
+  if (gas <= 0n) throw new Error("Hyperlane did not quote the Starknet gas payment.");
+  const low = gas & ((1n << 128n) - 1n);
+  const high = gas >> 128n;
+  return [
+    { contractAddress: STRK, entrypoint: "approve", calldata: [num.toHex(HYPERLANE_SOL_STARKNET), num.toHex(low), num.toHex(high)] },
+    { contractAddress: HYPERLANE_SOL_STARKNET, entrypoint: "transfer_remote", calldata: transferCalldata },
+  ];
+}
+
+async function destinationBalance(to: BridgeAsset, solanaAddress: string, starknetAddress: string): Promise<bigint> {
+  if (to.chain === "solana" && to.native) {
+    const row = await solanaRpc<{ value: number }>("getBalance", [solanaAddress]);
+    return BigInt(row.value ?? 0);
+  }
+  if (to.chain === "solana") {
+    return 0n;
+  }
+  const token = to.symbol === "SOL" ? HYPERLANE_SOL_STARKNET : to.address;
+  const words = await starknetCall(token, "balance_of", [num.toHex(starknetAddress)]);
+  return u256(words);
 }
 
 export async function prepareBridge(args: {
@@ -300,11 +344,18 @@ export async function prepareBridge(args: {
   solanaAddress: string;
 }): Promise<BridgePrepared> {
   const held = heldQuotes.get(args.quoteId);
-  if (!held) throw new Error("This quote expired. Get a new one.");
+  if (!held || quoteExpired(held.at)) throw new Error("This quote expired. Get a new one.");
   if (held.from.chain === "starknet" && !args.starknetAddress) throw new Error("This account has no Starknet address.");
   if (held.from.chain === "solana" && !args.solanaAddress) throw new Error("This account has no Solana address.");
   if (held.to.chain === "starknet" && !args.starknetAddress) throw new Error("This account has no Starknet address to receive on.");
   if (held.to.chain === "solana" && !args.solanaAddress) throw new Error("This account has no Solana address to receive on.");
+  const ownDest = held.to.chain === "starknet" ? args.starknetAddress : args.solanaAddress;
+  if (!sameBridgeDestination(held.to.chain, ownDest, held.to.chain === "starknet" ? args.starknetAddress : args.solanaAddress)) {
+    throw new Error("This bridge would not arrive at your own account.");
+  }
+  if (held.toAddress && !sameBridgeDestination(held.to.chain, held.toAddress, ownDest)) {
+    throw new Error("This bridge would not arrive at your own account.");
+  }
   if (held.route === "hyperlane" && held.from.chain === "starknet") {
     const recipient = solanaRecipientBytes(args.solanaAddress);
     const gas = BigInt(held.gasFee ?? held.feeAmount);
@@ -314,12 +365,9 @@ export async function prepareBridge(args: {
       amount: BigInt(held.amountIn),
       gasPayment: gas,
     }));
-    const fee = await wallet.prepareInvoke(args.accountId, [{
-      contractAddress: HYPERLANE_SOL_STARKNET,
-      entrypoint: "transfer_remote",
-      calldata,
-    }]);
-    tracking.set(fee.prepId, { quote: held, destAddress: args.solanaAddress, createdAt: Date.now() });
+    const fee = await wallet.prepareInvoke(args.accountId, hyperlaneStarknetCalls(gas, calldata));
+    const destBefore = await destinationBalance(held.to, args.solanaAddress, args.starknetAddress);
+    tracking.set(fee.prepId, { quote: held, destAddress: args.solanaAddress, createdAt: Date.now(), destBefore });
     return { quote: held, chain: "starknet", starknet: fee, tracker: `${HYPERLANE_EXPLORER}` };
   }
   if (held.route === "hyperlane" && held.from.chain === "solana") {
@@ -346,50 +394,94 @@ async function prepareLayerswap(args: { accountId: string; index: number; starkn
       refund_address: refund,
       source_address: refund,
     }),
-  }) as { data?: { swap?: { id?: string }; deposit_actions?: { to_address?: string; amount_in_base_units?: string; call_data?: string }[]; quote?: Record<string, unknown> } };
-  const swapId = created.data?.swap?.id;
+  }) as { data?: { swap?: { id?: string; destination_address?: string; sequence_number?: unknown; metadata?: { sequence_number?: unknown } }; deposit_actions?: { to_address?: string; amount_in_base_units?: string; call_data?: string }[] } };
+  const swap = created.data?.swap;
+  const swapId = swap?.id;
   const action = created.data?.deposit_actions?.[0];
-  if (!swapId || !action?.to_address) throw new Error("Layerswap did not return a deposit address.");
+  if (!swapId || !action?.to_address || !action.call_data) throw new Error("Layerswap did not return a deposit.");
+  if (!swap?.destination_address || !sameBridgeDestination(held.to.chain, swap.destination_address, destination)) {
+    throw new Error("This bridge would not arrive at your own account.");
+  }
   const amountRaw = action.amount_in_base_units && /^\d+$/.test(action.amount_in_base_units) ? BigInt(action.amount_in_base_units) : BigInt(held.amountIn);
+  if (amountRaw !== BigInt(held.amountIn)) throw new Error("Layerswap's deposit amount does not match the quote.");
+  const sequence = sequenceFromSwap(swap);
   const tracker = `https://layerswap.io/app/swap/${swapId}`;
   if (held.from.chain === "starknet") {
-    const calls = starknetDepositCalls(action.call_data, held.from, action.to_address, amountRaw);
+    const calls = verifyStarknetDeposit(action.call_data, {
+      token: held.from,
+      depositAddress: action.to_address,
+      amount: amountRaw,
+      sequence,
+      destination: swap.destination_address,
+      userDestination: args.solanaAddress,
+    });
     const fee = await wallet.prepareInvoke(args.accountId, calls);
     tracking.set(fee.prepId, { quote: held, swapId, destAddress: destination, createdAt: Date.now() });
     return { quote: held, chain: "starknet", starknet: fee, depositAddress: action.to_address, swapId, tracker };
   }
-  const amountText = decimalFromRaw(amountRaw, held.from.decimals);
-  const mint = held.from.native ? "" : held.from.address;
+  const source = args.solanaAddress;
+  const verified = verifySolanaDeposit(action.call_data, {
+    source,
+    depositAddress: action.to_address,
+    amount: amountRaw,
+    mint: held.from.native ? null : held.from.address,
+    sequence,
+  });
   const importedAcc = await imported.importedAccount(args.accountId);
   const preview = importedAcc
-    ? await imported.prepareImportedTransfer(args.accountId, action.to_address, amountText, mint)
-    : await solana.prepareSolTransfer(args.index, action.to_address, amountText, args.accountId, mint);
+    ? await holdImportedDeposit(args.accountId, source, verified.instructions)
+    : await solana.prepareVaultBridgeDeposit({
+      index: args.index,
+      accountId: args.accountId,
+      depositAddress: action.to_address,
+      amount: amountRaw,
+      mint: held.from.native ? null : held.from.address,
+      memo: verified.sequence,
+    });
+  if (!preview.holdId) throw new Error(preview.simulation || "The Layerswap deposit did not simulate.");
   tracking.set(preview.holdId, { quote: held, swapId, destAddress: destination, createdAt: Date.now() });
   return { quote: held, chain: "solana", solana: { holdId: preview.holdId, preview }, depositAddress: action.to_address, swapId, tracker };
 }
 
-export function starknetDepositCalls(callData: string | undefined, from: BridgeAsset, to: string, amount: bigint): { contractAddress: string; entrypoint: string; calldata: string[] }[] {
-  if (callData) {
-    try {
-      const parsed = JSON.parse(callData) as { contractAddress?: string; contract_address?: string; entrypoint?: string; entry_point?: string; calldata?: string[] }[];
-      if (Array.isArray(parsed) && parsed.length) {
-        return parsed.map((call) => {
-          const contractAddress = String(call.contractAddress ?? call.contract_address ?? "");
-          const entrypoint = String(call.entrypoint ?? call.entry_point ?? "");
-          const calldata = (call.calldata ?? []).map((word) => num.toHex(word));
-          if (!contractAddress || !entrypoint) throw new Error("bad call");
-          return { contractAddress, entrypoint, calldata };
-        });
-      }
-    } catch { /* fall through to a plain transfer */ }
+async function holdImportedDeposit(accountId: string, source: string, instructions: { program: string; accounts: { pubkey: string; signer: boolean; writable: boolean }[]; data: Uint8Array }[]): Promise<{ holdId: string; simulation: string; lines: { label: string; value: string }[] }> {
+  const block = await solanaRpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const writable = new Set<string>();
+  const mentioned: string[] = [];
+  for (const ix of instructions) {
+    for (const account of ix.accounts) {
+      if (account.writable) writable.add(account.pubkey);
+      if (!mentioned.includes(account.pubkey)) mentioned.push(account.pubkey);
+    }
+    if (!mentioned.includes(ix.program)) mentioned.push(ix.program);
   }
-  const low = amount & ((1n << 128n) - 1n);
-  const high = amount >> 128n;
-  return [{
-    contractAddress: from.address,
-    entrypoint: "transfer",
-    calldata: [num.toHex(to), num.toHex(low), num.toHex(high)],
-  }];
+  const unsigned = compileLegacy({
+    signers: [b58decode(source)],
+    writableUnsigned: mentioned.filter((key) => key !== source && writable.has(key)).map((key) => b58decode(key)),
+    readonlyUnsigned: mentioned.filter((key) => key !== source && !writable.has(key)).map((key) => b58decode(key)),
+    blockhash: b58decode(block.value.blockhash),
+    instructions: instructions.map((ix) => ({ program: b58decode(ix.program), accounts: ix.accounts.map((account) => b58decode(account.pubkey)), data: ix.data })),
+  });
+  const secret = await wallet.importedSecretFor(accountId);
+  let signed: Uint8Array;
+  try { signed = signLegacy(unsigned, secret, b58decode(source)); }
+  finally { secret.fill(0); }
+  const sim = await solanaRpc<{ value: { err: unknown } }>("simulateTransaction", [bytesToBase64(signed), { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true }]);
+  if (sim.value?.err) throw new Error("The Layerswap deposit did not simulate.");
+  const holdId = crypto.randomUUID();
+  solHolds.set(holdId, { bytes: signed, imported: true, accountId });
+  return { holdId, simulation: "Simulation succeeded", lines: [{ label: "Route", value: "Layerswap" }] };
+}
+
+function signLegacy(bytes: Uint8Array, secret: Uint8Array, pub: Uint8Array): Uint8Array {
+  const count = bytes[0] ?? 0;
+  const messageAt = 1 + count * 64;
+  const message = bytes.subarray(messageAt);
+  const out = bytes.slice();
+  const seed = secret.length === 64 ? secret.slice(0, 32) : secret;
+  out.set(signEd25519(message, seed), 1);
+  if (secret.length === 64) seed.fill(0);
+  if (!pub.length) throw new Error("missing key");
+  return out;
 }
 
 async function prepareSolanaHyperlane(args: { accountId: string; index: number; starknetAddress: string }, held: BridgeQuote): Promise<BridgePrepared> {
@@ -426,7 +518,8 @@ async function prepareSolanaHyperlane(args: { accountId: string; index: number; 
   if (sim.value?.err) throw new Error("The Hyperlane transfer did not simulate. Check the amount and try again.");
   const holdId = crypto.randomUUID();
   solHolds.set(holdId, { bytes: signed, imported: true, accountId: args.accountId });
-  tracking.set(holdId, { quote: held, destAddress: args.starknetAddress, createdAt: Date.now() });
+  const destBefore = await destinationBalance(held.to, "", args.starknetAddress);
+  tracking.set(holdId, { quote: held, destAddress: args.starknetAddress, createdAt: Date.now(), destBefore });
   return {
     quote: held,
     chain: "solana",
@@ -543,16 +636,28 @@ export async function bridgeStatus(args: { id: string; hash?: string }): Promise
     try {
       const body = await fetchJson(`${LAYERSWAP}/swaps/${track.swapId}`) as { data?: { swap?: { status?: string } } };
       const status = body.data?.swap?.status ?? "pending";
+      if (status === "completed") return { status: "completed", tracker: `https://layerswap.io/app/swap/${track.swapId}`, detail: "Delivered" };
       return { status, tracker: `https://layerswap.io/app/swap/${track.swapId}`, detail: status.replace(/_/g, " ") };
     } catch {
-      return { status: "pending", tracker: `https://layerswap.io/app/swap/${track.swapId}`, detail: "Waiting for Layerswap" };
+      return { status: "pending", tracker: `https://layerswap.io/app/swap/${track.swapId}`, detail: "Layerswap is unavailable" };
     }
   }
   const hash = args.hash || track?.originTx;
   if (hash && track?.quote.route === "hyperlane") {
+    try {
+      const now = await destinationBalance(track.quote.to, track.destAddress, track.destAddress);
+      const before = track.destBefore ?? 0n;
+      if (now >= before + BigInt(track.quote.amountOut)) {
+        return { status: "completed", tracker: `${HYPERLANE_EXPLORER}/message/${hash}`, detail: "Delivered" };
+      }
+    } catch { /* keep waiting */ }
     return { status: "pending", tracker: `${HYPERLANE_EXPLORER}/message/${hash}`, detail: "Waiting for Hyperlane to deliver" };
   }
   return { status: "pending", tracker: track?.quote.route === "layerswap" ? "https://layerswap.io" : HYPERLANE_EXPLORER, detail: "Submitted" };
+}
+
+export function rememberHeldQuoteForTest(quote: BridgeQuote & { amountRaw: string; fromAddress: string; toAddress: string; at: number }) {
+  heldQuotes.set(quote.id, quote);
 }
 
 export function bridgeCatalog() {

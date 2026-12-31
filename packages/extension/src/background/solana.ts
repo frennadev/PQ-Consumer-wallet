@@ -3168,3 +3168,104 @@ export async function previewSolanaSign(holdId: string, owner: string, transacti
     })),
   }));
 }
+
+const MEMO_PROGRAM = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
+
+/**
+ * Vault Layerswap deposit: the verified transfer plus the swap memo, run by the vault.
+ * SOL leaves the purse, because the vault account itself cannot fund a system transfer.
+ */
+export async function prepareVaultBridgeDeposit(args: {
+  index: number;
+  accountId: string;
+  depositAddress: string;
+  amount: bigint;
+  mint: string | null;
+  memo: string;
+}): Promise<SolanaPreview & { holdId: string }> {
+  const rec = await vaultRecord(args.accountId, args.index);
+  const overview = await solanaOverview(rec.identityIndex, args.accountId);
+  if (!overview.exists) throw new Error("this vault is not on chain yet");
+  const vault = b58decode(overview.address);
+  const deposit = b58decode(args.depositAddress);
+  const memoProgram = b58decode(MEMO_PROGRAM);
+  const system = b58decode(SYSTEM_PROGRAM);
+  const pools = await solPools(overview.address);
+  const needSweep = !args.mint && pools.purseFree < args.amount;
+  if (!args.mint && pools.purseFree + pools.vaultFree < args.amount) throw new Error("Not enough SOL.");
+  if (args.mint) {
+    const token = overview.tokens.find((row) => row.mint === args.mint);
+    if (!token || BigInt(token.amount) < args.amount) throw new Error("Not enough of that token for this bridge.");
+  }
+  const sourceAta = args.mint ? associatedTokenAddress(vault, b58decode(args.mint)) : null;
+  const destAta = args.mint ? associatedTokenAddress(deposit, b58decode(args.mint)) : null;
+  const destInfo = args.mint ? await rpc<{ value: unknown | null }>("getAccountInfo", [b58encode(destAta!), { encoding: "base64" }]) : null;
+  if (args.mint && !destInfo?.value) throw new Error("Layerswap's deposit token account is not open.");
+  const memoData = new TextEncoder().encode(args.memo);
+  const transferData = args.mint
+    ? (() => { const data = new Uint8Array(9); data[0] = 3; new DataView(data.buffer).setBigUint64(1, args.amount, true); return data; })()
+    : (() => { const data = new Uint8Array(12); new DataView(data.buffer).setUint32(0, 2, true); new DataView(data.buffer).setBigUint64(4, args.amount, true); return data; })();
+  const tokenProgram = b58decode(TOKEN_PROGRAM);
+  const order = args.mint
+    ? [vault, sourceAta!, destAta!, tokenProgram, memoProgram]
+    : [vault, pools.purse, deposit, system, memoProgram];
+  const action = cpiAction(args.mint ? [
+    { program: tokenProgram, data: transferData, accounts: [
+      { key: sourceAta!, signer: false, writable: true },
+      { key: destAta!, signer: false, writable: true },
+      { key: vault, signer: true, writable: false },
+    ] },
+    { program: memoProgram, data: memoData, accounts: [{ key: vault, signer: true, writable: false }] },
+  ] : [
+    { program: system, data: transferData, accounts: [
+      { key: pools.purse, signer: true, writable: true },
+      { key: deposit, signer: false, writable: true },
+    ] },
+    { program: memoProgram, data: memoData, accounts: [{ key: vault, signer: true, writable: false }] },
+  ], order);
+  const nonce = BigInt(overview.nonce);
+  const pq = schemeOf(rec.scheme);
+  const sweep = needSweep ? solTransferAction(vault, 0n) : null;
+  const build = () => compileSigned({
+    vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
+    ixs: sweep ? [{ nonce, action: sweep }, { nonce: nonce + 1n, action }] : [{ nonce, action }],
+    signUser: false,
+    compile: ({ feePayer, blockhash, datas }) => {
+      const program = b58decode(SOLANA_PROGRAM_ID);
+      const instructions = [];
+      if (sweep) instructions.push({ program, accounts: [vault, vault, system, pools.purse], data: datas[0]! });
+      instructions.push({ program, accounts: order, data: datas[sweep ? 1 : 0]! });
+      const writable = order.filter((key) => !sameBytes(key, vault) && (args.mint ? sameBytes(key, sourceAta!) || sameBytes(key, destAta!) : sameBytes(key, pools.purse) || sameBytes(key, deposit)));
+      const readonly = order.filter((key) => !writable.some((have) => sameBytes(have, key)) && !sameBytes(key, vault));
+      return compileV1({
+        signers: [feePayer],
+        writableUnsigned: [vault, ...writable].filter((key) => !sameBytes(key, feePayer)),
+        readonlyUnsigned: [program, ...readonly].filter((key, i, all) => !sameBytes(key, feePayer) && all.findIndex((item) => sameBytes(item, key)) === i),
+        blockhash,
+        instructions,
+        computeUnitLimit: V1_COMPUTE_UNITS,
+        loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+        heapSize: heapFor(action),
+      });
+    },
+  });
+  const reviewed = await simulateBuilt(build);
+  const preview: SolanaPreview = {
+    cluster: overview.clusterLabel,
+    address: overview.address,
+    nonce: overview.nonce,
+    lines: [
+      { label: "Amount", value: args.mint ? `${args.amount} token units` : `${formatToken(args.amount, 9, 9)} SOL` },
+      { label: "To", value: args.depositAddress },
+      { label: "Memo", value: args.memo },
+      { label: "Network fee", value: "Paid by the relayer" },
+    ],
+    signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
+    feePayer: "Relayer submits this",
+    simulation: simulationLine(reviewed.err),
+  };
+  if (reviewed.err) return { ...preview, holdId: "" };
+  const holdId = crypto.randomUUID();
+  held.set(holdId, { bytes: reviewed.bytes, preview, build, book: { accountId: args.accountId, kind: "send", symbol: args.mint ? "TOKEN" : "SOL", amount: String(args.amount), to: args.depositAddress } });
+  return { ...preview, holdId };
+}

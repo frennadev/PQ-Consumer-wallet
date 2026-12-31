@@ -93,7 +93,7 @@ export function Bridge({
           if (!live) return;
           setStatus(row.detail || row.status);
           if (row.tracker) setTracker(row.tracker);
-          if (row.status !== "completed" && row.status !== "failed" && ++n < 40) timer = setTimeout(poll, 4000);
+          if (row.status !== "completed" && row.status !== "failed" && row.detail !== "Delivered" && ++n < 40) timer = setTimeout(poll, 4000);
         })
         .catch(() => { if (live && ++n < 40) timer = setTimeout(poll, 4000); });
     };
@@ -161,7 +161,7 @@ export function Bridge({
         <Header title="Bridge" onBack={onBack} />
         <section class="result">
           <span class="result__icon"><Icon name="check" size={28} /></span>
-          <h2 class="result__title">Bridge sent</h2>
+          <h2 class="result__title">{status === "Delivered" ? "Delivered" : "Bridge sent"}</h2>
           <p class="muted"><b class="num">{formatTokenAmount(q.amountIn, q.from.decimals)} {q.from.symbol}</b> to {q.to.symbol} on {q.to.chain === "solana" ? "Solana" : "Starknet"}</p>
           <p class="tx-state" role="status"><span class="spinner spinner--xs" aria-hidden="true" />{status}</p>
           {tx && q.from.chain === "starknet" && <a class="btn ghost" href={EXPLORER_TX + tx} target="_blank" rel="noreferrer">View on Voyager<Icon name="external" size={14} /></a>}
