@@ -19,6 +19,8 @@ export interface PortfolioAsset {
   native: boolean;
   address: string;
   note?: string;
+  /** Unit price in dollars, when the chain priced the token. */
+  unitUsd?: number | null;
 }
 
 export interface ChainSnapshot {
@@ -301,5 +303,6 @@ export function xlayerHoldings(input: {
     native: !!token.native,
     address: token.address,
     usd: tokenUsd(token.balance || "0", token.decimals, token.usd),
+    unitUsd: token.usd ?? null,
   }));
 }

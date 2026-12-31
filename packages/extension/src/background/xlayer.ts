@@ -20,6 +20,11 @@ import {
 } from "../shared/xlayer-swap.js";
 import { addressFromPrivateKey, personalSign, signTransaction } from "../shared/xlayer-tx.js";
 import { V3_FEES, XLAYER_PQ_UI_ENABLED, XLAYER_TESTNET_SWAP, XLAYER_USE_TESTNET } from "../shared/xlayer-net.js";
+import {
+  SIZE_LAUNCH_FACTORY, decodeLaunchedToken, encodeCurveBuy, encodeCurveSell, encodeGetLaunchedToken, quoteCurveBuy, quoteCurveSell, taxBpsOf,
+} from "../shared/xlayer-curve.js";
+import { hideXlayerSpam, priceFromStableQuote, suggestedSlippageBps, swapWarnings } from "../shared/xlayer-format.js";
+import { LIFI_ROUTES_URL, LIFI_TOKENS_URL, lifiQuoteUrl, lifiRoutesBody, readLifiQuote, readLifiRoutes } from "../shared/xlayer-lifi.js";
 import { pqAddress, pqStatus, signAndSubmit, type PqStatus } from "./xlayer-pq.js";
 import { pad32, selector as sel } from "../shared/xlayer-codec.js";
 
@@ -166,20 +171,47 @@ async function tokenBalance(token: string, owner: string): Promise<bigint> {
   return decodeUint(raw);
 }
 
-async function discoverTokens(owner: string): Promise<string[]> {
-  const found = new Set(XLAYER_KNOWN_TOKENS.map((token) => token.address.toLowerCase()));
-  try {
-    const head = hexToBig(await xlayerRpc("eth_blockNumber"));
-    const from = head > 20_000n ? head - 20_000n : 0n;
-    const pad = "0x" + padAddress(owner);
+/** Public X Layer RPCs reject eth_getLogs ranges above 100 blocks. */
+async function recentTransferTokens(owner: string): Promise<string[]> {
+  const found = new Set<string>();
+  const head = hexToBig(await xlayerRpc("eth_blockNumber"));
+  const pad = "0x" + padAddress(owner);
+  const windows = 20;
+  for (let i = 0; i < windows; i++) {
+    const end = head - BigInt(i * 100);
+    if (end < 0n) break;
+    const start = end > 99n ? end - 99n : 0n;
+    const range = { fromBlock: "0x" + start.toString(16), toBlock: "0x" + end.toString(16) };
     const [incoming, outgoing] = await Promise.all([
-      xlayerRpc("eth_getLogs", [{ fromBlock: "0x" + from.toString(16), toBlock: "latest", topics: [TRANSFER_TOPIC, null, pad] }]).catch(() => []),
-      xlayerRpc("eth_getLogs", [{ fromBlock: "0x" + from.toString(16), toBlock: "latest", topics: [TRANSFER_TOPIC, pad] }]).catch(() => []),
+      xlayerRpc("eth_getLogs", [{ ...range, topics: [TRANSFER_TOPIC, null, pad] }]).catch(() => []),
+      xlayerRpc("eth_getLogs", [{ ...range, topics: [TRANSFER_TOPIC, pad] }]).catch(() => []),
     ]);
     for (const log of [...(incoming as any[]), ...(outgoing as any[])]) {
       if (typeof log?.address === "string" && isEvmAddress(log.address)) found.add(log.address.toLowerCase());
     }
-  } catch { /* known tokens still load */ }
+  }
+  return [...found];
+}
+
+async function listedTokens(): Promise<string[]> {
+  try {
+    const res = await fetch(LIFI_TOKENS_URL, { signal: AbortSignal.timeout(12_000) });
+    if (!res.ok) return [];
+    const body = await res.json() as { tokens?: Record<string, { address?: string }[]> };
+    return (body.tokens?.["196"] ?? []).map((row) => row.address ?? "").filter(isEvmAddress);
+  } catch {
+    return [];
+  }
+}
+
+async function discoverTokens(owner: string): Promise<string[]> {
+  const found = new Set(XLAYER_KNOWN_TOKENS.map((token) => token.address.toLowerCase()));
+  const [recent, listed, hot] = await Promise.all([
+    recentTransferTokens(owner).catch(() => [] as string[]),
+    listedTokens(),
+    trending().then((rows) => rows.map((row) => row.address)).catch(() => [] as string[]),
+  ]);
+  for (const item of [...recent, ...listed, ...hot]) found.add(item.toLowerCase());
   return [...found];
 }
 
@@ -201,20 +233,22 @@ export async function addWatchedToken(accountId: string, address: string): Promi
 
 async function geckoPrices(addresses: string[]): Promise<Record<string, { usd: number; change24h?: number }>> {
   const out: Record<string, { usd: number; change24h?: number }> = {};
-  const ids = addresses.filter(isEvmAddress).slice(0, 30);
-  if (!ids.length) return out;
-  try {
-    const res = await fetch(`https://api.geckoterminal.com/api/v2/simple/networks/x-layer/token_price/${ids.join(",")}`, {
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!res.ok) return out;
-    const body = await res.json() as { data?: { attributes?: { token_prices?: Record<string, string> } } };
-    for (const [key, value] of Object.entries(body.data?.attributes?.token_prices ?? {})) {
-      const usd = Number(value);
-      if (Number.isFinite(usd) && usd > 0) out[key.toLowerCase()] = { usd };
-    }
-  } catch { /* prices stay blank */ }
+  const ids = [...new Set(addresses.filter(isEvmAddress).map((item) => item.toLowerCase()))];
+  for (let i = 0; i < ids.length; i += 30) {
+    const batch = ids.slice(i, i + 30);
+    try {
+      const res = await fetch(`https://api.geckoterminal.com/api/v2/simple/networks/x-layer/token_price/${batch.join(",")}`, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!res.ok) continue;
+      const body = await res.json() as { data?: { attributes?: { token_prices?: Record<string, string> } } };
+      for (const [key, value] of Object.entries(body.data?.attributes?.token_prices ?? {})) {
+        const usd = Number(value);
+        if (Number.isFinite(usd) && usd > 0) out[key.toLowerCase()] = { usd };
+      }
+    } catch { /* this batch stays blank */ }
+  }
   try {
     const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=okb&vs_currencies=usd&include_24hr_change=true", { signal: AbortSignal.timeout(12_000) });
     if (res.ok) {
@@ -225,13 +259,45 @@ async function geckoPrices(addresses: string[]): Promise<Record<string, { usd: n
   return out;
 }
 
-function hideSpam(row: XLayerHolding): boolean {
-  if (row.native || row.watched || row.verified) return false;
-  if (row.usd != null && row.usd > 0) {
-    const value = Number(row.balance) / 10 ** row.decimals * row.usd;
-    return !(value >= 0.01);
+const USDT0 = "0x779Ded0c9e1022225f8E0630b35a9b54bE713736";
+
+/** When GeckoTerminal has no price, quote a small sale into USDT0 and read the pool price. */
+async function fallbackPrice(address: string, decimals: number, stableUsd: number): Promise<number | null> {
+  try {
+    const res = await fetch(`https://api.geckoterminal.com/api/v2/networks/x-layer/tokens/${address}/pools?page=1`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) {
+      const body = await res.json() as { data?: { attributes?: { base_token_price_usd?: string }; relationships?: { base_token?: { data?: { id?: string } } } }[] };
+      for (const pool of body.data ?? []) {
+        const base = pool.relationships?.base_token?.data?.id ?? "";
+        const usd = Number(pool.attributes?.base_token_price_usd);
+        if (base.toLowerCase().endsWith(address.toLowerCase()) && Number.isFinite(usd) && usd > 0) return usd;
+      }
+      const first = Number(body.data?.[0]?.attributes?.base_token_price_usd);
+      if (Number.isFinite(first) && first > 0) return first;
+    }
+  } catch { /* try a quote */ }
+  const sample = 10n ** BigInt(Math.min(decimals, 18));
+  try {
+    const res = await fetch(LIFI_ROUTES_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(lifiRoutesBody(address, USDT0, sample.toString(), 300)),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return null;
+    const route = readLifiRoutes(await res.json());
+    if (!route) return null;
+    return priceFromStableQuote(sample, decimals, BigInt(route.toAmount), 6, stableUsd);
+  } catch {
+    return null;
   }
-  return true;
+}
+
+function hideSpam(row: XLayerHolding): boolean {
+  return hideXlayerSpam(row);
 }
 
 let overviewInflight: Promise<XLayerOverview> | null = null;
@@ -254,13 +320,19 @@ async function readOverview(index: number, accountId: string): Promise<XLayerOve
     const addresses = await discoverTokens(address);
     for (const item of watched) addresses.push(item);
     const unique = [...new Set(addresses.map((item) => item.toLowerCase()))];
-    const prices = await geckoPrices([WOKB, ...unique]);
+    const prices = await geckoPrices([WOKB, USDT0, ...unique]);
+    const stableUsd = prices[USDT0.toLowerCase()]?.usd ?? 1;
     const tokens: XLayerHolding[] = [];
     for (const item of unique) {
       try {
         const meta = await readTokenMeta(item);
         const balance = (await tokenBalance(meta.address, address)).toString();
-        const price = prices[meta.address.toLowerCase()];
+        if (balance === "0" && !watched.has(meta.address.toLowerCase()) && !knownToken(meta.address)) continue;
+        let price = prices[meta.address.toLowerCase()];
+        if (!price && balance !== "0") {
+          const usd = await fallbackPrice(meta.address, meta.decimals, stableUsd);
+          if (usd) price = { usd };
+        }
         tokens.push({
           ...meta,
           balance,
@@ -373,11 +445,11 @@ async function bestQuote(tokenIn: string, tokenOut: string, amountIn: bigint): P
           if (amountOut > 0n) candidates.push({ venueId: venue.id, path, amountOut, spotOut });
         } catch { /* this venue has no route */ }
       }
-    } else if (venue.quoter && !isOkb(tokenIn) && !isOkb(tokenOut)) {
+    } else if (venue.quoter) {
       for (const fee of V3_FEES) {
         try {
-          const raw = await ethCall(venue.quoter, encodeQuoteExactInputSingle(tokenIn, tokenOut, amountIn, fee));
-          const spot = await ethCall(venue.quoter, encodeQuoteExactInputSingle(tokenIn, tokenOut, spotIn, fee));
+          const raw = await ethCall(venue.quoter, encodeQuoteExactInputSingle(swapToken(tokenIn), swapToken(tokenOut), amountIn, fee));
+          const spot = await ethCall(venue.quoter, encodeQuoteExactInputSingle(swapToken(tokenIn), swapToken(tokenOut), spotIn, fee));
           const amountOut = decodeUint(raw);
           if (amountOut > 0n) candidates.push({ venueId: venue.id, path: [swapToken(tokenIn), swapToken(tokenOut)], feeTier: fee, amountOut, spotOut: decodeUint(spot) });
         } catch { /* no pool at this fee */ }
@@ -390,44 +462,155 @@ async function bestQuote(tokenIn: string, tokenOut: string, amountIn: bigint): P
   return best;
 }
 
+async function curveLaunch(token: string): Promise<{ curve: string; phase: number; taxBps: number } | null> {
+  if (!isEvmAddress(token) || XLAYER_USE_TESTNET) return null;
+  try {
+    const raw = await ethCall(SIZE_LAUNCH_FACTORY, encodeGetLaunchedToken(token));
+    const row = decodeLaunchedToken(raw);
+    if (!row?.exists || !row.curve) return null;
+    return { curve: checksumAddress(row.curve), phase: row.phase, taxBps: row.creatorTaxBps };
+  } catch {
+    return null;
+  }
+}
+
+async function curveQuote(tokenIn: string, tokenOut: string, amountIn: bigint, recipient: string): Promise<{ amountOut: bigint; spotOut: bigint; curve: string; taxBps: number; partialFill: boolean } | null> {
+  const buy = isOkb(tokenIn) && !isOkb(tokenOut);
+  const sell = !isOkb(tokenIn) && isOkb(tokenOut);
+  if (!buy && !sell) return null;
+  const token = buy ? tokenOut : tokenIn;
+  const launch = await curveLaunch(token);
+  if (!launch || launch.phase !== 0) return null;
+  const curve = launch.curve;
+  const [reservesRaw, feeRaw, taxRaw, sellableRaw, snipeRaw] = await Promise.all([
+    ethCall(curve, selector("getReserves()")),
+    ethCall(curve, selector("feeBps()")),
+    ethCall(curve, selector("creatorTaxBps()")),
+    ethCall(curve, selector("sellableTokens()")),
+    ethCall(curve, selector("currentSnipeTaxBps(address)") + padAddress(recipient)).catch(() => "0x" + "0".repeat(64)),
+  ]);
+  const quoteReserve = decodeUint(reservesRaw, 0);
+  const tokenReserve = decodeUint(reservesRaw, 1);
+  const feeBps = decodeUint(feeRaw);
+  const taxBps = decodeUint(taxRaw);
+  if (buy) {
+    const quoted = quoteCurveBuy({ quoteIn: amountIn, quoteReserve, tokenReserve, feeBps, taxBps, snipeBps: decodeUint(snipeRaw), sellable: decodeUint(sellableRaw) });
+    const spotIn = amountIn > 10n ** 15n ? 10n ** 15n : amountIn;
+    const spot = quoteCurveBuy({ quoteIn: spotIn, quoteReserve, tokenReserve, feeBps, taxBps, snipeBps: decodeUint(snipeRaw), sellable: decodeUint(sellableRaw) });
+    if (quoted.tokensOut <= 0n) return null;
+    return { amountOut: quoted.tokensOut, spotOut: spot.tokensOut, curve, taxBps: taxBpsOf(quoted.fee, quoted.tax + quoted.snipeTax, amountIn), partialFill: quoted.partialFill };
+  }
+  const quoted = quoteCurveSell({ tokensIn: amountIn, quoteReserve, tokenReserve, feeBps, taxBps });
+  const spotIn = amountIn > 10n ** 15n ? 10n ** 15n : amountIn;
+  const spot = quoteCurveSell({ tokensIn: spotIn, quoteReserve, tokenReserve, feeBps, taxBps });
+  if (quoted.quoteOut <= 0n) return null;
+  return { amountOut: quoted.quoteOut, spotOut: spot.quoteOut, curve, taxBps: taxBpsOf(quoted.fee, quoted.tax, quoted.quoteOut + quoted.fee + quoted.tax), partialFill: false };
+}
+
+async function lifiAmount(tokenIn: string, tokenOut: string, amountIn: bigint, slippageBps: number): Promise<{ amountOut: bigint; tool: string } | null> {
+  if (XLAYER_USE_TESTNET) return null;
+  try {
+    const res = await fetch(LIFI_ROUTES_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(lifiRoutesBody(tokenIn, tokenOut, amountIn.toString(), slippageBps)),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return null;
+    const route = readLifiRoutes(await res.json());
+    if (!route) return null;
+    return { amountOut: BigInt(route.toAmount), tool: route.tool };
+  } catch {
+    return null;
+  }
+}
+
+async function reverseSellable(tokenIn: string, tokenOut: string, amountOut: bigint, slippageBps: number): Promise<boolean> {
+  if (amountOut <= 0n) return false;
+  const probe = amountOut > 1_000n ? amountOut / 100n : amountOut;
+  if (await curveQuote(tokenOut, tokenIn, probe, OKB_NATIVE)) return true;
+  try {
+    await bestQuote(tokenOut, tokenIn, probe);
+    return true;
+  } catch { /* try the aggregator */ }
+  return !!(await lifiAmount(tokenOut, tokenIn, probe, Math.max(slippageBps, 300)));
+}
+
 export async function quoteSwap(accountId: string, index: number, tokenIn: string, tokenOut: string, amountRaw: string, slippageBps: number): Promise<SwapQuote> {
   const amountIn = BigInt(amountRaw);
   if (amountIn <= 0n) throw new Error("Enter an amount.");
   const tier = await holderSwapFeeBps(null);
   const plan = feePlan(amountIn, tier.bps);
   if (plan.swapAmount <= 0n) throw new Error("Amount is too small after the fee.");
-  let best;
-  try { best = await bestQuote(tokenIn, tokenOut, plan.swapAmount); }
+  const address = await xlayerAddress(index).catch(() => OKB_NATIVE);
+  const inMeta = isOkb(tokenIn) ? { symbol: OKB_SYMBOL, decimals: OKB_DECIMALS } : await readTokenMeta(tokenIn);
+  const outMeta = isOkb(tokenOut) ? { symbol: OKB_SYMBOL, decimals: OKB_DECIMALS } : await readTokenMeta(tokenOut);
+
+  const curve = await curveQuote(tokenIn, tokenOut, plan.swapAmount, address).catch(() => null);
+  let local: { venueId: string; path: string[]; feeTier?: number; amountOut: bigint; spotOut: bigint } | null = null;
+  try { local = await bestQuote(tokenIn, tokenOut, plan.swapAmount); }
   catch {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    best = await bestQuote(tokenIn, tokenOut, plan.swapAmount);
+    try { local = await bestQuote(tokenIn, tokenOut, plan.swapAmount); } catch { local = null; }
   }
-  const address = await xlayerAddress(index);
-  const venue = venueById(best.venueId)!;
+  const remote = await lifiAmount(tokenIn, tokenOut, plan.swapAmount, slippageBps);
+
+  type Pick = { route: "curve" | "router" | "lifi"; amountOut: bigint; spotOut: bigint; venue: string; venueId: string; kind: "v2" | "v3"; router: string; path: string[]; feeTier?: number; curve?: string; taxBps: number; partialFill: boolean };
+  const picks: Pick[] = [];
+  if (curve) picks.push({ route: "curve", amountOut: curve.amountOut, spotOut: curve.spotOut, venue: "Launch curve", venueId: "size-curve", kind: "v2", router: curve.curve, path: [tokenIn, tokenOut], curve: curve.curve, taxBps: curve.taxBps, partialFill: curve.partialFill });
+  if (local) {
+    const venue = venueById(local.venueId)!;
+    picks.push({ route: "router", amountOut: local.amountOut, spotOut: local.spotOut, venue: venue.name, venueId: venue.id, kind: venue.kind, router: venue.router, path: local.path, feeTier: local.feeTier, taxBps: 0, partialFill: false });
+  }
+  if (remote) picks.push({ route: "lifi", amountOut: remote.amountOut, spotOut: remote.amountOut, venue: "Best route", venueId: "lifi", kind: "v2", router: "", path: [tokenIn, tokenOut], taxBps: 0, partialFill: false });
+  picks.sort((a, b) => (a.amountOut === b.amountOut ? 0 : a.amountOut > b.amountOut ? -1 : 1));
+  const best = picks[0];
+  if (!best) throw new Error("No X Layer route for this pair.");
+
+  // A V3 quote that spends or pays native OKB is executed by the aggregator, which wraps OKB in the same call.
+  let chosen = best;
+  if (chosen.route === "router" && chosen.kind === "v3" && (isOkb(tokenIn) || isOkb(tokenOut)) && remote) {
+    chosen = { ...chosen, route: "lifi", venue: "Best route", venueId: "lifi", router: "", amountOut: remote.amountOut > chosen.amountOut ? remote.amountOut : chosen.amountOut };
+  }
+
+  const spender = chosen.route === "curve" ? chosen.curve! : chosen.route === "lifi" ? "" : chosen.router;
   let allowance = 0n;
-  if (!isOkb(tokenIn)) {
-    const rawAllowance = await ethCall(swapToken(tokenIn), encodeAllowance(address, venue.router)).catch(() => "0x");
+  if (!isOkb(tokenIn) && spender) {
+    const rawAllowance = await ethCall(swapToken(tokenIn), encodeAllowance(address, spender)).catch(() => "0x");
     allowance = rawAllowance && rawAllowance !== "0x" ? decodeUint(rawAllowance) : 0n;
   }
-  const minOut = applySlippage(best.amountOut, slippageBps);
+  const impact = Number(priceImpactPct(plan.swapAmount, chosen.amountOut, plan.swapAmount > 10n ** 15n ? 10n ** 15n : plan.swapAmount, chosen.spotOut || chosen.amountOut));
+  const sellable = chosen.route === "curve" ? true : await reverseSellable(tokenIn, tokenOut, chosen.amountOut, slippageBps);
+  const slip = slippageBps > 0 ? slippageBps : suggestedSlippageBps(impact);
+  const minOut = applySlippage(chosen.amountOut, slip);
   return {
-    venueId: venue.id,
-    venue: venue.name,
-    kind: venue.kind,
-    router: venue.router,
-    path: best.path,
-    feeTier: best.feeTier,
+    venueId: chosen.venueId,
+    venue: chosen.venue,
+    kind: chosen.kind,
+    router: chosen.router,
+    path: chosen.path,
+    feeTier: chosen.feeTier,
     amountIn: amountIn.toString(),
-    amountOut: best.amountOut.toString(),
+    amountOut: chosen.amountOut.toString(),
     minOut: minOut.toString(),
-    priceImpactPct: priceImpactPct(plan.swapAmount, best.amountOut, plan.swapAmount > 10n ** 15n ? 10n ** 15n : plan.swapAmount, best.spotOut),
+    priceImpactPct: impact.toFixed(2),
     feeBps: plan.feeBps,
     feeAmount: plan.feeAmount.toString(),
     feeRecipient: plan.recipient,
     actionsFree: plan.actionsFree || tier.actionsFree,
     holderTier: tier.tierShort,
-    needsApprove: !isOkb(tokenIn) && allowance < plan.swapAmount,
+    needsApprove: !isOkb(tokenIn) && (chosen.route === "lifi" || allowance < plan.swapAmount),
     allowance: allowance.toString(),
+    route: chosen.route,
+    curve: chosen.curve,
+    spender,
+    warnings: swapWarnings({ priceImpactPct: impact, sellable, taxBps: chosen.taxBps, curve: chosen.route === "curve", partialFill: chosen.partialFill }),
+    suggestedSlippageBps: suggestedSlippageBps(impact),
+    sellable,
+    taxBps: chosen.taxBps,
+    tokenInDecimals: inMeta.decimals,
+    tokenOutDecimals: outMeta.decimals,
+    tokenInSymbol: inMeta.symbol,
+    tokenOutSymbol: outMeta.symbol,
   };
 }
 
@@ -440,9 +623,10 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
   return withKey(index, async (_key, eoa) => {
     const address = (await pqAddress(index).catch(() => null)) ?? eoa;
     const plan = feePlan(BigInt(amountRaw), (await holderSwapFeeBps(null)).bps);
-    const venue = venueById(fresh.venueId)!;
-    if (fresh.needsApprove) {
-      const data = encodeApprove(venue.router, plan.swapAmount);
+    const venue = venueById(fresh.venueId);
+    const approveSpender = fresh.route === "curve" ? fresh.curve : fresh.route === "router" ? venue?.router : "";
+    if (fresh.needsApprove && approveSpender) {
+      const data = encodeApprove(approveSpender, plan.swapAmount);
       const fees = await feeFor(address, swapToken(tokenIn), 0n, data);
       const holdId = hold({ accountId, index, kind: "approve", tx: { to: swapToken(tokenIn), value: 0n, data }, label: "Approve", summary: `Approve ${knownToken(tokenIn)?.symbol ?? "token"}` });
       return {
@@ -450,7 +634,7 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
         lines: [
           { label: "Action", value: "Approve the swap" },
           { label: "Token", value: swapToken(tokenIn) },
-          { label: "Spender", value: venue.router },
+          { label: "Spender", value: approveSpender },
           { label: "Network fee", value: `${formatOkb(fees.feeWei)} OKB` },
         ],
       };
@@ -460,13 +644,49 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 180);
     let data: string;
     let value = 0n;
-    if (venue.id === "aether-test") {
+    let target = venue?.router ?? "";
+    if (fresh.route === "curve" && fresh.curve) {
+      target = fresh.curve;
+      if (nativeIn) {
+        data = encodeCurveBuy(plan.swapAmount, BigInt(fresh.minOut), address);
+        value = plan.swapAmount;
+      } else {
+        data = encodeCurveSell(plan.swapAmount, BigInt(fresh.minOut), address);
+      }
+    } else if (fresh.route === "lifi") {
+      const res = await fetch(lifiQuoteUrl(tokenIn, tokenOut, plan.swapAmount.toString(), address, slippageBps), { signal: AbortSignal.timeout(20_000) });
+      const built = res.ok ? readLifiQuote(await res.json()) : null;
+      if (!built) throw new Error("The route could not be built. Refresh the quote.");
+      if (BigInt(built.toAmount) < BigInt(fresh.minOut)) throw new Error("The price moved. Refresh the quote.");
+      target = checksumAddress(built.to);
+      data = built.data;
+      value = hexToBig(built.value);
+      if (!isOkb(tokenIn)) {
+        const spender = checksumAddress(built.approvalAddress);
+        const rawAllowance = await ethCall(swapToken(tokenIn), encodeAllowance(address, spender)).catch(() => "0x");
+        const allowance = rawAllowance && rawAllowance !== "0x" ? decodeUint(rawAllowance) : 0n;
+        if (allowance < plan.swapAmount) {
+          const approve = encodeApprove(spender, plan.swapAmount);
+          const fees = await feeFor(address, swapToken(tokenIn), 0n, approve);
+          const holdId = hold({ accountId, index, kind: "approve", tx: { to: swapToken(tokenIn), value: 0n, data: approve }, label: "Approve", summary: "Approve the swap" });
+          return {
+            holdId, chain: XLAYER_NAME, address, feeOkb: formatOkb(fees.feeWei),
+            lines: [
+              { label: "Action", value: "Approve the swap" },
+              { label: "Token", value: swapToken(tokenIn) },
+              { label: "Spender", value: spender },
+              { label: "Network fee", value: `${formatOkb(fees.feeWei)} OKB` },
+            ],
+          };
+        }
+      }
+    } else if (venue?.id === "aether-test") {
       data = sel("swapOkbForToken(uint256)") + pad32(BigInt(fresh.minOut));
       value = plan.swapAmount;
-    } else if (venue.kind === "v2") {
-      data = encodeV2Swap({ amountIn: plan.swapAmount, minOut: BigInt(fresh.minOut), path: fresh.path, to: address, deadline, nativeIn, nativeOut });
+    } else if (venue?.kind === "v2") {
+      data = encodeV2Swap({ amountIn: plan.swapAmount, minOut: BigInt(fresh.minOut), path: fresh.path, to: address, deadline, nativeIn, nativeOut, feeOnTransfer: (fresh.taxBps ?? 0) > 0 });
       if (nativeIn) value = plan.swapAmount;
-    } else {
+    } else if (venue?.kind === "v3") {
       data = encodeV3ExactInputSingle({
         tokenIn: swapToken(tokenIn),
         tokenOut: swapToken(tokenOut),
@@ -475,9 +695,11 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
         amountIn: plan.swapAmount,
         minOut: BigInt(fresh.minOut),
       });
+    } else {
+      throw new Error("No X Layer route for this pair.");
     }
     // Fee is taken in the input token and sent to the recipient in the same review, as its own transfer when needed.
-    const fees = await feeFor(address, venue.router, value, data);
+    const fees = await feeFor(address, target, value, data);
     const before = plan.feeAmount > 0n && plan.recipient
       ? (isOkb(tokenIn)
         ? { to: plan.recipient, value: plan.feeAmount, data: "0x" }
@@ -485,7 +707,7 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
       : undefined;
     const holdId = hold({
       accountId, index, kind: "swap",
-      tx: { to: venue.router, value, data },
+      tx: { to: target, value, data },
       before,
       label: "Swap",
       summary: `${formatUnits(amountRaw, isOkb(tokenIn) ? 18 : (knownToken(tokenIn)?.decimals ?? 18), 6)} → ${fresh.venue}`,
@@ -493,9 +715,9 @@ export async function prepareSwap(index: number, accountId: string, tokenIn: str
     return {
       holdId, chain: XLAYER_NAME, address, feeOkb: formatOkb(fees.feeWei),
       lines: [
-        { label: "You pay", value: formatUnits(amountRaw, isOkb(tokenIn) ? 18 : (knownToken(tokenIn)?.decimals ?? 18), 6) },
-        { label: "You receive", value: formatUnits(fresh.amountOut, isOkb(tokenOut) ? 18 : (knownToken(tokenOut)?.decimals ?? 18), 6) },
-        { label: "Minimum received", value: formatUnits(fresh.minOut, isOkb(tokenOut) ? 18 : (knownToken(tokenOut)?.decimals ?? 18), 6) },
+        { label: "You pay", value: formatUnits(amountRaw, fresh.tokenInDecimals ?? (isOkb(tokenIn) ? 18 : (knownToken(tokenIn)?.decimals ?? 18)), 6) },
+        { label: "You receive", value: formatUnits(fresh.amountOut, fresh.tokenOutDecimals ?? (isOkb(tokenOut) ? 18 : (knownToken(tokenOut)?.decimals ?? 18)), 6) },
+        { label: "Minimum received", value: formatUnits(fresh.minOut, fresh.tokenOutDecimals ?? (isOkb(tokenOut) ? 18 : (knownToken(tokenOut)?.decimals ?? 18)), 6) },
         { label: "Price impact", value: `${fresh.priceImpactPct}%` },
         { label: "Venue", value: fresh.venue },
         { label: "Network fee", value: `${formatOkb(fees.feeWei)} OKB` },
@@ -568,7 +790,7 @@ export async function listActivity(accountId: string, index: number): Promise<{ 
   try {
     const address = await xlayerAddress(index);
     const head = hexToBig(await xlayerRpc("eth_blockNumber"));
-    const from = head > 8_000n ? head - 8_000n : 0n;
+    const from = head > 99n ? head - 99n : 0n;
     const pad = "0x" + padAddress(address);
     const logs = await xlayerRpc("eth_getLogs", [{ fromBlock: "0x" + from.toString(16), toBlock: "latest", topics: [TRANSFER_TOPIC, null, pad] }]) as any[];
     for (const log of logs.slice(-20)) {
@@ -617,6 +839,41 @@ export async function tokenChart(address: string): Promise<number[]> {
 export async function lookupToken(address: string): Promise<XLayerToken> {
   if (!isEvmAddress(address)) throw new Error("Enter an X Layer token contract.");
   return readTokenMeta(address);
+}
+
+/** Name search across trending pools and the public token list. A pasted contract is looked up on chain. */
+export async function searchTokens(query: string): Promise<XLayerToken[]> {
+  const needle = query.trim();
+  if (!needle) return [];
+  if (isEvmAddress(needle)) return [await readTokenMeta(needle)];
+  const out: XLayerToken[] = [];
+  const seen = new Set<string>();
+  const push = (row: XLayerToken) => {
+    const key = row.address.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(row);
+  };
+  for (const token of XLAYER_KNOWN_TOKENS) {
+    if (token.symbol.toLowerCase().includes(needle.toLowerCase()) || token.name.toLowerCase().includes(needle.toLowerCase())) push(token);
+  }
+  try {
+    const res = await fetch(`https://api.geckoterminal.com/api/v2/search/pools?query=${encodeURIComponent(needle)}&network=x-layer&page=1`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) {
+      const body = await res.json() as { data?: { attributes?: { name?: string }; relationships?: { base_token?: { data?: { id?: string } } } }[] };
+      for (const pool of body.data ?? []) {
+        const id = pool.relationships?.base_token?.data?.id ?? "";
+        const address = id.includes("_") ? id.split("_")[1]! : "";
+        if (!isEvmAddress(address)) continue;
+        const name = pool.attributes?.name ?? "Token";
+        push({ address: checksumAddress(address), symbol: name.split("/")[0]!.trim() || "Token", name, decimals: 18 });
+      }
+    }
+  } catch { /* local matches still return */ }
+  return out.slice(0, 20);
 }
 
 export async function prepareDappTx(index: number, accountId: string, tx: { to?: string; value?: string; data?: string }): Promise<XLayerPreview> {

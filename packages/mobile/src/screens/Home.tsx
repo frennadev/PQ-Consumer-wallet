@@ -42,6 +42,7 @@ export interface HomeActions {
   onAddToken: () => void;
   onActivity: () => void;
   onActivityRow: (row: ChainActivity) => void;
+  onXLayer?: () => void;
 }
 
 export function Home(go: HomeActions) {
@@ -172,6 +173,12 @@ export function Home(go: HomeActions) {
                         </Press>
                       ) : null}
                     </Section>
+                  </Rise>
+                ) : null}
+
+                {!imported && go.onXLayer ? (
+                  <Rise index={4} style={{ marginTop: 18 }}>
+                    <Button kind="secondary" label="X Layer" onPress={go.onXLayer} />
                   </Rise>
                 ) : null}
 
