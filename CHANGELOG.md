@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.6
+
+- Bridge moves USDC between Starknet and Solana with Layerswap, and SOL with Hyperlane, in both directions. The review shows the route fee, Hyperlane gas, and the network fee before you sign. Starknet to Solana Hyperlane gas is currently about 10–11 STRK. Quotes expire, Hyperlane approves only the quoted STRK gas, and Activity shows Delivered when the destination chain has the funds.
+- X Layer is a wallet network: hold, send, receive, and swap OKB and tokens. Post-quantum X Layer accounts stay off in this store build until the mainnet factory is deployed.
+
 ## 0.3.5
 
 - Wallets holding at least 0.5% of the $AETHER supply pay no Aetherbase fee on Solana swaps.

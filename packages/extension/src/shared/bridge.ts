@@ -90,6 +90,18 @@ export function etaLabel(seconds: number): string {
   return `About ${Math.round(seconds / 3600)} hours`;
 }
 
+/** Route fee or Hyperlane gas, as the quote and review screens show it. */
+export function bridgeFeeText(quote: Pick<BridgeQuote, "route" | "feeAmount" | "feeSymbol" | "feeUsd" | "gasFee" | "gasSymbol">): string {
+  if (quote.route === "hyperlane") {
+    const symbol = quote.gasSymbol ?? quote.feeSymbol;
+    const raw = quote.gasFee ?? quote.feeAmount;
+    const decimals = symbol === "SOL" ? 9 : 18;
+    return `${formatTokenAmount(raw, decimals)} ${symbol}`;
+  }
+  const usd = quote.feeUsd != null ? ` · $${quote.feeUsd.toFixed(2)}` : "";
+  return `${quote.feeAmount} ${quote.feeSymbol}${usd}`;
+}
+
 export function formatTokenAmount(raw: string | bigint, decimals: number, maxFrac = 6): string {
   const v = typeof raw === "bigint" ? raw : BigInt(raw);
   const base = 10n ** BigInt(decimals);

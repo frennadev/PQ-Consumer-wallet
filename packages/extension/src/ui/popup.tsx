@@ -186,7 +186,7 @@ function BridgeScreen({ account, initialFrom, onBack, onRefresh }: { account: Ac
       .then((row) => setSolanaAddress(row.address ?? ""))
       .catch(() => setSolanaAddress(""));
   }, [account?.id, account?.keyIndex]);
-  return <Bridge account={account && !isImportedAccount(account) ? account : account} solanaAddress={solanaAddress || account?.solanaAddress || ""} initialFrom={initialFrom} onBack={onBack} onRefresh={onRefresh} />;
+  return <Bridge account={account && !isImportedAccount(account) ? account : account} solanaAddress={solanaAddress || account?.solanaAddress || ""} solanaImported={isImportedAccount(account)} initialFrom={initialFrom} onBack={onBack} onRefresh={onRefresh} />;
 }
 
 // ---------------------------------------------------------------- onboarding

@@ -5,10 +5,10 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { rpc } from "./rpc.js";
 import { Btn, Err, FeeBox, Header } from "./components.js";
 import { Icon } from "./icons.js";
-import { assetsOn, defaultDestination, formatTokenAmount, type BridgeQuote } from "../shared/bridge.js";
+import { assetsOn, bridgeFeeText, defaultDestination, formatTokenAmount, type BridgeQuote } from "../shared/bridge.js";
 import type { AccountView, FeeQuote } from "../shared/types.js";
 import { EXPLORER_TX } from "../shared/types.js";
-import { shortAddr } from "../shared/format.js";
+import { formatUnits, shortAddr } from "../shared/format.js";
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -21,11 +21,34 @@ interface Prepared {
   swapId?: string;
 }
 
+function hyperlaneGasNote(quote: BridgeQuote): string | null {
+  if (quote.route !== "hyperlane") return null;
+  if (quote.from.chain === "starknet") {
+    return "Hyperlane gas is paid in STRK so the transfer can land on Solana. Starknet to Solana is currently about 10–11 STRK, plus the Starknet network fee.";
+  }
+  return "Hyperlane gas is paid in SOL so the transfer can land on Starknet, plus this account's Solana network fee.";
+}
+
+function starknetTotalFee(quote: BridgeQuote, fee: FeeQuote | undefined): string | null {
+  if (!fee || quote.from.chain !== "starknet") return null;
+  if (quote.route === "hyperlane" && (quote.gasSymbol ?? quote.feeSymbol) === "STRK") {
+    try {
+      const gas = BigInt(quote.gasFee ?? quote.feeAmount);
+      const network = BigInt(fee.overallFee);
+      return `${formatUnits((gas + network).toString(), 18, 6)} STRK`;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function Bridge({
-  account, solanaAddress, initialFrom, onBack, onRefresh,
+  account, solanaAddress, solanaImported = false, initialFrom, onBack, onRefresh,
 }: {
   account: AccountView | null;
   solanaAddress: string;
+  solanaImported?: boolean;
   initialFrom?: string;
   onBack: () => void;
   onRefresh?: () => void;
@@ -50,7 +73,8 @@ export function Bridge({
   const [tx, setTx] = useState<string | null>(null);
   const [status, setStatus] = useState("Waiting for the bridge");
   const [tracker, setTracker] = useState("");
-  const chosen = quotes.find((q) => q.id === quoteId) ?? quotes[0] ?? null;
+  const visibleQuotes = quotes.filter((q) => !(q.route === "hyperlane" && q.from.chain === "solana" && !solanaImported));
+  const chosen = visibleQuotes.find((q) => q.id === quoteId) ?? visibleQuotes[0] ?? null;
 
   useEffect(() => {
     setToId(defaultDestination(from).id);
@@ -193,15 +217,21 @@ export function Bridge({
           </div>
           <dl class="swap-details">
             <dt>Route</dt><dd>{q.routeLabel}</dd>
-            <dt>Route fee</dt><dd class="num">{q.route === "hyperlane" ? `${formatTokenAmount(q.feeAmount, q.feeSymbol === "SOL" ? 9 : 18)} ${q.feeSymbol}` : `${q.feeAmount} ${q.feeSymbol}`}{q.feeUsd != null ? ` · $${q.feeUsd.toFixed(2)}` : ""}</dd>
+            <dt>{q.route === "hyperlane" ? "Hyperlane gas" : "Route fee"}</dt><dd class="num">{bridgeFeeText(q)}</dd>
+            {prepared.starknet && <><dt>Starknet network fee</dt><dd class="num">about {formatUnits(prepared.starknet.overallFee)} STRK</dd></>}
+            {starknetTotalFee(q, prepared.starknet) && <><dt>Total STRK before signing</dt><dd class="num">{starknetTotalFee(q, prepared.starknet)}</dd></>}
             <dt>Estimated time</dt><dd>{q.etaLabel}</dd>
             <dt>To</dt><dd><code>{shortAddr(q.to.chain === "solana" ? solanaAddress : (account?.address ?? ""))}</code></dd>
           </dl>
+          {hyperlaneGasNote(q) && <p class="notice"><Icon name="info" size={16} /><span>{hyperlaneGasNote(q)}</span></p>}
           {prepared.starknet && <FeeBox quote={prepared.starknet} />}
+          {prepared.solana?.preview?.lines?.map((line) => (
+            <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
+          ))}
           {prepared.solana?.preview?.simulation && <p class="muted small">{prepared.solana.preview.simulation}</p>}
           <Err msg={err} />
           <Btn keepLabel disabled={sending} onClick={() => confirm()}>{sending ? "Sending…" : "Confirm bridge"}</Btn>
-          <p class="hint center-text">Signed on this device. The fee shown is the bridge route's own fee.</p>
+          <p class="hint center-text">Signed on this device. Check the full fee above before you confirm. This wallet adds no fee of its own.</p>
         </section>
       </main>
     );
@@ -240,16 +270,19 @@ export function Bridge({
           </div>
         </div>
         <p class="muted small">Arrives at your own {to.chain === "solana" ? "Solana" : "Starknet"} account{to.chain === "solana" && solanaAddress ? ` · ${shortAddr(solanaAddress)}` : account?.address ? ` · ${shortAddr(account.address)}` : ""}.</p>
-        {quotes.length > 0 && (
+        {visibleQuotes.length > 0 && (
           <div class="bridge-routes" role="list">
-            {quotes.map((q, i) => (
+            {visibleQuotes.map((q, i) => (
               <button type="button" key={q.id} class={`bridge-route${q.id === chosen?.id ? " is-on" : ""}`} onClick={() => setQuoteId(q.id)}>
                 <span><b>{q.routeLabel}</b>{i === 0 ? " · best quote" : ""}</span>
                 <span class="num">{formatTokenAmount(q.amountOut, q.to.decimals)} {q.to.symbol}</span>
-                <small class="muted">{q.etaLabel} · fee {q.route === "hyperlane" ? `${formatTokenAmount(q.feeAmount, q.feeSymbol === "SOL" ? 9 : 18)} ${q.feeSymbol}` : `${q.feeAmount} ${q.feeSymbol}`}</small>
+                <small class="muted">{q.etaLabel} · {q.route === "hyperlane" ? "gas" : "fee"} {bridgeFeeText(q)}</small>
               </button>
             ))}
           </div>
+        )}
+        {chosen?.route === "hyperlane" && chosen.from.chain === "starknet" && (
+          <p class="muted small">Hyperlane gas for Starknet to Solana is currently about 10–11 STRK. The review shows that gas and the Starknet network fee before you sign.</p>
         )}
         <Err msg={quoteErr || err} />
         <Btn disabled={!chosen || preparing} onClick={() => review()}>{preparing ? "Preparing…" : "Review bridge"}</Btn>

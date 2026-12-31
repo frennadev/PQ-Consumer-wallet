@@ -7,7 +7,7 @@ import { addressFromPrivateKey, signTransaction } from "../shared/xlayer-tx.js";
 import { checksumAddress, decodeUint, hexOf, isEvmAddress, selector } from "../shared/xlayer-codec.js";
 import { quoteFees, formatOkb, hexToBig, type FeeQuote } from "../shared/xlayer-gas.js";
 import {
-  XLAYER_CHAIN_ID, XLAYER_NAME, XLAYER_PQ_FACTORY, XLAYER_RPCS, xlayerExplorerTx,
+  XLAYER_CHAIN_ID, XLAYER_NAME, XLAYER_PQ_FACTORY, XLAYER_PQ_UI_ENABLED, XLAYER_RPCS, xlayerExplorerTx,
 } from "../shared/xlayer-net.js";
 import {
   encodeCreateAccount, encodeExecuteSigned, encodeGetAddress, encodeNonce, encodePublicKey,
@@ -72,7 +72,7 @@ async function withKeys<T>(index: number, fn: (keys: {
 }
 
 function factoryReady(): boolean {
-  return isEvmAddress(XLAYER_PQ_FACTORY);
+  return XLAYER_PQ_UI_ENABLED && isEvmAddress(XLAYER_PQ_FACTORY);
 }
 
 export async function pqStatus(index: number): Promise<PqStatus> {
@@ -169,6 +169,9 @@ export interface UpgradePreview {
 const upgrades = new Map<string, { index: number; accountId: string }>();
 
 export async function prepareUpgrade(index: number, accountId: string): Promise<UpgradePreview> {
+  if (!XLAYER_PQ_UI_ENABLED) {
+    throw new Error("X Layer post-quantum accounts are not available in this build.");
+  }
   if (!factoryReady()) {
     throw new Error("The post-quantum factory is not deployed on this network yet.");
   }
@@ -202,6 +205,9 @@ export async function prepareUpgrade(index: number, accountId: string): Promise<
 }
 
 export async function runUpgrade(holdId: string): Promise<{ hash: string; moveHash?: string; account: string }> {
+  if (!XLAYER_PQ_UI_ENABLED) {
+    throw new Error("X Layer post-quantum accounts are not available in this build.");
+  }
   const entry = upgrades.get(holdId);
   if (!entry) throw new Error("This review expired. Go back and try again.");
   return withKeys(entry.index, async ({ eoaKey, eoa, publicKey }) => {
