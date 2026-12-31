@@ -11,6 +11,7 @@ import {
 import { hyperlaneStarknetCalls, parseLayerswapQuote, prepareBridge, rememberHeldQuoteForTest } from "../src/background/bridge.js";
 import { quoteExpired, verifySolanaDeposit, verifyStarknetDeposit } from "../src/shared/bridge-deposit.js";
 import { compileLegacy } from "../src/shared/solana-tx.js";
+import { parseDappTransaction } from "../src/shared/solana-dapp.js";
 import { associatedTokenAddress, b58decode } from "../src/shared/solana-vault.js";
 import { TOKEN_PROGRAM } from "../src/shared/solana-net.js";
 import { assetsOn } from "../src/shared/bridge.js";
@@ -201,16 +202,49 @@ describe("bridge deposit safety", () => {
     return btoa(raw);
   }
 
+  /** Layerswap serializes the deposit with signature count 0 and no 64-byte slots. */
+  function unsignedDepositTx(extra = false, amount = 100_000n, memo = "420000035288951") {
+    const signed = Uint8Array.from(atob(depositTx(extra, amount, memo)), (c) => c.charCodeAt(0));
+    expect(signed[0]).toBe(1);
+    const unsigned = new Uint8Array(1 + signed.length - 1 - 64);
+    unsigned[0] = 0;
+    unsigned.set(signed.subarray(1 + 64), 1);
+    expect(unsigned[0]).toBe(0);
+    let raw = "";
+    for (const b of unsigned) raw += String.fromCharCode(b);
+    return btoa(raw);
+  }
+
   it("accepts one USDC transfer and the swap memo from this account", () => {
     const verified = verifySolanaDeposit(depositTx(), { source, depositAddress: deposit, amount: 100_000n, mint });
     expect(verified.sequence).toBe("420000035288951");
     expect(verified.instructions).toHaveLength(2);
   });
 
+  it("accepts a Layerswap deposit serialized with zero signature slots", () => {
+    const callData = unsignedDepositTx();
+    const bytes = Uint8Array.from(atob(callData), (c) => c.charCodeAt(0));
+    expect(bytes[0]).toBe(0);
+    expect(parseDappTransaction(bytes).ok).toBe(false);
+    const verified = verifySolanaDeposit(callData, { source, depositAddress: deposit, amount: 100_000n, mint });
+    expect(verified.sequence).toBe("420000035288951");
+    expect(verified.feePayer).toBe(source);
+    expect(verified.instructions).toHaveLength(2);
+    expect(verified.instructions[0]?.program).toBe(TOKEN_PROGRAM);
+    expect(verified.instructions[1]?.program).toBe("Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo");
+  });
+
   it("refuses a deposit with an extra instruction, a wrong amount, or no memo", () => {
     expect(() => verifySolanaDeposit(depositTx(true), { source, depositAddress: deposit, amount: 100_000n, mint })).toThrow(/one transfer/);
     expect(() => verifySolanaDeposit(depositTx(false, 1n), { source, depositAddress: deposit, amount: 100_000n, mint })).toThrow(/amount/);
     expect(() => verifySolanaDeposit("not-a-transaction", { source, depositAddress: deposit, amount: 100_000n, mint })).toThrow(/could not|did not return/);
+  });
+
+  it("still refuses an unsigned deposit with an extra instruction, a wrong amount, a wrong destination, or no memo", () => {
+    expect(() => verifySolanaDeposit(unsignedDepositTx(true), { source, depositAddress: deposit, amount: 100_000n, mint })).toThrow(/one transfer/);
+    expect(() => verifySolanaDeposit(unsignedDepositTx(false, 1n), { source, depositAddress: deposit, amount: 100_000n, mint })).toThrow(/amount/);
+    expect(() => verifySolanaDeposit(unsignedDepositTx(), { source, depositAddress: source, amount: 100_000n, mint })).toThrow(/deposit address/);
+    expect(() => verifySolanaDeposit(unsignedDepositTx(false, 100_000n, "not-a-sequence"), { source, depositAddress: deposit, amount: 100_000n, mint })).toThrow(/memo/);
   });
 
   it("approves only the exact Hyperlane gas amount", () => {

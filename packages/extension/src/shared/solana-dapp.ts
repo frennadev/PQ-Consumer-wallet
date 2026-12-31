@@ -191,14 +191,23 @@ function parseV2Dapp(bytes: Uint8Array): { ok: true; tx: ParsedTx } | { ok: fals
   }
 }
 
+export interface ParseDappOptions {
+  /**
+   * Layerswap returns Solana deposits with a signature count of 0 and no
+   * signature slots. The dApp-signing path still requires at least one slot.
+   */
+  allowUnsigned?: boolean;
+}
+
 /** Legacy, v0, v1, or v2 transaction. Pass the loaded lookup tables, in message order, to name those accounts. */
-export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][]): { ok: true; tx: ParsedTx } | { ok: false; message: string; lookupKeys?: Uint8Array[] } {
+export function parseDappTransaction(bytes: Uint8Array, tables?: Uint8Array[][], options?: ParseDappOptions): { ok: true; tx: ParsedTx } | { ok: false; message: string; lookupKeys?: Uint8Array[] } {
   try {
     if (!bytes.length) return { ok: false, message: UNREADABLE };
     if (bytes[0] === 0x82) return parseV2Dapp(bytes);
     if (bytes[0] === 0x81) return parseV1Dapp(bytes);
     const sigs = bytes[0];
-    if (sigs < 1 || sigs > 8) return { ok: false, message: UNREADABLE };
+    const minSigs = options?.allowUnsigned ? 0 : 1;
+    if (sigs < minSigs || sigs > 8) return { ok: false, message: UNREADABLE };
     let o = 1 + sigs * 64;
     if (o >= bytes.length) return { ok: false, message: UNREADABLE };
     const versioned = (bytes[o] & 0x80) !== 0;
