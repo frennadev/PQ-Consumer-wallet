@@ -30,7 +30,8 @@ const USDG = "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH";
 const FEE_MINTS = [WSOL, USDC, USDT, PYUSD, CASH, JUPUSD, USDG];
 const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
 const FALCON_SPEND = 1 + 8 + 8 + 64 + 666;
-const MLDSA_SPEND = 1 + 8 + 8 + 64 + 2420;
+/** Pure ML-DSA spend header (no Ed25519 vault signature). */
+const MLDSA_SPEND = 1 + 8 + 8 + 2420;
 
 /**
  * Jupiter v6 swap instructions that end with platformFeeBps. The fee-account

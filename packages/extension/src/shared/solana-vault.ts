@@ -1,4 +1,6 @@
-// Instruction codec for the hybrid vault. Byte layout matches solana/vault/src/lib.rs.
+// Instruction codec for the Solana vault. Byte layout matches solana/vault/src/lib.rs.
+// Scheme 1 (Falcon-512 + Ed25519) is LEGACY for existing mainnet hybrid vaults.
+// Scheme 2 is pure ML-DSA-44: the ML-DSA signature is the only vault authorization.
 import { sha256 } from "@noble/hashes/sha2";
 import { ed25519 } from "@noble/curves/ed25519";
 import { SOLANA_PROGRAM_ID } from "./solana-net.js";
@@ -8,15 +10,18 @@ export const VAULT_LEN = 3300;
 export const OFF_RENT_PAYER = 3268;
 export const FALCON_WIRE = 897;
 export const FALCON_SIG = 666;
-/** Scheme byte in the vault account. 1 is Falcon-512. 2 is the ML-DSA-44 hybrid. */
+/** Scheme byte in the vault account. 1 is legacy Falcon-512 hybrid. 2 is pure ML-DSA-44. */
 export const SCHEME_FALCON = 1;
 export const SCHEME_MLDSA = 2;
 export const MLDSA_PK_LEN = 1312;
 export const MLDSA_SIG_LEN = 2420;
 export const MLDSA_PREPARED_LEN = 20544;
+/** Domain bound into the vault PDA id for pure ML-DSA vaults. */
+export const MLDSA_ID_DOMAIN = "aetherbase-vault-mldsa-id-v1";
 export const ML_OFF_PK = 84;
 export const ML_OFF_DELAY = 1396;
 export const ML_OFF_READY = 1404;
+/** Unused on pure ML-DSA (was hybrid Ed25519 backup). Kept so compact offsets stay stable. */
 export const ML_OFF_BACKUP_ED = 1412;
 export const ML_OFF_BACKUP_PK = 1444;
 export const ML_OFF_PENDING_ED = 2756;
@@ -30,8 +35,14 @@ export const ML_OFF_PREPARED_READY = 4164;
 /** 4-byte aligned start of the prepared key. */
 export const ML_OFF_PREPARED = 4168;
 export const VAULT_LEN_MLDSA = 24712;
+/** Backup prepared key region (grown by tag 8 after set-recovery). */
+export const ML_OFF_BACKUP_PREPARED_READY = VAULT_LEN_MLDSA;
+export const ML_OFF_BACKUP_PREPARED = 24716;
+export const VAULT_LEN_MLDSA_FULL = ML_OFF_BACKUP_PREPARED + MLDSA_PREPARED_LEN; // 45260
 /** Tag 8 grow/prepare steps needed after tag 7 (Solana +10,240 growth cap). */
 export const MLDSA_EXPAND_STEPS = 3;
+/** Extra tag 8 steps to grow from primary-ready size to backup-prepared size. */
+export const MLDSA_BACKUP_EXPAND_STEPS = 3;
 export const SIGN_DOMAIN = "aetherbase-vault-v1";
 /** Program id, cluster genesis, and a real expiry. v1 signatures still verify on chain. */
 export const SIGN_DOMAIN_V2 = "aetherbase-vault-v2";
@@ -112,11 +123,23 @@ export function rentExempt(bytes: number): number {
 }
 export const VAULT_RENT = rentExempt(VAULT_LEN);
 export const VAULT_RENT_MLDSA = rentExempt(VAULT_LEN_MLDSA);
+export const VAULT_RENT_MLDSA_FULL = rentExempt(VAULT_LEN_MLDSA_FULL);
 
-/** Falcon unless the account is an ML-DSA vault (scheme byte 2, at least compact size). */
+/** Legacy Falcon hybrid unless the account is a pure ML-DSA vault (scheme byte 2). */
 export function schemeOfVault(data: Uint8Array | null | undefined): "falcon" | "mldsa" {
   if (data && data.length >= ML_OFF_PREPARED && data[0] === 0x41 && data[9] === SCHEME_MLDSA) return "mldsa";
   return "falcon";
+}
+
+/** PDA identity for a pure ML-DSA vault: sha256(domain || pk). */
+export function mldsaVaultId(pk: Uint8Array): Uint8Array {
+  if (pk.length !== MLDSA_PK_LEN) throw new Error("bad ML-DSA public key");
+  return sha256(concat(text(MLDSA_ID_DOMAIN), pk));
+}
+
+/** Spend instruction header length: legacy hybrid includes Ed25519; pure ML-DSA does not. */
+export function spendHeaderLen(scheme: "falcon" | "mldsa"): number {
+  return scheme === "mldsa" ? 1 + 8 + 8 + MLDSA_SIG_LEN : 1 + 8 + 8 + 64 + FALCON_SIG;
 }
 
 /** True when tag 8 has finished writing the prepared key. */
@@ -661,26 +684,75 @@ export function cpiBinding(ixHashes: Uint8Array[]): Uint8Array {
   return sha256(concat(u8(ixHashes.length), ...ixHashes));
 }
 
+/** LEGACY Falcon hybrid init message (Ed25519 binds the Falcon wire key). */
 export function initMessage(programId: Uint8Array, ed: Uint8Array, falconWire: Uint8Array, delay: bigint, lamports: bigint): Uint8Array {
   const digest = sha256(concat(programId, ed, falconWire, u64(delay), u64(lamports)));
   return concat(text(INIT_DOMAIN), digest);
 }
 
-/** Ed25519-only. The Falcon key is committed later, by a both-signature instruction over [`pendingHash`]. */
+/** Pure ML-DSA create: tag 7 | pk | delay | lamports. No Ed25519 vault key. */
+export function initMldsaInstruction(pk: Uint8Array, delay: bigint, lamports: bigint): Uint8Array {
+  if (pk.length !== MLDSA_PK_LEN) throw new Error("bad ML-DSA init");
+  return concat(u8(7), pk, u64(delay), u64(lamports));
+}
+
+/** LEGACY: Ed25519-only stage. The Falcon key is committed later over [`pendingHash`]. */
 export function stageMessage(vault: Uint8Array, currentEd: Uint8Array, newEd: Uint8Array, wire: Uint8Array): Uint8Array {
   const digest = sha256(concat(vault, currentEd, newEd, wire));
   return concat(text(STAGE_DOMAIN), digest);
 }
 
+/** Pure ML-DSA stage message: vault || current pk || new pk. */
+export function stageMessageMldsa(vault: Uint8Array, currentPk: Uint8Array, newPk: Uint8Array): Uint8Array {
+  if (vault.length !== 32 || currentPk.length !== MLDSA_PK_LEN || newPk.length !== MLDSA_PK_LEN) {
+    throw new Error("bad ML-DSA stage message");
+  }
+  return concat(text(STAGE_DOMAIN), sha256(concat(vault, currentPk, newPk)));
+}
+
+/** LEGACY Falcon pending commitment. */
 export function pendingHash(ed: Uint8Array, wire: Uint8Array): Uint8Array {
   return sha256(concat(ed, wire));
 }
 
+/** Pure ML-DSA pending / invite commitment: sha256(pk). */
+export function mldsaPendingHash(pk: Uint8Array): Uint8Array {
+  if (pk.length !== MLDSA_PK_LEN) throw new Error("bad ML-DSA public key");
+  return sha256(pk);
+}
+
+/** LEGACY Falcon stage instruction. */
 export function stageInstruction(newEd: Uint8Array, wire: Uint8Array, edSig: Uint8Array): Uint8Array {
-  if (newEd.length !== 32 || (wire.length !== FALCON_WIRE && wire.length !== MLDSA_PK_LEN) || edSig.length !== 64) {
+  if (newEd.length !== 32 || wire.length !== FALCON_WIRE || edSig.length !== 64) {
     throw new Error("bad stage instruction");
   }
   return concat(u8(5), newEd, wire, edSig);
+}
+
+/** Pure ML-DSA stage: tag 5 | new_pk | mldsa_sig. */
+export function stageMldsaInstruction(newPk: Uint8Array, mldsaSig: Uint8Array): Uint8Array {
+  if (newPk.length !== MLDSA_PK_LEN || mldsaSig.length !== MLDSA_SIG_LEN) throw new Error("bad ML-DSA stage");
+  return concat(u8(5), newPk, mldsaSig);
+}
+
+/**
+ * Pack a spend instruction.
+ * Legacy Falcon: tag | nonce | expiry | ed_sig | falcon_sig | action.
+ * Pure ML-DSA: tag | nonce | expiry | mldsa_sig | action (no Ed25519 vault sig).
+ */
+export function spendInstruction(
+  tag: number,
+  nonce: bigint,
+  expiry: bigint,
+  action: Uint8Array,
+  sigs: { scheme: "falcon"; edSig: Uint8Array; pqSig: Uint8Array } | { scheme: "mldsa"; pqSig: Uint8Array },
+): Uint8Array {
+  if (sigs.scheme === "mldsa") {
+    if (sigs.pqSig.length !== MLDSA_SIG_LEN) throw new Error("bad ML-DSA spend signature");
+    return concat(u8(tag), u64(nonce), u64(expiry), sigs.pqSig, action);
+  }
+  if (sigs.edSig.length !== 64 || sigs.pqSig.length !== FALCON_SIG) throw new Error("bad Falcon spend signatures");
+  return concat(u8(tag), u64(nonce), u64(expiry), sigs.edSig, sigs.pqSig, action);
 }
 
 export function rotateAction(hash: Uint8Array): Uint8Array {

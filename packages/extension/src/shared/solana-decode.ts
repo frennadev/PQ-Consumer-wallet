@@ -354,24 +354,34 @@ function decodeVaultCpi(action: Uint8Array): { title: string; detail: string; co
   };
 }
 
-const FALCON_SPEND_HEADER = 1 + 8 + 8 + 64 + FALCON_SIG; // 747
-const MLDSA_SPEND_HEADER = 1 + 8 + 8 + 64 + MLDSA_SIG_LEN; // 2501
+const FALCON_SPEND_HEADER = 1 + 8 + 8 + 64 + FALCON_SIG; // 747 — LEGACY hybrid
+const MLDSA_SPEND_HEADER = 1 + 8 + 8 + MLDSA_SIG_LEN; // 2437 — pure ML-DSA (no Ed25519 vault sig)
+const MLDSA_STAGE_HEADER = 1 + MLDSA_PK_LEN + MLDSA_SIG_LEN; // 2733
+const FALCON_STAGE_HEADER = 1 + 32 + FALCON_WIRE + 64; // 994 — LEGACY
 
 function vaultHeaderLen(tag: number, data: Uint8Array): number | null {
-  // Falcon execute-family header: tag + nonce + expiry + ed sig + falcon sig
-  // ML-DSA execute-family header: tag + nonce + expiry + ed sig + mldsa sig
+  // LEGACY Falcon execute-family: tag + nonce + expiry + ed sig + falcon sig
+  // Pure ML-DSA execute-family: tag + nonce + expiry + mldsa sig
   // Init Falcon (tag 0): 1 + 32 + 897 + 8 + 8 + 64 = 1010
-  // Init ML-DSA (tag 7): 1 + 32 + 1312 + 8 + 8 + 64 = 1425
+  // Init pure ML-DSA (tag 7): 1 + 1312 + 8 + 8 = 1329
   // Expand ML-DSA (tag 8): exactly [8]
-  // Stage (tag 5): 1 + 32 + 897 + 64 = 994
-  // Shared vault (tags 9–12, 14): tag + signer index + id + expiry + ed + falcon = 748
+  // Stage Falcon (tag 5): 1 + 32 + 897 + 64 = 994
+  // Stage ML-DSA (tag 5): 1 + 1312 + 2420 = 2733
+  // Shared vault (tags 9–12, 14): tag + signer index + id + expiry + ed + falcon = 748 (Falcon legacy)
   if (tag === 0) return 1 + 32 + FALCON_WIRE + 8 + 8 + 64;
-  if (tag === 5) return 1 + 32 + FALCON_WIRE + 64;
-  if (tag === 7) return 1 + 32 + MLDSA_PK_LEN + 8 + 8 + 64;
+  if (tag === 5) {
+    if (data.length >= MLDSA_STAGE_HEADER) return MLDSA_STAGE_HEADER;
+    return FALCON_STAGE_HEADER;
+  }
+  if (tag === 7) return 1 + MLDSA_PK_LEN + 8 + 8;
   if (tag === 8) return 1;
   if (tag === 1 || tag === 2 || tag === 3 || tag === 4 || tag === 6) {
+    if (data.length >= MLDSA_SPEND_HEADER && data.length !== FALCON_SPEND_HEADER) {
+      // Prefer pure ML-DSA when the payload is large enough; Falcon hybrid stays 747 + action.
+      if (data.length >= FALCON_SPEND_HEADER && data.length < MLDSA_SPEND_HEADER) return FALCON_SPEND_HEADER;
+      return MLDSA_SPEND_HEADER;
+    }
     if (data.length >= FALCON_SPEND_HEADER && data.length < MLDSA_SPEND_HEADER) return FALCON_SPEND_HEADER;
-    if (data.length >= MLDSA_SPEND_HEADER) return MLDSA_SPEND_HEADER;
     return FALCON_SPEND_HEADER;
   }
   if (
@@ -469,7 +479,7 @@ function decodeVault(ix: ParsedIx): DecodedInstruction[] {
     const need = vaultHeaderLen(7, ix.data)!;
     const issue = exactOrTrailing(ix.data, need);
     if (issue) return [bad(program, "Open vault", "This vault open call does not match the known layout.", issue)];
-    const rent = solAmount(u64(ix.data, 1 + 32 + MLDSA_PK_LEN + 8));
+    const rent = solAmount(u64(ix.data, 1 + MLDSA_PK_LEN + 8));
     return [ok(
       program,
       "Open vault",

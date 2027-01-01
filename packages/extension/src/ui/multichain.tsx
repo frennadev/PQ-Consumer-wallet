@@ -1042,11 +1042,15 @@ function SolanaVaultHome({
             </div>
             <DiscPair lights="two" class="setup__art" />
           </div>
-          <Btn disabled={creating} onClick={() => create("falcon")}>Create vault</Btn>
-          {extraStrong && <Btn kind="ghost" disabled={creating} onClick={() => create("mldsa")}>Extra-strong signatures (test network)</Btn>}
+          <Btn disabled={creating} onClick={() => create(extraStrong ? "mldsa" : "falcon")}>Create vault</Btn>
+          {extraStrong && <Btn kind="ghost" disabled={creating} onClick={() => create("falcon")}>Use legacy signatures instead</Btn>}
           <More summary="How does this work?">
-            <p class="small muted">Creating the vault asks the relayer to pay the rent. Both keys (Ed25519 and Falcon-512) are required before anything can leave it.</p>
-            <p class="small muted">{extraStrong ? "New vaults use Falcon-512. On this test network you can also choose extra-strong signatures." : "New vaults use Falcon-512."}</p>
+            <p class="small muted">{extraStrong
+              ? "Extra-strong vaults on this test network need only the extra-strong signature to move funds. You pay the network rent up front; it comes back if you close the vault. The relayer only pays the network fee."
+              : "Creating the vault asks the relayer to pay the rent. Both of your vault keys are required before anything can leave it."}</p>
+            <p class="small muted">{extraStrong
+              ? "Turn the setting off, or switch networks, to create a legacy vault instead."
+              : "New vaults on this network use the legacy two-key style until the vault program is upgraded."}</p>
           </More>
         </section>
       )}

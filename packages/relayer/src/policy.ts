@@ -251,10 +251,10 @@ const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const SWAP_PROGRAMS = new Set([SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, ATA_PROGRAM_ID, JUPITER_PROGRAM_ID]);
-/** Tag, nonce, expiry, ed25519, Falcon. The action starts here. */
+/** LEGACY Falcon hybrid: tag, nonce, expiry, ed25519, Falcon. The action starts here. */
 const SPEND_ACTION = 1 + 8 + 8 + 64 + 666;
-/** Same header with an ML-DSA-44 signature (2420 bytes) instead of Falcon. */
-const MLDSA_SPEND_ACTION = 1 + 8 + 8 + 64 + 2420;
+/** Pure ML-DSA-44: tag, nonce, expiry, ML-DSA sig. No Ed25519 vault signature. */
+const MLDSA_SPEND_ACTION = 1 + 8 + 8 + 2420;
 
 /** Scheme byte in a vault account. Missing data is treated as Falcon. */
 export function schemeOfVault(data: Uint8Array | null | undefined): 1 | 2 {
@@ -623,8 +623,9 @@ async function applyInstructions(
     refuseFeePayerSpend(ix, feePayer, programId);
     if (tag === 0 || tag === 7) {
       const mldsa = tag === 7;
-      const lamportAt = mldsa ? 1353 : 938;
-      const minLen = mldsa ? 1361 : 946;
+      // Pure ML-DSA init: tag | pk[1312] | delay | lamports. Legacy Falcon: tag | ed[32] | wire | delay | lamports | edSig.
+      const lamportAt = mldsa ? 1 + 1312 + 8 : 938;
+      const minLen = mldsa ? 1 + 1312 + 8 + 8 : 946;
       const rent = mldsa ? MLDSA_RENT : VAULT_RENT;
       const cap = mldsa ? MLDSA_RENT + INIT_LAMPORT_CUSHION : MAX_FALCON_INIT_LAMPORTS;
       if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
@@ -641,6 +642,7 @@ async function applyInstructions(
       if (lamports < rent || lamports > cap) throw new RelayRefuse("init asks for more than vault rent");
       requireVaultCreate(ix, programId);
       if (!mldsa) out.initLamports += lamports;
+      // Falcon: Ed25519 identity. Pure ML-DSA: first 32 bytes of the public key (fingerprint only).
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
       out.vaults.push(ix.keys[1].toBase58());
     } else if (tag === 6) {

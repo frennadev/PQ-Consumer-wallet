@@ -3,7 +3,7 @@ import { sha512 } from "@noble/hashes/sha2";
 import { mnemonicToSeedSync } from "@scure/bip39";
 import { padFalconSignature, signEd25519, solanaEd25519 } from "../../../kit/src/solana";
 import { PROFILE, isValidMnemonic, newMnemonic, normalizeMnemonic } from "../../../kit/src/keys";
-import { findVaultPda, b58encode } from "../../../extension/src/shared/solana-vault";
+import { findVaultPda, b58encode, mldsaVaultId } from "../../../extension/src/shared/solana-vault";
 import { mldsaFromSeed, mldsaSign, MLDSA_SIG } from "../../../extension/src/shared/mldsa";
 import { falconKeygen, falconSign, falconVerify } from "./falcon";
 
@@ -18,16 +18,20 @@ export function seedFromMnemonic(mnemonic: string): Uint8Array {
 }
 
 export interface VaultKeys {
-  /** Identity Ed25519. The vault address is derived from this key and does not change on rotate. */
+  /**
+   * Ed25519 system identity. Pays rent / fees for pure ML-DSA vaults and is the
+   * LEGACY Falcon hybrid vault PDA seed. It is not vault authority for pure ML-DSA.
+   */
   edSecret: Uint8Array;
   edPublic: Uint8Array;
-  /** Current signing Ed25519. Same as identity until keys are rotated. */
+  /** Current signing Ed25519 (legacy hybrid spends / tx-level user sigs). */
   signSecret: Uint8Array;
   signPublic: Uint8Array;
   falconSecret: Uint8Array;
   falconPublic: Uint8Array;
   mldsaSecret: Uint8Array;
   mldsaPublic: Uint8Array;
+  /** Default vault PDA: legacy Falcon identity unless `scheme` selects pure ML-DSA. */
   vault: Uint8Array;
   address: string;
   identityIndex: number;
@@ -41,13 +45,21 @@ function falconFor(seed: Uint8Array, index: number) {
   return falcon;
 }
 
-/** Same Solana identity and Falcon-512 key the extension derives for this index. */
-export function vaultKeysFromSeed(seed: Uint8Array, index = 0, signingIndex = index): VaultKeys {
+/**
+ * Same Solana identity the extension derives for this index.
+ * Pass `scheme: "mldsa"` so `vault` / `address` use the pure ML-DSA PDA.
+ */
+export function vaultKeysFromSeed(
+  seed: Uint8Array,
+  index = 0,
+  signingIndex = index,
+  scheme: "falcon" | "mldsa" = "falcon",
+): VaultKeys {
   const identity = solanaEd25519(seed, index);
   const signing = signingIndex === index ? identity : solanaEd25519(seed, signingIndex);
   const falcon = falconFor(seed, signingIndex);
   const mldsa = mldsaFromSeed(seed, signingIndex);
-  const pda = findVaultPda(identity.publicKey);
+  const pda = scheme === "mldsa" ? findVaultPda(mldsaVaultId(mldsa.publicKey)) : findVaultPda(identity.publicKey);
   return {
     edSecret: identity.secretKey,
     edPublic: identity.publicKey,

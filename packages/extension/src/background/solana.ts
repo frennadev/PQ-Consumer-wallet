@@ -1,7 +1,9 @@
-// Solana reads and vault spends. Spends are hybrid only: Ed25519 and Falcon-512,
-// both over the vault message, then the relayer submits the transaction. This file
-// never signs a Starknet transaction and never sends a transaction itself when
-// the relayer URL is empty.
+// Solana reads and vault spends. New vaults under the Devnet extra-strong setting
+// use pure ML-DSA-44 as the only vault authorization. Legacy mainnet vaults stay
+// Falcon-512 + Ed25519 hybrid. The fee payer / relayer Ed25519 signature is
+// protocol-level and unrelated to vault authority. This file never signs a
+// Starknet transaction and never sends a transaction itself when the relayer URL
+// is empty.
 import { falconSign, padFalconSignature, signEd25519, solanaEd25519 } from "@pq-vault/kit";
 import { mldsaFromSeed, mldsaSign, schemeOf, type PqScheme } from "../shared/mldsa.js";
 import { parseDappTransaction, payWithPurse, readDappTransaction, routeAtaOpens, type DappPlan, type ParsedTx } from "../shared/solana-dapp.js";
@@ -25,8 +27,8 @@ import {
 } from "../shared/shared-vault.js";
 import {
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode, schemeOfVault, vaultRentOf,
-  PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction,
-  solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart, spendMessageV2, stageInstruction, stageMessage, bytesToHex, encodeMemberCode, type MemberCode,
+  PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, initMldsaInstruction, isVaultDomain, mldsaPendingHash, mldsaVaultId, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction,
+  solTransferAction, spendableVaultSol, spendInstruction, splTransferAction, splitSolSend, type SolPart, spendMessageV2, stageInstruction, stageMessage, stageMessageMldsa, stageMldsaInstruction, bytesToHex, encodeMemberCode, type MemberCode,
 } from "../shared/solana-vault.js";
 import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, submitWithFreshSignature, swapActivityText,
@@ -114,7 +116,12 @@ async function compileSigned(args: {
     user = signed.edPublic;
     if (args.pq === "falcon" && signed.falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
     if (args.pq === "mldsa" && signed.falcon.length !== 2420) throw new Error("bad ML-DSA signature");
-    datas.push(concatBytes(Uint8Array.of(tag), u64(ix.nonce), u64(expiry), signed.edSig, signed.falcon, ix.action));
+    // Pure ML-DSA: vault ix carries only the ML-DSA signature. Legacy Falcon keeps Ed25519 + Falcon.
+    datas.push(
+      args.pq === "mldsa"
+        ? spendInstruction(tag, ix.nonce, expiry, ix.action, { scheme: "mldsa", pqSig: signed.falcon })
+        : spendInstruction(tag, ix.nonce, expiry, ix.action, { scheme: "falcon", edSig: signed.edSig, pqSig: signed.falcon }),
+    );
   }
   const feePayer = info ? b58decode(info.feePayer) : user;
   let bytes = args.compile({ feePayer, user, blockhash: b58decode(block.value.blockhash), datas });
@@ -176,18 +183,34 @@ async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   throw new Error(last);
 }
 
-async function pair(identityIndex: number, signingIndex: number) {
+async function pair(identityIndex: number, signingIndex: number, pq: PqScheme = "falcon") {
   const seedBytes = await seedFromWallet();
   const idEd = solanaEd25519(seedBytes, identityIndex);
   const signEd = signingIndex === identityIndex ? idEd : solanaEd25519(seedBytes, signingIndex);
-  const pda = findVaultPda(idEd.publicKey);
   const keys = await keysFor("pq", signingIndex);
+  let pda = findVaultPda(idEd.publicKey);
+  let mldsaPublic: Uint8Array | null = null;
+  if (pq === "mldsa") {
+    const mldsa = mldsaFromSeed(seedBytes, signingIndex);
+    mldsaPublic = mldsa.publicKey;
+    mldsa.secretKey.fill(0);
+    pda = findVaultPda(mldsaVaultId(mldsaPublic));
+  }
+  seedBytes.fill(0);
   if (signingIndex !== identityIndex) idEd.secretKey.fill(0);
-  return { ed: signEd, falconPublic: keys.falconPublicKey, falconSecret: keys.falconSecretKey, pda, identityPublic: idEd.publicKey };
+  return {
+    ed: signEd,
+    falconPublic: keys.falconPublicKey,
+    falconSecret: keys.falconSecretKey,
+    pda,
+    identityPublic: idEd.publicKey,
+    mldsaPublic,
+    scheme: pq,
+  };
 }
 
-async function identity(index: number) {
-  return pair(index, index);
+async function identity(index: number, pq: PqScheme = "falcon") {
+  return pair(index, index, pq);
 }
 
 async function vaultRecord(accountId: string, fallback: number): Promise<SolanaVaultRecord> {
@@ -201,11 +224,12 @@ async function pqScheme(accountId: string, index: number, rec?: SolanaVaultRecor
   const row = rec ?? await vaultRecord(accountId, index);
   if (schemeOf(row.scheme) === "mldsa") return "mldsa";
   try {
-    const id = await identity(row.identityIndex);
-    id.ed.secretKey.fill(0);
-    const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(id.pda.address), { encoding: "base64" }]);
-    if (info.value?.data?.[0]) {
-      const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+    // Pure ML-DSA PDAs use the ML-DSA id, not the Ed25519 identity.
+    const mldsaId = await identity(row.identityIndex, "mldsa");
+    mldsaId.ed.secretKey.fill(0);
+    const mldsaInfo = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(mldsaId.pda.address), { encoding: "base64" }]);
+    if (mldsaInfo.value?.data?.[0]) {
+      const raw = Uint8Array.from(atob(mldsaInfo.value.data[0]), (ch) => ch.charCodeAt(0));
       if (schemeOfVault(raw) === "mldsa") {
         if (accountId) await saveVaultRecord(accountId, { ...row, scheme: "mldsa" });
         return "mldsa";
@@ -295,7 +319,8 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
   if (!(await isUnlocked())) return { ...base, error: "locked" };
   try {
     const rec = await vaultRecord(accountId, index);
-    const id = await identity(rec.identityIndex);
+    const pq = await pqScheme(accountId, index, rec);
+    const id = await identity(rec.identityIndex, pq);
     id.ed.secretKey.fill(0);
     base.address = b58encode(id.pda.address);
     let info: { value: { lamports: number; data: [string, string] } | null };
@@ -308,6 +333,17 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
         return { ...base, unreadable: true, error: "Could not reach Solana. Try again." };
       }
     }
+    // Legacy Falcon PDA may still exist when the stored scheme was wrong; prefer the live account.
+    if (!info.value && pq === "mldsa") {
+      const legacy = await identity(rec.identityIndex, "falcon");
+      legacy.ed.secretKey.fill(0);
+      const legacyInfo = await rpc<{ value: { lamports: number; data: [string, string] } | null }>("getAccountInfo", [b58encode(legacy.pda.address), { encoding: "base64" }]).catch(() => null);
+      if (legacyInfo?.value) {
+        info = legacyInfo;
+        base.address = b58encode(legacy.pda.address);
+        id.pda = legacy.pda;
+      }
+    }
     if (info.value) {
       base.exists = true;
       const purse = findPursePda(id.pda.address).address;
@@ -315,13 +351,13 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
       const vaultLamports = BigInt(info.value.lamports);
       const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
       const sys = await rentSysvarBytes().catch(() => null);
-      const vaultRent = sys ? rentExemptLamports(sys, raw.length) : BigInt(VAULT_RENT);
+      const vaultRent = sys ? rentExemptLamports(sys, raw.length) : BigInt(vaultRentOf(raw));
       const purseRent = sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);
       base.sol = String(spendableVaultSol(vaultLamports, purseLamports, vaultRent, purseRent));
       if (raw.length >= VAULT_LEN) base.nonce = readNonce(raw).toString();
       if (schemeOfVault(raw) === "mldsa" && accountId) {
-        const rec = await vaultRecord(accountId, index);
-        if (rec.scheme !== "mldsa") await saveVaultRecord(accountId, { ...rec, scheme: "mldsa" });
+        const row = await vaultRecord(accountId, index);
+        if (row.scheme !== "mldsa") await saveVaultRecord(accountId, { ...row, scheme: "mldsa" });
       }
     }
     try {
@@ -674,7 +710,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
     address: overview.address,
     nonce: overview.nonce,
     lines,
-    signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
+    signatures: pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     simulation: simulationLine(reviewed.err),
     relayer: info?.url,
@@ -972,7 +1008,7 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
   }
   const existing = await solanaOverview(index, accountId);
   if (existing.exists) throw new Error("This vault is already on chain. You can use it now.");
-  const id = await identity(index);
+  const id = await identity(index, pq);
   const program = b58decode(SOLANA_PROGRAM_ID);
   const lamports = BigInt(pq === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT);
   let pubkey = id.falconPublic;
@@ -985,12 +1021,19 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     secretWipe = keys.secretKey;
   }
   const rentSol = `${(Number(lamports) / 1e9).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
-  const message = initMessage(program, id.ed.publicKey, pubkey, 0n, lamports);
-  const edSig = signEd25519(message, id.ed.secretKey);
   const edSecret = id.ed.secretKey.slice();
   id.ed.secretKey.fill(0);
-  secretWipe?.fill(0);
-  const data = concatBytes(Uint8Array.of(pq === "mldsa" ? 7 : 0), id.ed.publicKey, pubkey, u64(0n), u64(lamports), edSig);
+  let data: Uint8Array;
+  if (pq === "mldsa") {
+    // Pure ML-DSA create: no Ed25519 vault key. PDA already bound to sha256(domain||pk).
+    data = initMldsaInstruction(pubkey, 0n, lamports);
+    secretWipe?.fill(0);
+  } else {
+    // LEGACY Falcon hybrid: Ed25519 binds the Falcon wire key at init.
+    const message = initMessage(program, id.ed.publicKey, pubkey, 0n, lamports);
+    const edSig = signEd25519(message, edSecret);
+    data = concatBytes(Uint8Array.of(0), id.ed.publicKey, pubkey, u64(0n), u64(lamports), edSig);
+  }
   if (accountId) await saveVaultRecord(accountId, { ...(await vaultRecord(accountId, index)), scheme: pq });
   const info = await relayerInfo();
   const preview: SolanaPreview = {
@@ -998,7 +1041,7 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     address: b58encode(id.pda.address),
     nonce: "0",
     lines: [
-      { label: "Action", value: "Create the hybrid vault" },
+      { label: "Action", value: pq === "mldsa" ? "Create the vault" : "Create the vault (legacy)" },
       { label: "Scheme", value: pq === "mldsa" ? "ML-DSA-44" : "Falcon-512" },
       {
         label: "Rent",
@@ -1006,9 +1049,14 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
           ? `You pay ${rentSol} of network rent to hold this vault (returned if you close it later). The relayer will not cover it.`
           : `${rentSol}, paid by the relayer`,
       },
-      { label: "Signatures", value: pq === "mldsa" ? "Ed25519 now. ML-DSA-44 is required on the first spend." : "Ed25519 now. Falcon is required on the first spend." },
+      {
+        label: "Signatures",
+        value: pq === "mldsa"
+          ? "Extra-strong signature only. The network fee payer is separate."
+          : "Ed25519 now. Falcon is required on the first spend.",
+      },
     ],
-    signatures: ["Ed25519"],
+    signatures: pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519"],
     feePayer: !info
       ? "No relayer set, so this cannot be sent"
       : pq === "mldsa"
@@ -1024,7 +1072,7 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
   if (pq === "mldsa") {
     const userLamports = await lamportsOf(id.ed.publicKey).catch(() => null);
     if (userLamports == null || userLamports < lamports + 5_000n) {
-      preview.simulation = `Simulation: Fund this vault's signing key with at least ${rentSol} first. Extra-strong vault rent is paid by you, not the relayer. Nothing was sent.`;
+      preview.simulation = `Simulation: Fund this wallet's Solana key with at least ${rentSol} first. Extra-strong vault rent is paid by you, not the relayer. Nothing was sent.`;
       edSecret.fill(0);
       return { ...preview, holdId: "" };
     }
@@ -1039,6 +1087,7 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
+  // Rent payer is still the user's Ed25519 system account (holds SOL). It is not vault authority.
   const rentPayer = pq === "mldsa" ? id.ed.publicKey : feePayer;
   const instructions = [{ program, accounts: [rentPayer, id.pda.address, system], data }];
   if (pq === "mldsa") {
@@ -1059,6 +1108,7 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     loadedAccountsDataSizeLimit: pq === "mldsa" ? 2 * 1024 * 1024 : V1_LOADED_DATA,
   });
   if (pq === "mldsa") {
+    // Transaction-level signature from the rent-paying system account (not vault auth).
     const sigs = bytes[1]!;
     const messageLen = bytes.length - sigs * 64;
     bytes.set(signEd25519(bytes.subarray(0, messageLen), edSecret), messageLen + 64);
@@ -1071,7 +1121,7 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     heldPreview.simulation = "Simulation: This vault is already on chain. You can use it now.";
   } else if (/Custom"\s*:\s*1\b|custom program error: 0x1\b|insufficient lamports|ResultWithNegativeLamports/i.test(sim)) {
     heldPreview.simulation = pq === "mldsa"
-      ? `Simulation: Not enough SOL on this vault's signing key to pay ${rentSol} of rent. Nothing was sent.`
+      ? `Simulation: Not enough SOL on this wallet's Solana key to pay ${rentSol} of rent. Nothing was sent.`
       : "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
   } else if (/Custom"\s*:\s*9\b|custom program error: 0x9\b/i.test(sim)) {
     heldPreview.simulation = "Simulation: The vault accounts in this transaction do not match. Nothing was sent. Review it again.";
@@ -1828,7 +1878,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
       { label: "Venue", value: routeLabel(quote.routePlan) },
       { label: "Network fee", value: info ? "Paid by the relayer" : HOLDER_COPY.chainFee },
     ],
-    signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
+    signatures: pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
@@ -2576,7 +2626,7 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     address: overview.address,
     nonce: overview.nonce,
     lines,
-    signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
+    signatures: pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
@@ -2741,7 +2791,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
         { label: "Token account rent", value: `${rentText} returns to your balance` },
         { label: "Network fee", value: "Paid by the relayer" },
       ],
-    signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
+    signatures: pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"],
     feePayer: info ? "Relayer submits this" : "No relayer set, so this cannot be sent",
     relayer: info?.url,
   };
@@ -3376,7 +3426,7 @@ export async function prepareVaultBridgeDeposit(args: {
       { label: "Memo", value: args.memo },
       { label: "Network fee", value: "Paid by the relayer" },
     ],
-    signatures: ["Ed25519", pq === "mldsa" ? "ML-DSA-44" : "Falcon-512"],
+    signatures: pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"],
     feePayer: "Relayer submits this",
     simulation: simulationLine(reviewed.err),
   };

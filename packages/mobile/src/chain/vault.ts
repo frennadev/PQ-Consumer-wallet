@@ -20,8 +20,12 @@ import {
   b58encode,
   expiryFor,
   findPursePda,
+  findVaultPda,
   initMessage,
+  initMldsaInstruction,
+  mldsaVaultId,
   solTransferAction,
+  spendInstruction,
   spendMessageV2,
   splTransferAction,
   splitSolSend,
@@ -293,7 +297,11 @@ export async function compileSigned(
     const signed = signVaultMessage(keys, message, scheme);
     if (scheme === "falcon" && signed.falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
     if (scheme === "mldsa" && signed.falcon.length !== MLDSA_SIG_LEN) throw new Error("bad ML-DSA signature");
-    datas.push(concatBytes(Uint8Array.of(tag), u64(ix.nonce), u64(expiry), signed.edSig, signed.falcon, ix.action));
+    datas.push(
+      scheme === "mldsa"
+        ? spendInstruction(tag, ix.nonce, expiry, ix.action, { scheme: "mldsa", pqSig: signed.falcon })
+        : spendInstruction(tag, ix.nonce, expiry, ix.action, { scheme: "falcon", edSig: signed.edSig, pqSig: signed.falcon }),
+    );
   }
   const feePayer = b58decode(info.feePayer);
   let bytes = compile({ feePayer, user: keys.edPublic, blockhash: b58decode(block.value.blockhash), datas });
@@ -323,24 +331,30 @@ export async function createVault(keys: VaultKeys, scheme: "falcon" | "mldsa" = 
   const pq = scheme === "mldsa" ? keys.mldsaPublic : keys.falconPublic;
   const lamports = BigInt(scheme === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT);
   const rentSol = `${(Number(lamports) / 1e9).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
-  const message = initMessage(program, keys.edPublic, pq, 0n, lamports);
-  const edSig = signEd25519(message, keys.edSecret);
-  const data = concatBytes(Uint8Array.of(scheme === "mldsa" ? 7 : 0), keys.edPublic, pq, u64(0n), u64(lamports), edSig);
+  // Pure ML-DSA PDA is derived from the ML-DSA public key, not the Ed25519 identity.
+  const vault = scheme === "mldsa" ? findVaultPda(mldsaVaultId(keys.mldsaPublic)).address : keys.vault;
+  const data = scheme === "mldsa"
+    ? initMldsaInstruction(pq, 0n, lamports)
+    : (() => {
+      const message = initMessage(program, keys.edPublic, pq, 0n, lamports);
+      const edSig = signEd25519(message, keys.edSecret);
+      return concatBytes(Uint8Array.of(0), keys.edPublic, pq, u64(0n), u64(lamports), edSig);
+    })();
   const info = await relayerInfo();
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
   const rentPayer = scheme === "mldsa" ? keys.edPublic : feePayer;
-  const instructions = [{ program, accounts: [rentPayer, keys.vault, system], data }];
+  const instructions = [{ program, accounts: [rentPayer, vault, system], data }];
   if (scheme === "mldsa") {
     for (let i = 0; i < 3; i++) {
-      instructions.push({ program, accounts: [keys.vault], data: Uint8Array.of(8) });
+      instructions.push({ program, accounts: [vault], data: Uint8Array.of(8) });
     }
   }
   const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
   const bytes = compileV1({
     signers: scheme === "mldsa" ? [feePayer, rentPayer] : [feePayer],
-    writableUnsigned: [keys.vault].filter((key) => !same(key, rentPayer)),
+    writableUnsigned: [vault].filter((key) => !same(key, rentPayer)),
     readonlyUnsigned: [system, program].filter((key) => !same(key, feePayer) && !same(key, rentPayer)),
     blockhash: b58decode(blockhash.value.blockhash),
     instructions,
@@ -356,7 +370,7 @@ export async function createVault(keys: VaultKeys, scheme: "falcon" | "mldsa" = 
   return {
     preview: {
       lines: [
-        { label: "Action", value: "Create the hybrid vault" },
+        { label: "Action", value: scheme === "mldsa" ? "Create the vault" : "Create the vault (legacy)" },
         { label: "Scheme", value: scheme === "mldsa" ? "ML-DSA-44" : "Falcon-512" },
         {
           label: "Rent",
@@ -364,9 +378,14 @@ export async function createVault(keys: VaultKeys, scheme: "falcon" | "mldsa" = 
             ? `You pay ${rentSol} of network rent to hold this vault (returned if you close it later). The relayer will not cover it.`
             : `${rentSol}, paid by the relayer`,
         },
-        { label: "Signatures", value: scheme === "mldsa" ? "Ed25519 now. The extra-strong key is required on the first spend." : "Ed25519 now. Falcon is required on the first spend." },
+        {
+          label: "Signatures",
+          value: scheme === "mldsa"
+            ? "Extra-strong signature only. The network fee payer is separate."
+            : "Ed25519 now. Falcon is required on the first spend.",
+        },
       ],
-      signatures: ["Ed25519"],
+      signatures: scheme === "mldsa" ? ["ML-DSA-44"] : ["Ed25519"],
       feePayer: scheme === "mldsa" ? "Relayer submits this. You pay the vault rent." : "Relayer submits this and covers the rent",
     },
     signature,

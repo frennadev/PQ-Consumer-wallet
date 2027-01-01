@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { mldsaHybridCreateAllowed } from "../src/shared/solana-net.js";
+import { mldsaHybridCreateAllowed, mldsaPureCreateAllowed } from "../src/shared/solana-net.js";
 import {
-  ML_OFF_PREPARED, ML_OFF_PREPARED_READY, ML_OFF_RENT_PAYER, MLDSA_EXPAND_STEPS, MLDSA_PK_LEN, MLDSA_PREPARED_LEN,
-  MLDSA_SIG_LEN, SCHEME_MLDSA, VAULT_LEN, VAULT_LEN_MLDSA, VAULT_LEN_MLDSA_COMPACT, VAULT_RENT, VAULT_RENT_MLDSA,
-  mldsaPreparedReady, readNonce, readRentPayer, rentExempt, schemeOfVault, stageInstruction,
+  ML_OFF_BACKUP_PREPARED, ML_OFF_BACKUP_PREPARED_READY, ML_OFF_PREPARED, ML_OFF_PREPARED_READY, ML_OFF_RENT_PAYER,
+  MLDSA_EXPAND_STEPS, MLDSA_ID_DOMAIN, MLDSA_PK_LEN, MLDSA_PREPARED_LEN, MLDSA_SIG_LEN, SCHEME_MLDSA, VAULT_LEN,
+  VAULT_LEN_MLDSA, VAULT_LEN_MLDSA_COMPACT, VAULT_LEN_MLDSA_FULL, VAULT_RENT, VAULT_RENT_MLDSA,
+  initMldsaInstruction, mldsaPendingHash, mldsaPreparedReady, mldsaVaultId, readNonce, readRentPayer, rentExempt,
+  schemeOfVault, spendHeaderLen, spendInstruction, stageInstruction, stageMldsaInstruction,
 } from "../src/shared/solana-vault.js";
 import { DEFAULT_SETTINGS } from "../src/shared/types.js";
 
-describe("ML-DSA hybrid vault clients", () => {
+describe("pure ML-DSA vault clients", () => {
   it("keeps the extra-strong setting off and refuses create unless the flag and Devnet are both set", () => {
     expect(DEFAULT_SETTINGS.mldsaHybridVaults).toBe(false);
     expect(mldsaHybridCreateAllowed(false, "devnet")).toBe(false);
@@ -15,6 +17,7 @@ describe("ML-DSA hybrid vault clients", () => {
     expect(mldsaHybridCreateAllowed(true, "edgenet")).toBe(false);
     expect(mldsaHybridCreateAllowed(true, "vector")).toBe(false);
     expect(mldsaHybridCreateAllowed(true, "devnet")).toBe(true);
+    expect(mldsaPureCreateAllowed(true, "devnet")).toBe(true);
   });
 
   it("matches the prepared ML-DSA vault layout and rent", () => {
@@ -23,6 +26,9 @@ describe("ML-DSA hybrid vault clients", () => {
     expect(ML_OFF_PREPARED).toBe(4168);
     expect(MLDSA_PREPARED_LEN).toBe(20544);
     expect(VAULT_LEN_MLDSA).toBe(24712);
+    expect(ML_OFF_BACKUP_PREPARED_READY).toBe(24712);
+    expect(ML_OFF_BACKUP_PREPARED).toBe(24716);
+    expect(VAULT_LEN_MLDSA_FULL).toBe(45260);
     expect(MLDSA_EXPAND_STEPS).toBe(3);
     expect(MLDSA_PK_LEN).toBe(1312);
     expect(MLDSA_SIG_LEN).toBe(2420);
@@ -30,6 +36,23 @@ describe("ML-DSA hybrid vault clients", () => {
     expect(VAULT_RENT_MLDSA).toBe(rentExempt(24712));
     expect(VAULT_RENT_MLDSA).toBe((128 + 24712) * 6960);
     expect(VAULT_RENT).toBe(rentExempt(VAULT_LEN));
+    expect(MLDSA_ID_DOMAIN).toBe("aetherbase-vault-mldsa-id-v1");
+  });
+
+  it("derives a vault id from the ML-DSA public key and packs pure init/spend/stage", () => {
+    const pk = new Uint8Array(MLDSA_PK_LEN);
+    pk[0] = 7;
+    const id = mldsaVaultId(pk);
+    expect(id.length).toBe(32);
+    expect(mldsaPendingHash(pk).length).toBe(32);
+    expect(initMldsaInstruction(pk, 0n, 1n).length).toBe(1 + MLDSA_PK_LEN + 8 + 8);
+    expect(spendHeaderLen("mldsa")).toBe(1 + 8 + 8 + MLDSA_SIG_LEN);
+    expect(spendHeaderLen("falcon")).toBe(1 + 8 + 8 + 64 + 666);
+    const sig = new Uint8Array(MLDSA_SIG_LEN);
+    const spend = spendInstruction(1, 0n, 10n, Uint8Array.of(0), { scheme: "mldsa", pqSig: sig });
+    expect(spend.length).toBe(spendHeaderLen("mldsa") + 1);
+    expect(spend[0]).toBe(1);
+    expect(stageMldsaInstruction(pk, sig).length).toBe(1 + MLDSA_PK_LEN + MLDSA_SIG_LEN);
   });
 
   it("reads nonce and rent payer from an ML-DSA vault account", () => {
@@ -47,10 +70,10 @@ describe("ML-DSA hybrid vault clients", () => {
     expect(mldsaPreparedReady(new Uint8Array(VAULT_LEN_MLDSA_COMPACT))).toBe(false);
   });
 
-  it("stages either a Falcon wire key or an ML-DSA public key", () => {
+  it("stages a legacy Falcon wire key only through the Falcon stage helper", () => {
     const ed = new Uint8Array(32);
     const sig = new Uint8Array(64);
     expect(stageInstruction(ed, new Uint8Array(897), sig).length).toBe(1 + 32 + 897 + 64);
-    expect(stageInstruction(ed, new Uint8Array(1312), sig).length).toBe(1 + 32 + 1312 + 64);
+    expect(() => stageInstruction(ed, new Uint8Array(1312), sig)).toThrow(/bad stage/);
   });
 });
