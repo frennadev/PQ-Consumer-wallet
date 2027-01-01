@@ -65,6 +65,17 @@ describe("protect reminder", () => {
   });
 });
 
+describe("mainnet RPC migration to the relayer", () => {
+  it("upgrades a saved publicnode+zan+Alchemy default list when every URL is retired", async () => {
+    const { DEFAULT_SETTINGS } = await import("../src/shared/types.js");
+    const { PREV_MAINNET_DEFAULTS_WITH_FALLBACK } = await import("../src/shared/rpc-defaults.js");
+    local.settings = { autoLockMinutes: 15, rpcUrls: [...PREV_MAINNET_DEFAULTS_WITH_FALLBACK] };
+    const upgraded = await store.getSettings();
+    // Sepolia build: every URL is a retired mainnet host, so settings fall back to defaults.
+    expect(upgraded.rpcUrls).toEqual(DEFAULT_SETTINGS.rpcUrls);
+  });
+});
+
 describe("RPC providers on save (finding 7)", () => {
   it("accepts plain http only for a node on this computer", () => {
     expect(store.normalizeRpcUrls(["http://127.0.0.1:5050/rpc", "http://localhost:9545", "http://[::1]:6060", "http://192.168.1.5:9545", "http://localhost.evil.test"]))

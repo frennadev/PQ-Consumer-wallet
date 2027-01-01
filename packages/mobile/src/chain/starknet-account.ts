@@ -8,7 +8,8 @@ import { deriveFromSeed, mnemonicToSeed, OZ_ACCOUNT_CLASS } from "@pq-vault/kit"
 import { isAddress } from "../../../extension/src/shared/format";
 import { assetsOn, type BridgeAsset } from "../../../extension/src/shared/bridge";
 import { HYPERLANE_SOL_STARKNET } from "../../../extension/src/shared/hyperlane";
-import { STARKNET_RPC, starknetCall } from "../../../extension/src/shared/bridge-quote";
+import { starknetCall } from "../../../extension/src/shared/bridge-quote";
+import { STARKNET_RPC } from "./config";
 
 export interface StarknetCoin {
   id: string;

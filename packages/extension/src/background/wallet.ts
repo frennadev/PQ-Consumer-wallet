@@ -226,8 +226,8 @@ const isRpcTimeout = (e: unknown) => /RPC timeout after/i.test(String((e as { me
 const RATE_LIMITED = /429|too many requests|too fast|cu limit|rate limit/i;
 /**
  * One provider, up to 3 tries on transport problems (0.4 s, then 1.2 s apart). A rate limit gets
- * 5 tries with longer pauses (up to about 13 s in all): public providers such as api.zan.top answer
- * 429 to short bursts, and the check before signing needs a second provider's answer.
+ * 5 tries with longer pauses (up to about 13 s in all): a rate-limited provider answers
+ * 429 to short bursts, and the check before signing may need a second provider's answer.
  * A timeout is not retried here: the caller fails over to the next endpoint instead.
  */
 async function retrying<T>(fn: () => Promise<T>): Promise<T> {
@@ -328,7 +328,7 @@ export const TIP_CAP_DIVISOR = 10n;
 /** A tip up to this old is used at once while a fresh one is read in the background. */
 const TIP_STALE_MS = 10 * 60_000;
 /**
- * The estimate reads several full recent blocks (about 0.5 s on publicnode, 1.5 s on zan.top), so a
+ * The estimate reads several full recent blocks (often around half a second to a couple of seconds), so a
  * review never waits for it twice: fresh for a minute, then served while a new one is read.
  */
 async function tip(): Promise<bigint> {
@@ -979,7 +979,9 @@ async function classicalAccount(acc: StoredAccount, onSigned?: OnSigned, bound?:
 /**
  * Asks EVERY configured RPC provider. With two or more configured, at least two must answer and
  * every answer must agree, so one lying or compromised provider cannot pass the checks below
- * (threat model E4). Fails closed: if only one provider answers, nothing is signed.
+ * (threat model E4). Fails closed: if only one of several answers, nothing is signed.
+ * Mainnet defaults to a single relayer URL; then one honest answer is enough. Adding a second
+ * URL in Settings restores the two-provider agreement check without weakening it.
  */
 /** After two providers agreed, the others get this long to answer too (and are compared) before the wallet goes on. */
 export const AGREE_GRACE_MS = { ms: 600 };
@@ -988,6 +990,7 @@ async function readAgreed<T>(what: string, fn: (p: RpcProvider) => Promise<T>): 
   // One URL per origin: two URLs of the same provider are one opinion, not two.
   const rpcUrls = store.normalizeRpcUrls((await store.getSettings()).rpcUrls);
   if (!rpcUrls.length) throw new Error("No usable RPC provider is set. Add one starting with https:// in Settings.");
+  // Single configured provider (the mainnet relayer default): one answer is enough.
   const need = rpcUrls.length >= 2 ? 2 : 1;
   // Each provider gets its own retries on rate limits before it counts as down. A timeout fails over.
   // Settles as soon as `need` answers agree and no answer so far disagrees; a provider still busy

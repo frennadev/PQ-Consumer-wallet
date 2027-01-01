@@ -7,6 +7,7 @@ import {
 
 export const RELAYER_ORIGIN = "https://aether-relayer.onrender.com";
 export const RELAYER_RPC = `${RELAYER_ORIGIN}/v1/rpc`;
+export const STARKNET_RPC = `${RELAYER_ORIGIN}/starknet/rpc`;
 
 export type Cluster = SolanaCluster;
 

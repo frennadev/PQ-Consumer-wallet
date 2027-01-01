@@ -325,7 +325,7 @@ function NetworkBadge() {
 /** Fewer than two different RPC providers: the on-chain checks before signing rest on one provider's word. */
 function ProvidersWarning({ urls }: { urls: string[] }) {
   if (distinctProviders(urls) >= 2) return null;
-  return <div class="warn small">Only one RPC provider is set up, so the account checks before signing trust a single provider. Add a second provider in Settings.</div>;
+  return <div class="warn small">Only one RPC provider is set up, so the account checks before signing trust a single provider. You can add a second provider in Settings.</div>;
 }
 
 /** An upgrade in flight, or keys not registered: one line and Reject. Nothing is signed. */

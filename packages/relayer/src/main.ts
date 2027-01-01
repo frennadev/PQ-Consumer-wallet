@@ -40,6 +40,7 @@ function decodeBase58(text: string): Uint8Array {
 
 const cluster = process.env.SOLANA_CLUSTER || "mainnet-beta";
 const rpcUrl = process.env.SOLANA_RPC_URL?.trim() || null;
+const starknetRpcUrl = process.env.STARKNET_RPC_URL?.trim() || null;
 const programId = process.env.VAULT_PROGRAM_ID?.trim() || VAULT_PROGRAM_ID;
 const feePayer = keypairFromEnv();
 
@@ -89,6 +90,7 @@ const server = createServer({
   programId,
   feePayer: rpcUrl ? feePayer : null,
   rpcUrl,
+  starknetRpcUrl,
   paymaster: paymasterKey ? { url: paymasterUrl, apiKey: paymasterKey } : null,
   holder,
   limits,
@@ -100,4 +102,4 @@ const server = createServer({
 });
 
 const port = listen(server);
-console.log(`relayer listening on 0.0.0.0:${port} cluster=${cluster} configured=${!!feePayer && !!rpcUrl}`);
+console.log(`relayer listening on 0.0.0.0:${port} cluster=${cluster} configured=${!!feePayer && !!rpcUrl} starknetRpc=${!!starknetRpcUrl}`);

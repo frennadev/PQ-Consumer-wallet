@@ -18,13 +18,21 @@ import {
 } from "./hyperlane.js";
 import { quoteExpired } from "./bridge-deposit.js";
 import { compileV1 } from "./solana-v1.js";
-import { configuredSolanaRpc } from "./solana-net.js";
+import { configuredRelayerUrl, configuredSolanaRpc } from "./solana-net.js";
 import { b58decode } from "./solana-vault.js";
 
 declare const __PQ_LAYERSWAP_API_KEY__: string | undefined;
+declare const __PQ_STARKNET_RPC__: string | undefined;
 
 export const LAYERSWAP = "https://api.layerswap.io/api/v2";
-export const STARKNET_RPC = "https://starknet-rpc.publicnode.com";
+/** Mainnet Starknet JSON-RPC via the relayer. A keyed node URL is never inlined. */
+export const STARKNET_RPC = (() => {
+  const built = typeof __PQ_STARKNET_RPC__ === "string" ? __PQ_STARKNET_RPC__.trim() : "";
+  if (/^https:\/\/\S+$/.test(built)) return built;
+  const relayer = configuredRelayerUrl();
+  if (relayer) return `${relayer}/starknet/rpc`;
+  return "https://aether-relayer.onrender.com/starknet/rpc";
+})();
 export const SOLANA_RPC = "https://solana-rpc.publicnode.com";
 /** Simulation payer only. QuoteGasPayment does not spend from it. */
 const QUOTE_PAYER = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";

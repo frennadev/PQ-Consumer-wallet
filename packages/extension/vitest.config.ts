@@ -16,7 +16,16 @@ function wantsWeb3v3(importer: string): boolean {
     || importer.includes(`${path.sep}@blueshift-gg${path.sep}vector${path.sep}`);
 }
 
+const sepoliaRpcs = [
+  "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+  "https://starknet-sepolia.drpc.org",
+  "https://starknet-sepolia-rpc.publicnode.com",
+];
+
 export default defineConfig({
+  define: {
+    __PQ_DEFAULT_RPC_URLS__: JSON.stringify(JSON.stringify(sepoliaRpcs)),
+  },
   plugins: [
     {
       name: "legacy-solana-web3-for-existing-tests",

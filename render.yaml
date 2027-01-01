@@ -172,6 +172,10 @@ services:
       # HTTPS JSON-RPC URL. Set in the dashboard. Never commit the value.
       - key: SOLANA_RPC_URL
         sync: false
+      # Alchemy Starknet mainnet v0_10 HTTPS URL (includes the key). Set in the
+      # dashboard. Never commit the value. The extension talks to /starknet/rpc only.
+      - key: STARKNET_RPC_URL
+        sync: false
       # Fee-payer secret key: a base58 64-byte secret, or a JSON byte array.
       # Set in the dashboard. Never commit the value. Never print it.
       - key: RELAYER_FEE_PAYER

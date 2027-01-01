@@ -4,7 +4,8 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fontOptions, fontsEntry } from "./fonts.mjs";
-import { DEFAULT_RELAYER_URL, DEFAULT_SOLANA_RPC, definedUrl } from "./launch-defaults.mjs";
+import { readdirSync } from "node:fs";
+import { DEFAULT_RELAYER_URL, DEFAULT_SOLANA_RPC, DEFAULT_STARKNET_RPC, definedUrl } from "./launch-defaults.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // PQ_NETWORK=SN_MAIN builds the mainnet extension into dist-mainnet/; default is Sepolia in dist/.
@@ -13,13 +14,36 @@ if (NETWORK !== "SN_SEPOLIA" && NETWORK !== "SN_MAIN") throw new Error(`unknown 
 const MAINNET = NETWORK === "SN_MAIN";
 const out = resolve(here, MAINNET ? "dist-mainnet" : "dist");
 const watch = process.argv.includes("--watch");
-// Our own mainnet RPC URL (with its key), first in the default provider list. Never commit it.
-const BUILTIN_RPC = (process.env.PQ_RPC_MAINNET ?? "").trim();
-if (BUILTIN_RPC && !/^https:\/\/[^\s"']+$/.test(BUILTIN_RPC)) throw new Error("PQ_RPC_MAINNET must be one https URL");
-// Mainnet reads go through the relayer's /v1/rpc proxy. A keyed node URL must not be inlined.
+// Mainnet Starknet and Solana reads go through the relayer proxies. A keyed node URL must not be inlined.
 // Sepolia and unit tests leave these empty unless the env var is set. Never print the values.
 const SOLANA_RPC = definedUrl("PQ_SOLANA_RPC", DEFAULT_SOLANA_RPC, MAINNET);
+const STARKNET_RPC = definedUrl("PQ_STARKNET_RPC", DEFAULT_STARKNET_RPC, MAINNET);
 const RELAYER_URL = definedUrl("PQ_RELAYER_URL", DEFAULT_RELAYER_URL, MAINNET);
+const DEFAULT_RPC_URLS = MAINNET
+  ? [STARKNET_RPC]
+  : [
+      "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+      "https://starknet-sepolia.drpc.org",
+      "https://starknet-sepolia-rpc.publicnode.com",
+    ];
+
+/** Mainnet builds must not ship starknet.js's built-in zan.top / Alchemy / Starknet publicnode hosts. */
+function scrubMainnetBundle(dir) {
+  if (!MAINNET) return;
+  const banned = [
+    /https:\/\/api\.zan\.top\/public\/starknet-[^"'`\s]*/g,
+    /https:\/\/starknet-rpc\.publicnode\.com[^"'`\s]*/g,
+    /https:\/\/starknet-mainnet\.g\.alchemy\.com[^"'`\s]*/g,
+    /https:\/\/[^"'`\s]*alchemy[^"'`\s]*/gi,
+  ];
+  for (const name of readdirSync(dir)) {
+    if (!/\.(js|json|css|html)$/.test(name)) continue;
+    const path = resolve(dir, name);
+    let text = readFileSync(path, "utf8");
+    const next = banned.reduce((body, rx) => body.replace(rx, "https://invalid.local/rpc"), text);
+    if (next !== text) writeFileSync(path, next);
+  }
+}
 const SWAP_FEE_WALLET = (process.env.AETHER_SWAP_FEE_WALLET ?? "").trim();
 if (SWAP_FEE_WALLET && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(SWAP_FEE_WALLET)) throw new Error("AETHER_SWAP_FEE_WALLET must be a base58 public key");
 function originOf(url, name) {
@@ -31,7 +55,11 @@ function originOf(url, name) {
   if (parsed.protocol !== "https:" && !local) throw new Error(`${name} must be an https URL`);
   return `${parsed.origin}/*`;
 }
-const extraHosts = [originOf(SOLANA_RPC, "PQ_SOLANA_RPC"), originOf(RELAYER_URL, "PQ_RELAYER_URL")].filter(Boolean);
+const extraHosts = [
+  originOf(SOLANA_RPC, "PQ_SOLANA_RPC"),
+  originOf(STARKNET_RPC, "PQ_STARKNET_RPC"),
+  originOf(RELAYER_URL, "PQ_RELAYER_URL"),
+].filter(Boolean);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -42,8 +70,8 @@ if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";
   m.description = "Post-quantum wallet for Solana and Starknet. Adds a quantum-resistant second signature. Solana swaps carry a fee of up to 0.8%.";
-  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://starknet-mainnet.g.alchemy.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://edgenet.solana.com/*", "https://lite-api.jup.ag/*", "https://api.geckoterminal.com/*", "https://api.coingecko.com/*", "https://li.quest/*", "https://rpc.xlayer.tech/*", "https://xlayerrpc.okx.com/*", "https://xlayer.drpc.org/*", "https://testrpc.xlayer.tech/*", "https://aether-relayer.onrender.com/*", "https://api.layerswap.io/*"];
-  if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
+  // Mainnet Starknet goes only through the relayer. No publicnode, zan, or Alchemy host.
+  m.host_permissions = ["https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://edgenet.solana.com/*", "https://lite-api.jup.ag/*", "https://api.geckoterminal.com/*", "https://api.coingecko.com/*", "https://li.quest/*", "https://rpc.xlayer.tech/*", "https://xlayerrpc.okx.com/*", "https://xlayer.drpc.org/*", "https://testrpc.xlayer.tech/*", "https://aether-relayer.onrender.com/*", "https://api.layerswap.io/*"];
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
 }
 {
@@ -91,7 +119,8 @@ const common = {
     __PQ_VERSION__: JSON.stringify(JSON.parse(readFileSync(resolve(here, "static/manifest.json"), "utf8")).version),
     // Inlined at build time. Empty when unset. Never commit the value.
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
-    __PQ_BUILTIN_RPC__: JSON.stringify(MAINNET ? BUILTIN_RPC : ""),
+    __PQ_DEFAULT_RPC_URLS__: JSON.stringify(JSON.stringify(DEFAULT_RPC_URLS)),
+    __PQ_STARKNET_RPC__: JSON.stringify(STARKNET_RPC),
     __PQ_SOLANA_RPC__: JSON.stringify(SOLANA_RPC),
     __PQ_RELAYER_URL__: JSON.stringify(RELAYER_URL),
     __AETHER_SWAP_FEE_WALLET__: JSON.stringify(SWAP_FEE_WALLET),
@@ -111,4 +140,5 @@ if (watch) {
   for (const c of configs) await (await esbuild.context(c)).watch();
 } else {
   for (const c of configs) await esbuild.build(c);
+  scrubMainnetBundle(out);
 }

@@ -1504,7 +1504,7 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
               <label class="sr-only" for="set-rpc">{NETWORK_LABEL} RPC URLs, one per line</label>
               <textarea id="set-rpc" rows={4} spellcheck={false} value={rpcs} onInput={(e) => setRpcs((e.target as HTMLTextAreaElement).value)} />
               <span class="hint">One https URL per line. The first that answers is used. http is kept only for a node on this computer.</span>
-              {distinctProviders(saved) < 2 && <div class="warn small">Add a second provider (another company's RPC URL). With only one, the checks before every signature trust that single provider.</div>}
+              {distinctProviders(saved) < 2 && <div class="warn small">Optional: add a second provider (another company's RPC URL). With only one, the checks before every signature trust that single provider.</div>}
               {rpcErr && <Err msg={rpcErr} />}
               {rpcNote && <div class="set-note" role="status"><Icon name="check" size={14} /><span>{rpcNote}</span></div>}
               <Btn onClick={async () => {
