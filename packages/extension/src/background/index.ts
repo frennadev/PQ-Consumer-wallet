@@ -242,6 +242,8 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   history: ({ id, count, older, cached }) => wallet.accountHistory(id, Math.min(600, Math.max(1, Number(count) || 25)), !!older, !!cached),
   prepareRotation: ({ id }) => wallet.prepareRotation(id),
   runRotation: async ({ id, prepId, nextIndex }) => { const h = await wallet.runRotation(id, prepId, nextIndex); note(id, h, "Rotated keys"); return h; },
+  prepareUpgradeToV2: ({ id }) => wallet.prepareUpgradeToV2(id),
+  runUpgradeToV2: async ({ id, prepId }) => { const h = await wallet.runUpgradeToV2(id, prepId); note(id, h, "Upgraded to account V2"); return h; },
   prepareRollback: ({ id, password }) => wallet.prepareRollback(id, password),
   runRollback: async ({ id, prepId }) => { const h = await wallet.runRollback(id, prepId); note(id, h, "Returned to classical"); return h; },
   revealWords: ({ password }) => wallet.revealWords(password),

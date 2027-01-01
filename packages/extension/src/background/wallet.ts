@@ -2,8 +2,8 @@
 import { Account, RpcProvider, Signer, hash, num, stark, uint256, type Call, type TypedData } from "starknet";
 import { allowancesInCalls, netChanges, tokensReceived, transfersInTrace } from "./changes.js";
 import {
-  CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
-  migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
+  CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, HYBRID_V2_CLASS, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isHybridV2Class, isPinnedAccountClass,
+  migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls, upgradeToV2Calls,
   same, verifyStoredKeys, readClassicSigner, classicRefusal, classicMessageRefusal, type AccountInfo, type EcdsaProfile, type PreparedKeys,
 } from "@pq-vault/kit";
 import { cleanTokenText, decodeCairoString, parseDecimals, visibleHeld } from "./tokens.js";
@@ -2414,6 +2414,45 @@ async function rotate(accountId: string, prepId: string, nextIndex: number) {
   await setPendingKeyChange(accountId, null);
   if (problems.length) throw new Error(`rotation landed but keys do not match: ${problems.join("; ")}`);
   await store.updateAccount(accountId, { keyIndex: nextIndex });
+  return txHash;
+}
+
+// ---------------------------------------------------------------- hybrid v1 → v2 (SNIP-9 outside execution)
+
+/**
+ * User-paid upgrade of an existing hybrid account to HybridMigratableAccount V2 (SNIP-9). Required
+ * once before a relayer can sponsor hybrid txs. Refuses until the V2 class is declared on-chain.
+ */
+export async function prepareUpgradeToV2(accountId: string): Promise<FeeQuote> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") throw new Error("only hybrid accounts can upgrade to V2");
+  await assertNoPendingKeyChange(accountId);
+  const declared = await withProvider((p) => p.getClassByHash(HYBRID_V2_CLASS)).then(() => true, () => false);
+  if (!declared) {
+    throw new Error(
+      `Account V2 is not available on this network yet: the class is not declared on ${NETWORK_LABEL}. ` +
+        `Declare is pending (see HYBRID_V2_CLASS in the kit); nothing was sent.`,
+    );
+  }
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const state = await readAgreed("account class and keys", (p) => readHybridState(p, acc.address));
+  if (isHybridV2Class(state.classHash)) throw new Error("this account already runs account V2");
+  return prepareInvoke(accountId, upgradeToV2Calls(acc.address, state, keys), "hybrid");
+}
+
+/** Sends the V2 upgrade, then checks the class hash on chain. */
+export function runUpgradeToV2(accountId: string, prepId: string) {
+  return once(`upgrade-v2:${accountId}`, () => upgradeToV2(accountId, prepId));
+}
+
+async function upgradeToV2(accountId: string, prepId: string) {
+  const acc = await getAccount(accountId);
+  const txHash = await sendPrepared(prepId);
+  await waitTx(txHash);
+  const cls = await withProvider((p) => p.getClassHashAt(acc.address, "latest"));
+  if (!isHybridV2Class(num.toHex(cls))) {
+    throw new Error(`upgrade landed but the account runs ${num.toHex(cls)}, not V2`);
+  }
   return txHash;
 }
 

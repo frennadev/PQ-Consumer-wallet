@@ -1452,6 +1452,7 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
                 )}
               </div>
             )}
+            <UpgradeToV2 account={hybrid} open={open === "v2"} onToggle={() => toggle("v2")} onDone={(tx) => { setMsg(`Upgraded to account V2: ${tx}`); setOpen(null); onReset(); }} />
             <ReturnToClassical account={hybrid} open={open === "classical"} onToggle={() => toggle("classical")} onDone={(tx) => { setRolledBack({ label: hybrid.label, tx }); setOpen(null); onReset(); }} />
           </div>
         </section>
@@ -1554,6 +1555,40 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
         </div>
       </section>
     </main>
+  );
+}
+
+/** One hybrid-signed `upgrade(V2)` so a relayer can sponsor later txs (SNIP-9). User pays STRK. */
+function UpgradeToV2({ account, open, onToggle, onDone }: { account: AccountView; open: boolean; onToggle: () => void; onDone: (txHash: string) => void }) {
+  const [quote, setQuote] = useState<FeeQuote | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <>
+      <SetRow icon="shield" title="Upgrade account (V2)" sub="Enable sponsored hybrid transactions" open={open} onClick={onToggle} />
+      {open && (
+        <div class="set-panel">
+          <p class="small muted">Installs SNIP-9 outside execution on this hybrid account (same address and keys). One transaction you pay in STRK; afterwards a relayer can sponsor transfers. Available only after the V2 class is declared on this network.</p>
+          {!quote && (
+            <Btn kind="ghost" onClick={async () => {
+              try { setErr(null); setQuote(await rpc("prepareUpgradeToV2", { id: account.id })); } catch (e) { setErr(errMsg(e)); }
+            }}>Review V2 upgrade</Btn>
+          )}
+          {quote && (
+            <>
+              <CallsList calls={quote.calls} />
+              <FeeBox quote={quote} />
+              <Btn disabled={busy} onClick={async () => {
+                setBusy(true);
+                try { onDone(await rpc<string>("runUpgradeToV2", { id: account.id, prepId: quote.prepId })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
+              }}>{busy ? "Upgrading…" : "Upgrade to V2 now"}</Btn>
+              <Btn kind="ghost" onClick={() => { rpc("drop", { prepId: quote.prepId }); setQuote(null); }}>Cancel</Btn>
+            </>
+          )}
+          <Err msg={err} />
+        </div>
+      )}
+    </>
   );
 }
 

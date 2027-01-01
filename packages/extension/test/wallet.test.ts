@@ -753,6 +753,37 @@ describe("return to classical (gate 7, D10)", () => {
   });
 });
 
+describe("upgrade to account V2 (SNIP-9)", () => {
+  it("is refused while the V2 class is not declared", async () => {
+    chain.declared.delete(kit.HYBRID_V2_CLASS);
+    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/not available on this network yet/);
+  });
+
+  it("builds upgrade(HYBRID_V2_CLASS) when declared and keys match", async () => {
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    const q = await wallet.prepareUpgradeToV2("a1");
+    expect(q.calls.map((c) => [c.entrypoint, BigInt(c.calldata[0]!)])).toEqual([
+      ["upgrade", BigInt(kit.HYBRID_V2_CLASS)],
+    ]);
+  });
+
+  it("refuses when already on V2", async () => {
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    chain.state = { ...chain.state, classHash: kit.HYBRID_V2_CLASS };
+    chain.classHash = kit.HYBRID_V2_CLASS;
+    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/already runs account V2/);
+  });
+
+  it("checks the class hash after send", async () => {
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    chain.state = goodState();
+    chain.classHash = kit.CLASSES.HybridMigratableAccount;
+    const q = await wallet.prepareUpgradeToV2("a1");
+    chain.onExecute = () => { chain.classHash = kit.HYBRID_V2_CLASS; };
+    expect(await wallet.runUpgradeToV2("a1", q.prepId)).toBe("0xfeed");
+  });
+});
+
 describe("revoked verifier (decision D10)", () => {
   it("a hybrid account on a revoked verifier is told so", async () => {
     const v = chain.state.verifierClassHash;
