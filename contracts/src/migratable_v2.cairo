@@ -9,7 +9,8 @@
 //! - SNIP-12 revision 1 hash, domain `Account.execute_from_outside` version 2
 //! - Hybrid signature via the same `_verify` as `__validate__` (62 felts)
 //! - Refuses bootstrap (no Falcon registered), wrong caller, expired window, replayed nonce
-//! - Refuses self-calls (blocks upgrade / migrate / rotations / set_verifier through outside)
+//! - Self-calls allowed only for key rotation (`rotate_falcon_public_key`, `rotate_ecdsa_public_key`);
+//!   upgrade / migrate / set_verifier stay blocked through outside execution
 //! - Reentrancy guard (Argent-style)
 //!
 //! EXPERIMENTAL AND UNAUDITED. Do not declare on mainnet without an audit and an explicit go.
@@ -234,9 +235,9 @@ pub mod HybridMigratableAccountV2 {
             assert(now < outside_execution.execute_before, INVALID_BEFORE);
 
             assert(!self.SRC9_nonces.read(outside_execution.nonce), DUPLICATED_NONCE);
-            // Refuse self-calls before the expensive hybrid verify (and before consuming the nonce
-            // in the happy path below). Blocks upgrade / migrate / rotations via outside execution.
-            self._assert_no_self_calls(outside_execution.calls);
+            // Self-calls: only key rotation. Blocks upgrade / migrate / set_verifier (and anything
+            // else) via outside execution before the expensive hybrid verify.
+            self._assert_allowed_self_calls(outside_execution.calls);
 
             let this = get_contract_address();
             let message_hash = outside_execution_message_hash(@outside_execution, this);
@@ -358,10 +359,17 @@ pub mod HybridMigratableAccountV2 {
             assert(get_caller_address() == get_contract_address(), ONLY_SELF);
         }
 
-        fn _assert_no_self_calls(self: @ContractState, mut calls: Span<Call>) {
+        fn _assert_allowed_self_calls(self: @ContractState, mut calls: Span<Call>) {
             let this = get_contract_address();
             for call in calls {
-                assert(*call.to != this, SELF_CALL);
+                if *call.to == this {
+                    let selector = *call.selector;
+                    assert(
+                        selector == selector!("rotate_falcon_public_key")
+                            || selector == selector!("rotate_ecdsa_public_key"),
+                        SELF_CALL,
+                    );
+                }
             }
         }
 

@@ -94,7 +94,7 @@ export const ROLLBACK_TARGET_CLASS = OZ_ACCOUNT_CLASS;
  *
  * Sepolia: same hash once declared; pin is safe to use for local/hash checks now.
  */
-export const HYBRID_V2_CLASS = "0x172c405161634d0acee7694eaddf1947f56064508afcdbaf14bd1c8f35ef468";
+export const HYBRID_V2_CLASS = "0x5744885e1bc963980214b9a2462d0825f1299ab2faec5cd085469844518247";
 
 /**
  * When true, `migrationCalls` targets HYBRID_V2_CLASS instead of HybridMigratableAccount.

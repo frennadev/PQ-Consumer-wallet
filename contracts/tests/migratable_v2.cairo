@@ -209,6 +209,35 @@ fn outside_execution_refuses_self_call() {
     assert(*err.at(0) == SELF_CALL, 'expected self call');
 }
 
+/// Rotation self-calls are allowlisted: they must not hit SELF_CALL (bad signature instead).
+#[test]
+#[feature("safe_dispatcher")]
+fn outside_execution_allows_rotation_self_call_past_guard() {
+    let account = prepare_oe_world();
+    start_cheat_caller_address(account, felt_addr(OE_CALLER));
+    let rotate = OutsideExecution {
+        caller: felt_addr(OE_CALLER),
+        nonce: OE_SELF_NONCE,
+        execute_after: OE_AFTER,
+        execute_before: OE_BEFORE,
+        calls: array![
+            Call {
+                to: account,
+                selector: selector!("rotate_falcon_public_key"),
+                calldata: array![].span(),
+            },
+        ]
+            .span(),
+    };
+    // Reuse the upgrade-shaped fixture signature: wrong for this message, so INVALID_SIGNATURE —
+    // proving we passed the self-call guard.
+    let err = ISRC9_V2SafeDispatcher { contract_address: account }
+        .execute_from_outside_v2(rotate, oe_self_sig_a().span())
+        .unwrap_err();
+    stop_cheat_caller_address(account);
+    assert(*err.at(0) == INVALID_SIGNATURE, 'expected bad sig not self');
+}
+
 #[test]
 #[feature("safe_dispatcher")]
 fn outside_execution_refuses_bootstrap() {
