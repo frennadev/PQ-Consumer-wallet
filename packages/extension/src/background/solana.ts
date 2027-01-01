@@ -20,14 +20,9 @@ import {
   configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
-<<<<<<< HEAD
-  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode,
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, approvedMemberLabels, b58decode, b58encode,
   schemeOfVault, vaultRentOf,
-  PURSE_RENT, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigNextProposal, readNonce, readProposal, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
-=======
-  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
-  PURSE_RENT, approvedMemberLabels, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigMembers, readMsigNextProposal, readNonce, readProposal, readRecoveryReady, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
->>>>>>> a125465 (Add shared vault setup wizard and enriched proposal lists)
+  PURSE_RENT, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigMembers, readMsigNextProposal, readNonce, readProposal, readRecoveryReady, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
   spendMessageV2, stageInstruction, stageMessage, type PreviewLine, type ProposalView,
 } from "../shared/solana-vault.js";
 import {
@@ -3567,14 +3562,18 @@ export async function prepareSharedMultisig(
       tag, signerIndex, id: proposalId, body: proposalActionHash(prop.action), bodyIsHash: true, accounts: [],
     });
     data = ix;
-    accounts = [id.pda.address, msig, proposal];
+    // Cancel closes the proposal and returns rent to the fee payer that funded it.
+    accounts = step.kind === "cancel"
+      ? [id.pda.address, msig, proposal, feePayer]
+      : [id.pda.address, msig, proposal];
     lines = [{ label: "Action", value: step.kind === "approve" ? "Approve a proposal" : "Cancel a proposal" }, { label: "Proposal", value: `#${proposalId}` }];
   } else {
     const proposalId = pid(step.proposalId);
     const dest = b58decode(step.to);
     const proposal = findProposalPda(id.pda.address, proposalId).address;
     data = executeProposalData(proposalId);
-    accounts = [id.pda.address, dest, system, msig, proposal];
+    // Execute ends with msig, proposal, rent_payer so proposal rent returns to the fee payer.
+    accounts = [id.pda.address, dest, system, msig, proposal, feePayer];
     const prop = readProposal(await accountData(proposal) ?? new Uint8Array());
     lines = [{ label: "Action", value: "Run an approved proposal" }, ...describeAction(prop.action)];
     signatures = [];

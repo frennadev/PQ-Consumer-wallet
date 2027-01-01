@@ -199,12 +199,15 @@ export async function prepareSharedProposalStep(
   const info = await relayerInfo();
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
+  const accounts = step.kind === "cancel"
+    ? [vault, msig, proposal, feePayer]
+    : [vault, msig, proposal];
   const bytes = compileV1({
     signers: [feePayer],
-    writableUnsigned: [vault, msig, proposal],
+    writableUnsigned: accounts.filter((key) => key !== program),
     readonlyUnsigned: [program],
     blockhash: b58decode(blockhash.value.blockhash),
-    instructions: [{ program, accounts: [vault, msig, proposal], data }],
+    instructions: [{ program, accounts, data }],
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: V1_LOADED_DATA,
   });

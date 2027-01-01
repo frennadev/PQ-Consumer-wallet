@@ -54,10 +54,22 @@ export const MODE_MULTISIG = 1;
 export const MSIG_DISC = "AETHRMS1";
 export const PROP_DISC = "AETHRPR1";
 export const MSIG_HEADER = 1 + 1 + 8 + 8 + 64 + FALCON_SIG;
-/** MultisigConfig account size on chain. */
-export const MSIG_LEN = 56 + 5 * (32 + 1 + 7 + 1024);
+/**
+ * MultisigConfig size. Header includes rent_payer at offset 56; signer slots
+ * start at 88. Tags 7–8 are reserved for ML-DSA create/expand on the sibling PR.
+ */
+export const MSIG_LEN = 88 + 5 * (32 + 1 + 7 + 1024);
 export const MAX_PROP_ACTION = 1200;
-export const PROP_LEN = 66 + MAX_PROP_ACTION;
+/** Proposal header includes rent_payer (32) before the action bytes. */
+export const PROP_HEAD = 98;
+export const PROP_LEN = PROP_HEAD + MAX_PROP_ACTION;
+export const OFF_PROP_RENT_PAYER = 64;
+export const OFF_PROP_ACTION_LEN = 96;
+export const OFF_PROP_ACTION = 98;
+export const OFF_PROP_STATUS = 10;
+export const OFF_PROP_THRESHOLD = 11;
+export const OFF_PROP_MASK = 12;
+export const OFF_PROP_ID = 16;
 export const OFF_MSIG_RENT_PAYER = 56;
 export const OFF_MSIG_SLOTS = 88;
 export const MSIG_SLOT_LEN = 32 + 1 + 7 + 1024;
@@ -77,12 +89,13 @@ export const ACTION_ADD_SIGNER = 10;
 export const ACTION_REMOVE_SIGNER = 11;
 export const ACTION_SET_INVITE = 12;
 
-export const TAG_ENABLE_MULTISIG = 8;
-export const TAG_ACCEPT_INVITE = 9;
-export const TAG_CREATE_PROPOSAL = 10;
-export const TAG_APPROVE_PROPOSAL = 11;
-export const TAG_EXECUTE_PROPOSAL = 12;
-export const TAG_CANCEL_PROPOSAL = 13;
+/** Instruction tags. 7–8 reserved for ML-DSA; shared vault starts at 9. */
+export const TAG_ENABLE_MULTISIG = 9;
+export const TAG_ACCEPT_INVITE = 10;
+export const TAG_CREATE_PROPOSAL = 11;
+export const TAG_APPROVE_PROPOSAL = 12;
+export const TAG_EXECUTE_PROPOSAL = 13;
+export const TAG_CANCEL_PROPOSAL = 14;
 export const MAX_CPI_IX = 8;
 export const MAX_CPI_ACCOUNTS = 64;
 /** Rent used by the program: (128 + account size) * 6960 lamports. */
@@ -286,7 +299,7 @@ export function proposalActionHash(action: Uint8Array): Uint8Array {
 
 export interface MsigInvite { ed: Uint8Array; falconHash: Uint8Array }
 
-/** Tag 8 body: threshold | n_invites | (ed[32] || hash[32])×n. */
+/** Tag 9 body: threshold | n_invites | (ed[32] || hash[32])×n. */
 export function enableMultisigBody(threshold: number, invites: MsigInvite[]): Uint8Array {
   if (threshold < 1 || invites.length < 1 || invites.length > 4) throw new Error("bad shared vault setup");
   const parts = [u8(threshold), u8(invites.length)];
@@ -297,7 +310,7 @@ export function enableMultisigBody(threshold: number, invites: MsigInvite[]): Ui
   return concat(...parts);
 }
 
-/** Pack a hybrid-signed multisig instruction (tags 8–11, 13). */
+/** Pack a hybrid-signed multisig instruction (tags 9–12, 14). */
 export function multisigInstruction(
   tag: number,
   signerIndex: number,
@@ -311,12 +324,12 @@ export function multisigInstruction(
   return concat(u8(tag), u8(signerIndex), u64(id), u64(expiry), edSig, falconSig, body);
 }
 
-/** Tag 12: proposal id only. */
+/** Tag 13: proposal id only. */
 export function executeProposalData(proposalId: bigint): Uint8Array {
   return concat(u8(TAG_EXECUTE_PROPOSAL), u64(proposalId));
 }
 
-/** Tag 13 while expired: proposal id. Active cancel uses a full multisig header. */
+/** Tag 14 while expired: proposal id. Active cancel uses a full multisig header. */
 export function cancelProposalData(proposalId: bigint, signed?: {
   signerIndex: number;
   expiry: bigint;
@@ -348,13 +361,7 @@ export function setInviteAction(ed: Uint8Array, falconHash: Uint8Array): Uint8Ar
 }
 
 const OFF_MSIG_NEXT = 48;
-const OFF_PROP_STATUS = 10;
-const OFF_PROP_THRESHOLD = 11;
-const OFF_PROP_MASK = 12;
-const OFF_PROP_ID = 16;
 const OFF_PROP_EXPIRY = 24;
-const OFF_PROP_ACTION_LEN = 64;
-const OFF_PROP_ACTION = 66;
 
 export interface ProposalView {
   id: bigint;

@@ -75,7 +75,12 @@ const limits = new RateLimits(
   Number(process.env.RELAY_HOLDER_GLOBAL_PER_MINUTE || 120),
   Number(process.env.RELAY_SIMULATE_PER_IP_PER_MINUTE || 10),
 );
-limits.configureProposalLimits({ proposalsPerVaultPerHour: Number(process.env.RELAY_PROPOSALS_PER_VAULT_PER_HOUR || 24) });
+limits.configureProposalLimits({
+  proposalsPerVaultPerHour: Number(process.env.RELAY_PROPOSALS_PER_VAULT_PER_HOUR || 24),
+  proposalsPerSignerPerHour: Number(process.env.RELAY_PROPOSALS_PER_SIGNER_PER_HOUR || 24),
+  proposalsPerIpPerHour: Number(process.env.RELAY_PROPOSALS_PER_IP_PER_HOUR || 48),
+  proposalsGlobalPerHour: Number(process.env.RELAY_PROPOSALS_GLOBAL_PER_HOUR || 240),
+});
 
 const sponsorEnv = readSponsorEnv();
 let starknetSponsor: StarknetSponsor | null = null;

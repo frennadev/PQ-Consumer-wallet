@@ -208,7 +208,10 @@ This build's sends, swaps, and dApp requests all use v2. They do not succeed on 
 | `RELAY_PROTECT_LAMPORTS_PER_VAULT_PER_DAY` | 500000000 | fee plus token-account rent a protect move may spend for one vault in a day (0.5 SOL) |
 | `RELAY_PROTECT_LAMPORTS_PER_IP_PER_HOUR` | 200000000 | the same budget from one address in an hour (0.2 SOL) |
 | `RELAY_PROTECT_LAMPORTS_PER_HOUR` | 1000000000 | the same budget for the whole process in an hour (1 SOL) |
-| `RELAY_PROPOSALS_PER_VAULT_PER_HOUR` | 24 | new shared-vault proposals (tag 10) for one vault |
+| `RELAY_PROPOSALS_PER_VAULT_PER_HOUR` | 24 | new shared-vault proposals (tag 11) for one vault |
+| `RELAY_PROPOSALS_PER_SIGNER_PER_HOUR` | 24 | new proposals from one member on one vault |
+| `RELAY_PROPOSALS_PER_IP_PER_HOUR` | 48 | new proposals from one client address |
+| `RELAY_PROPOSALS_GLOBAL_PER_HOUR` | 240 | new proposals across the whole process |
 
 ### Shared vault (M-of-N) compatibility
 
@@ -216,12 +219,25 @@ Existing single-signer vaults stay on the 3300-byte layout. Byte 11 was unused a
 is zero on every mainnet vault; after upgrade it is the authority mode
 (`0` single, `1` shared). Shared vaults add a MultisigConfig PDA (`msig` || vault)
 and Proposal PDAs (`proposal` || vault || id). Enabling shared control is opt-in.
-Direct spend and close are refused while mode is shared; delayed recovery still
-works and, when it finishes, closes the MultisigConfig and returns the vault to
-a single signer. ML-DSA-44 shared members are not in this upgrade.
+Direct spend and close are refused while mode is shared.
+
+Instruction tags **7–8 are reserved for ML-DSA** create/expand. Shared-vault tags
+are **9 enable, 10 accept invite, 11 create proposal, 12 approve, 13 execute,
+14 cancel**. MultisigConfig and Proposal accounts store `rent_payer`; execute,
+cancel, and expiry close the proposal and return that rent to the fee payer that
+funded it. Relayer proposal caps are per vault, per signer, per IP, and global.
+
+**Recovery vs M-of-N:** on a shared vault the backup key may still start recovery
+(tag 2). During the delay, members cancel with a threshold proposal whose action
+is cancel-recovery (action byte 5). Finish recovery (tag 3) runs only after the
+delay with no successful cancel; it then closes MultisigConfig and returns the
+vault to a single signer. Wallets warn members while recovery is pending.
+ML-DSA-44 shared members are not in this upgrade.
 
 Do not deploy this ELF to mainnet from this branch without a separate, explicit
-mainnet ship plan. Devnet and local validator only for validation.
+mainnet ship plan. Devnet and local validator only for validation. Never deploy
+or upgrade the mainnet program id `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK`
+from this work.
 
 The relayer also proxies `getSlot` and `getGenesisHash`, which the wallet needs to build a v2 message. Redeploy the relayer with the program upgrade. A wallet that can sign v2 still cannot land a spend if the relayer is the old one and the RPC proxy rejects those two methods. The wallet can also talk to a full node directly when `PQ_SOLANA_RPC` is unset and a configured URL is present.
 

@@ -86,10 +86,10 @@ describe("Solana vault codec", () => {
     const body = enableMultisigBody(2, [{ ed: inviteEd, falconHash: pendingHash(inviteEd, wire) }]);
     expect(body.length).toBe(2 + 64);
     const cluster = new Uint8Array(32).fill(9);
-    const msg = msigMessage(program, cluster, vault, 8, 0, 1n, expiryFor(20n), body);
+    const msg = msigMessage(program, cluster, vault, 9, 0, 1n, expiryFor(20n), body);
     expect(new TextDecoder().decode(msg.subarray(0, MSIG_DOMAIN.length))).toBe(MSIG_DOMAIN);
     const action = solTransferAction(new Uint8Array(32).fill(2), 9n);
-    const approve = msigMessage(program, cluster, vault, 11, 1, 0n, expiryFor(21n), proposalActionHash(action), true);
+    const approve = msigMessage(program, cluster, vault, 12, 1, 0n, expiryFor(21n), proposalActionHash(action), true);
     expect(approve.length).toBeGreaterThan(32);
     expect(isVaultDomain(approve)).toBe(true);
   });

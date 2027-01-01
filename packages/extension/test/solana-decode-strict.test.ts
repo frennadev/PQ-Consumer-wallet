@@ -145,6 +145,62 @@ describe("strict instruction decoding", () => {
     expect(preview.needsAck).toBe(true);
     expect(preview.warnings.some((w) => w.code === "trailing-bytes")).toBe(true);
   });
+
+  it("fully decodes every shared-vault instruction without unknown-instruction warnings", () => {
+    const header = (tag: number, signerIndex: number, id: bigint, body = new Uint8Array()) => {
+      const data = new Uint8Array(748 + body.length);
+      data[0] = tag;
+      data[1] = signerIndex;
+      new DataView(data.buffer).setBigUint64(2, id, true);
+      new DataView(data.buffer).setBigUint64(10, 99n, true);
+      data.set(body, 748);
+      return data;
+    };
+    const enableBody = Uint8Array.of(2, 2, ...new Uint8Array(64).fill(1), ...new Uint8Array(64).fill(2));
+    const rows = [
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(9, 0, 1n, enableBody) }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(10, 1, 0n, new Uint8Array(897)) }),
+      decodeInstruction({
+        program: b58decode(SOLANA_PROGRAM_ID),
+        accounts: [],
+        data: header(11, 0, 0n, (() => {
+          const action = new Uint8Array(41);
+          action[0] = 0;
+          action.set(other, 1);
+          new DataView(action.buffer).setBigUint64(33, 1_000n, true);
+          return action;
+        })()),
+      }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(12, 1, 0n) }),
+      decodeInstruction({
+        program: b58decode(SOLANA_PROGRAM_ID),
+        accounts: [],
+        data: (() => {
+          const data = new Uint8Array(9);
+          data[0] = 13;
+          new DataView(data.buffer).setBigUint64(1, 0n, true);
+          return data;
+        })(),
+      }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(14, 0, 0n) }),
+      decodeInstruction({
+        program: b58decode(SOLANA_PROGRAM_ID),
+        accounts: [],
+        data: (() => {
+          const data = new Uint8Array(9);
+          data[0] = 14;
+          new DataView(data.buffer).setBigUint64(1, 3n, true);
+          return data;
+        })(),
+      }),
+    ];
+    for (const row of rows) {
+      expect(row.complete).toBe(true);
+      expect(row.issue).toBeUndefined();
+      expect(row.title.toLowerCase()).toMatch(/shared vault|propose|approve|cancel|join|run shared/);
+    }
+    expect(decodeIntegrityWarnings(rows)).toEqual([]);
+  });
 });
 
 describe("fuzz: malformed instruction data never claims a full known decode", () => {
