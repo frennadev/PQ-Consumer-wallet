@@ -21,8 +21,14 @@
  } from "starknet";
  import { RelayRefuse } from "./policy.js";
  
- /** Plain OpenZeppelin account class (same hash on Sepolia and mainnet). */
- export const OZ_ACCOUNT_CLASS = "0x05b4b537eaa2399e3aa99c4e2e0208ebd6c71bc1467938cd52c798c601e43564";
+/** Plain OpenZeppelin account class (same hash on Sepolia and mainnet). */
+export const OZ_ACCOUNT_CLASS = "0x05b4b537eaa2399e3aa99c4e2e0208ebd6c71bc1467938cd52c798c601e43564";
+
+/**
+ * HybridMigratableAccount V2 (SNIP-9). Keep in sync with packages/kit/src/release.ts
+ * HYBRID_V2_CLASS. Relayer does not depend on the kit package.
+ */
+export const HYBRID_V2_CLASS = "0x5744885e1bc963980214b9a2462d0825f1299ab2faec5cd085469844518247";
  
  const HYBRID_CLASS = {
    sepolia: "0x5faf94f20ce4b58b22805b4199b889adb302904301890d3d723bea7b62a9f72",
@@ -40,10 +46,23 @@
    ],
  } as const;
  
- const STRK = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
- const UPGRADE_SELECTOR = hash.getSelectorFromName("upgrade");
- const MIGRATE_SELECTOR = hash.getSelectorFromName("migrate");
- const VALID_SIGNATURE = BigInt(shortString.encodeShortString("VALID"));
+const STRK = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
+const ETH = "0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7";
+const AVNU_EXCHANGE = {
+  mainnet: "0x4270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f",
+  sepolia: "0x2c56e8b00dbe2a71e57472685378fc8988bba947e9a99b26a00fade2b4fe7c2",
+} as const;
+const UPGRADE_SELECTOR = hash.getSelectorFromName("upgrade");
+const MIGRATE_SELECTOR = hash.getSelectorFromName("migrate");
+const TRANSFER_SELECTOR = hash.getSelectorFromName("transfer");
+const APPROVE_SELECTOR = hash.getSelectorFromName("approve");
+const INCREASE_ALLOWANCE_SELECTOR = hash.getSelectorFromName("increase_allowance");
+const INCREASE_ALLOWANCE_CAMEL_SELECTOR = hash.getSelectorFromName("increaseAllowance");
+const MULTI_ROUTE_SWAP_SELECTOR = hash.getSelectorFromName("multi_route_swap");
+const ROTATE_FALCON_SELECTOR = hash.getSelectorFromName("rotate_falcon_public_key");
+const ROTATE_ECDSA_SELECTOR = hash.getSelectorFromName("rotate_ecdsa_public_key");
+const VALID_SIGNATURE = BigInt(shortString.encodeShortString("VALID"));
+const VALIDATED_SIGNATURE = BigInt(shortString.encodeShortString("VALIDATED"));
  
  const FALCON_FELT_COUNT = 29;
  const PROOF_FELT_COUNT = 62;
@@ -69,11 +88,17 @@
    network: SponsorNetwork;
  }
  
- export interface UpgradeBuildRequest {
-   address: string;
-   calls: SponsorCall[];
-   network: SponsorNetwork;
- }
+export interface UpgradeBuildRequest {
+  address: string;
+  calls: SponsorCall[];
+  network: SponsorNetwork;
+}
+
+export interface TxBuildRequest {
+  address: string;
+  calls: SponsorCall[];
+  network: SponsorNetwork;
+}
  
  export interface StarknetSponsorOptions {
    privateKey: string;
@@ -93,15 +118,16 @@
    balance?: { at: number; fri: string } | null;
  }
  
- interface StoredBuild {
-   id: string;
-   address: string;
-   network: SponsorNetwork;
-   typedData: TypedData;
-   outside: OutsideTransaction;
-   expires: number;
-   used: boolean;
- }
+interface StoredBuild {
+  id: string;
+  address: string;
+  network: SponsorNetwork;
+  typedData: TypedData;
+  outside: OutsideTransaction;
+  expires: number;
+  used: boolean;
+  kind: "tx" | "upgrade";
+}
  
  function sameFelt(a: string | bigint, b: string | bigint): boolean {
    try { return BigInt(a) === BigInt(b); }
@@ -243,7 +269,123 @@
    throw new RelayRefuse("calls are not allowed");
  }
  
- function assertMigrateArgs(args: string[], network: SponsorNetwork): void {
+ function isAllowedToken(value: string): boolean {
+  return sameFelt(value, STRK) || sameFelt(value, ETH);
+}
+
+function isApproveSelector(selector: string): boolean {
+  return sameFelt(selector, APPROVE_SELECTOR)
+    || sameFelt(selector, INCREASE_ALLOWANCE_SELECTOR)
+    || sameFelt(selector, INCREASE_ALLOWANCE_CAMEL_SELECTOR);
+}
+
+function isRotationSelector(selector: string): boolean {
+  return sameFelt(selector, ROTATE_FALCON_SELECTOR) || sameFelt(selector, ROTATE_ECDSA_SELECTOR);
+}
+
+function approveEntrypoint(selector: string): string {
+  if (sameFelt(selector, APPROVE_SELECTOR)) return "approve";
+  if (sameFelt(selector, INCREASE_ALLOWANCE_SELECTOR)) return "increase_allowance";
+  return "increaseAllowance";
+}
+
+function rotationEntrypoint(selector: string): string {
+  return sameFelt(selector, ROTATE_FALCON_SELECTOR) ? "rotate_falcon_public_key" : "rotate_ecdsa_public_key";
+}
+
+function avnuExchange(network: SponsorNetwork): string {
+  return AVNU_EXCHANGE[network];
+}
+
+/**
+ * `multi_route_swap` layout:
+ *   0 sell token, 1-2 sell amount, 3 buy token, 4-5 buy amount, 6-7 min amount,
+ *   8 beneficiary, 9 integrator_fee_amount_bps, 10 integrator_fee_recipient, 11 routes length.
+ */
+function assertMultiRouteSwap(calldata: string[], account: string): void {
+  if (calldata.length < 12) throw new RelayRefuse("calls are not allowed");
+  if (!isAllowedToken(calldata[0]!) || !isAllowedToken(calldata[3]!)) throw new RelayRefuse("calls are not allowed");
+  if (!sameFelt(calldata[8]!, account)) throw new RelayRefuse("calls are not allowed");
+  try {
+    if (BigInt(calldata[9]!) !== 0n) throw new RelayRefuse("calls are not allowed");
+  } catch (error) {
+    if (error instanceof RelayRefuse) throw error;
+    throw new RelayRefuse("calls are not allowed");
+  }
+}
+
+type SponsoredTxKind = "transfer" | "swap" | "rotation";
+
+function classifySponsoredCall(
+  row: { to: string; selector: string },
+  self: string,
+  network: SponsorNetwork,
+): SponsoredTxKind {
+  if (sameFelt(row.selector, TRANSFER_SELECTOR) && isAllowedToken(row.to)) return "transfer";
+  if (isApproveSelector(row.selector) && isAllowedToken(row.to)) return "swap";
+  if (sameFelt(row.selector, MULTI_ROUTE_SWAP_SELECTOR) && sameFelt(row.to, avnuExchange(network))) return "swap";
+  if (sameFelt(row.to, self) && isRotationSelector(row.selector)) return "rotation";
+  throw new RelayRefuse("calls are not allowed");
+}
+
+/**
+ * Everyday HYBRID_V2 calls this sponsor will pay for: a STRK/ETH transfer, an
+ * AVNU STRK/ETH swap, or Falcon/ECDSA key rotation. Categories cannot mix.
+ */
+export function assertSponsoredTxCalls(address: string, calls: SponsorCall[], network: SponsorNetwork): Call[] {
+  if (network !== "mainnet" && network !== "sepolia") throw new RelayRefuse("network is not allowed");
+  if (!Array.isArray(calls) || !calls.length) throw new RelayRefuse("calls are not allowed");
+  const self = normalizeFelt(address);
+  const parsed = calls.map((call) => ({
+    to: callTarget(call),
+    selector: callSelector(call),
+    calldata: normalizeCalldata(call.calldata),
+  }));
+  const kinds = parsed.map((row) => classifySponsoredCall(row, self, network));
+  if (kinds.some((kind) => kind !== kinds[0])) throw new RelayRefuse("calls are not allowed");
+  const kind = kinds[0]!;
+
+  if (kind === "transfer") {
+    if (parsed.length !== 1) throw new RelayRefuse("calls are not allowed");
+    const row = parsed[0]!;
+    if (row.calldata.length !== 3) throw new RelayRefuse("calls are not allowed");
+    return [{ contractAddress: row.to, entrypoint: "transfer", calldata: row.calldata }];
+  }
+
+  if (kind === "swap") {
+    if (parsed.length < 1 || parsed.length > 2) throw new RelayRefuse("calls are not allowed");
+    const swap = parsed[parsed.length - 1]!;
+    if (!sameFelt(swap.selector, MULTI_ROUTE_SWAP_SELECTOR) || !sameFelt(swap.to, avnuExchange(network))) {
+      throw new RelayRefuse("calls are not allowed");
+    }
+    assertMultiRouteSwap(swap.calldata, self);
+    const out: Call[] = [];
+    if (parsed.length === 2) {
+      const approve = parsed[0]!;
+      if (!isApproveSelector(approve.selector) || !isAllowedToken(approve.to)) {
+        throw new RelayRefuse("calls are not allowed");
+      }
+      if (approve.calldata.length !== 3) throw new RelayRefuse("calls are not allowed");
+      if (!sameFelt(approve.calldata[0]!, avnuExchange(network))) throw new RelayRefuse("calls are not allowed");
+      if (!sameFelt(approve.to, swap.calldata[0]!)) throw new RelayRefuse("calls are not allowed");
+      out.push({ contractAddress: approve.to, entrypoint: approveEntrypoint(approve.selector), calldata: approve.calldata });
+    }
+    out.push({ contractAddress: swap.to, entrypoint: "multi_route_swap", calldata: swap.calldata });
+    return out;
+  }
+
+  if (kind === "rotation") {
+    if (parsed.length < 1 || parsed.length > 2) throw new RelayRefuse("calls are not allowed");
+    return parsed.map((row) => {
+      if (!sameFelt(row.to, self) || !isRotationSelector(row.selector)) throw new RelayRefuse("calls are not allowed");
+      return { contractAddress: self, entrypoint: rotationEntrypoint(row.selector), calldata: row.calldata };
+    });
+  }
+
+  throw new RelayRefuse("calls are not allowed");
+}
+
+function assertMigrateArgs(args: string[], network: SponsorNetwork): void {
    // [ecdsa, falconLen, falcon..., verifier, proofLen, proof...]
    if (args.length < 2 + FALCON_FELT_COUNT + 1 + 1 + PROOF_FELT_COUNT) throw new RelayRefuse("calls are not allowed");
    try {
@@ -312,6 +454,7 @@
    private builds = new Map<string, StoredBuild>();
    private balanceCache: { at: number; fri: bigint } | null = null;
    private availableCache = true;
+   private classDeclCache: { at: number; ok: boolean } | null = null;
  
    constructor(opts: StarknetSponsorOptions) {
      this.privateKey = opts.privateKey;
@@ -381,6 +524,12 @@
        return false;
      }
    }
+
+   /** Everyday txs need a funded sponsor and a declared HYBRID_V2 class. */
+   async txAvailable(): Promise<boolean> {
+     if (!(await this.isAvailable())) return false;
+     return this.hybridV2Declared();
+   }
  
    async deploy(req: DeployRequest): Promise<{ status: "already-deployed" } | { transaction_hash: string; feeFri: bigint }> {
      const shape = assertDeployShape(req);
@@ -433,6 +582,7 @@
        outside,
        expires: this.now() + BUILD_TTL_MS,
        used: false,
+       kind: "upgrade",
      });
      this.pruneBuilds();
      return {
@@ -443,8 +593,71 @@
    }
  
    async executeUpgrade(args: { buildId: string; signature: unknown }): Promise<{ transaction_hash: string; feeFri: bigint }> {
+     return this.executeStored(args, "upgrade");
+   }
+
+   async buildTx(req: TxBuildRequest): Promise<{ buildId: string; typed_data: TypedData; parameters: Record<string, unknown> }> {
+     const calls = assertSponsoredTxCalls(req.address, req.calls, req.network);
+     const address = normalizeFelt(req.address);
+     const classHash = await this.classHashAt(address);
+     if (!classHash || !sameFelt(classHash, HYBRID_V2_CLASS)) throw new RelayRefuse("account is not a hybrid v2 account");
+     if (!(await this.hybridV2Declared())) throw new RelayRefuse("starknet sponsor is not available");
+     const nowSec = Math.floor(this.now() / 1000);
+     const options: OutsideExecutionOptions = {
+       caller: this.address,
+       execute_after: nowSec - 60,
+       execute_before: nowSec + 15 * 60,
+     };
+     const snipNonce = this.randomNonce();
+     const typed = outsideExecution.getTypedData(chainId(req.network), options, snipNonce, calls, OutsideExecutionVersion.V2);
+     const outside: OutsideTransaction = {
+       outsideExecution: {
+         caller: options.caller!,
+         nonce: snipNonce,
+         execute_after: options.execute_after!,
+         execute_before: options.execute_before!,
+         calls: calls.map((call) => outsideExecution.getOutsideCall(call)),
+       },
+       signature: [],
+       signerAddress: address,
+       version: OutsideExecutionVersion.V2,
+     };
+     const id = buildId();
+     this.builds.set(id, {
+       id,
+       address,
+       network: req.network,
+       typedData: typed,
+       outside,
+       expires: this.now() + BUILD_TTL_MS,
+       used: false,
+       kind: "tx",
+     });
+     this.pruneBuilds();
+     return {
+       buildId: id,
+       typed_data: typed,
+       parameters: {
+         version: "0x1",
+         fee_mode: { mode: "sponsored" },
+         build_id: id,
+         starknet_sponsor: true,
+         starknet_tx_sponsor: true,
+       },
+     };
+   }
+
+   async executeTx(args: { buildId: string; signature: unknown }): Promise<{ transaction_hash: string; feeFri: bigint }> {
+     if (!(await this.hybridV2Declared())) throw new RelayRefuse("starknet sponsor is not available");
+     return this.executeStored(args, "tx");
+   }
+
+   private async executeStored(
+     args: { buildId: string; signature: unknown },
+     kind: "tx" | "upgrade",
+   ): Promise<{ transaction_hash: string; feeFri: bigint }> {
      const build = this.builds.get(args.buildId);
-     if (!build) throw new RelayRefuse("build is not valid");
+     if (!build || build.kind !== kind) throw new RelayRefuse("build is not valid");
      if (build.used) throw new RelayRefuse("build was already used");
      if (build.expires <= this.now()) {
        this.builds.delete(build.id);
@@ -568,6 +781,21 @@
        return null;
      }
    }
+
+   private async hybridV2Declared(): Promise<boolean> {
+     if (this.classDeclCache && this.now() - this.classDeclCache.at < BALANCE_CACHE_MS) {
+       return this.classDeclCache.ok;
+     }
+     try {
+       const declared = await this.provider.getClassByHash(HYBRID_V2_CLASS);
+       const ok = !!declared;
+       this.classDeclCache = { at: this.now(), ok };
+       return ok;
+     } catch {
+       this.classDeclCache = { at: this.now(), ok: false };
+       return false;
+     }
+   }
  
    private async strkBalance(force: boolean): Promise<bigint> {
      if (!force && this.balanceCache && this.now() - this.balanceCache.at < BALANCE_CACHE_MS) {
@@ -597,8 +825,10 @@
        throw new RelayRefuse(`signature is not valid: ${this.scrub(error)}`);
      }
      const code = BigInt(result[0] ?? 0);
-     // OZ returns 'VALID' shortstring; some classes return 1.
-     if (code !== 1n && code !== VALID_SIGNATURE) throw new RelayRefuse("signature is not valid");
+     // OZ returns 'VALID' shortstring; some classes return 1 or 'VALIDATED'.
+     if (code !== 1n && code !== VALID_SIGNATURE && code !== VALIDATED_SIGNATURE) {
+       throw new RelayRefuse("signature is not valid");
+     }
    }
  
    private submitInvoke(calls: Call[], opts?: { priceMargin?: boolean }): Promise<{ transaction_hash: string; feeFri: bigint }> {

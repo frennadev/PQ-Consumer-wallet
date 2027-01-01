@@ -148,7 +148,10 @@ function spend(walletId: string, at: Awaited<ReturnType<typeof engineFor>>, quot
     holdId: quote.prepId, network: "starknet", single, ...(built ? { quote: built } : {}),
     preview: { lines: [], signatures: [], feePayer: "" },
     signPreview: networkPreview({
-      moves, fee: feeText(BigInt(quote.overallFee), "STRK"), feeNote: `Never more than ${feeText(BigInt(quote.maxFee), "STRK")}.`,
+      moves,
+      fee: quote.sponsored ? "covered" : feeText(BigInt(quote.overallFee), "STRK"),
+      feeNote: quote.sponsored ? "" : `Never more than ${feeText(BigInt(quote.maxFee), "STRK")}.`,
+      feeLamports: quote.sponsored ? "0" : "",
       warnings: [...(single ? [ONE_KEY] : []), ...(quote.effectsUnknown ? ["Starknet could not show what this does to your coins."] : [])],
     }),
     send: async () => {
