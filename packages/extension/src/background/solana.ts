@@ -46,6 +46,7 @@ export interface SolanaOverview {
   programId: string;
   address: string;
   exists: boolean;
+  scheme?: "falcon" | "mldsa";
   sol: string;
   nonce: string;
   tokens: SolanaToken[];
@@ -357,6 +358,7 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
       const purseLamports = await lamportsOf(purse).catch(() => 0n);
       const vaultLamports = BigInt(info.value.lamports);
       const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+      base.scheme = schemeOfVault(raw);
       const sys = await rentSysvarBytes().catch(() => null);
       const vaultRent = sys ? rentExemptLamports(sys, raw.length) : BigInt(vaultRentOf(raw));
       const purseRent = sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);

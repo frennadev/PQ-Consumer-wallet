@@ -69,6 +69,9 @@ describe("pure ML-DSA vault clients", () => {
     data[ML_OFF_RENT_PAYER] = 11;
     data[ML_OFF_PREPARED_READY] = 1;
     expect(schemeOfVault(data)).toBe("mldsa");
+    const sized = data.slice();
+    sized[9] = 0;
+    expect(schemeOfVault(sized)).toBe("mldsa");
     expect(mldsaPreparedReady(data)).toBe(true);
     expect(readNonce(data)).toBe(7n);
     expect(readRentPayer(data)[0]).toBe(11);

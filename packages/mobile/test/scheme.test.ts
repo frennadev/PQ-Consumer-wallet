@@ -21,6 +21,15 @@ describe("resolveVaultScheme", () => {
     expect(resolveVaultScheme(undefined, mldsaAccount())).toBe("mldsa");
   });
 
+  it("reads a pure vault by size when the scheme byte is missing", () => {
+    const sized = mldsaAccount();
+    sized[9] = 0;
+    expect(resolveVaultScheme(undefined, sized)).toBe("mldsa");
+    const compact = new Uint8Array(4164);
+    compact.set(new TextEncoder().encode("AETHRVT1"));
+    expect(resolveVaultScheme(undefined, compact)).toBe("mldsa");
+  });
+
   it("reads a Falcon or legacy account from the chain when the record has no scheme", () => {
     expect(resolveVaultScheme(undefined, falconAccount())).toBe("falcon");
     expect(resolveVaultScheme(undefined, new Uint8Array(VAULT_LEN))).toBe("falcon");

@@ -143,11 +143,14 @@ export const VAULT_RENT_MLDSA = rentExempt(VAULT_LEN_MLDSA);
 export const VAULT_RENT_MLDSA_FULL = rentExempt(VAULT_LEN_MLDSA_FULL);
 
 /**
- * Legacy Falcon hybrid unless the account is a pure ML-DSA vault (scheme byte 2).
- * Compact accounts (before tag-8 prepare finishes) still carry scheme byte 2.
+ * Legacy Falcon unless the on-chain account is a pure ML-DSA vault.
+ * Prefer scheme byte 2. A vault-program account that is not the 3,300-byte
+ * Falcon layout is also ML-DSA, including compact and mid-prepare sizes.
  */
 export function schemeOfVault(data: Uint8Array | null | undefined): "falcon" | "mldsa" {
-  if (data && data.length >= 10 && data[0] === 0x41 && data[9] === SCHEME_MLDSA) return "mldsa";
+  if (!data || data.length < 10 || data[0] !== 0x41) return "falcon";
+  if (data[9] === SCHEME_MLDSA) return "mldsa";
+  if (data.length >= VAULT_LEN_MLDSA_COMPACT && data.length !== VAULT_LEN) return "mldsa";
   return "falcon";
 }
 

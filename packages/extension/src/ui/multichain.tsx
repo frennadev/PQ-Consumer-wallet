@@ -98,6 +98,7 @@ interface SolanaOverview {
   clusterLabel: string;
   address: string;
   exists: boolean;
+  scheme?: "falcon" | "mldsa";
   sol: string;
   tokens: { mint: string; amount: string; decimals: number; symbol: string }[];
   error?: string;
@@ -1518,7 +1519,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
   return (
     <main>
       <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
-      {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Your money leaves only when both of your keys sign, so a stolen everyday key alone cannot move it."}</p>}
+      {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : overview.scheme === "mldsa" ? "Your money leaves only when this vault signs, so a stolen everyday key alone cannot move it." : "Your money leaves only when both of your keys sign, so a stolen everyday key alone cannot move it."}</p>}
       {missing && <p class="notice" role="status"><Icon name="info" size={16} /><span>This vault is not on chain yet. Create it first.</span></p>}
       {!overview ? (
         <div class="sol-picks" aria-hidden="true">

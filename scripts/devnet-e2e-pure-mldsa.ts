@@ -178,6 +178,9 @@ async function main() {
   await fundCheck(payer.publicKey, rentNeed);
 
   const PROGRAM_ID = process.env.PROGRAM_ID || await deployFresh(PAYER_PATH!);
+  if (PROGRAM_ID === "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK") {
+    throw new Error("Refusing the mainnet program id. Pass a Devnet program built with --features devnet, or leave PROGRAM_ID unset to deploy a fresh one.");
+  }
   report.programId = PROGRAM_ID;
   const program = b58decode(PROGRAM_ID);
   PROGRAM_BYTES = program;

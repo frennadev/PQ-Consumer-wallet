@@ -17,6 +17,7 @@ Every place a Solana vault move (or equivalent authority-bound action) is author
 | `lib.rs` `verify_pq` / `verify_ed25519` | Prepared ML-DSA or Falcon; brine Ed25519 | Ed25519 verify kept for **LEGACY Falcon** only |
 | `multisig.rs` / `multisig_mldsa.rs` tags 9–14 | Scheme 1: Ed25519 + Falcon. Scheme 2: ML-DSA via vault prepared key (owner) or `mprep` (other members) | **Done** for scheme 2 enable, join, propose, approve, execute, cancel |
 | Invite / remove on scheme 2 | Invite body `12 \|\| sha256(pk)[32]`. Remove `11 \|\| sha256(pk)[32]`, which bumps `epoch_ml` | Matches shared-vault clients |
+| Owner cancel on scheme 2 | Signed cancel by signer 0 verifies the vault prepared key | Accounts: vault, msig, proposal, rent payer |
 | `CLUSTER_ID` | Bound into v2 spend and multisig digests | Feature `devnet` bakes Devnet genesis; default is mainnet genesis |
 
 Fee payer / relayer Ed25519 remains a Solana transaction signature. It is not vault authority.
@@ -30,7 +31,7 @@ Fee payer / relayer Ed25519 remains a Solana transaction signature. It is not va
 | `packages/extension/.../solana-decode.ts` | Strict review decode | Pure sizes; ML invite is 33 bytes |
 | `packages/extension/.../shared-vault.ts` | Shared vault txs | Owner approve/cancel: `[vault, msig, proposal]` (cancel adds rent payer). Non-owner adds `mprep` |
 | `packages/mobile/.../vault.ts` + `keys.ts` | Seeker create/sign; PDA from ML-DSA id | Wired; scheme persisted on wallet record |
-| `packages/mobile/.../Protect.tsx` + `chain/scheme.ts` | Resolve scheme from the wallet record or the chain account before rematerializing keys | Missing record never assumes ML-DSA |
+| `packages/mobile/.../Protect.tsx` + `chain/scheme.ts` | Resolve scheme from the wallet record or the chain account (scheme byte, then size) before rematerializing keys | Missing record never assumes ML-DSA |
 | `packages/mobile/.../vault-admin.ts` | Recovery/rotate for both schemes | Wired |
 | `packages/relayer/.../policy.ts` | Refuses Falcon create; user pays FULL ML-DSA rent; ML shared headers (2438); owner approve/cancel without `mprep` | Pure create accepted on Devnet |
 | Shared-vault UI | Falcon and pure ML-DSA member codes (v2), invites, later invite/remove | Devnet |

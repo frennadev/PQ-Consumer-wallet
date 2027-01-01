@@ -2308,3 +2308,42 @@ fn pure_mldsa_remove_signer_bumps_epoch_and_stales_proposal() {
     assert_ok(&cancelled);
     assert_eq!(account(&cancelled, &spend_prop).lamports, 0);
 }
+
+#[test]
+fn pure_mldsa_owner_cancels_member_proposal() {
+    let owner_seed = [101u8; 32];
+    let m1_seed = [102u8; 32];
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let mut s = PureMlShared::create_and_expand(owner_seed, 9, 4);
+    s.enable(2, &[mldsa_pending_hash(&m1_pk)]);
+    let (mprep1, mprep1_acc) = s.accept_member(1, &m1_seed, &m1_pk);
+    let action = ml_sol_action(&s.dest, 1_000);
+    let (proposal, prop) = s.create_proposal(1, &m1_seed, 0, &action, Some((mprep1, mprep1_acc)));
+    let generation = s.generation();
+    let msg = ml_prop_message(&s.vault_bytes, TAG_CANCEL_PROPOSAL, 0, 0, s.expiry, generation, &action);
+    let (_, sig) = mldsa_sign(&owner_seed, &msg);
+    let cancelled = s.vm.process_instruction(
+        &mldsa_msig_ix(
+            TAG_CANCEL_PROPOSAL,
+            0,
+            0,
+            s.expiry,
+            &sig,
+            &[],
+            vec![
+                AccountMeta::new(s.vault, false),
+                AccountMeta::new(s.msig, false),
+                AccountMeta::new(proposal, false),
+                AccountMeta::new(s.payer, false),
+            ],
+        ),
+        &[
+            (s.vault, s.vault_account.clone()),
+            (s.msig, s.msig_account.clone()),
+            (proposal, prop),
+            (s.payer, s.payer_account.clone()),
+        ],
+    );
+    assert_ok(&cancelled);
+    assert_eq!(account(&cancelled, &proposal).lamports, 0);
+}
