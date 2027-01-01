@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aether_vault::{
-    bind_message, cpi_binding, find_purse_pda, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
+    bind_message, cpi_binding, find_purse_pda, find_vault_pda, init_digest, ix_binding, mldsa_vault_id, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
     E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON, E_MLDSA, E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN,
     MLDSA_SIG_LEN, ML_OFF_PREPARED_READY, ML_OFF_RENT_PAYER, OFF_RENT_PAYER, SIGN_DOMAIN, SIGN_DOMAIN_V2, STAGE_DOMAIN, VAULT_LEN, VAULT_LEN_MLDSA,
 };
@@ -994,8 +994,20 @@ fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (pk, sig)
 }
 
-fn mldsa_spend_ix(tag: u8, nonce: u64, expiry: u64, ed_sig: [u8; 64], pq_sig: &[u8], action: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
+/// Pure ML-DSA spend: no Ed25519 vault signature in the header.
+fn mldsa_spend_ix(tag: u8, nonce: u64, expiry: u64, pq_sig: &[u8], action: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
     assert_eq!(pq_sig.len(), MLDSA_SIG_LEN);
+    let mut data = Vec::with_capacity(1 + 8 + 8 + MLDSA_SIG_LEN + action.len());
+    data.push(tag);
+    data.extend_from_slice(&nonce.to_le_bytes());
+    data.extend_from_slice(&expiry.to_le_bytes());
+    data.extend_from_slice(pq_sig);
+    data.extend_from_slice(action);
+    Instruction { program_id: program_id(), accounts, data }
+}
+
+/// LEGACY hybrid-shaped header (Ed25519 + ML-DSA). Pure vaults must reject this.
+fn mldsa_hybrid_header_ix(tag: u8, nonce: u64, expiry: u64, ed_sig: [u8; 64], pq_sig: &[u8], action: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
     let mut data = Vec::with_capacity(1 + 8 + 8 + 64 + MLDSA_SIG_LEN + action.len());
     data.push(tag);
     data.extend_from_slice(&nonce.to_le_bytes());
@@ -1007,29 +1019,21 @@ fn mldsa_spend_ix(tag: u8, nonce: u64, expiry: u64, ed_sig: [u8; 64], pq_sig: &[
 }
 
 #[test]
-fn mldsa_vault_spends_on_local_svm() {
-    let owner_ed = [8u8; 32];
-    let owner_pk = ed_pub(&owner_ed);
-    let (vault_bytes, _bump) = find_vault_pda(&ID_BYTES, &owner_pk).unwrap();
-    let vault = Pubkey::new_from_array(vault_bytes);
+fn pure_mldsa_vault_spends_on_local_svm() {
     let payer = Pubkey::new_from_array([9u8; 32]);
     let dest = Pubkey::new_from_array([4u8; 32]);
     let lamports = rent(VAULT_LEN_MLDSA) + 2_000_000;
     let seed = [9u8; 32];
     let (pk, _) = mldsa_sign(&seed, b"init-placeholder");
-    let init_digest = init_digest(&ID_BYTES, &owner_pk, &pk, 0, lamports);
-    let mut init_msg = [0u8; 64];
-    let n = bind_message(INIT_DOMAIN, &init_digest, &mut init_msg);
-    let init_sig = ed_sign(&owner_ed, &init_msg[..n]);
+    let id = mldsa_vault_id(&pk);
+    let (vault_bytes, _bump) = find_vault_pda(&ID_BYTES, &id).unwrap();
+    let vault = Pubkey::new_from_array(vault_bytes);
     let mut init_data = vec![7u8];
-    init_data.extend_from_slice(&owner_pk);
     init_data.extend_from_slice(&pk);
     init_data.extend_from_slice(&0u64.to_le_bytes());
     init_data.extend_from_slice(&lamports.to_le_bytes());
-    init_data.extend_from_slice(&init_sig);
 
     let mut vm = mollusk();
-    // Init prepares the key (~1.09M CU). Spend verifies prepared (~261k). Cap stays at the cluster max.
     vm.set_compute_unit_limit(1_400_000);
     let system = system_id();
     let (system_key, system_account) = mollusk_svm::program::keyed_account_for_system_program();
@@ -1049,13 +1053,12 @@ fn mldsa_vault_spends_on_local_svm() {
     );
     assert!(
         matches!(created.program_result, ProgramResult::Success),
-        "init ML-DSA: {:?} cu={}",
+        "init pure ML-DSA: {:?} cu={}",
         created.program_result,
         created.compute_units_consumed
     );
-    println!("ML-DSA-44 init (compact create) CU: {}", created.compute_units_consumed);
+    println!("pure ML-DSA-44 init (compact create) CU: {}", created.compute_units_consumed);
     let mut state = created.resulting_accounts.clone();
-    // Tag 8 grows +10,240 twice, then prepares (~1.09M CU on the last call).
     let mut expand_cu = 0u64;
     for step in 0..3 {
         let expand = vm.process_instruction(
@@ -1074,7 +1077,7 @@ fn mldsa_vault_spends_on_local_svm() {
         );
         expand_cu += expand.compute_units_consumed;
         println!(
-            "ML-DSA-44 expand step {step} CU: {} (len={})",
+            "pure ML-DSA-44 expand step {step} CU: {} (len={})",
             expand.compute_units_consumed,
             account(&expand, &vault).data.len()
         );
@@ -1085,12 +1088,14 @@ fn mldsa_vault_spends_on_local_svm() {
             break;
         }
     }
-    println!("ML-DSA-44 expand total CU: {expand_cu}");
+    println!("pure ML-DSA-44 expand total CU: {expand_cu}");
     let vault_account = state.iter().find(|(k, _)| k == &vault).unwrap().1.clone();
     assert_eq!(vault_account.data.len(), VAULT_LEN_MLDSA);
     assert_eq!(vault_account.data[9], 2);
     assert_eq!(vault_account.data[ML_OFF_PREPARED_READY], 1);
     assert_eq!(&vault_account.data[ML_OFF_RENT_PAYER..ML_OFF_RENT_PAYER + 32], payer.as_array());
+    // Pure vault has no Ed25519 vault key.
+    assert_eq!(&vault_account.data[52..84], &[0u8; 32]);
 
     let sol_action = {
         let mut a = vec![0u8];
@@ -1098,8 +1103,9 @@ fn mldsa_vault_spends_on_local_svm() {
         a.extend_from_slice(&1_000u64.to_le_bytes());
         a
     };
-    let sol_msg = message(&vault_bytes, 1, 0, 0, &sol_action);
-    let ed_sig = ed_sign(&owner_ed, &sol_msg);
+    // Pure path is v2-only and needs a real expiry inside the program window.
+    let expiry = 150u64;
+    let sol_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 0, expiry, &sol_action);
     let (_, pq_sig) = mldsa_sign(&seed, &sol_msg);
     let sol_accounts_meta = vec![
         meta_vault(vault),
@@ -1114,16 +1120,16 @@ fn mldsa_vault_spends_on_local_svm() {
         (payer, account(&created, &payer).clone()),
     ];
     let spent = vm.process_instruction(
-        &mldsa_spend_ix(1, 0, 0, ed_sig, &pq_sig, &sol_action, sol_accounts_meta.clone()),
+        &mldsa_spend_ix(1, 0, expiry, &pq_sig, &sol_action, sol_accounts_meta.clone()),
         &sol_accounts,
     );
     assert!(
         matches!(spent.program_result, ProgramResult::Success),
-        "ML-DSA spend: {:?} cu={}",
+        "pure ML-DSA spend: {:?} cu={}",
         spent.program_result,
         spent.compute_units_consumed
     );
-    println!("ML-DSA-44 hybrid vault SOL move CU: {}", spent.compute_units_consumed);
+    println!("pure ML-DSA-44 SOL move CU: {}", spent.compute_units_consumed);
     assert!(
         spent.compute_units_consumed < 400_000,
         "vault move target is under 400k CU, got {}",
@@ -1132,7 +1138,6 @@ fn mldsa_vault_spends_on_local_svm() {
     assert_eq!(account(&spent, &vault).lamports, lamports - 1_000);
     assert_eq!(account(&spent, &dest).lamports, 1_001_000);
 
-    // Measure-only path for a prepared verify CU number without the transfer.
     let measure_msg = b"cu-mldsa";
     let (_, measure_sig) = mldsa_sign(&seed, measure_msg);
     let measure = vm.process_instruction(
@@ -1149,15 +1154,27 @@ fn mldsa_vault_spends_on_local_svm() {
         &[(vault, vault_account.clone())],
     );
     assert_ok(&measure);
-    println!("ML-DSA-44 prepared verify (measure) CU: {}", measure.compute_units_consumed);
+    println!("pure ML-DSA-44 prepared verify (measure) CU: {}", measure.compute_units_consumed);
     assert!(measure.compute_units_consumed < 400_000);
 
-    // Invalid signature must fail.
+    // Invalid ML-DSA signature must fail.
     let mut bad_sig = pq_sig.clone();
     bad_sig[100] ^= 0xff;
     let rejected = vm.process_instruction(
-        &mldsa_spend_ix(1, 0, 0, ed_sig, &bad_sig, &sol_action, sol_accounts_meta),
+        &mldsa_spend_ix(1, 0, expiry, &bad_sig, &sol_action, sol_accounts_meta.clone()),
         &sol_accounts,
     );
     assert_custom(&rejected, E_MLDSA);
+
+    // A legacy hybrid header (Ed25519 + ML-DSA) must not authorize a pure vault.
+    let ed_only = ed_sign(&[8u8; 32], &sol_msg);
+    let hybrid_attempt = vm.process_instruction(
+        &mldsa_hybrid_header_ix(1, 0, expiry, ed_only, &pq_sig, &sol_action, sol_accounts_meta),
+        &sol_accounts,
+    );
+    assert!(
+        !matches!(hybrid_attempt.program_result, ProgramResult::Success),
+        "hybrid Ed25519+ML-DSA header must not spend a pure vault: {:?}",
+        hybrid_attempt.program_result
+    );
 }

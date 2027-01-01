@@ -485,29 +485,24 @@ function signedVaultInit(lamports = VAULT_RENT): { data: Uint8Array; vault: Publ
   return { data, vault, ed };
 }
 
-/** An ML-DSA create the program would accept: 1312-byte key, tag 7, signed init message. */
+/** Pure ML-DSA create: tag 7 | pk[1312] | delay | lamports. PDA from sha256(domain||pk). */
 function signedMldsaInit(lamports = MLDSA_RENT): { data: Uint8Array; vault: PublicKey; ed: Uint8Array } {
   const secret = new Uint8Array(32).fill(5);
-  const ed = ed25519.getPublicKey(secret);
+  const ed = ed25519.getPublicKey(secret); // rent payer identity only — not vault authority
   const wire = new Uint8Array(1312);
+  wire[0] = 9;
   const delay = u64(0n);
   const rent = u64(BigInt(lamports));
-  const digest = createHash("sha256");
-  digest.update(program.toBytes());
-  digest.update(ed);
-  digest.update(wire);
-  digest.update(delay);
-  digest.update(rent);
-  const message = Buffer.concat([Buffer.from("aetherbase-vault-init-v1"), digest.digest()]);
-  const sig = ed25519.sign(message, secret);
-  const data = new Uint8Array(1425);
+  const data = new Uint8Array(1 + 1312 + 8 + 8);
   data[0] = 7;
-  data.set(ed, 1);
-  data.set(wire, 33);
-  data.set(delay, 1345);
-  data.set(rent, 1353);
-  data.set(sig, 1361);
-  const [vault] = PublicKey.findProgramAddressSync([Buffer.from("vault"), ed], program);
+  data.set(wire, 1);
+  data.set(delay, 1 + 1312);
+  data.set(rent, 1 + 1312 + 8);
+  const id = createHash("sha256")
+    .update(Buffer.from("aetherbase-vault-mldsa-id-v1"))
+    .update(wire)
+    .digest();
+  const [vault] = PublicKey.findProgramAddressSync([Buffer.from("vault"), id], program);
   return { data, vault, ed };
 }
 

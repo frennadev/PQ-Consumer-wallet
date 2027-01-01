@@ -167,7 +167,7 @@ Version 0.3.0 changes the vault program and the relayer. Existing Falcon vaults 
 
 What changed on chain:
 
-- ML-DSA-44 hybrid vaults (scheme byte 2) are available again via prepared-key verify (`solana-ml-dsa` 0.2.0). Tag 7 creates a compact account; tag 8 grows it (+10,240 bytes per call) and writes the 20,544-byte prepared key. A Mollusk SOL move measured about **293,802 CU** (prepared verify alone about **258,629 CU**), under the 400k target and the 1,400,000 limit. The old in-program compact verify that measured 3,061,188 CU is gone.
+- Pure ML-DSA-44 vaults (scheme byte 2) use prepared-key verify (`solana-ml-dsa` 0.2.0). Tag 7 creates a compact account from the ML-DSA public key only (PDA = `sha256("aetherbase-vault-mldsa-id-v1"||pk)`); tag 8 grows it (+10,240 bytes per call) and writes the 20,544-byte prepared key. There is no vault Ed25519 key on scheme 2. Falcon+Ed25519 hybrids (scheme 1) remain **LEGACY** for existing mainnet vaults. A Mollusk pure ML-DSA SOL move measured about **287,256 CU** (prepared verify alone about **258,630 CU**), under the 400k target.
 - Falcon init (tag 0) is unchanged. Falcon account layout (3300 bytes), the PDA, and the upgrade authority are unchanged. Do not pass `--final`.
 - Falcon spends signed with `aetherbase-vault-v1` still verify, including an expiry of 0. An extension built before this change can still send SOL and SPL tokens after the upgrade.
 - Rebuild and measure the ELF before upgrading. This tree also ships `solana/mldsa44-verifier` (`9VaKDmdDbTSQNwEPhEUoP5X1RE6q1GHx7K1TDUvQZqw8`), a standalone prepared-key verifier for measurement and a future CPI path. The vault verifies in-process with the same crate today.
@@ -192,7 +192,7 @@ This build's sends, swaps, and dApp requests all use v2. They do not succeed on 
 
 ### Relayer create budget
 
-`/v1/relay` refuses an init that is not a real Aetherbase create: tag 0 must be 1010 bytes, tag 7 must be 1425 bytes, the vault account must be the PDA of the Ed25519 identity, and that key must have signed the init message. It also refuses when a limit is spent. Defaults, all overridable:
+`/v1/relay` refuses an init that is not a real Aetherbase create: tag 0 (LEGACY Falcon) must be 1010 bytes with an Ed25519 init signature and PDA of the Ed25519 identity; tag 7 (pure ML-DSA) must be 1329 bytes with PDA of `sha256("aetherbase-vault-mldsa-id-v1"||pk)`. It also refuses when a limit is spent. Defaults, all overridable:
 
 | Variable | Default | What it stops |
 |---|---|---|
@@ -286,7 +286,7 @@ Do not run those replays against mainnet. Sends from this extension use v2, so t
 
 ### ML-DSA account layout (no mainnet migration)
 
-No mainnet ML-DSA vaults exist (tag 7 was refused). New accounts are 24,712 bytes: the historical 4,164-byte compact fields, a ready flag, then a 20,544-byte prepared key at offset 4,168. Falcon vaults stay 3,300 bytes and cannot switch scheme in place. Rotation/recovery/stage remain Falcon-only for now.
+No mainnet ML-DSA vaults exist (tag 7 was refused on mainnet). Pure ML-DSA accounts are 24,712 bytes primary (plus optional backup prepared region to 45,260). Falcon vaults stay 3,300 bytes and cannot switch scheme in place. Scheme-2 stage/rotate/recovery are supported on-chain; shared-vault / multisig for scheme 2 is not (enable refuses with `E_SCHEME`).
 
 ## Relayer
 

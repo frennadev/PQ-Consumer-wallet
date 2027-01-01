@@ -773,18 +773,42 @@ function refuseFeePayerCpi(ix: Ix, feePayer: PublicKey) {
   }
 }
 
-/** A create the vault program would accept: the right length, the vault PDA, and an Ed25519 signature over the init message. */
+const MLDSA_ID_DOMAIN = Buffer.from("aetherbase-vault-mldsa-id-v1");
+
+/**
+ * A create the vault program would accept.
+ * LEGACY Falcon (tag 0): length 1010, Ed25519 init sig, PDA = ["vault", ed].
+ * Pure ML-DSA (tag 7): length 1329, no vault Ed25519, PDA = ["vault", sha256(domain||pk)].
+ */
 function requireVaultCreate(ix: Ix, programId: PublicKey): void {
   const tag = ix.data[0];
-  const falcon = tag === 0;
-  const wireLen = falcon ? 897 : 1312;
-  const delayAt = falcon ? 930 : 1345;
-  const lamportAt = falcon ? 938 : 1353;
-  const sigAt = falcon ? 946 : 1361;
-  const len = sigAt + 64;
-  if ((tag !== 0 && tag !== 7) || ix.data.length !== len || ix.keys.length < 2) {
+  if ((tag !== 0 && tag !== 7) || ix.keys.length < 2) {
     throw new RelayRefuse("not an aetherbase vault create");
   }
+
+  if (tag === 7) {
+    // Pure ML-DSA-44: tag | pk[1312] | delay u64 | lamports u64.
+    const len = 1 + 1312 + 8 + 8;
+    if (ix.data.length !== len) throw new RelayRefuse("not an aetherbase vault create");
+    const pk = Buffer.from(ix.data.subarray(1, 1 + 1312));
+    const id = createHash("sha256").update(MLDSA_ID_DOMAIN).update(pk).digest();
+    let pda: PublicKey;
+    try {
+      [pda] = PublicKey.findProgramAddressSync([Buffer.from("vault"), id], programId);
+    } catch {
+      throw new RelayRefuse("not an aetherbase vault create");
+    }
+    if (!ix.keys[1].equals(pda)) throw new RelayRefuse("not an aetherbase vault create");
+    return;
+  }
+
+  // LEGACY Falcon hybrid create for existing mainnet vaults / pre-upgrade clusters.
+  const wireLen = 897;
+  const delayAt = 930;
+  const lamportAt = 938;
+  const sigAt = 946;
+  const len = sigAt + 64;
+  if (ix.data.length !== len) throw new RelayRefuse("not an aetherbase vault create");
   const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
   const ed = Buffer.from(ix.data.subarray(1, 33));
   const wire = ix.data.subarray(33, 33 + wireLen);

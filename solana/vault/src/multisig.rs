@@ -1,10 +1,14 @@
-//! M-of-N hybrid multisig for Falcon vaults.
+//! M-of-N multisig — **LEGACY Falcon+Ed25519 members only** in this change set.
 //!
-//! Single-signer vaults stay on the existing 3300-byte layout with mode byte 0
+//! Pure ML-DSA-44 vaults (scheme 2) refuse [`enable_multisig`] with [`crate::E_SCHEME`].
+//! Shared vaults for pure ML-DSA members are a follow-up (prepared-key storage per
+//! member does not fit the current MultisigConfig slot layout).
+//!
+//! Single-signer Falcon vaults stay on the existing 3300-byte layout with mode byte 0
 //! (the byte at offset 11 was unused and is zero on every mainnet vault). A
 //! shared vault sets that byte to [`MODE_MULTISIG`] and owns a MultisigConfig
 //! PDA. Spends go through propose → approve → execute (instruction tags 9–14;
-//! tags 7–8 are ML-DSA create/expand on the sibling path).
+//! tags 7–8 are pure ML-DSA create/expand).
 //!
 //! ## Recovery vs M-of-N (shared vaults)
 //!
@@ -246,7 +250,8 @@ fn require_mode(vault: &AccountView, mode: u8) -> ProgramResult {
     }
 }
 
-/// Tag [`TAG_ENABLE_MULTISIG`]. Current hybrid owner turns the vault into a shared vault.
+/// Tag [`TAG_ENABLE_MULTISIG`]. LEGACY Falcon hybrid owner turns the vault into a shared vault.
+/// Pure ML-DSA vaults are refused (`require_falcon` → [`crate::E_SCHEME`]).
 /// Body: threshold u8 | n_invites u8 | (ed[32] || hash[32]) * n_invites.
 /// Accounts: vault, msig PDA, payer (rent), system.
 #[inline(never)]
@@ -280,6 +285,7 @@ pub fn enable_multisig(
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     let vault_key = *accounts[0].address().as_array();
+    // LEGACY only — pure ML-DSA shared vaults are not in this layout yet.
     require_falcon(&accounts[0])?;
     require_mode(&accounts[0], MODE_SINGLE)?;
     if !accounts[0].is_writable() || !accounts[0].owned_by(program_id) {

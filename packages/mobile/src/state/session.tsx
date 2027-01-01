@@ -219,7 +219,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (record.kind === "vault") {
       if (!secret.mnemonic) throw new Error("This wallet has no recovery words.");
       const seed = seedFromMnemonic(secret.mnemonic);
-      const next = vaultKeysFromSeed(seed, record.identityIndex, record.signingIndex);
+      const scheme = record.scheme === "mldsa" ? "mldsa" : "falcon";
+      const next = vaultKeysFromSeed(seed, record.identityIndex, record.signingIndex, scheme);
       void openEngine({ walletId: record.id, name: record.name, index: record.identityIndex, seed }).catch(() => undefined);
       seed.fill(0);
       adoptVault(next);
@@ -635,14 +636,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       },
       updateVaultRecord: async (patch) => {
         if (!wallet) return;
+        let next = { ...wallet, ...patch };
+        if (password && wallet.kind === "vault") {
+          const address = await materialize(next, password);
+          next = { ...next, address };
+        }
         await persist({
           ...meta,
-          wallets: meta.wallets.map((row) => (row.id === wallet.id ? { ...row, ...patch } : row)),
+          wallets: meta.wallets.map((row) => (row.id === wallet.id ? next : row)),
         });
-        if (password && wallet.kind === "vault") {
-          const next = { ...wallet, ...patch };
-          await materialize(next, password);
-        }
       },
     }),
     [ready, locked, idleLocked, meta, wallet, starknetAddress, overview, holder, activity, networks, sides, coins, usd, prices, quoted, changes, logos, error, keys, imported, password, pendingBackup, recents, book, customTokens, sites],

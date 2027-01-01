@@ -191,10 +191,17 @@ async function pair(identityIndex: number, signingIndex: number, pq: PqScheme = 
   let pda = findVaultPda(idEd.publicKey);
   let mldsaPublic: Uint8Array | null = null;
   if (pq === "mldsa") {
+    // Signing key may rotate; the PDA stays bound to the create-time identity key.
     const mldsa = mldsaFromSeed(seedBytes, signingIndex);
     mldsaPublic = mldsa.publicKey;
     mldsa.secretKey.fill(0);
-    pda = findVaultPda(mldsaVaultId(mldsaPublic));
+    let idPk = mldsaPublic;
+    if (signingIndex !== identityIndex) {
+      const idMldsa = mldsaFromSeed(seedBytes, identityIndex);
+      idPk = idMldsa.publicKey;
+      idMldsa.secretKey.fill(0);
+    }
+    pda = findVaultPda(mldsaVaultId(idPk));
   }
   seedBytes.fill(0);
   if (signingIndex !== identityIndex) idEd.secretKey.fill(0);
@@ -996,11 +1003,12 @@ export async function pickMoveVault(): Promise<{ id: string; keyIndex: number; l
   return fallback;
 }
 
-export async function createVault(index: number, accountId = "", scheme: PqScheme = "falcon"): Promise<SolanaPreview & { holdId: string }> {
-  const pq = schemeOf(scheme);
+export async function createVault(index: number, accountId = "", scheme?: PqScheme): Promise<SolanaPreview & { holdId: string }> {
+  const settings = await store.getSettings();
+  const net = await cluster();
+  // Under the Devnet flag, new vaults are pure ML-DSA. Falcon create is LEGACY for other clusters.
+  const pq = schemeOf(scheme ?? (mldsaHybridCreateAllowed(settings.mldsaHybridVaults, net) ? "mldsa" : "falcon"));
   if (pq === "mldsa") {
-    const settings = await store.getSettings();
-    const net = await cluster();
     if (net === "mainnet-beta") throw new Error("Extra-strong signatures are only available on the test network.");
     if (!mldsaHybridCreateAllowed(settings.mldsaHybridVaults, net)) {
       throw new Error("Turn on extra-strong signatures in settings, and switch to the test network, to create this vault.");
@@ -2090,9 +2098,7 @@ export async function prepareSolanaKey(
   const rec = await vaultRecord(accountId, fallback);
   const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
-  if (step.kind !== "close" && await pqScheme(accountId, fallback, rec) === "mldsa") {
-    throw new Error("This vault can send and close. Changing its keys is not available yet.");
-  }
+  const pq = await pqScheme(accountId, fallback, rec);
   const meta = SOLANA_CLUSTERS[await cluster()];
   const vault = b58decode(overview.address);
   const info = await relayerInfo();
@@ -2100,16 +2106,40 @@ export async function prepareSolanaKey(
   const hashBytes = b58decode(blockhash.value.blockhash);
   const unsignedPayer = await (async () => {
     if (info) return b58decode(info.feePayer);
-    const tmp = await pair(rec.identityIndex, rec.signingIndex);
+    const tmp = await pair(rec.identityIndex, rec.signingIndex, pq);
     const pub = tmp.ed.publicKey;
     tmp.ed.secretKey.fill(0);
     return pub;
   })();
+  const sigLabels = pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"];
 
   if (step.kind === "stage") {
     if (step.index === rec.signingIndex) throw new Error("pick a different key");
-    const current = await pair(rec.identityIndex, rec.signingIndex);
-    const next = await pair(rec.identityIndex, step.index);
+    if (pq === "mldsa") {
+      const seed = await seedFromWallet();
+      const currentKeys = mldsaFromSeed(seed, rec.signingIndex);
+      const nextKeys = mldsaFromSeed(seed, step.index);
+      seed.fill(0);
+      try {
+        const message = stageMessageMldsa(vault, currentKeys.publicKey, nextKeys.publicKey);
+        const mldsaSig = mldsaSign(message, currentKeys.secretKey);
+        const data = stageMldsaInstruction(nextKeys.publicKey, mldsaSig);
+        const hash = b58encode(mldsaPendingHash(nextKeys.publicKey));
+        const bytes = vaultOnlyTx(unsignedPayer, vault, data, hashBytes);
+        const preview = keyPreview(meta.label, overview, [
+          { label: "Action", value: step.role === "rotate" ? "Stage a new signing key" : "Stage a recovery key" },
+          { label: "Key", value: `${rec.signingIndex} → ${step.index}` },
+        ], ["ML-DSA-44"], info?.url);
+        const heldPreview = await finishHold(preview, bytes, info);
+        return { ...heldPreview, hash, index: step.index };
+      } finally {
+        currentKeys.secretKey.fill(0);
+        nextKeys.secretKey.fill(0);
+      }
+    }
+    // LEGACY Falcon hybrid stage.
+    const current = await pair(rec.identityIndex, rec.signingIndex, "falcon");
+    const next = await pair(rec.identityIndex, step.index, "falcon");
     const message = stageMessage(vault, current.ed.publicKey, next.ed.publicKey, next.falconPublic);
     const edSig = signEd25519(message, current.ed.secretKey);
     current.ed.secretKey.fill(0);
@@ -2135,7 +2165,6 @@ export async function prepareSolanaKey(
     const tokenAccounts = await tokenAccountsForClose(vault);
     if (tokenAccounts.some((row) => row.amount > 0n)) throw new Error("withdraw every token before closing the vault");
     const nonce = BigInt(overview.nonce);
-    const pq = await pqScheme(accountId, fallback, rec);
     const build = () => compileSigned({
       vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
       ixs: [{ nonce, action: CLOSE_VAULT, tag: 6 }],
@@ -2146,7 +2175,7 @@ export async function prepareSolanaKey(
       { label: "Action", value: "Close the vault" },
       { label: "Rent returns to", value: b58encode(rentPayer) },
       { label: "Token accounts closed", value: String(tokenAccounts.length) },
-    ], ["Ed25519", "Falcon-512"], info?.url);
+    ], sigLabels, info?.url);
     return finishHold(preview, build, info);
   }
 
@@ -2155,15 +2184,18 @@ export async function prepareSolanaKey(
   let signingIndex = rec.signingIndex;
   let tag = 1;
   let lines: { label: string; value: string }[];
+  let expandAfter = false;
   if (step.kind === "rotate") {
     if (!rec.pending || rec.pending.role !== "rotate") throw new Error("stage a new key first");
     action = rotateAction(b58decode(rec.pending.hash));
     lines = [{ label: "Action", value: "Install the staged key" }, { label: "Key", value: `${rec.signingIndex} → ${rec.pending.index}` }];
+    expandAfter = pq === "mldsa";
   } else if (step.kind === "setRecovery") {
     if (!rec.pending || rec.pending.role !== "recover") throw new Error("stage a recovery key first");
     const delay = BigInt(Math.max(0, Math.floor(step.delaySlots)));
     action = setRecoveryAction(delay, b58decode(rec.pending.hash));
     lines = [{ label: "Action", value: "Arm recovery" }, { label: "Delay", value: `${delay} slots` }, { label: "Key", value: String(rec.pending.index) }];
+    expandAfter = pq === "mldsa";
   } else if (step.kind === "startRecovery") {
     if (rec.recoveryIndex == null) throw new Error("arm recovery first");
     signingIndex = rec.recoveryIndex;
@@ -2176,18 +2208,36 @@ export async function prepareSolanaKey(
     tag = 3;
     action = FINISH_RECOVERY;
     lines = [{ label: "Action", value: "Finish recovery" }, { label: "Key", value: `${rec.signingIndex} → ${rec.recoveryIndex}` }];
+    expandAfter = pq === "mldsa";
   } else {
     action = CANCEL_RECOVERY;
     lines = [{ label: "Action", value: "Cancel recovery" }];
   }
-  const pq = await pqScheme(accountId, fallback, rec);
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex, pq,
     ixs: [{ nonce, action, tag }],
     signUser: false,
-    compile: ({ feePayer, blockhash, datas }) => vaultOnlyTx(feePayer, vault, datas[0], blockhash),
+    compile: ({ feePayer, blockhash, datas }) => {
+      if (!expandAfter) return vaultOnlyTx(feePayer, vault, datas[0], blockhash);
+      // After rotate / arm recovery / finish recovery, tag 8 re-prepares the ML-DSA key.
+      const program = b58decode(SOLANA_PROGRAM_ID);
+      return compileFitting({
+        signers: [feePayer],
+        writableUnsigned: [vault],
+        readonlyUnsigned: [program],
+        blockhash,
+        instructions: [
+          { program, accounts: [vault], data: datas[0] },
+          { program, accounts: [vault], data: Uint8Array.of(8) },
+          { program, accounts: [vault], data: Uint8Array.of(8) },
+          { program, accounts: [vault], data: Uint8Array.of(8) },
+        ],
+        computeUnitLimit: V1_COMPUTE_UNITS,
+        loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+      });
+    },
   });
-  const preview = keyPreview(meta.label, overview, lines, ["Ed25519", "Falcon-512"], info?.url);
+  const preview = keyPreview(meta.label, overview, lines, sigLabels, info?.url);
   return finishHold(preview, build, info);
 }
 

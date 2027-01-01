@@ -59,7 +59,18 @@ export function vaultKeysFromSeed(
   const signing = signingIndex === index ? identity : solanaEd25519(seed, signingIndex);
   const falcon = falconFor(seed, signingIndex);
   const mldsa = mldsaFromSeed(seed, signingIndex);
-  const pda = scheme === "mldsa" ? findVaultPda(mldsaVaultId(mldsa.publicKey)) : findVaultPda(identity.publicKey);
+  // PDA stays bound to the create-time identity ML-DSA key even after rotate.
+  let pdaSeed = identity.publicKey;
+  if (scheme === "mldsa") {
+    if (signingIndex === index) {
+      pdaSeed = mldsaVaultId(mldsa.publicKey);
+    } else {
+      const idMldsa = mldsaFromSeed(seed, index);
+      pdaSeed = mldsaVaultId(idMldsa.publicKey);
+      idMldsa.secretKey.fill(0);
+    }
+  }
+  const pda = findVaultPda(pdaSeed);
   return {
     edSecret: identity.secretKey,
     edPublic: identity.publicKey,

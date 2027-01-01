@@ -9,17 +9,20 @@ import {
   associatedTokenAddress,
   b58decode,
   b58encode,
+  mldsaPendingHash,
   pendingHash,
   readRentPayer,
   rotateAction,
   setRecoveryAction,
   stageInstruction,
   stageMessage,
+  stageMessageMldsa,
+  stageMldsaInstruction,
 } from "../../../extension/src/shared/solana-vault";
 import { compileFitting, V1_COMPUTE_UNITS, V1_LOADED_DATA } from "../../../extension/src/shared/solana-v1";
 import { formatToken } from "../../../extension/src/shared/solana-ux";
 import type { VaultKeys } from "../crypto/keys";
-import { vaultKeysFromSeed, seedFromMnemonic } from "../crypto/keys";
+import { vaultKeysFromSeed, seedFromMnemonic, signVaultMessage } from "../crypto/keys";
 import { vaultOverview } from "./overview";
 import { relayerInfo, relay } from "./relayer";
 import { buildHolderProof } from "./holder";
@@ -56,10 +59,40 @@ function vaultOnlyTx(feePayer: Uint8Array, vault: Uint8Array, data: Uint8Array, 
   });
 }
 
+/** Spend plus optional tag-8 prepares after ML-DSA rotate / arm recovery / finish recovery. */
+function vaultAdminTx(
+  feePayer: Uint8Array,
+  vault: Uint8Array,
+  data: Uint8Array,
+  blockhash: Uint8Array,
+  expand: boolean,
+): Uint8Array {
+  if (!expand) return vaultOnlyTx(feePayer, vault, data, blockhash);
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  return compileFitting({
+    signers: [feePayer],
+    writableUnsigned: [vault],
+    readonlyUnsigned: [program],
+    blockhash,
+    instructions: [
+      { program, accounts: [vault], data },
+      { program, accounts: [vault], data: Uint8Array.of(8) },
+      { program, accounts: [vault], data: Uint8Array.of(8) },
+      { program, accounts: [vault], data: Uint8Array.of(8) },
+    ],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+  });
+}
+
 function sameKey(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function sigLabels(scheme: "falcon" | "mldsa" | undefined): string[] {
+  return scheme === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"];
 }
 
 export async function stageVaultKey(
@@ -70,16 +103,29 @@ export async function stageVaultKey(
 ): Promise<{ preview: Preview; hash: string; index: number; signature: string }> {
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
-  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
   if (index === keys.signingIndex) throw new Error("pick a different key");
+  const scheme = overview.scheme === "mldsa" ? "mldsa" : "falcon";
   const seed = seedFromMnemonic(mnemonic);
-  const next = vaultKeysFromSeed(seed, keys.identityIndex, index);
+  const next = vaultKeysFromSeed(seed, keys.identityIndex, index, scheme);
   seed.fill(0);
   try {
-    const message = stageMessage(keys.vault, keys.signPublic, next.signPublic, next.falconPublic);
-    const edSig = signEd25519(message, keys.signSecret);
-    const data = stageInstruction(next.signPublic, next.falconPublic, edSig);
-    const hash = b58encode(pendingHash(next.signPublic, next.falconPublic));
+    let data: Uint8Array;
+    let hash: string;
+    let signatures: string[];
+    if (scheme === "mldsa") {
+      const message = stageMessageMldsa(keys.vault, keys.mldsaPublic, next.mldsaPublic);
+      const signed = signVaultMessage(keys, message, "mldsa");
+      data = stageMldsaInstruction(next.mldsaPublic, signed.falcon);
+      hash = b58encode(mldsaPendingHash(next.mldsaPublic));
+      signatures = ["ML-DSA-44"];
+    } else {
+      // LEGACY Falcon hybrid stage.
+      const message = stageMessage(keys.vault, keys.signPublic, next.signPublic, next.falconPublic);
+      const edSig = signEd25519(message, keys.signSecret);
+      data = stageInstruction(next.signPublic, next.falconPublic, edSig);
+      hash = b58encode(pendingHash(next.signPublic, next.falconPublic));
+      signatures = ["Ed25519"];
+    }
     const info = await relayerInfo();
     const block = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
     const bytes = vaultOnlyTx(b58decode(info.feePayer), keys.vault, data, b58decode(block.value.blockhash));
@@ -90,7 +136,7 @@ export async function stageVaultKey(
           { label: "Action", value: role === "rotate" ? "Stage a new signing key" : "Stage a recovery key" },
           { label: "Key", value: `${keys.signingIndex} → ${index}` },
         ],
-        signatures: ["Ed25519"],
+        signatures,
         feePayer: "Relayer submits this",
       },
       hash,
@@ -109,14 +155,14 @@ export async function rotateVaultKeys(keys: VaultKeys, pending: { role: "rotate"
   if (!pending || pending.role !== "rotate") throw new Error("stage a new key first");
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
-  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
+  const scheme = overview.scheme === "mldsa" ? "mldsa" : "falcon";
   const nonce = BigInt(overview.nonce);
   const action = rotateAction(b58decode(pending.hash));
   const bytes = await compileSigned(
     keys,
     [{ nonce, action }],
     false,
-    ({ feePayer, blockhash, datas }) => vaultOnlyTx(feePayer, keys.vault, datas[0]!, blockhash),
+    ({ feePayer, blockhash, datas }) => vaultAdminTx(feePayer, keys.vault, datas[0]!, blockhash, scheme === "mldsa"),
   );
   const signature = await relay(bytes, buildHolderProof(keys));
   return {
@@ -125,7 +171,7 @@ export async function rotateVaultKeys(keys: VaultKeys, pending: { role: "rotate"
         { label: "Action", value: "Install the staged key" },
         { label: "Key", value: `${keys.signingIndex} → ${pending.index}` },
       ],
-      signatures: ["Ed25519", "Falcon-512"],
+      signatures: sigLabels(scheme),
       feePayer: "Relayer submits this",
     },
     signature,
@@ -141,14 +187,14 @@ export async function armRecovery(
   if (!pending || pending.role !== "recover") throw new Error("stage a recovery key first");
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
-  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
+  const scheme = overview.scheme === "mldsa" ? "mldsa" : "falcon";
   const delay = BigInt(Math.max(0, Math.floor(delaySlots)));
   const action = setRecoveryAction(delay, b58decode(pending.hash));
   const bytes = await compileSigned(
     keys,
     [{ nonce: BigInt(overview.nonce), action }],
     false,
-    ({ feePayer, blockhash, datas }) => vaultOnlyTx(feePayer, keys.vault, datas[0]!, blockhash),
+    ({ feePayer, blockhash, datas }) => vaultAdminTx(feePayer, keys.vault, datas[0]!, blockhash, scheme === "mldsa"),
   );
   const signature = await relay(bytes, buildHolderProof(keys));
   return {
@@ -158,7 +204,7 @@ export async function armRecovery(
         { label: "Delay", value: `${delay} slots` },
         { label: "Key", value: String(pending.index) },
       ],
-      signatures: ["Ed25519", "Falcon-512"],
+      signatures: sigLabels(scheme),
       feePayer: "Relayer submits this",
     },
     signature,
@@ -174,7 +220,7 @@ export async function recoveryStep(
 ): Promise<{ preview: Preview; signature: string; signingIndex?: number }> {
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
-  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
+  const scheme = overview.scheme === "mldsa" ? "mldsa" : "falcon";
   let signer = keys;
   let wipe: VaultKeys | null = null;
   let action: Uint8Array;
@@ -186,7 +232,7 @@ export async function recoveryStep(
   } else {
     if (recoveryIndex == null) throw new Error("arm recovery first");
     const seed = seedFromMnemonic(mnemonic);
-    signer = vaultKeysFromSeed(seed, keys.identityIndex, recoveryIndex);
+    signer = vaultKeysFromSeed(seed, keys.identityIndex, recoveryIndex, scheme);
     seed.fill(0);
     wipe = signer;
     tag = kind === "start" ? 2 : 3;
@@ -201,11 +247,12 @@ export async function recoveryStep(
       signer,
       [{ nonce: BigInt(overview.nonce), action, tag }],
       false,
-      ({ feePayer, blockhash, datas }) => vaultOnlyTx(feePayer, keys.vault, datas[0]!, blockhash),
+      ({ feePayer, blockhash, datas }) =>
+        vaultAdminTx(feePayer, keys.vault, datas[0]!, blockhash, scheme === "mldsa" && kind === "finish"),
     );
     const signature = await relay(bytes, buildHolderProof(keys));
     return {
-      preview: { lines, signatures: ["Ed25519", "Falcon-512"], feePayer: "Relayer submits this" },
+      preview: { lines, signatures: sigLabels(scheme), feePayer: "Relayer submits this" },
       signature,
       signingIndex: kind === "finish" ? recoveryIndex : undefined,
     };
@@ -276,7 +323,7 @@ export async function closeVault(keys: VaultKeys): Promise<{ preview: Preview; s
         { label: "Rent returns to", value: b58encode(rentPayer) },
         { label: "Token accounts closed", value: String(tokens.length) },
       ],
-      signatures: ["Ed25519", "Falcon-512"],
+      signatures: sigLabels(overview.scheme),
       feePayer: "Relayer submits this",
     },
     signature,

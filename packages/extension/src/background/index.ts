@@ -278,7 +278,11 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     if (await imported.importedAccount(String(accountId ?? ""))) return imported.prepareImportedTransfer(String(accountId ?? ""), String(to ?? ""), String(sol ?? ""), String(mint ?? ""));
     return solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? ""), String(mint ?? ""));
   },
-  solanaCreate: ({ index, accountId, scheme }) => solana.createVault(Number(index) || 0, String(accountId ?? ""), scheme === "mldsa" ? "mldsa" : "falcon"),
+  solanaCreate: ({ index, accountId, scheme }) => solana.createVault(
+    Number(index) || 0,
+    String(accountId ?? ""),
+    scheme === "mldsa" || scheme === "falcon" ? scheme : undefined,
+  ),
   pickMoveVault: () => solana.pickMoveVault(),
   solanaSend: async ({ holdId }) => {
     if (imported.isImportedHold(String(holdId ?? ""))) return imported.sendImportedHold(String(holdId ?? ""));

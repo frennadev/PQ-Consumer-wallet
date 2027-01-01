@@ -248,7 +248,8 @@ export function MoveImportedToVault({
     setBusy(true); setErr(null);
     try {
       if (!vaultId) throw new Error("Create a vault account first. Then you can put this vault on chain.");
-      const preview = await rpc<NonNullable<typeof createPreview>>("solanaCreate", { accountId: vaultId, index: vaultIndex, scheme: "falcon" });
+      // Scheme follows the Devnet extra-strong setting (pure ML-DSA) or LEGACY Falcon.
+      const preview = await rpc<NonNullable<typeof createPreview>>("solanaCreate", { accountId: vaultId, index: vaultIndex });
       setCreatePreview(preview);
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }

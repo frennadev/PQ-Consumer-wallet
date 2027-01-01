@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { View } from "react-native";
+import { mldsaHybridCreateAllowed } from "../../../extension/src/shared/solana-net";
 import { COPY } from "../copy";
 import { seedFromMnemonic, vaultKeysFromSeed } from "../crypto/keys";
 import { ensureVaultReady, moveText, reviewProtectMove, stepProtectMove, type ProtectReview } from "../chain/protect";
@@ -38,9 +39,10 @@ export function Protect({ onClose, onCreate }: { onClose: () => void; onCreate: 
     try {
       const words = await session.mnemonicFor(vault.id).catch(() => null);
       if (!words) throw new Error("Unlock the vault wallet to receive these funds.");
-      const keys = vaultKeysFromSeed(seedFromMnemonic(words), vault.identityIndex, vault.signingIndex);
+      const scheme = vault.scheme === "mldsa" || mldsaHybridCreateAllowed(session.meta.mldsaHybridVaults, session.meta.cluster) ? "mldsa" : "falcon";
+      const keys = vaultKeysFromSeed(seedFromMnemonic(words), vault.identityIndex, vault.signingIndex, scheme);
       try {
-        await ensureVaultReady(keys);
+        await ensureVaultReady(keys, session.meta.mldsaHybridVaults === true);
         const secret = session.importedSecret();
         if (!secret) throw new Error("Unlock the wallet first.");
         let finished = false;
