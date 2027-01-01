@@ -1,7 +1,8 @@
 import { View } from "react-native";
 import { NO_BALANCE_CHANGES, type SignPreviewJson } from "../../../extension/src/shared/solana-preview";
 import { colors, radius } from "../theme";
-import { Bone } from "./motion";
+import { Icon } from "./icons";
+import { Bone, Press } from "./motion";
 import { Notice } from "./primitives";
 import { T } from "./text";
 
@@ -30,9 +31,28 @@ export function SignPreviewCard({ preview, loading, swapFee, extra }: { preview:
         {preview.feeNote ? <T v="small" c={colors.subtle} style={{ paddingBottom: 9 }}>{preview.feeNote}</T> : null}
         {preview.expiry ? <Line label="Sign within" value={preview.expiry.label.replace(/^~(\d+)s blockhash expiry$/, "about $1 seconds")} /> : null}
         {preview.decoded?.map((row, index) => (
-          <View key={`${row.program}:${row.title}:${index}`} style={{ paddingVertical: 9, gap: 2 }}><T v="label">{row.title}</T><T v="small">{row.detail}</T></View>
+          <View key={`${row.program}:${row.title}:${index}`} style={{ paddingVertical: 9, gap: 2 }}>
+            <T v="label">{row.title}{row.complete === false ? " · Not fully decoded" : ""}</T>
+            <T v="small" c={row.complete === false ? colors.danger : undefined}>{row.detail}</T>
+          </View>
         ))}
       </View>
     </View>
+  );
+}
+
+/** Required confirmation when the shared preview marks a high-severity warning. */
+export function CareAck({ checked, onChange }: { checked: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <Press
+      label="Confirm warning"
+      onPress={() => onChange(!checked)}
+      style={{ flexDirection: "row", gap: 12, alignItems: "flex-start", padding: 12, borderRadius: radius.md, backgroundColor: colors.dangerSoft }}
+    >
+      <View style={{ width: 22, height: 22, borderRadius: 6, borderWidth: 2, borderColor: colors.danger, alignItems: "center", justifyContent: "center", backgroundColor: checked ? colors.danger : "transparent" }}>
+        {checked ? <Icon name="check" size={14} color={colors.ground} /> : null}
+      </View>
+      <T v="small" style={{ flex: 1, fontSize: 14, lineHeight: 20 }}>I have read this warning and still want to approve.</T>
+    </Press>
   );
 }

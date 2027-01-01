@@ -63,7 +63,7 @@ export function flagsForInstructions(instructions: InspectedIx[]): RiskFlag[] {
       flags.push({
         level: "warn",
         code: "unknown-program",
-        text: `Unknown program ${ix.program.slice(0, 4)}…${ix.program.slice(-4)}. Check it before you sign. You can still approve it.`,
+        text: `Unknown program ${ix.program.slice(0, 4)}…${ix.program.slice(-4)}. This wallet cannot fully decode it. Approving it could move funds in ways that are not listed.`,
       });
     }
     const op = u32(ix.data);

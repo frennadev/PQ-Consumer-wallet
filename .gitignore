@@ -26,3 +26,6 @@ packages/mobile/ios/
 contracts/.snfoundry_cache/
 store/out/
 store/shots/
+proofs/**/.lake/
+lakefile.olean
+lakefile.olean.trace

@@ -29,7 +29,7 @@ import { CoinRow, Finish, TokenButton, MaxButton, useKeyHeight, useShort } from 
 import { Bone, Figure, Press, Swapper, spring } from "../ui/motion";
 import { Sheet, SheetHead, SheetScroll, useBack, useSheetLock } from "../ui/overlay";
 import { Button, Chip, Field, Notice } from "../ui/primitives";
-import { Line, SignPreviewCard } from "../ui/SignPreview";
+import { CareAck, Line, SignPreviewCard } from "../ui/SignPreview";
 import { SlideToSign } from "../ui/SlideToSign";
 import { T } from "../ui/text";
 
@@ -69,6 +69,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
   const [customSlip, setCustomSlip] = useState("");
   const [slipOpen, setSlipOpen] = useState(false);
   const [prepared, setPrepared] = useState<PreparedSpend | null>(null);
+  const [signAck, setSignAck] = useState(false);
   const [done, setDone] = useState(false);
   const [unverified, setUnverified] = useState(false);
   const [quoting, setQuoting] = useState(false);
@@ -113,7 +114,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
   const minReceived = quote?.otherAmountThreshold ? `${formatToken(BigInt(quote.otherAmountThreshold), into.decimals)} ${into.symbol}` : "—";
 
   useSheetLock(busy);
-  const back = prepared && !done ? () => { setPrepared(null); setError(""); } : undefined;
+  const back = prepared && !done ? () => { setPrepared(null); setSignAck(false); setError(""); } : undefined;
   useBack(!!back && !busy, () => back?.());
 
   useEffect(() => {
@@ -201,6 +202,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
         setPrepared(await holdAndPreview({ bytes: made.bytes, owner: session.wallet.address, imported: true, preview: made.preview }));
         setQuote(made.quote);
       }
+      setSignAck(false);
     } catch (err) {
       haptic.reject();
       setError(said(err, true));
@@ -211,6 +213,10 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
 
   const submit = async () => {
     if (!prepared) return;
+    if (prepared.signPreview?.needsAck && !signAck) {
+      setError("Confirm you have read the warning before approving.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -221,6 +227,7 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
           // Allowing was the first of two steps. The swap itself is reviewed and signed on its own.
           const next = await prepared.next(hash);
           setPrepared(next);
+          setSignAck(false);
           if (next.quote) setQuote(asSwapQuote(next.quote));
           haptic.confirm();
           return;
@@ -285,9 +292,10 @@ export function Swap({ onClose, onReceive, onBridge, initialPay, initialReceive 
             {impactLevel !== "ok" && impactLevel !== "unknown" ? <Notice tone="warning">{`This swap moves the price by ${formatImpact(impact ?? 0)}.`}</Notice> : null}
             {details}
             <SignPreviewCard preview={prepared.signPreview} loading={false} />
+            {prepared.signPreview?.needsAck ? <CareAck checked={signAck} onChange={setSignAck} /> : null}
             <Notice>{error}</Notice>
           </SheetScroll>
-          <SlideToSign key={prepared.holdId} label={allowing ? "Slide to allow" : "Slide to swap"} busyLabel={allowing ? "Allowing" : "Swapping"} busy={busy} single={isNetworkSpend(prepared) ? prepared.single : imported} onSign={() => void submit()} />
+          <SlideToSign key={prepared.holdId} label={allowing ? "Slide to allow" : "Slide to swap"} busyLabel={allowing ? "Allowing" : "Swapping"} busy={busy} disabled={!!prepared.signPreview?.needsAck && !signAck} single={isNetworkSpend(prepared) ? prepared.single : imported} onSign={() => void submit()} />
         </Swapper>
       ) : (
         <Swapper id="edit" style={{ flex: 1 }}>

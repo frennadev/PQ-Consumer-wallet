@@ -1,0 +1,28 @@
+name: Lean proofs
+
+on:
+  push:
+    paths:
+      - "proofs/tx-decoder/**"
+      - "scripts/build-lean.sh"
+      - ".github/workflows/lean.yml"
+  pull_request:
+    paths:
+      - "proofs/tx-decoder/**"
+      - "scripts/build-lean.sh"
+      - ".github/workflows/lean.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: proofs/tx-decoder
+      - name: Reject sorry leftovers
+        run: |
+          if grep -RIn --include='*.lean' -E '\bsorry\b' proofs/tx-decoder --exclude-dir=.lake; then
+            echo "sorry found in Lean sources" >&2
+            exit 1
+          fi

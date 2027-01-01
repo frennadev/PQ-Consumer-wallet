@@ -64,8 +64,11 @@ export function SolanaSignCard({ preview, loading, swapFee }: { preview: SignPre
         {!!preview.decoded?.length && (
           <ol class="sign-decoded" aria-label="Decoded instructions">
             {preview.decoded.map((row, index) => (
-              <li key={`${row.program}:${row.title}:${index}`}>
-                <b>{row.title}</b>
+              <li key={`${row.program}:${row.title}:${index}`} class={row.complete === false ? "sign-decoded--incomplete" : undefined}>
+                <b>
+                  {row.title}
+                  {row.complete === false && <span class="badge badge--tiny badge--bad">Not fully decoded</span>}
+                </b>
                 <small>{row.detail}</small>
               </li>
             ))}

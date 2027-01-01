@@ -20,6 +20,7 @@ signature. Built from build spec v0.1 (`Quantum-safe vault for Starknet_ build s
 | `packages/kit/wasm/` | Falcon-512 from the PQClean reference (pinned commit) compiled to WebAssembly; `build.sh` regenerates `kit/src/falcon_wasm.ts`. |
 | `contracts/` | Our Cairo package (Scarb 2.22, snforge 0.65): `ClassicalRollback` (gate 7) and the on-chain fuzz/rollback tests (gate 11) against the pinned upstream classes. |
 | `tools/independent-deriver/` | Second, independent implementation of the key profile (Python + Falcon reference C), gate 6. |
+| `proofs/tx-decoder/` | Lean 4 model of the exact-width System / SPL transfer decoder fragment. See that folder’s README for what is and is not proven. |
 
 ## Mainnet (experimental, unaudited)
 
@@ -85,6 +86,7 @@ npm test                 # kit + extension unit tests (offline)
 npm run build            # -> packages/extension/dist
 npm run test:contracts   # Cairo: rollback + fuzz tests (needs scarb 2.22.0 and snforge 0.65.0)
 npm run test:independent # gate 6: Python + Falcon reference C reproduce every vector, plus 60 random
+npm run test:lean        # Lean 4 tx-decoder proofs (needs elan / Lean 4.14.0; no sorry)
 LIVE=1 npx vitest run --root packages/kit test/sepolia.live.test.ts   # read-only Sepolia checks
 # gates 2 and 3 as real transactions on a local devnet forked from Sepolia (starknet-devnet 0.10.1):
 #   starknet-devnet --seed 0 --port 5050 --fork-network <your Sepolia RPC v0_10 URL>
@@ -252,6 +254,22 @@ migrations · D5 mnemonic only · D6 profile v0.1 as-is (do **not** bump `@noble
 from 0.6.1 without re-running the vectors) · D9 allow with explicit warning, block hardware and
 multisig, and block Argent guardians because the wallet can't produce the guardian co-signature.
 D4, D7, D8, D10–D14 are open.
+
+## Transaction review decoder proofs
+
+The Solana review screen (extension and Seeker app) shares
+`packages/extension/src/shared/solana-decode.ts`. Known layouts (System transfers, SPL /
+Token-2022 transfers and approvals, the vault program, ATA creation, Compute Budget, and
+recognized swap routes) must consume every instruction data byte exactly once. Anything
+unknown, truncated, or with leftover bytes raises a hard warning and needs a specific
+confirmation before approve.
+
+Lean 4 proofs in `proofs/tx-decoder/` cover a **narrow core**: exact-width System SOL
+transfers and SPL transfer / transfer-checked, including determinism, exact byte consumption
+or rejection, and faithfulness of decoded amounts. They do **not** prove the full transaction
+wire format, vault CPI nesting, swap execution, UI wiring, or that TypeScript matches Lean
+bit-for-bit. Details: [`proofs/tx-decoder/README.md`](proofs/tx-decoder/README.md).
+CI: `.github/workflows/lean.yml`. Build locally with `npm run test:lean`.
 
 ## Known gaps and risks
 

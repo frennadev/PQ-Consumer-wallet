@@ -748,7 +748,9 @@ main.approval .action-bar { position: sticky; bottom: 0; margin: auto -12px 0; p
 .sign-decoded { margin: 0; padding: 4px 8px 8px 24px; display: flex; flex-direction: column; gap: 6px; }
 .sign-decoded li { min-width: 0; }
 .sign-decoded b { display: block; font-size: 12.5px; }
+.sign-decoded b .badge { margin-left: 6px; vertical-align: middle; }
 .sign-decoded small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.sign-decoded--incomplete small { color: var(--danger); }
 .sign-banner .badge { margin-right: 6px; }
 .vector-upgrade { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; padding: 12px; border-radius: var(--r-md); background: var(--surface); }
 .vector-upgrade h2 { margin: 0; }

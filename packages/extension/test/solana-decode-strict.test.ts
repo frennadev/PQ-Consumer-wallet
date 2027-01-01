@@ -1,0 +1,229 @@
+import { describe, expect, it } from "vitest";
+import fc from "fast-check";
+import { ed25519 } from "@noble/curves/ed25519";
+import {
+  decodeInstruction, decodeIntegrityWarnings, decodeInstructions, decodePacket,
+} from "../src/shared/solana-decode.js";
+import { localPacketPreview, previewTransactions } from "../src/shared/solana-preview.js";
+import { parseDappTransaction } from "../src/shared/solana-dapp.js";
+import { compileLegacy } from "../src/shared/solana-tx.js";
+import { b58decode, b58encode } from "../src/shared/solana-vault.js";
+import {
+  ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, JUPITER_PROGRAM, SOLANA_PROGRAM_ID,
+  SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM,
+} from "../src/shared/solana-net.js";
+
+const owner = ed25519.getPublicKey(new Uint8Array(32).fill(4));
+const other = ed25519.getPublicKey(new Uint8Array(32).fill(5));
+const hash = new Uint8Array(32).fill(9);
+
+function solTransfer(lamports: bigint, extra = 0): Uint8Array {
+  const data = new Uint8Array(12 + extra);
+  new DataView(data.buffer).setUint32(0, 2, true);
+  new DataView(data.buffer).setBigUint64(4, lamports, true);
+  return data;
+}
+
+function tokenTransfer(amount: bigint, extra = 0): Uint8Array {
+  const data = new Uint8Array(9 + extra);
+  data[0] = 3;
+  new DataView(data.buffer).setBigUint64(1, amount, true);
+  return data;
+}
+
+function mustParse(bytes: Uint8Array) {
+  const read = parseDappTransaction(bytes);
+  if (!read.ok) throw new Error(read.message);
+  return read.tx;
+}
+
+describe("strict instruction decoding", () => {
+  it("fully decodes a SOL transfer with exact bytes", () => {
+    const bytes = compileLegacy({
+      signers: [owner],
+      writableUnsigned: [other],
+      readonlyUnsigned: [b58decode(SYSTEM_PROGRAM)],
+      blockhash: hash,
+      instructions: [{ program: b58decode(SYSTEM_PROGRAM), accounts: [owner, other], data: solTransfer(1_000n) }],
+    });
+    const row = decodeInstructions(mustParse(bytes).instructions)[0]!;
+    expect(row).toMatchObject({ title: "SOL transfer", complete: true });
+    expect(row.detail).toContain("SOL");
+    expect(decodeIntegrityWarnings([row])).toEqual([]);
+  });
+
+  it("flags trailing bytes on a SOL transfer", () => {
+    const row = decodeInstruction({
+      program: b58decode(SYSTEM_PROGRAM),
+      accounts: [{ key: owner, signer: true, writable: true }, { key: other, signer: false, writable: true }],
+      data: solTransfer(42n, 3),
+    });
+    expect(row.complete).toBe(false);
+    expect(row.issue).toBe("trailing");
+    const warnings = decodeIntegrityWarnings([row]);
+    expect(warnings.some((w) => w.code === "trailing-bytes" && w.highSeverity)).toBe(true);
+  });
+
+  it("flags a truncated SPL transfer and requires ack in the preview", () => {
+    const bytes = compileLegacy({
+      signers: [owner],
+      writableUnsigned: [other],
+      readonlyUnsigned: [b58decode(TOKEN_PROGRAM)],
+      blockhash: hash,
+      instructions: [{
+        program: b58decode(TOKEN_PROGRAM),
+        accounts: [owner, other, owner],
+        data: tokenTransfer(9n).subarray(0, 5),
+      }],
+    });
+    const tx = mustParse(bytes);
+    const preview = previewTransactions({
+      owner: b58encode(owner),
+      purse: null,
+      transactions: [tx],
+      pre: {},
+      simulations: [{ unavailable: true }],
+    });
+    expect(preview.needsAck).toBe(true);
+    expect(preview.warnings.some((w) => w.code === "partial-decode" && w.highSeverity)).toBe(true);
+    expect(preview.decoded.some((row) => row.complete === false)).toBe(true);
+  });
+
+  it("recognizes a swap route without vendor wording", () => {
+    const row = decodeInstruction({
+      program: b58decode(JUPITER_PROGRAM),
+      accounts: [],
+      data: new Uint8Array(16).fill(1),
+    });
+    expect(row).toMatchObject({ title: "Token swap", complete: true });
+    expect(row.detail.toLowerCase()).not.toMatch(/jupiter|raydium|orca/);
+  });
+
+  it("fully decodes compute budget limit and price", () => {
+    const limit = new Uint8Array(5);
+    limit[0] = 2;
+    new DataView(limit.buffer).setUint32(1, 200_000, true);
+    const price = new Uint8Array(9);
+    price[0] = 3;
+    new DataView(price.buffer).setBigUint64(1, 1_000n, true);
+    expect(decodeInstruction({ program: b58decode(COMPUTE_BUDGET_PROGRAM), accounts: [], data: limit }).complete).toBe(true);
+    expect(decodeInstruction({ program: b58decode(COMPUTE_BUDGET_PROGRAM), accounts: [], data: price }).title).toBe("Compute budget");
+  });
+
+  it("decodes associated-token create without saying mint", () => {
+    const row = decodeInstruction({
+      program: b58decode(ATA_PROGRAM),
+      accounts: [
+        { key: owner, signer: true, writable: true },
+        { key: other, signer: false, writable: true },
+        { key: owner, signer: false, writable: false },
+        { key: other, signer: false, writable: false },
+      ],
+      data: Uint8Array.of(1),
+    });
+    expect(row.complete).toBe(true);
+    expect(row.detail.toLowerCase()).not.toContain("mint");
+  });
+
+  it("flags an unknown program as incomplete", () => {
+    const weird = ed25519.getPublicKey(new Uint8Array(32).fill(7));
+    const row = decodeInstruction({ program: weird, accounts: [], data: Uint8Array.of(1, 2, 3) });
+    expect(row.complete).toBe(false);
+    expect(row.issue).toBe("unknown");
+    expect(row.title).toBe("Unknown program call");
+  });
+
+  it("local preview of a trailing-byte transfer requires a specific confirmation", () => {
+    const bytes = compileLegacy({
+      signers: [owner],
+      writableUnsigned: [other],
+      readonlyUnsigned: [b58decode(SYSTEM_PROGRAM)],
+      blockhash: hash,
+      instructions: [{ program: b58decode(SYSTEM_PROGRAM), accounts: [owner, other], data: solTransfer(7n, 1) }],
+    });
+    const preview = localPacketPreview(bytes, b58encode(owner));
+    expect(preview.needsAck).toBe(true);
+    expect(preview.warnings.some((w) => w.code === "trailing-bytes")).toBe(true);
+  });
+});
+
+describe("fuzz: malformed instruction data never claims a full known decode", () => {
+  it("random System Program payloads are complete only for exact known layouts", () => {
+    fc.assert(fc.property(fc.uint8Array({ minLength: 0, maxLength: 80 }), (data) => {
+      const row = decodeInstruction({
+        program: b58decode(SYSTEM_PROGRAM),
+        accounts: [{ key: owner, signer: true, writable: true }, { key: other, signer: false, writable: true }],
+        data,
+      });
+      if (!row.complete) {
+        expect(["unknown", "partial", "trailing"]).toContain(row.issue);
+        return;
+      }
+      // Complete System rows must match an exact known length.
+      if (row.title === "SOL transfer") expect(data.length).toBe(12);
+      else if (row.title === "Advance durable nonce") expect(data.length).toBe(4);
+      else if (row.title === "Create account") expect(data.length).toBe(52);
+      else if (row.title === "Assign account owner") expect(data.length).toBe(36);
+    }), { numRuns: 400 });
+  });
+
+  it("random SPL Token payloads never invent a complete transfer with the wrong amount width", () => {
+    fc.assert(fc.property(fc.uint8Array({ minLength: 0, maxLength: 40 }), (data) => {
+      const row = decodeInstruction({
+        program: b58decode(TOKEN_PROGRAM),
+        accounts: [
+          { key: owner, signer: false, writable: true },
+          { key: other, signer: false, writable: true },
+          { key: owner, signer: true, writable: false },
+        ],
+        data,
+      });
+      if (row.complete && row.title === "SPL Token transfer") {
+        expect(data[0] === 3 || data[0] === 12).toBe(true);
+        expect(data.length).toBe(data[0] === 3 ? 9 : 10);
+      }
+      if (!row.complete) expect(decodeIntegrityWarnings([row]).length).toBeGreaterThan(0);
+    }), { numRuns: 400 });
+  });
+
+  it("random Token-2022 payloads follow the same exact-width rule", () => {
+    fc.assert(fc.property(fc.uint8Array({ minLength: 0, maxLength: 40 }), (data) => {
+      const row = decodeInstruction({
+        program: b58decode(TOKEN_2022_PROGRAM),
+        accounts: [
+          { key: owner, signer: false, writable: true },
+          { key: other, signer: false, writable: true },
+          { key: owner, signer: true, writable: false },
+        ],
+        data,
+      });
+      if (row.complete && /transfer/i.test(row.title)) {
+        expect([9, 10]).toContain(data.length);
+      }
+    }), { numRuns: 300 });
+  });
+
+  it("random vault program payloads never claim completeness with short headers", () => {
+    fc.assert(fc.property(fc.uint8Array({ minLength: 0, maxLength: 200 }), (data) => {
+      const rows = decodeInstructions([{
+        program: b58decode(SOLANA_PROGRAM_ID),
+        accounts: [{ key: owner, signer: false, writable: true }],
+        data,
+      }]);
+      for (const row of rows) {
+        if (row.complete) expect(data.length).toBeGreaterThan(100);
+        else expect(row.issue).toBeTruthy();
+      }
+    }), { numRuns: 300 });
+  });
+
+  it("garbage packets either fail to parse or never silently look fully understood", () => {
+    fc.assert(fc.property(fc.uint8Array({ minLength: 1, maxLength: 120 }), (raw) => {
+      const decoded = decodePacket(raw);
+      if (!decoded.length) return;
+      // If anything decoded, incomplete rows must raise hard warnings when present.
+      const bad = decoded.filter((row) => row.complete === false);
+      if (bad.length) expect(decodeIntegrityWarnings(bad).every((w) => w.highSeverity)).toBe(true);
+    }), { numRuns: 250 });
+  });
+});

@@ -23,7 +23,7 @@ import { Press, Swapper } from "../ui/motion";
 import { Sheet, SheetHead, SheetScroll, useBack, useSheetLock } from "../ui/overlay";
 import { AddressGroups, Button, Chip, Field, Notice, Row } from "../ui/primitives";
 import { Scanner } from "../ui/Scanner";
-import { SignPreviewCard } from "../ui/SignPreview";
+import { CareAck, SignPreviewCard } from "../ui/SignPreview";
 import { SlideToSign } from "../ui/SlideToSign";
 import { T } from "../ui/text";
 import { TokenMark } from "../ui/TokenMark";
@@ -54,6 +54,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
   const [to, setTo] = useState(initialTo);
   const [looked, setLooked] = useState<Looked | null>(null);
   const [prepared, setPrepared] = useState<PreparedSpend | null>(null);
+  const [signAck, setSignAck] = useState(false);
   const [signature, setSignature] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,7 +76,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
   const worth = raw == null || price == null ? null : (Number(raw) / 10 ** decimals) * price;
 
   useSheetLock(busy);
-  const back = step === "review" ? () => { setPrepared(null); setError(""); setStep("to"); } : step === "to" ? () => { setError(""); setStep("amount"); } : undefined;
+  const back = step === "review" ? () => { setPrepared(null); setSignAck(false); setError(""); setStep("to"); } : step === "to" ? () => { setError(""); setStep("amount"); } : undefined;
   useBack(!!back && !busy, () => back?.());
 
   useEffect(() => {
@@ -151,6 +152,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
         const made = await prepareImportedSend(secret, session.wallet.address, gate.address, amount, mint);
         setPrepared(await holdAndPreview({ bytes: made.bytes, owner: session.wallet.address, imported: true, preview: made.preview }));
       }
+      setSignAck(false);
       setStep("review");
     } catch (err) {
       haptic.reject();
@@ -162,6 +164,10 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
 
   const submit = async () => {
     if (!prepared || !gate.address) return;
+    if (prepared.signPreview?.needsAck && !signAck) {
+      setError("Confirm you have read the warning before approving.");
+      return;
+    }
     const address = gate.address;
     setBusy(true);
     setError("");
@@ -262,9 +268,10 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
             </View>
             {warns.map((warn) => <Notice key={warn} tone="warning">{warn}</Notice>)}
             <SignPreviewCard preview={prepared.signPreview} loading={false} extra={prepared.preview.lines.filter((line) => line.label === "Balance after")} />
+            {prepared.signPreview?.needsAck ? <CareAck checked={signAck} onChange={setSignAck} /> : null}
             <Notice>{error}</Notice>
           </SheetScroll>
-          <SlideToSign label="Slide to send" busyLabel="Sending" busy={busy} single={isNetworkSpend(prepared) ? prepared.single : imported} onSign={() => void submit()} />
+          <SlideToSign label="Slide to send" busyLabel="Sending" busy={busy} disabled={!!prepared.signPreview?.needsAck && !signAck} single={isNetworkSpend(prepared) ? prepared.single : imported} onSign={() => void submit()} />
         </Swapper>
       ) : null}
 
