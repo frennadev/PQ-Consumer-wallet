@@ -1,3 +1,4 @@
+import { refuseDirectWhenShared } from "../../../extension/src/shared/shared-vault";
 import { signEd25519 } from "../../../kit/src/solana";
 import {
   SOLANA_PROGRAM_ID,
@@ -60,7 +61,7 @@ import { DEFAULT_SLIPPAGE_BPS, formatToken, parseDecimal, slippageBpsOf } from "
 import { displayedSwapFee } from "../../../extension/src/shared/solana-swap";
 import { HOLDER_COPY } from "../../../relayer/src/tiers";
 import { clusterMeta, getCluster, swapFeeWallet } from "./config";
-import { mldsaHybridCreateAllowed } from "../../../extension/src/shared/solana-net";
+import { mldsaHybridCreateAllowed, sharedVaultUiAllowed } from "../../../extension/src/shared/solana-net";
 import { buildHolderProof, holderSwapFeeBps, peekHolderFeeCache, standardHolderFee, type HolderFee } from "./holder";
 import { vaultOverview, type Overview } from "./overview";
 import { relayerInfo, relay } from "./relayer";
@@ -280,6 +281,7 @@ export async function compileSigned(
     relayerInfo(),
     rpc<number>("getSlot", [{ commitment: "confirmed" }]),
   ]);
+  if (sharedVaultUiAllowed(getCluster())) await refuseDirectWhenShared(rpc, keys.vault, ixs.map((ix) => ix.tag ?? 1));
   const expiry = expiryFor(BigInt(slot));
   const program = b58decode(SOLANA_PROGRAM_ID);
   const clusterId = b58decode(genesis);

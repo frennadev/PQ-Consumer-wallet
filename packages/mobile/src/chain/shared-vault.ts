@@ -1,231 +1,119 @@
+// Shared vaults on the phone. The rules and transactions are the extension's own engine; this
+// adds the phone's keys, its relayer, and the list of vaults a wallet joined.
+import { b58decode, b58encode, bytesToHex, encodeMemberCode, pendingHash, type MemberCode } from "../../../extension/src/shared/solana-vault";
+import { sharedVaultUiAllowed } from "../../../extension/src/shared/solana-net";
 import {
-  MODE_MULTISIG,
-  PROP_ACTIVE,
-  TAG_APPROVE_PROPOSAL,
-  TAG_CANCEL_PROPOSAL,
-  TAG_ENABLE_MULTISIG,
-  approvalsNeeded,
-  approvedMemberLabels,
-  b58decode,
-  b58encode,
-  describeAction,
-  enableMultisigBody,
-  expiryFor,
-  findMsigPda,
-  findProposalPda,
-  findVaultPda,
-  multisigInstruction,
-  msigMessage,
-  pendingHash,
-  proposalActionHash,
-  proposalIsCurrent,
-  readMode,
-  readMsigMembers,
-  readMsigState,
-  readNonce,
-  readProposal,
-  readRecoveryReady,
-} from "../../../extension/src/shared/solana-vault";
-import { SOLANA_PROGRAM_ID, SYSTEM_PROGRAM } from "../../../extension/src/shared/solana-net";
-import { compileV1, V1_COMPUTE_UNITS, V1_LOADED_DATA } from "../../../extension/src/shared/solana-v1";
-import type { VaultKeys } from "../crypto/keys";
-import { signVaultMessage } from "../crypto/keys";
-import { vaultOverview } from "./overview";
+  prepareEnableShared, prepareSharedStep, readSharedVault, sharedErrorText,
+  type PreparedShared, type SharedMe, type SharedMembership, type SharedStep, type SharedVaultView,
+} from "../../../extension/src/shared/shared-vault";
+import { seedFromMnemonic, signVaultMessage, vaultKeysFromSeed, wipeKeys, type VaultKeys } from "../crypto/keys";
+import { getCluster } from "./config";
 import { buildHolderProof } from "./holder";
-import { relayerInfo, relay } from "./relayer";
-import { base64ToBytes, rpc } from "./rpc";
-import type { Preview } from "./vault";
+import { relay, relayerInfo } from "./relayer";
+import { rpc } from "./rpc";
 
-export interface SharedInviteInput {
-  ed: string;
-  falconHash: string;
+export { encodeSharedInvite, parseMemberCode, parseSharedInvite } from "../../../extension/src/shared/solana-vault";
+export { sharedVaultUiAllowed };
+
+/** What a shared step needs from the wallet: its keys, the vaults it joined, and its words in case a vault knows an older key. */
+export interface SharedWallet {
+  keys: VaultKeys;
+  joined?: SharedMembership[];
+  mnemonic: () => Promise<string>;
 }
 
-export interface SharedProposalView {
-  id: string;
-  threshold: number;
-  approvedBy: string[];
-  lines: { label: string; value: string }[];
+export interface PreparedSharedStep {
+  vault: string;
+  lines: PreparedShared["lines"];
+  /** False for a step that needs no signature from this wallet. */
+  signed: boolean;
+  /** Set when this step joins a vault. Save it once `send` succeeds. */
+  membership?: SharedMembership;
+  /** Signs now and sends. Returns the signature. */
+  send: () => Promise<string>;
 }
 
-export interface SharedVaultSnapshot {
-  shared: boolean;
-  recoveryPending: boolean;
-  recoveryReadySlot: string | null;
-  proposals: SharedProposalView[];
+function requireShared() {
+  if (!sharedVaultUiAllowed(getCluster())) throw new Error("Shared vaults only work on the Solana test network for now.");
 }
 
-function hexTo32(hex: string): Uint8Array {
-  const clean = hex.trim().toLowerCase();
-  if (clean.length !== 64 || !/^[0-9a-f]+$/.test(clean)) throw new Error("Fingerprint must be 64 hex characters.");
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  return out;
+const meOf = (keys: VaultKeys): SharedMe => ({ ed: keys.signPublic, falcon: keys.falconPublic });
+
+export const joinedHere = (joined: SharedMembership[] | undefined): SharedMembership[] => (joined ?? []).filter((row) => row.cluster === getCluster());
+
+export function withMembership(joined: SharedMembership[] | undefined, row: SharedMembership): SharedMembership[] {
+  return [...(joined ?? []).filter((have) => have.vault !== row.vault || have.cluster !== row.cluster), row];
 }
 
-async function accountBytes(address: Uint8Array): Promise<Uint8Array | null> {
-  const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(address), { encoding: "base64" }]);
-  return info.value?.data?.[0] ? base64ToBytes(info.value.data[0]) : null;
+/** This wallet's fingerprint, and the line it sends to a vault owner. */
+export function myMemberCode(keys: VaultKeys): MemberCode & { code: string } {
+  const member = { ed: b58encode(keys.signPublic), falconHash: bytesToHex(pendingHash(keys.signPublic, keys.falconPublic)) };
+  return { ...member, code: encodeMemberCode(member) };
 }
 
-async function compileMsigInstruction(
-  keys: VaultKeys,
-  args: { tag: number; signerIndex: number; id: bigint; body: Uint8Array; signedHash?: Uint8Array },
-): Promise<Uint8Array> {
-  const [genesis, slot] = await Promise.all([
-    rpc<string>("getGenesisHash", []),
-    rpc<number>("getSlot", [{ commitment: "confirmed" }]),
-  ]);
-  const expiry = expiryFor(BigInt(slot));
-  const program = b58decode(SOLANA_PROGRAM_ID);
-  const clusterId = b58decode(genesis);
-  const message = msigMessage(program, clusterId, keys.vault, args.tag, args.signerIndex, args.id, expiry, args.signedHash ?? args.body, !!args.signedHash);
-  const signed = signVaultMessage(keys, message);
-  return multisigInstruction(args.tag, args.signerIndex, args.id, expiry, signed.edSig, signed.falcon, args.body);
+/**
+ * Runs `use` with the keys `vault` knows this wallet by. A joined vault keeps the key from the
+ * day of joining, so those are derived again, and wiped after, if the wallet changed its keys since.
+ */
+async function withMemberKeys<T>(wallet: SharedWallet, vault: string, use: (keys: VaultKeys) => T | Promise<T>): Promise<T> {
+  const { keys } = wallet;
+  const signingIndex = joinedHere(wallet.joined).find((row) => row.vault === vault)?.signingIndex;
+  if (vault === keys.address || signingIndex == null || signingIndex === keys.signingIndex) return use(keys);
+  const seed = seedFromMnemonic(await wallet.mnemonic());
+  const older = vaultKeysFromSeed(seed, keys.identityIndex, signingIndex);
+  seed.fill(0);
+  try { return await use(older); } finally { wipeKeys(older); }
 }
 
-export async function falconInviteFingerprint(keys: VaultKeys): Promise<string> {
-  const hash = pendingHash(keys.edPublic, keys.falconPublic);
-  return Buffer.from(hash).toString("hex");
+export async function sharedVaultState(wallet: SharedWallet, vault = wallet.keys.address): Promise<SharedVaultView> {
+  requireShared();
+  return withMemberKeys(wallet, vault, (keys) => readSharedVault(rpc, vault, keys.signPublic));
 }
 
-export async function listSharedProposals(keys: VaultKeys): Promise<SharedVaultSnapshot> {
-  const vault = findVaultPda(keys.edPublic).address;
-  const vaultRaw = await accountBytes(vault);
-  const ready = vaultRaw ? readRecoveryReady(vaultRaw) : 0n;
-  const recovery = {
-    recoveryPending: ready !== 0n,
-    recoveryReadySlot: ready === 0n ? null : ready.toString(),
-  };
-  if (!vaultRaw || readMode(vaultRaw) !== MODE_MULTISIG) {
-    return { shared: false, proposals: [], ...recovery };
-  }
-  const msig = findMsigPda(vault).address;
-  const msigRaw = await accountBytes(msig);
-  if (!msigRaw) return { shared: true, proposals: [], ...recovery };
-  const members = readMsigMembers(msigRaw);
-  const state = readMsigState(msigRaw);
-  const proposals: SharedProposalView[] = [];
-  for (let id = 0n; id < state.nextProposal; id++) {
-    const addr = findProposalPda(vault, state.generation, id).address;
-    const propRaw = await accountBytes(addr);
-    if (!propRaw) continue;
-    const view = readProposal(propRaw);
-    if (view.status !== PROP_ACTIVE || !proposalIsCurrent(view, state)) continue;
-    const threshold = approvalsNeeded(view, state);
-    const approvedBy = approvedMemberLabels(view.approvalMask, members);
-    proposals.push({
-      id: id.toString(),
-      threshold,
-      approvedBy,
-      lines: [
-        { label: "Proposal", value: `#${id}` },
-        { label: "Approvals", value: `${approvedBy.length} of ${threshold}` },
-        { label: "Approved by", value: approvedBy.length ? approvedBy.join(", ") : "Nobody yet" },
-        ...describeAction(view.action),
-      ],
-    });
-  }
-  return { shared: true, proposals, ...recovery };
-}
-
-export async function enableSharedVault(
-  keys: VaultKeys,
-  threshold: number,
-  invites: SharedInviteInput[],
-): Promise<{ preview: Preview; signature: string }> {
-  const overview = await vaultOverview(keys.address);
-  if (!overview.exists) throw new Error("Create the vault on chain first.");
-  const vaultRaw = await accountBytes(keys.vault);
-  if (!vaultRaw) throw new Error("Create the vault on chain first.");
-  const nonce = readNonce(vaultRaw);
-  const program = b58decode(SOLANA_PROGRAM_ID);
-  const system = b58decode(SYSTEM_PROGRAM);
-  const msig = findMsigPda(keys.vault).address;
-  const body = enableMultisigBody(
-    threshold,
-    invites.map((row) => ({ ed: b58decode(row.ed), falconHash: hexTo32(row.falconHash) })),
-  );
-  const data = await compileMsigInstruction(keys, {
-    tag: TAG_ENABLE_MULTISIG,
-    signerIndex: 0,
-    id: nonce,
-    body,
-  });
-  const info = await relayerInfo();
-  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
-  const feePayer = b58decode(info.feePayer);
-  const bytes = compileV1({
-    signers: [feePayer],
-    writableUnsigned: [keys.vault, msig],
-    readonlyUnsigned: [system, program],
-    blockhash: b58decode(blockhash.value.blockhash),
-    instructions: [{ program, accounts: [keys.vault, msig, feePayer, system], data }],
-    computeUnitLimit: V1_COMPUTE_UNITS,
-    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
-  });
-  const signature = await relay(bytes, buildHolderProof(keys));
+function toSend(wallet: SharedWallet, prepared: PreparedShared, membership?: SharedMembership): PreparedSharedStep {
   return {
-    preview: {
-      lines: [
-        { label: "Action", value: "Turn this vault into a shared vault" },
-        { label: "Approvals needed", value: String(threshold) },
-        { label: "Members invited", value: String(invites.length) },
-      ],
-      signatures: ["Ed25519", "Falcon-512"],
-      feePayer: "Relayer submits this and may fund the shared vault account",
+    vault: prepared.vault, lines: prepared.lines, signed: prepared.signed, membership,
+    send: async () => {
+      requireShared();
+      const bytes = await withMemberKeys(wallet, prepared.vault, (keys) => prepared.build((message) => signVaultMessage(keys, message)));
+      try {
+        return await relay(bytes, buildHolderProof(wallet.keys));
+      } catch (error) {
+        const raw = error instanceof Error ? error.message : String(error);
+        throw new Error(sharedErrorText(raw) ?? raw);
+      }
     },
-    signature,
   };
 }
 
-export async function prepareSharedProposalStep(
-  keys: VaultKeys,
-  step: { kind: "approve" | "cancel"; proposalId: string },
-): Promise<{ preview: Preview; signature: string }> {
-  const proposalId = BigInt(step.proposalId);
-  const vault = keys.vault;
-  const msig = findMsigPda(vault).address;
-  const msigRaw = await accountBytes(msig);
-  if (!msigRaw) throw new Error("This vault is not shared.");
-  const proposal = findProposalPda(vault, readMsigState(msigRaw).generation, proposalId).address;
-  const propRaw = await accountBytes(proposal);
-  if (!propRaw) throw new Error("Proposal not found.");
-  const prop = readProposal(propRaw);
-  const tag = step.kind === "approve" ? TAG_APPROVE_PROPOSAL : TAG_CANCEL_PROPOSAL;
-  const program = b58decode(SOLANA_PROGRAM_ID);
-  const data = await compileMsigInstruction(keys, {
-    tag,
-    signerIndex: 0,
-    id: proposalId,
-    body: new Uint8Array(),
-    signedHash: proposalActionHash(prop.generation, prop.action),
-  });
-  const info = await relayerInfo();
-  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
-  const feePayer = b58decode(info.feePayer);
-  const accounts = step.kind === "cancel"
-    ? [vault, msig, proposal, feePayer]
-    : [vault, msig, proposal];
-  const bytes = compileV1({
-    signers: [feePayer],
-    writableUnsigned: accounts.filter((key) => key !== program),
-    readonlyUnsigned: [program],
-    blockhash: b58decode(blockhash.value.blockhash),
-    instructions: [{ program, accounts, data }],
-    computeUnitLimit: V1_COMPUTE_UNITS,
-    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
-  });
-  const signature = await relay(bytes, buildHolderProof(keys));
-  return {
-    preview: {
-      lines: [
-        { label: "Action", value: step.kind === "approve" ? "Approve a proposal" : "Cancel a proposal" },
-        { label: "Proposal", value: `#${step.proposalId}` },
-      ],
-      signatures: ["Ed25519", "Falcon-512"],
-      feePayer: "Relayer submits this",
-    },
-    signature,
-  };
+export async function prepareSharedSetup(wallet: SharedWallet, threshold: number, invites: MemberCode[]): Promise<PreparedSharedStep> {
+  requireShared();
+  const { feePayer } = await relayerInfo();
+  return toSend(wallet, await prepareEnableShared(rpc, meOf(wallet.keys), wallet.keys.address, threshold, invites, b58decode(feePayer)));
+}
+
+/** Any member step, on `step.vault` or the wallet's own vault. The member's slot is read from the chain, never assumed. */
+export async function prepareSharedProposalStep(wallet: SharedWallet, step: SharedStep): Promise<PreparedSharedStep> {
+  requireShared();
+  const { feePayer } = await relayerInfo();
+  const vault = step.vault ?? wallet.keys.address;
+  // Joining uses today's keys: they are the ones in the member code.
+  const joined = step.kind === "accept" ? [] : wallet.joined;
+  const scoped = { ...wallet, joined };
+  const prepared = await withMemberKeys(scoped, vault, (keys) => prepareSharedStep(rpc, { ed: keys.signPublic.slice(), falcon: keys.falconPublic.slice() }, { ...step, vault }, b58decode(feePayer)));
+  return toSend(scoped, prepared, step.kind === "accept"
+    ? { vault: prepared.vault, signerIndex: step.signerIndex, signingIndex: wallet.keys.signingIndex, cluster: getCluster() }
+    : undefined);
+}
+
+/** Waits for the network, so the next read already shows the change. */
+export async function waitForShared(signature: string, tries = 20, pauseMs = 1_500): Promise<void> {
+  for (let i = 0; i < tries; i++) {
+    const found = await rpc<{ value: ({ err: unknown; confirmationStatus?: string } | null)[] }>("getSignatureStatuses", [[signature]]).catch(() => null);
+    const row = found?.value[0];
+    if (row?.err) throw new Error(sharedErrorText(JSON.stringify(row.err)) ?? "The network rejected this. Nothing changed.");
+    if (row?.confirmationStatus === "confirmed" || row?.confirmationStatus === "finalized") return;
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+  throw new Error("The network has not confirmed this yet. Check again in a moment.");
 }

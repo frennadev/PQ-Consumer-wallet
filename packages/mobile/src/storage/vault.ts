@@ -1,5 +1,6 @@
 import { decryptSecret, encryptSecret, secretNeedsUpgrade } from "../crypto/secret";
 import type { Cluster } from "../chain/config";
+import type { SharedMembership } from "../../../extension/src/shared/shared-vault";
 
 export type WalletKind = "vault" | "imported";
 
@@ -13,6 +14,8 @@ export interface WalletRecord {
   recoveryIndex?: number;
   pending?: { role: "rotate" | "recover"; index: number; hash: string };
   derivation?: "phantom" | "solflare" | "aether";
+  /** Vaults other people own that this wallet joined. */
+  sharedVaults?: SharedMembership[];
 }
 
 export interface WalletSecret {
