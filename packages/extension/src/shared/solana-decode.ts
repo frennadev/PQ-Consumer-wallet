@@ -10,7 +10,9 @@ import {
   SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM,
 } from "./solana-net.js";
 import { ED25519_VERIFIER_ID, MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
-import { FALCON_WIRE, b58encode, describeAction } from "./solana-vault.js";
+import {
+  FALCON_SIG, FALCON_WIRE, MLDSA_PK_LEN, MLDSA_SIG_LEN, b58encode, describeAction,
+} from "./solana-vault.js";
 import { parseDappTransaction, type ParsedIx, type ParsedTx } from "./solana-dapp.js";
 import { formatToken } from "./solana-ux.js";
 
@@ -328,19 +330,24 @@ function decodeVaultCpi(action: Uint8Array): { title: string; detail: string; co
   };
 }
 
+const FALCON_SPEND_HEADER = 1 + 8 + 8 + 64 + FALCON_SIG; // 747
+const MLDSA_SPEND_HEADER = 1 + 8 + 8 + 64 + MLDSA_SIG_LEN; // 2501
+
 function vaultHeaderLen(tag: number, data: Uint8Array): number | null {
-  // Falcon execute-family header: tag + nonce + expiry + ed sig + falcon sig = 747
-  // ML-DSA execute-family header: tag + nonce + expiry + ed sig + mldsa sig = 2501
+  // Falcon execute-family header: tag + nonce + expiry + ed sig + falcon sig
+  // ML-DSA execute-family header: tag + nonce + expiry + ed sig + mldsa sig
   // Init Falcon (tag 0): 1 + 32 + 897 + 8 + 8 + 64 = 1010
   // Init ML-DSA (tag 7): 1 + 32 + 1312 + 8 + 8 + 64 = 1425
+  // Expand ML-DSA (tag 8): exactly [8]
   // Stage (tag 5): 1 + 32 + 897 + 64 = 994
   if (tag === 0) return 1 + 32 + FALCON_WIRE + 8 + 8 + 64;
   if (tag === 5) return 1 + 32 + FALCON_WIRE + 64;
-  if (tag === 7) return 1 + 32 + 1312 + 8 + 8 + 64;
+  if (tag === 7) return 1 + 32 + MLDSA_PK_LEN + 8 + 8 + 64;
+  if (tag === 8) return 1;
   if (tag === 1 || tag === 2 || tag === 3 || tag === 4 || tag === 6) {
-    if (data.length >= 747 && data.length < 2501) return 747;
-    if (data.length >= 2501) return 2501;
-    return 747;
+    if (data.length >= FALCON_SPEND_HEADER && data.length < MLDSA_SPEND_HEADER) return FALCON_SPEND_HEADER;
+    if (data.length >= MLDSA_SPEND_HEADER) return MLDSA_SPEND_HEADER;
+    return FALCON_SPEND_HEADER;
   }
   return null;
 }
@@ -361,7 +368,19 @@ function decodeVault(ix: ParsedIx): DecodedInstruction[] {
     const need = vaultHeaderLen(7, ix.data)!;
     const issue = exactOrTrailing(ix.data, need);
     if (issue) return [bad(program, "Open vault", "This vault open call does not match the known layout.", issue)];
-    return [ok(program, "Open vault", `Open a vault and fund it with ${solAmount(u64(ix.data, 1 + 32 + 1312 + 8))}.`)];
+    const rent = solAmount(u64(ix.data, 1 + 32 + MLDSA_PK_LEN + 8));
+    return [ok(
+      program,
+      "Open vault",
+      `Open an extra-strong vault. You pay about ${rent} SOL of network rent to hold it (refunded if you close the vault later).`,
+    )];
+  }
+  if (tag === 8) {
+    const issue = exactOrTrailing(ix.data, 1);
+    if (issue) {
+      return [bad(program, "Prepare vault", "This vault prepare call does not match the known layout.", issue)];
+    }
+    return [ok(program, "Prepare vault", "Finish setting up the extra-strong vault key. Funds do not move.")];
   }
   if (tag === 5) {
     const need = vaultHeaderLen(5, ix.data)!;

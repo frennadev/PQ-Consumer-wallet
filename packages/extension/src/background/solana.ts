@@ -975,8 +975,10 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     pubkey = keys.publicKey;
     secretWipe = keys.secretKey;
   }
+  const rentSol = `${(Number(lamports) / 1e9).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
   const message = initMessage(program, id.ed.publicKey, pubkey, 0n, lamports);
   const edSig = signEd25519(message, id.ed.secretKey);
+  const edSecret = id.ed.secretKey.slice();
   id.ed.secretKey.fill(0);
   secretWipe?.fill(0);
   const data = concatBytes(Uint8Array.of(pq === "mldsa" ? 7 : 0), id.ed.publicKey, pubkey, u64(0n), u64(lamports), edSig);
@@ -989,27 +991,47 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     lines: [
       { label: "Action", value: "Create the hybrid vault" },
       { label: "Scheme", value: pq === "mldsa" ? "ML-DSA-44" : "Falcon-512" },
-      { label: "Rent", value: `${Number(lamports) / 1e9} SOL, paid by the relayer` },
+      {
+        label: "Rent",
+        value: pq === "mldsa"
+          ? `You pay ${rentSol} of network rent to hold this vault (returned if you close it later). The relayer will not cover it.`
+          : `${rentSol}, paid by the relayer`,
+      },
       { label: "Signatures", value: pq === "mldsa" ? "Ed25519 now. ML-DSA-44 is required on the first spend." : "Ed25519 now. Falcon is required on the first spend." },
     ],
     signatures: ["Ed25519"],
-    feePayer: info ? "Relayer submits this and covers the rent" : "No relayer set, so this cannot be sent",
+    feePayer: !info
+      ? "No relayer set, so this cannot be sent"
+      : pq === "mldsa"
+        ? "Relayer submits this. You pay the vault rent."
+        : "Relayer submits this and covers the rent",
     relayer: info?.url,
   };
   if (!info) {
     preview.simulation = "No relayer set, so this cannot be sent";
+    edSecret.fill(0);
     return { ...preview, holdId: "" };
   }
-  const payerLamports = await lamportsOf(b58decode(info.feePayer)).catch(() => null);
-  if (payerLamports != null && payerLamports < lamports + 10_000n) {
-    preview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
-    preview.feePayer = "Relayer submits this and covers the rent";
-    return { ...preview, holdId: "" };
+  if (pq === "mldsa") {
+    const userLamports = await lamportsOf(id.ed.publicKey).catch(() => null);
+    if (userLamports == null || userLamports < lamports + 5_000n) {
+      preview.simulation = `Simulation: Fund this vault's signing key with at least ${rentSol} first. Extra-strong vault rent is paid by you, not the relayer. Nothing was sent.`;
+      edSecret.fill(0);
+      return { ...preview, holdId: "" };
+    }
+  } else {
+    const payerLamports = await lamportsOf(b58decode(info.feePayer)).catch(() => null);
+    if (payerLamports != null && payerLamports < lamports + 10_000n) {
+      preview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+      edSecret.fill(0);
+      return { ...preview, holdId: "" };
+    }
   }
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
-  const instructions = [{ program, accounts: [feePayer, id.pda.address, system], data }];
+  const rentPayer = pq === "mldsa" ? id.ed.publicKey : feePayer;
+  const instructions = [{ program, accounts: [rentPayer, id.pda.address, system], data }];
   if (pq === "mldsa") {
     // Tag 8 grows the account (+10,240 each) then writes the prepared key (~1.09M CU).
     for (let i = 0; i < 3; i++) {
@@ -1017,21 +1039,31 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     }
   }
   const bytes = compileV1({
-    signers: [feePayer],
-    writableUnsigned: [id.pda.address],
-    readonlyUnsigned: [system, program],
+    signers: pq === "mldsa" ? [feePayer, rentPayer] : [feePayer],
+    writableUnsigned: pq === "mldsa"
+      ? [id.pda.address].filter((key) => !sameBytes(key, rentPayer))
+      : [id.pda.address],
+    readonlyUnsigned: [system, program].filter((key) => !sameBytes(key, feePayer) && !sameBytes(key, rentPayer)),
     blockhash: b58decode(blockhash.value.blockhash),
     instructions,
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: pq === "mldsa" ? 2 * 1024 * 1024 : V1_LOADED_DATA,
   });
+  if (pq === "mldsa") {
+    const sigs = bytes[1]!;
+    const messageLen = bytes.length - sigs * 64;
+    bytes.set(signEd25519(bytes.subarray(0, messageLen), edSecret), messageLen + 64);
+  }
+  edSecret.fill(0);
   const heldPreview = await finishHold(preview, bytes, info);
   if (heldPreview.holdId) return heldPreview;
   const sim = heldPreview.simulation ?? "";
   if (/AccountAlreadyInitialized|already in use/i.test(sim)) {
     heldPreview.simulation = "Simulation: This vault is already on chain. You can use it now.";
   } else if (/Custom"\s*:\s*1\b|custom program error: 0x1\b|insufficient lamports|ResultWithNegativeLamports/i.test(sim)) {
-    heldPreview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+    heldPreview.simulation = pq === "mldsa"
+      ? `Simulation: Not enough SOL on this vault's signing key to pay ${rentSol} of rent. Nothing was sent.`
+      : "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
   } else if (/Custom"\s*:\s*9\b|custom program error: 0x9\b/i.test(sim)) {
     heldPreview.simulation = "Simulation: The vault accounts in this transaction do not match. Nothing was sent. Review it again.";
   } else if (/Custom"\s*:\s*10\b|custom program error: 0xa\b/i.test(sim)) {

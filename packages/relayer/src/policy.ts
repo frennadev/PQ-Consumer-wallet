@@ -28,14 +28,15 @@ export const PURSE_RENT = (128 + 0) * 6960;
 /** Tiny room if the cluster rent moves by a few thousand lamports. Not a fee, and not enough to withdraw. */
 export const INIT_LAMPORT_CUSHION = 100_000;
 /**
- * Absolute create ceiling: the larger vault rent plus the cushion.
- * Falcon creates still cap at Falcon rent. ML-DSA creates use MLDSA rent,
- * and only when this relayer's cluster is Devnet or a local test chain.
- * A mainnet relayer still refuses tag 7.
+ * Absolute create ceiling for Falcon creates the relayer may sponsor.
+ * ML-DSA vault rent (~0.173 SOL) is never sponsored: the user must pay it
+ * so a create flood cannot drain the fee payer. Tag 7 is still refused on
+ * mainnet even when the user pays.
  */
 export const MAX_FALCON_INIT_LAMPORTS = VAULT_RENT + INIT_LAMPORT_CUSHION;
-export const MAX_INIT_LAMPORTS = MLDSA_RENT + INIT_LAMPORT_CUSHION;
-/** Clusters that may sponsor an ML-DSA vault create. Mainnet stays refused. */
+/** @deprecated Prefer MAX_FALCON_INIT_LAMPORTS. Kept for callers that still import the old name. */
+export const MAX_INIT_LAMPORTS = MAX_FALCON_INIT_LAMPORTS;
+/** Clusters that may accept an ML-DSA vault create (user-paid rent). Mainnet stays refused. */
 export function mldsaInitAllowed(cluster: string | undefined): boolean {
   const name = (cluster ?? "mainnet-beta").trim().toLowerCase();
   return name === "devnet" || name === "localnet" || name === "localhost" || name === "testnet";
@@ -281,6 +282,16 @@ async function inspectV1(
   }
   if (parsed.numRequiredSignatures === 2) {
     if (parsed.instructions.some((ix) => ix.programId.equals(programId))) {
+      // User-paid ML-DSA create: fee payer + rent payer. Tag 7/8 only; rent is not sponsored.
+      if (parsed.instructions.every((ix) => {
+        if (!ix.programId.equals(programId)) return false;
+        const tag = ix.data[0];
+        return tag === 7 || tag === 8;
+      })) {
+        const seen = await applyInstructions(parsed.instructions, feePayer, programId, tokenAccounts, true, lamportsOf, cluster);
+        seen.sponsorLamports += parsed.priorityFeeLamports == null ? 0 : Number(parsed.priorityFeeLamports);
+        return seen;
+      }
       if (parsed.instructions.some((ix) => ix.programId.toBase58() === JUPITER_PROGRAM_ID)) {
         return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
       }
@@ -586,26 +597,40 @@ async function applyInstructions(
       continue;
     }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
-    refuseFeePayerSpend(ix, feePayer, programId);
     const tag = ix.data[0];
     if (tag === 7 && !mldsaInitAllowed(cluster)) throw new RelayRefuse("ML-DSA vaults are not available");
+    refuseFeePayerSpend(ix, feePayer, programId);
     if (tag === 0 || tag === 7) {
       const mldsa = tag === 7;
       const lamportAt = mldsa ? 1353 : 938;
       const minLen = mldsa ? 1361 : 946;
       const rent = mldsa ? MLDSA_RENT : VAULT_RENT;
-      const cap = mldsa ? MAX_INIT_LAMPORTS : MAX_FALCON_INIT_LAMPORTS;
+      const cap = mldsa ? MLDSA_RENT + INIT_LAMPORT_CUSHION : MAX_FALCON_INIT_LAMPORTS;
       if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
-      if (!ix.keys[0]?.equals(feePayer)) throw new RelayRefuse("the vault create must be paid by the fee payer");
+      if (mldsa) {
+        // Never sponsor the ~0.173 SOL ML-DSA account. The user (not the fee payer) must fund it.
+        if (ix.keys[0]?.equals(feePayer)) {
+          throw new RelayRefuse("Extra-strong vault rent (~0.173 SOL) must be paid by you. The relayer will not cover it.");
+        }
+        if (!ix.signer[0] || !ix.writable[0]) throw new RelayRefuse("the vault create payer must sign");
+      } else if (!ix.keys[0]?.equals(feePayer)) {
+        throw new RelayRefuse("the vault create must be paid by the fee payer");
+      }
       const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(lamportAt, true));
       if (lamports < rent || lamports > cap) throw new RelayRefuse("init asks for more than vault rent");
       requireVaultCreate(ix, programId);
-      out.initLamports += lamports;
+      if (!mldsa) out.initLamports += lamports;
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
       out.vaults.push(ix.keys[1].toBase58());
     } else if (tag === 6) {
       if (ix.keys.length < 2) throw new RelayRefuse("bad vault close");
-      if (!ix.keys[1].equals(feePayer)) throw new RelayRefuse("vault rent must return to the account that paid it");
+      // Falcon creates are relayer-paid, so rent returns to the fee payer. ML-DSA creates
+      // are user-paid; on-chain rent_payer enforces the refund destination.
+      if (ix.keys[1].equals(feePayer)) {
+        // Falcon-style refund to the sponsor.
+      } else if (ix.writable[1] === false) {
+        throw new RelayRefuse("vault rent refund account must be writable");
+      }
       if (tokenAccounts) {
         const open = await tokenAccounts(ix.keys[0]);
         for (const row of open) {
@@ -647,9 +672,14 @@ const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
  */
 function refuseFeePayerSpend(ix: Ix, feePayer: PublicKey, programId: PublicKey) {
   const tag = ix.data[0];
+  // Never let the fee payer fund ML-DSA rent. Say so before the generic spend refuse.
+  if (tag === 7 && ix.keys[0]?.equals(feePayer)) {
+    throw new RelayRefuse("Extra-strong vault rent (~0.173 SOL) must be paid by you. The relayer will not cover it.");
+  }
   for (let i = 0; i < ix.keys.length; i++) {
     if (!ix.keys[i]?.equals(feePayer)) continue;
-    const createPayer = (tag === 0 || tag === 7) && i === 0;
+    // Only Falcon creates (tag 0) may debit the fee payer for rent. Tag 7 is user-paid.
+    const createPayer = tag === 0 && i === 0;
     const closeRefund = tag === 6 && i === 1;
     if (createPayer || closeRefund) continue;
     if (ix.signer[i] || ix.writable[i]) throw new RelayRefuse("the transaction would spend the relayer's SOL");

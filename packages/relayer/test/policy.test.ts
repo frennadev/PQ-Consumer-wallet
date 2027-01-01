@@ -240,7 +240,7 @@ describe("http", () => {
     server.close();
   });
 
-  it("sponsors a close only when the rent returns to the fee payer and token accounts are empty", async () => {
+  it("sponsors a close when token accounts are empty; ML-DSA may refund the user rent payer", async () => {
     const payer = Keypair.generate();
     const vault = Keypair.generate().publicKey;
     const token = Keypair.generate().publicKey;
@@ -253,7 +253,9 @@ describe("http", () => {
       ],
       data: Buffer.from([6]),
     }));
-    await expect(inspect(bytesOf(close(Keypair.generate().publicKey), payer), payer.publicKey)).rejects.toThrow(/account that paid it/);
+    // User-paid ML-DSA rent may return to a non-fee-payer account; on-chain rent_payer still enforces the destination.
+    const userRefund = await inspect(bytesOf(close(Keypair.generate().publicKey), payer), payer.publicKey);
+    expect(userRefund.vaults).toEqual([vault.toBase58()]);
     const open = [{ address: token, amount: 0n }];
     await expect(inspect(bytesOf(close(payer.publicKey), payer), payer.publicKey, program, undefined, async () => open)).rejects.toThrow(/still open/);
     const withToken = await inspect(
@@ -849,9 +851,9 @@ describe("v1 transactions", () => {
     await expect(inspect(bytesOf(elsewhere, payer), payer.publicKey)).rejects.toThrow(/only the vault program/);
   });
 
-  it("refuses an ML-DSA create on mainnet and sponsors one on Devnet", async () => {
+  it("refuses an ML-DSA create on mainnet and refuses to sponsor its rent on Devnet", async () => {
     const created = signedMldsaInit();
-    const raw = compileV1({
+    const sponsored = compileV1({
       signers: [payer.publicKey.toBytes()],
       writableUnsigned: [created.vault.toBytes()],
       readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes()],
@@ -864,11 +866,32 @@ describe("v1 transactions", () => {
       computeUnitLimit: 200_000,
       loadedAccountsDataSizeLimit: 512 * 1024,
     });
-    await expect(inspect(raw, payer.publicKey)).rejects.toThrow(/not available/);
+    await expect(inspect(sponsored, payer.publicKey)).rejects.toThrow(/not available/);
+    await expect(inspect(sponsored, payer.publicKey, program, undefined, undefined, undefined, undefined, undefined, "devnet"))
+      .rejects.toThrow(/must be paid by you|will not cover/i);
+  });
+
+  it("accepts a user-paid ML-DSA create on Devnet without sponsoring rent", async () => {
+    const created = signedMldsaInit();
+    const user = Keypair.generate();
+    const raw = compileV1({
+      signers: [payer.publicKey.toBytes(), user.publicKey.toBytes()],
+      writableUnsigned: [created.vault.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [{
+        program: program.toBytes(),
+        accounts: [user.publicKey.toBytes(), created.vault.toBytes(), SystemProgram.programId.toBytes()],
+        data: created.data,
+      }],
+      computeUnitLimit: 200_000,
+      loadedAccountsDataSizeLimit: 512 * 1024,
+    });
     const seen = await inspect(raw, payer.publicKey, program, undefined, undefined, undefined, undefined, undefined, "devnet");
-    expect(seen.initLamports).toBe(MLDSA_RENT);
+    expect(seen.initLamports).toBe(0);
     expect(seen.vaults).toEqual([created.vault.toBase58()]);
-    expect(MAX_INIT_LAMPORTS).toBeGreaterThan(MAX_FALCON_INIT_LAMPORTS);
+    expect(MLDSA_RENT).toBe((128 + 24712) * 6960);
+    expect(MAX_INIT_LAMPORTS).toBe(MAX_FALCON_INIT_LAMPORTS);
   });
 });
 
