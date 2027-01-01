@@ -1,9 +1,9 @@
 // Shared vaults on the phone. The rules and transactions are the extension's own engine; this
 // adds the phone's keys, its relayer, and the list of vaults a wallet joined.
-import { b58decode, b58encode, bytesToHex, encodeMemberCode, pendingHash, type MemberCode } from "../../../extension/src/shared/solana-vault";
+import { b58decode, b58encode, bytesToHex, encodeMemberCode, findVaultPda, mldsaPendingHash, pendingHash, schemeOfVault, type MemberCode } from "../../../extension/src/shared/solana-vault";
 import { sharedVaultUiAllowed } from "../../../extension/src/shared/solana-net";
 import {
-  prepareEnableShared, prepareSharedStep, readSharedVault, sharedErrorText,
+  prepareEnableShared, prepareSharedStep, readSharedVault, sharedErrorText, sharedMemberId,
   type PreparedShared, type SharedMe, type SharedMembership, type SharedStep, type SharedVaultView,
 } from "../../../extension/src/shared/shared-vault";
 import { seedFromMnemonic, signVaultMessage, vaultKeysFromSeed, wipeKeys, type VaultKeys } from "../crypto/keys";
@@ -37,7 +37,13 @@ function requireShared() {
   if (!sharedVaultUiAllowed(getCluster())) throw new Error("Shared vaults only work on the Solana test network for now.");
 }
 
-const meOf = (keys: VaultKeys): SharedMe => ({ ed: keys.signPublic, falcon: keys.falconPublic });
+const meOf = (keys: VaultKeys): SharedMe => ({ ed: keys.signPublic, falcon: keys.falconPublic, mldsa: keys.mldsaPublic });
+
+async function schemeOfAddress(address: string): Promise<"falcon" | "mldsa"> {
+  const info = await rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [address, { encoding: "base64" }]).catch(() => ({ value: null }));
+  const raw = info.value?.data?.[0] ? Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0)) : null;
+  return schemeOfVault(raw);
+}
 
 export const joinedHere = (joined: SharedMembership[] | undefined): SharedMembership[] => (joined ?? []).filter((row) => row.cluster === getCluster());
 
@@ -46,7 +52,16 @@ export function withMembership(joined: SharedMembership[] | undefined, row: Shar
 }
 
 /** This wallet's fingerprint, and the line it sends to a vault owner. */
-export function myMemberCode(keys: VaultKeys): MemberCode & { code: string } {
+function schemeOfKeys(keys: VaultKeys): "falcon" | "mldsa" {
+  return b58encode(findVaultPda(keys.edPublic).address) === keys.address ? "falcon" : "mldsa";
+}
+
+export function myMemberCode(keys: VaultKeys, scheme: "falcon" | "mldsa" = schemeOfKeys(keys)): MemberCode & { code: string } {
+  if (scheme === "mldsa") {
+    const hash = bytesToHex(mldsaPendingHash(keys.mldsaPublic));
+    const member = { ed: b58encode(mldsaPendingHash(keys.mldsaPublic)), falconHash: hash, scheme: "mldsa" as const };
+    return { ...member, code: encodeMemberCode(member) };
+  }
   const member = { ed: b58encode(keys.signPublic), falconHash: bytesToHex(pendingHash(keys.signPublic, keys.falconPublic)) };
   return { ...member, code: encodeMemberCode(member) };
 }
@@ -60,14 +75,17 @@ async function withMemberKeys<T>(wallet: SharedWallet, vault: string, use: (keys
   const signingIndex = joinedHere(wallet.joined).find((row) => row.vault === vault)?.signingIndex;
   if (vault === keys.address || signingIndex == null || signingIndex === keys.signingIndex) return use(keys);
   const seed = seedFromMnemonic(await wallet.mnemonic());
-  const older = vaultKeysFromSeed(seed, keys.identityIndex, signingIndex);
+  const older = vaultKeysFromSeed(seed, keys.identityIndex, signingIndex, schemeOfKeys(keys));
   seed.fill(0);
   try { return await use(older); } finally { wipeKeys(older); }
 }
 
 export async function sharedVaultState(wallet: SharedWallet, vault = wallet.keys.address): Promise<SharedVaultView> {
   requireShared();
-  return withMemberKeys(wallet, vault, (keys) => readSharedVault(rpc, vault, keys.signPublic));
+  return withMemberKeys(wallet, vault, async (keys) => {
+    const scheme = await schemeOfAddress(vault);
+    return readSharedVault(rpc, vault, sharedMemberId(meOf(keys), scheme));
+  });
 }
 
 function toSend(wallet: SharedWallet, prepared: PreparedShared, membership?: SharedMembership): PreparedSharedStep {
@@ -75,9 +93,20 @@ function toSend(wallet: SharedWallet, prepared: PreparedShared, membership?: Sha
     vault: prepared.vault, lines: prepared.lines, signed: prepared.signed, membership,
     send: async () => {
       requireShared();
-      const bytes = await withMemberKeys(wallet, prepared.vault, (keys) => prepared.build((message) => signVaultMessage(keys, message)));
+      const scheme = await schemeOfAddress(prepared.vault);
+      const sign = (keys: VaultKeys) => (message: Uint8Array) => signVaultMessage(keys, message, scheme);
+      const bytes = await withMemberKeys(wallet, prepared.vault, (keys) => prepared.build(sign(keys)));
       try {
-        return await relay(bytes, buildHolderProof(wallet.keys));
+        let signature = await relay(bytes, buildHolderProof(wallet.keys));
+        if (prepared.follow) {
+          await waitForShared(signature);
+          const extra = await withMemberKeys(wallet, prepared.vault, (keys) => prepared.follow!(sign(keys)));
+          for (const packet of extra) {
+            signature = await relay(packet, buildHolderProof(wallet.keys));
+            await waitForShared(signature);
+          }
+        }
+        return signature;
       } catch (error) {
         const raw = error instanceof Error ? error.message : String(error);
         throw new Error(sharedErrorText(raw) ?? raw);
@@ -100,7 +129,7 @@ export async function prepareSharedProposalStep(wallet: SharedWallet, step: Shar
   // Joining uses today's keys: they are the ones in the member code.
   const joined = step.kind === "accept" ? [] : wallet.joined;
   const scoped = { ...wallet, joined };
-  const prepared = await withMemberKeys(scoped, vault, (keys) => prepareSharedStep(rpc, { ed: keys.signPublic.slice(), falcon: keys.falconPublic.slice() }, { ...step, vault }, b58decode(feePayer)));
+  const prepared = await withMemberKeys(scoped, vault, (keys) => prepareSharedStep(rpc, meOf(keys), { ...step, vault }, b58decode(feePayer)));
   return toSend(scoped, prepared, step.kind === "accept"
     ? { vault: prepared.vault, signerIndex: step.signerIndex, signingIndex: wallet.keys.signingIndex, cluster: getCluster() }
     : undefined);

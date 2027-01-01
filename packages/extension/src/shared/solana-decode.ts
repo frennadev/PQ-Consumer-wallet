@@ -11,7 +11,7 @@ import {
 } from "./solana-net.js";
 import { ED25519_VERIFIER_ID, MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
 import {
-  FALCON_SIG, FALCON_WIRE, MLDSA_PK_LEN, MLDSA_SIG_LEN, MSIG_HEADER, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL,
+  FALCON_SIG, FALCON_WIRE, MLDSA_PK_LEN, MLDSA_SIG_LEN, MSIG_HEADER, MSIG_HEADER_MLDSA, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL,
   TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
   b58encode, describeAction,
 } from "./solana-vault.js";
@@ -391,6 +391,7 @@ function vaultHeaderLen(tag: number, data: Uint8Array): number | null {
     || tag === TAG_APPROVE_PROPOSAL
     || tag === TAG_CANCEL_PROPOSAL
   ) {
+    if (data.length >= MSIG_HEADER_MLDSA) return MSIG_HEADER_MLDSA;
     return MSIG_HEADER;
   }
   if (tag === TAG_EXECUTE_PROPOSAL) return 1 + 8;
@@ -422,8 +423,9 @@ function decodeSharedVault(ix: ParsedIx, tag: number): DecodedInstruction[] {
     }
     const threshold = body[0] ?? 0;
     const invites = body[1] ?? 0;
-    if (body.length !== 2 + invites * 64 || invites < 1 || invites > 4 || threshold < 1) {
-      return [bad(program, "Turn on shared vault", "This shared vault setup does not match the known layout.", body.length < 2 + invites * 64 ? "partial" : "trailing")];
+    const stride = header === MSIG_HEADER_MLDSA ? 32 : 64;
+    if (body.length !== 2 + invites * stride || invites < 1 || invites > 4 || threshold < 1) {
+      return [bad(program, "Turn on shared vault", "This shared vault setup does not match the known layout.", body.length < 2 + invites * stride ? "partial" : "trailing")];
     }
     return [ok(
       program,
@@ -432,7 +434,8 @@ function decodeSharedVault(ix: ParsedIx, tag: number): DecodedInstruction[] {
     )];
   }
   if (tag === TAG_ACCEPT_INVITE) {
-    const issue = exactOrTrailing(ix.data, header + FALCON_WIRE);
+    const need = header + (header === MSIG_HEADER_MLDSA ? MLDSA_PK_LEN : FALCON_WIRE);
+    const issue = exactOrTrailing(ix.data, need);
     if (issue) return [bad(program, "Join shared vault", "This shared vault invite accept does not match the known layout.", issue)];
     return [ok(program, "Join shared vault", `Member ${signerIndex} joins this shared vault.`)];
   }
