@@ -20,9 +20,14 @@ import {
   configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
+<<<<<<< HEAD
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode,
   schemeOfVault, vaultRentOf,
   PURSE_RENT, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigNextProposal, readNonce, readProposal, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
+=======
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
+  PURSE_RENT, approvedMemberLabels, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigMembers, readMsigNextProposal, readNonce, readProposal, readRecoveryReady, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
+>>>>>>> a125465 (Add shared vault setup wizard and enriched proposal lists)
   spendMessageV2, stageInstruction, stageMessage, type PreviewLine, type ProposalView,
 } from "../shared/solana-vault.js";
 import {
@@ -3380,6 +3385,14 @@ export interface ProposalSummary extends Omit<ProposalView, "id"> {
   id: string;
   address: string;
   lines: PreviewLine[];
+  approvedBy: string[];
+}
+
+export interface SharedVaultState {
+  shared: boolean;
+  proposals: ProposalSummary[];
+  recoveryPending: boolean;
+  recoveryReadySlot: string | null;
 }
 
 async function compileMsigSigned(args: {
@@ -3405,14 +3418,22 @@ async function compileMsigSigned(args: {
   };
 }
 
-export async function listSolanaProposals(accountId: string, index: number): Promise<{ shared: boolean; proposals: ProposalSummary[] }> {
+export async function listSolanaProposals(accountId: string, index: number): Promise<SharedVaultState> {
   const rec = await vaultRecord(accountId, index);
   const id = await pair(rec.identityIndex, rec.signingIndex);
   const raw = await accountData(id.pda.address);
-  if (!raw || readMode(raw) !== MODE_MULTISIG) return { shared: false, proposals: [] };
+  const ready = raw ? readRecoveryReady(raw) : 0n;
+  const recovery = {
+    recoveryPending: ready !== 0n,
+    recoveryReadySlot: ready === 0n ? null : ready.toString(),
+  };
+  if (!raw || readMode(raw) !== MODE_MULTISIG) {
+    return { shared: false, proposals: [], ...recovery };
+  }
   const msig = findMsigPda(id.pda.address).address;
   const msigRaw = await accountData(msig);
-  if (!msigRaw) return { shared: true, proposals: [] };
+  if (!msigRaw) return { shared: true, proposals: [], ...recovery };
+  const members = readMsigMembers(msigRaw);
   const next = readMsigNextProposal(msigRaw);
   const proposals: ProposalSummary[] = [];
   for (let pid = 0n; pid < next; pid++) {
@@ -3421,9 +3442,21 @@ export async function listSolanaProposals(accountId: string, index: number): Pro
     if (!propRaw) continue;
     const view = readProposal(propRaw);
     if (view.status !== PROP_ACTIVE) continue;
-    proposals.push({ ...view, id: pid.toString(), address: b58encode(addr), lines: [{ label: "Proposal", value: `#${pid}` }, ...describeAction(view.action)] });
+    const approvedBy = approvedMemberLabels(view.approvalMask, members);
+    proposals.push({
+      ...view,
+      id: pid.toString(),
+      address: b58encode(addr),
+      approvedBy,
+      lines: [
+        { label: "Proposal", value: `#${pid}` },
+        { label: "Approvals", value: `${approvedBy.length} of ${view.threshold}` },
+        { label: "Approved by", value: approvedBy.length ? approvedBy.join(", ") : "Nobody yet" },
+        ...describeAction(view.action),
+      ],
+    });
   }
-  return { shared: true, proposals };
+  return { shared: true, proposals, ...recovery };
 }
 
 export async function falconInviteHash(index: number): Promise<string> {

@@ -58,6 +58,11 @@ export const MSIG_HEADER = 1 + 1 + 8 + 8 + 64 + FALCON_SIG;
 export const MSIG_LEN = 56 + 5 * (32 + 1 + 7 + 1024);
 export const MAX_PROP_ACTION = 1200;
 export const PROP_LEN = 66 + MAX_PROP_ACTION;
+export const OFF_MSIG_RENT_PAYER = 56;
+export const OFF_MSIG_SLOTS = 88;
+export const MSIG_SLOT_LEN = 32 + 1 + 7 + 1024;
+/** Vault recovery ready slot. Zero means no pending recovery. */
+export const OFF_READY = 1116;
 
 export const SLOT_EMPTY = 0;
 export const SLOT_INVITED = 1;
@@ -381,6 +386,44 @@ export function readProposal(data: Uint8Array): ProposalView {
     expiry: view.getBigUint64(OFF_PROP_EXPIRY, true),
     action: data.subarray(OFF_PROP_ACTION, OFF_PROP_ACTION + actionLen),
   };
+}
+
+/** Recovery ready-slot. `0n` means nothing is pending. */
+export function readRecoveryReady(data: Uint8Array): bigint {
+  if (data.length < OFF_READY + 8) return 0n;
+  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(OFF_READY, true);
+}
+
+export interface MsigMemberView {
+  index: number;
+  ed: Uint8Array;
+  state: number;
+}
+
+/** Active and invited members from a MultisigConfig account. */
+export function readMsigMembers(data: Uint8Array): MsigMemberView[] {
+  if (data.length < MSIG_LEN) throw new Error("not a multisig account");
+  const head = new TextDecoder().decode(data.subarray(0, MSIG_DISC.length));
+  if (head !== MSIG_DISC) throw new Error("not a multisig account");
+  const out: MsigMemberView[] = [];
+  for (let i = 0; i < 5; i++) {
+    const at = OFF_MSIG_SLOTS + i * MSIG_SLOT_LEN;
+    const state = data[at + 32] ?? SLOT_EMPTY;
+    if (state === SLOT_EMPTY) continue;
+    out.push({ index: i, ed: data.subarray(at, at + 32), state });
+  }
+  return out;
+}
+
+/** Plain-language labels for bits set in a proposal approval mask. */
+export function approvedMemberLabels(mask: number, members: MsigMemberView[]): string[] {
+  const labels: string[] = [];
+  for (const member of members) {
+    if ((mask & (1 << member.index)) === 0) continue;
+    const ed = b58encode(member.ed);
+    labels.push(`Member ${member.index} (${ed.slice(0, 4)}…${ed.slice(-4)})`);
+  }
+  return labels;
 }
 
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";

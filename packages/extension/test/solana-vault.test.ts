@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils";
 import { SOLANA_SPEND } from "../src/shared/signing-policy.js";
 import { SOLANA_PROGRAM_ID, DEFAULT_SOLANA_CLUSTER, solanaClusterOf } from "../src/shared/solana-net.js";
-import { associatedTokenAddress, b58decode, b58encode, cpiAction, cpiBinding, enableMultisigBody, expiryFor, findMsigPda, findProposalPda, findVaultPda, isVaultDomain, ixBinding, MSIG_DOMAIN, msigMessage, pendingHash, proposalActionHash, SIGN_DOMAIN, SIGN_DOMAIN_V2, solTransferAction, spendMessage, spendMessageV2 } from "../src/shared/solana-vault.js";
+import { associatedTokenAddress, approvedMemberLabels, b58decode, b58encode, cpiAction, cpiBinding, enableMultisigBody, expiryFor, findMsigPda, findProposalPda, findVaultPda, isVaultDomain, ixBinding, MSIG_DISC, MSIG_LEN, MSIG_DOMAIN, OFF_MSIG_SLOTS, OFF_READY, readMsigMembers, readRecoveryReady, SLOT_ACTIVE, VAULT_LEN, msigMessage, pendingHash, proposalActionHash, SIGN_DOMAIN, SIGN_DOMAIN_V2, solTransferAction, spendMessage, spendMessageV2 } from "../src/shared/solana-vault.js";
 
 describe("Solana vault codec", () => {
   it("derives the frozen program address for a fixed identity", () => {
@@ -92,6 +92,23 @@ describe("Solana vault codec", () => {
     const approve = msigMessage(program, cluster, vault, 11, 1, 0n, expiryFor(21n), proposalActionHash(action), true);
     expect(approve.length).toBeGreaterThan(32);
     expect(isVaultDomain(approve)).toBe(true);
+  });
+
+  it("reads recovery ready and maps approval bits to member labels", () => {
+    const vault = new Uint8Array(VAULT_LEN);
+    new DataView(vault.buffer).setBigUint64(OFF_READY, 42_000n, true);
+    expect(readRecoveryReady(vault)).toBe(42_000n);
+    expect(readRecoveryReady(new Uint8Array(100))).toBe(0n);
+
+    const msig = new Uint8Array(MSIG_LEN);
+    msig.set(new TextEncoder().encode(MSIG_DISC), 0);
+    const ed = new Uint8Array(32).fill(7);
+    msig.set(ed, OFF_MSIG_SLOTS);
+    msig[OFF_MSIG_SLOTS + 32] = SLOT_ACTIVE;
+    const members = readMsigMembers(msig);
+    expect(members).toHaveLength(1);
+    expect(approvedMemberLabels(1, members)[0]).toContain("Member 0");
+    expect(approvedMemberLabels(0, members)).toEqual([]);
   });
 
   it("defaults to Solana mainnet and keeps the program id", () => {

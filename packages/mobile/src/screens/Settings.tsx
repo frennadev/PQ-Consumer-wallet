@@ -1,8 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { View } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import { armRecovery, closeVault, nextKeyIndex, recoveryStep, rotateVaultKeys, stageVaultKey } from "../chain/vault-admin";
-import { falconInviteFingerprint, listSharedProposals } from "../chain/shared-vault";
+import {
+  enableSharedVault,
+  falconInviteFingerprint,
+  listSharedProposals,
+  prepareSharedProposalStep,
+  type SharedVaultSnapshot,
+} from "../chain/shared-vault";
 import { NETWORKS, infoOf, listOut } from "../chain/networks";
 import { COPY } from "../copy";
 import { LOCK_CHOICES, minutesLabel } from "../lock";
@@ -145,25 +151,149 @@ function Rename({ onDone }: { onDone: () => void }) {
 
 const DELAYS = [{ slots: 150, label: "1 minute" }, { slots: 9_000, label: "1 hour" }, { slots: 216_000, label: "1 day" }];
 
-function SharedVaultNote() {
+type InviteRow = { key: number; ed: string; hash: string };
+
+function SharedVaultPanel({ busy, setBusy, setError, toast }: {
+  busy: string;
+  setBusy: (v: string) => void;
+  setError: (v: string) => void;
+  toast: (msg: string) => void;
+}) {
   const session = useSession();
-  const [hash, setHash] = useState("");
-  const [open, setOpen] = useState(0);
+  const [state, setState] = useState<SharedVaultSnapshot | null>(null);
+  const [wizard, setWizard] = useState<0 | 1 | 2 | 3>(0);
+  const [rows, setRows] = useState<InviteRow[]>([{ key: 1, ed: "", hash: "" }]);
+  const [threshold, setThreshold] = useState("2");
+  const [myHash, setMyHash] = useState("");
+  const nextKey = () => rows.reduce((n, r) => Math.max(n, r.key), 0) + 1;
+  const refresh = () => {
+    const keys = session.vaultKeys();
+    if (!keys) return;
+    void listSharedProposals(keys).then(setState).catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  };
+  const validInvites = () => rows.filter((r) => r.ed.trim() && r.hash.trim().length === 64);
+  const memberCount = () => 1 + validInvites().length;
+  const runShared = (tag: string, said: string, fn: () => Promise<void>) => {
+    setBusy(tag);
+    setError("");
+    void fn()
+      .then(() => { toast(said); refresh(); })
+      .catch((err) => { haptic.reject(); setError(err instanceof Error ? err.message : String(err)); })
+      .finally(() => setBusy(""));
+  };
+  const off = (tag: string) => !!busy && busy !== tag;
+  useEffect(() => { refresh(); }, [session.wallet?.id]);
+
   return (
-    <>
-      <Button kind="secondary" label="Show my invite fingerprint" onPress={() => {
-        const keys = session.vaultKeys();
-        if (!keys) return;
-        void falconInviteFingerprint(keys).then(setHash);
-      }} />
-      {hash ? <T v="caption">{COPY.sharedVaultInviteHash}: {hash}</T> : null}
-      <Button kind="ghost" label="Refresh pending proposals" onPress={() => {
-        const keys = session.vaultKeys();
-        if (!keys) return;
-        void listSharedProposals(keys).then((s) => setOpen(s.proposals.length));
-      }} />
-      {open > 0 ? <T v="body">{open} open proposal{open === 1 ? "" : "s"}</T> : null}
-    </>
+  <>
+    {state?.recoveryPending ? (
+      <Notice>{COPY.sharedVaultRecoveryWarning}{state.recoveryReadySlot ? ` (slot ${state.recoveryReadySlot})` : ""}</Notice>
+    ) : null}
+    {!state?.shared && (wizard === 0 ? (
+      <Button kind="secondary" label={COPY.sharedVaultSetup} disabled={!!busy} onPress={() => setWizard(1)} />
+    ) : wizard === 1 ? (
+      <>
+        <T v="body">{COPY.sharedVaultMembersLede}</T>
+        {rows.map((row, i) => (
+          <View key={row.key} style={{ gap: 10, marginTop: 8 }}>
+            <T v="label">{COPY.sharedVaultMemberLabel} {i + 1}</T>
+            <Field label={COPY.sharedVaultEdLabel} value={row.ed} onChangeText={(ed) => setRows((all) => all.map((r) => r.key === row.key ? { ...r, ed } : r))} autoCapitalize="none" autoCorrect={false} />
+            <Field label={COPY.sharedVaultHashLabel} value={row.hash} onChangeText={(hash) => setRows((all) => all.map((r) => r.key === row.key ? { ...r, hash } : r))} autoCapitalize="none" autoCorrect={false} mono />
+            {rows.length > 1 ? <Button kind="ghost" label={COPY.sharedVaultRemoveMember} disabled={!!busy} onPress={() => setRows((all) => all.filter((r) => r.key !== row.key))} /> : null}
+          </View>
+        ))}
+        {rows.length < 4 ? <Button kind="ghost" label={COPY.sharedVaultAddMember} disabled={!!busy} onPress={() => setRows((all) => [...all, { key: nextKey(), ed: "", hash: "" }])} /> : null}
+        <Button kind="ghost" label={COPY.sharedVaultUseMyFingerprint} disabled={!!busy} onPress={() => {
+          const keys = session.vaultKeys();
+          if (!keys) return;
+          void falconInviteFingerprint(keys).then((hash) => {
+            setMyHash(hash);
+            setRows((all) => all.map((r, i) => i === 0 ? { ...r, hash } : r));
+          }).catch((err) => setError(err instanceof Error ? err.message : String(err)));
+        }} />
+        {myHash ? <T v="caption">{COPY.sharedVaultInviteHash}: {myHash}</T> : null}
+        <Button label="Next" disabled={!!busy} onPress={() => {
+          const filled = rows.filter((r) => r.ed.trim() || r.hash.trim());
+          for (const row of filled) {
+            if (!row.ed.trim() || row.hash.trim().length !== 64) {
+              setError("Each member needs an address and a 64-character fingerprint.");
+              return;
+            }
+          }
+          setError("");
+          const count = 1 + filled.filter((r) => r.ed.trim()).length;
+          setThreshold(String(Math.min(Math.max(1, Number(threshold) || 2), count)));
+          setWizard(2);
+        }} />
+        <Button kind="ghost" label={COPY.cancel} disabled={!!busy} onPress={() => setWizard(0)} />
+      </>
+    ) : wizard === 2 ? (
+      <>
+        <T v="body">{COPY.sharedVaultThresholdLede}</T>
+        <Field label={COPY.sharedVaultThresholdTitle} value={threshold} onChangeText={setThreshold} inputMode="numeric" keyboardType="number-pad" />
+        <T v="caption">Between 1 and {memberCount()}.</T>
+        <Button label="Next" disabled={!!busy} onPress={() => {
+          const thr = Number(threshold);
+          const max = memberCount();
+          if (!Number.isFinite(thr) || thr < 1 || thr > max) {
+            setError(`Pick a number from 1 to ${max}.`);
+            return;
+          }
+          setWizard(3);
+        }} />
+        <Button kind="ghost" label="Back" disabled={!!busy} onPress={() => setWizard(1)} />
+      </>
+    ) : (
+      <>
+        <T v="body">{COPY.sharedVaultReviewLede}</T>
+        <T v="caption">{COPY.sharedVaultReviewOwner}</T>
+        {validInvites().map((row, i) => <T key={row.key} v="caption">{COPY.sharedVaultMemberLabel} {i + 1}: {row.ed.trim()}</T>)}
+        <T v="caption">{COPY.sharedVaultReviewThreshold}: {threshold} of {memberCount()}</T>
+        <T v="caption">{COPY.sharedVaultReviewNote}</T>
+        <SlideToSign
+          label={COPY.sharedVaultCreate}
+          busyLabel="Creating"
+          busy={busy === "shared-create"}
+          onSign={() => {
+            const keys = session.vaultKeys();
+            if (!keys) { setError("Unlock the wallet first."); return Promise.resolve(false); }
+            return new Promise<boolean>((resolve) => {
+              setBusy("shared-create");
+              setError("");
+              void enableSharedVault(keys, Number(threshold), validInvites().map((r) => ({ ed: r.ed.trim(), falconHash: r.hash.trim() })))
+                .then(() => { toast("Shared vault created"); setWizard(0); refresh(); resolve(true); })
+                .catch((err) => { haptic.reject(); setError(err instanceof Error ? err.message : String(err)); resolve(false); })
+                .finally(() => setBusy(""));
+            });
+          }}
+        />
+        <Button kind="ghost" label="Back" disabled={!!busy} onPress={() => setWizard(2)} />
+      </>
+    ))}
+    <Button kind="ghost" label={COPY.sharedVaultRefresh} disabled={!!busy} onPress={refresh} />
+    {state ? (
+      <>
+        <T v="label">{COPY.sharedVaultProposalsTitle}</T>
+        {state.proposals.length === 0 ? <T v="body">{COPY.sharedVaultNoProposals}</T> : state.proposals.map((p) => (
+          <View key={p.id} style={{ gap: 8, marginTop: 6 }}>
+            {p.lines.map((line) => <T key={line.label} v="caption">{line.label}: {line.value}</T>)}
+            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+              <Button kind="secondary" label={COPY.sharedVaultApprove} busy={busy === `approve-${p.id}`} disabled={off(`approve-${p.id}`)} onPress={() => {
+                const keys = session.vaultKeys();
+                if (!keys) return;
+                runShared(`approve-${p.id}`, "Proposal approved", () => prepareSharedProposalStep(keys, { kind: "approve", proposalId: p.id }).then(() => {}));
+              }} />
+              <Button kind="ghost" label={COPY.sharedVaultCancel} busy={busy === `cancel-${p.id}`} disabled={off(`cancel-${p.id}`)} onPress={() => {
+                const keys = session.vaultKeys();
+                if (!keys) return;
+                runShared(`cancel-${p.id}`, "Proposal cancelled", () => prepareSharedProposalStep(keys, { kind: "cancel", proposalId: p.id }).then(() => {}));
+              }} />
+            </View>
+          </View>
+        ))}
+      </>
+    ) : null}
+  </>
   );
 }
 
@@ -221,7 +351,7 @@ function VaultKeys() {
         <View style={{ ...boxed, padding: 20, gap: 14 }}>
           <T v="headline">{COPY.sharedVaultTitle}</T>
           <T v="body">{COPY.sharedVaultLede}</T>
-          <SharedVaultNote />
+          <SharedVaultPanel busy={busy} setBusy={setBusy} setError={setError} toast={toast} />
         </View>
         <View style={{ ...boxed, padding: 20, gap: 14 }}>
           <T v="headline">Backup key</T>
