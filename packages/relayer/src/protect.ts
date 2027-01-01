@@ -177,5 +177,5 @@ export async function inspectProtect(
   if (owner !== programId.toBase58()) throw new RelayRefuse("the protect must pay a vault");
   const priority = parsed.priorityFeeLamports == null ? 0 : Number(parsed.priorityFeeLamports);
   const rentLamports = PROTECT_TX_FEE + atas * PROTECT_ATA_BUDGET + priority;
-  return { vaults: [vault.toBase58()], inits: [], initLamports: 0, protect: { rentLamports }, sponsorLamports: rentLamports };
+  return { vaults: [vault.toBase58()], inits: [], initLamports: 0, proposalCreates: 0, protect: { rentLamports }, sponsorLamports: rentLamports };
 }

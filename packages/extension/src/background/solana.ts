@@ -20,16 +20,10 @@ import {
   configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
-<<<<<<< HEAD
-  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode,
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode,
   schemeOfVault, vaultRentOf,
-  PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
-  spendMessageV2, stageInstruction, stageMessage,
-=======
-  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
   PURSE_RENT, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigNextProposal, readNonce, readProposal, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
   spendMessageV2, stageInstruction, stageMessage, type PreviewLine, type ProposalView,
->>>>>>> c9e9c54 (Wire extension shared-vault RPCs and settings UI)
 } from "../shared/solana-vault.js";
 import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, submitWithFreshSignature, swapActivityText,

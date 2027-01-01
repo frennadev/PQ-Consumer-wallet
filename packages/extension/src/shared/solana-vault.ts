@@ -45,6 +45,39 @@ export const MAX_EXPIRY_SLOTS = 300n;
 export const EXPIRY_MARGIN_SLOTS = 150n;
 export const INIT_DOMAIN = "aetherbase-vault-init-v1";
 export const STAGE_DOMAIN = "aetherbase-vault-stage-v1";
+export const MSIG_DOMAIN = "aetherbase-vault-msig-v1";
+
+export const OFF_MODE = 11;
+export const MODE_SINGLE = 0;
+export const MODE_MULTISIG = 1;
+
+export const MSIG_DISC = "AETHRMS1";
+export const PROP_DISC = "AETHRPR1";
+export const MSIG_HEADER = 1 + 1 + 8 + 8 + 64 + FALCON_SIG;
+/** MultisigConfig account size on chain. */
+export const MSIG_LEN = 56 + 5 * (32 + 1 + 7 + 1024);
+export const MAX_PROP_ACTION = 1200;
+export const PROP_LEN = 66 + MAX_PROP_ACTION;
+
+export const SLOT_EMPTY = 0;
+export const SLOT_INVITED = 1;
+export const SLOT_ACTIVE = 2;
+
+export const PROP_ACTIVE = 0;
+export const PROP_EXECUTED = 1;
+export const PROP_CANCELLED = 2;
+
+export const ACTION_SET_THRESHOLD = 9;
+export const ACTION_ADD_SIGNER = 10;
+export const ACTION_REMOVE_SIGNER = 11;
+export const ACTION_SET_INVITE = 12;
+
+export const TAG_ENABLE_MULTISIG = 8;
+export const TAG_ACCEPT_INVITE = 9;
+export const TAG_CREATE_PROPOSAL = 10;
+export const TAG_APPROVE_PROPOSAL = 11;
+export const TAG_EXECUTE_PROPOSAL = 12;
+export const TAG_CANCEL_PROPOSAL = 13;
 export const MAX_CPI_IX = 8;
 export const MAX_CPI_ACCOUNTS = 64;
 /** Rent used by the program: (128 + account size) * 6960 lamports. */
@@ -72,6 +105,8 @@ export function mldsaPreparedReady(data: Uint8Array | null | undefined): boolean
 export function vaultRentOf(data: Uint8Array): number {
   return schemeOfVault(data) === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT;
 }
+export const MSIG_RENT = rentExempt(MSIG_LEN);
+export const PROP_RENT = rentExempt(PROP_LEN);
 
 const OFF_NONCE = 12;
 const OFF_BUMP = 10;
@@ -189,6 +224,163 @@ export function splitSolSend(lamports: bigint, vaultFree: bigint, purseFree: big
 export function findVaultPda(identity: Uint8Array, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
   if (identity.length !== 32) throw new Error("vault identity must be 32 bytes");
   return findProgramAddress([text("vault"), identity], programId);
+}
+
+export function findMsigPda(vault: Uint8Array, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
+  if (vault.length !== 32) throw new Error("vault address must be 32 bytes");
+  return findProgramAddress([text("msig"), vault], programId);
+}
+
+export function findProposalPda(vault: Uint8Array, proposalId: bigint, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
+  if (vault.length !== 32) throw new Error("vault address must be 32 bytes");
+  const id = u64(proposalId);
+  return findProgramAddress([text("proposal"), vault, id], programId);
+}
+
+export function readMode(data: Uint8Array): number {
+  if (data.length < VAULT_LEN || data[0] !== 0x41) return MODE_SINGLE;
+  return data[OFF_MODE] ?? MODE_SINGLE;
+}
+
+/** Shared-vault digest: program || cluster || vault || tag || signer || id || expiry || sha256(body). */
+export function msigDigest(
+  programId: Uint8Array,
+  cluster: Uint8Array,
+  vault: Uint8Array,
+  tag: number,
+  signerIndex: number,
+  id: bigint,
+  expiry: bigint,
+  body: Uint8Array,
+  /** When true, `body` is already the sha256 bound into the digest (approvals and cancel). */
+  bodyIsHash = false,
+): Uint8Array {
+  if (programId.length !== 32 || cluster.length !== 32 || vault.length !== 32) throw new Error("bad multisig digest");
+  const bodyHash = bodyIsHash ? body : sha256(body);
+  if (bodyIsHash && bodyHash.length !== 32) throw new Error("bad multisig digest");
+  return sha256(concat(programId, cluster, vault, u8(tag), u8(signerIndex), u64(id), u64(expiry), bodyHash));
+}
+
+export function msigMessage(
+  programId: Uint8Array,
+  cluster: Uint8Array,
+  vault: Uint8Array,
+  tag: number,
+  signerIndex: number,
+  id: bigint,
+  expiry: bigint,
+  body: Uint8Array,
+  bodyIsHash = false,
+): Uint8Array {
+  return concat(text(MSIG_DOMAIN), msigDigest(programId, cluster, vault, tag, signerIndex, id, expiry, body, bodyIsHash));
+}
+
+export function proposalActionHash(action: Uint8Array): Uint8Array {
+  return sha256(action);
+}
+
+export interface MsigInvite { ed: Uint8Array; falconHash: Uint8Array }
+
+/** Tag 8 body: threshold | n_invites | (ed[32] || hash[32])×n. */
+export function enableMultisigBody(threshold: number, invites: MsigInvite[]): Uint8Array {
+  if (threshold < 1 || invites.length < 1 || invites.length > 4) throw new Error("bad shared vault setup");
+  const parts = [u8(threshold), u8(invites.length)];
+  for (const row of invites) {
+    if (row.ed.length !== 32 || row.falconHash.length !== 32) throw new Error("bad invite");
+    parts.push(row.ed, row.falconHash);
+  }
+  return concat(...parts);
+}
+
+/** Pack a hybrid-signed multisig instruction (tags 8–11, 13). */
+export function multisigInstruction(
+  tag: number,
+  signerIndex: number,
+  id: bigint,
+  expiry: bigint,
+  edSig: Uint8Array,
+  falconSig: Uint8Array,
+  body: Uint8Array = new Uint8Array(),
+): Uint8Array {
+  if (edSig.length !== 64 || falconSig.length !== FALCON_SIG) throw new Error("bad multisig signatures");
+  return concat(u8(tag), u8(signerIndex), u64(id), u64(expiry), edSig, falconSig, body);
+}
+
+/** Tag 12: proposal id only. */
+export function executeProposalData(proposalId: bigint): Uint8Array {
+  return concat(u8(TAG_EXECUTE_PROPOSAL), u64(proposalId));
+}
+
+/** Tag 13 while expired: proposal id. Active cancel uses a full multisig header. */
+export function cancelProposalData(proposalId: bigint, signed?: {
+  signerIndex: number;
+  expiry: bigint;
+  edSig: Uint8Array;
+  falconSig: Uint8Array;
+}): Uint8Array {
+  if (!signed) return concat(u8(TAG_CANCEL_PROPOSAL), u64(proposalId));
+  return multisigInstruction(TAG_CANCEL_PROPOSAL, signed.signerIndex, proposalId, signed.expiry, signed.edSig, signed.falconSig);
+}
+
+export function setThresholdAction(threshold: number): Uint8Array {
+  if (threshold < 1 || threshold > 255) throw new Error("bad threshold");
+  return Uint8Array.of(ACTION_SET_THRESHOLD, threshold);
+}
+
+export function addSignerAction(ed: Uint8Array, falconWire: Uint8Array): Uint8Array {
+  if (ed.length !== 32 || falconWire.length !== FALCON_WIRE) throw new Error("bad signer");
+  return concat(u8(ACTION_ADD_SIGNER), ed, falconWire);
+}
+
+export function removeSignerAction(ed: Uint8Array): Uint8Array {
+  if (ed.length !== 32) throw new Error("bad signer");
+  return concat(u8(ACTION_REMOVE_SIGNER), ed);
+}
+
+export function setInviteAction(ed: Uint8Array, falconHash: Uint8Array): Uint8Array {
+  if (ed.length !== 32 || falconHash.length !== 32) throw new Error("bad invite");
+  return concat(u8(ACTION_SET_INVITE), ed, falconHash);
+}
+
+const OFF_MSIG_NEXT = 48;
+const OFF_PROP_STATUS = 10;
+const OFF_PROP_THRESHOLD = 11;
+const OFF_PROP_MASK = 12;
+const OFF_PROP_ID = 16;
+const OFF_PROP_EXPIRY = 24;
+const OFF_PROP_ACTION_LEN = 64;
+const OFF_PROP_ACTION = 66;
+
+export interface ProposalView {
+  id: bigint;
+  status: number;
+  threshold: number;
+  approvalMask: number;
+  expiry: bigint;
+  action: Uint8Array;
+}
+
+export function readMsigNextProposal(data: Uint8Array): bigint {
+  if (data.length < MSIG_LEN) throw new Error("not a multisig account");
+  const head = new TextDecoder().decode(data.subarray(0, MSIG_DISC.length));
+  if (head !== MSIG_DISC) throw new Error("not a multisig account");
+  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(OFF_MSIG_NEXT, true);
+}
+
+export function readProposal(data: Uint8Array): ProposalView {
+  if (data.length < OFF_PROP_ACTION) throw new Error("not a proposal account");
+  const head = new TextDecoder().decode(data.subarray(0, PROP_DISC.length));
+  if (head !== PROP_DISC) throw new Error("not a proposal account");
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const actionLen = view.getUint16(OFF_PROP_ACTION_LEN, true);
+  return {
+    id: view.getBigUint64(OFF_PROP_ID, true),
+    status: data[OFF_PROP_STATUS] ?? 0,
+    threshold: data[OFF_PROP_THRESHOLD] ?? 0,
+    approvalMask: data[OFF_PROP_MASK] ?? 0,
+    expiry: view.getBigUint64(OFF_PROP_EXPIRY, true),
+    action: data.subarray(OFF_PROP_ACTION, OFF_PROP_ACTION + actionLen),
+  };
 }
 
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -364,7 +556,7 @@ export function splTransferAction(program: Uint8Array, source: Uint8Array, dest:
 /** True when a dapp asked us to sign the vault domain itself. That would be a spend. */
 export function isVaultDomain(message: Uint8Array): boolean {
   const head = new TextDecoder().decode(message.subarray(0, Math.min(message.length, 32)));
-  return head.startsWith(SIGN_DOMAIN_V2) || head.startsWith(SIGN_DOMAIN) || head.startsWith(INIT_DOMAIN) || head.startsWith(STAGE_DOMAIN);
+  return head.startsWith(SIGN_DOMAIN_V2) || head.startsWith(SIGN_DOMAIN) || head.startsWith(INIT_DOMAIN) || head.startsWith(STAGE_DOMAIN) || head.startsWith(MSIG_DOMAIN);
 }
 
 export interface PreviewLine { label: string; value: string }
@@ -399,5 +591,17 @@ export function describeAction(action: Uint8Array): PreviewLine[] {
   if (kind === 5) return [{ label: "Action", value: "Cancel recovery" }];
   if (kind === 7) return [{ label: "Action", value: "Finish recovery" }];
   if (kind === 8) return [{ label: "Action", value: "Close the vault and return its rent" }];
+  if (kind === ACTION_SET_THRESHOLD && action.length === 2) {
+    return [{ label: "Action", value: "Change how many members must approve" }, { label: "Approvals needed", value: String(action[1]) }];
+  }
+  if (kind === ACTION_ADD_SIGNER && action.length === 1 + 32 + FALCON_WIRE) {
+    return [{ label: "Action", value: "Add a vault member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
+  }
+  if (kind === ACTION_REMOVE_SIGNER && action.length === 33) {
+    return [{ label: "Action", value: "Remove a vault member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
+  }
+  if (kind === ACTION_SET_INVITE && action.length === 65) {
+    return [{ label: "Action", value: "Invite a new member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
+  }
   return [{ label: "Action", value: "Vault instruction" }];
 }

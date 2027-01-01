@@ -75,6 +75,7 @@ const limits = new RateLimits(
   Number(process.env.RELAY_HOLDER_GLOBAL_PER_MINUTE || 120),
   Number(process.env.RELAY_SIMULATE_PER_IP_PER_MINUTE || 10),
 );
+limits.configureProposalLimits({ proposalsPerVaultPerHour: Number(process.env.RELAY_PROPOSALS_PER_VAULT_PER_HOUR || 24) });
 
 const sponsorEnv = readSponsorEnv();
 let starknetSponsor: StarknetSponsor | null = null;

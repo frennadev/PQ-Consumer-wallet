@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils";
 import { SOLANA_SPEND } from "../src/shared/signing-policy.js";
 import { SOLANA_PROGRAM_ID, DEFAULT_SOLANA_CLUSTER, solanaClusterOf } from "../src/shared/solana-net.js";
-import { associatedTokenAddress, b58decode, b58encode, cpiAction, cpiBinding, expiryFor, findVaultPda, isVaultDomain, ixBinding, SIGN_DOMAIN, SIGN_DOMAIN_V2, solTransferAction, spendMessage, spendMessageV2 } from "../src/shared/solana-vault.js";
+import { associatedTokenAddress, b58decode, b58encode, cpiAction, cpiBinding, enableMultisigBody, expiryFor, findMsigPda, findProposalPda, findVaultPda, isVaultDomain, ixBinding, MSIG_DOMAIN, msigMessage, pendingHash, proposalActionHash, SIGN_DOMAIN, SIGN_DOMAIN_V2, solTransferAction, spendMessage, spendMessageV2 } from "../src/shared/solana-vault.js";
 
 describe("Solana vault codec", () => {
   it("derives the frozen program address for a fixed identity", () => {
@@ -72,6 +72,26 @@ describe("Solana vault codec", () => {
     const raw = new Uint8Array(32);
     raw[1] = 9;
     expect(Array.from(b58decode(b58encode(raw)))).toEqual(Array.from(raw));
+  });
+
+  it("derives multisig PDAs and binds shared-vault messages", () => {
+    const program = b58decode(SOLANA_PROGRAM_ID);
+    const vault = findVaultPda(new Uint8Array(32).fill(3)).address;
+    const msig = findMsigPda(vault);
+    const prop = findProposalPda(vault, 0n);
+    expect(msig.address.length).toBe(32);
+    expect(prop.address.length).toBe(32);
+    const inviteEd = new Uint8Array(32).fill(5);
+    const wire = new Uint8Array(897).fill(7);
+    const body = enableMultisigBody(2, [{ ed: inviteEd, falconHash: pendingHash(inviteEd, wire) }]);
+    expect(body.length).toBe(2 + 64);
+    const cluster = new Uint8Array(32).fill(9);
+    const msg = msigMessage(program, cluster, vault, 8, 0, 1n, expiryFor(20n), body);
+    expect(new TextDecoder().decode(msg.subarray(0, MSIG_DOMAIN.length))).toBe(MSIG_DOMAIN);
+    const action = solTransferAction(new Uint8Array(32).fill(2), 9n);
+    const approve = msigMessage(program, cluster, vault, 11, 1, 0n, expiryFor(21n), proposalActionHash(action), true);
+    expect(approve.length).toBeGreaterThan(32);
+    expect(isVaultDomain(approve)).toBe(true);
   });
 
   it("defaults to Solana mainnet and keeps the program id", () => {

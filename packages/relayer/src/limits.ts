@@ -28,6 +28,7 @@ export class RateLimits {
   private starknetGlobal: number[] = [];
   private starknetFriSpends: { t: number; fri: string }[] = [];
   private starknetDeployIpDay = new Map<string, { day: string; count: number }>();
+  private proposalVaultHits = new Map<string, number[]>();
 
   constructor(
     private perVaultPerMinute = 6,
@@ -58,6 +59,8 @@ export class RateLimits {
     private starknetGlobalPerMinute = 60,
     private starknetFriPerHour = 50n * 10n ** 18n,
     private starknetDeploysPerIpPerDay = 5,
+    /** New proposals opened for one vault per hour. Accepts and approves use the per-vault relay cap. */
+    private proposalsPerVaultPerHour = 24,
   ) {}
 
   snapshot() {
@@ -86,6 +89,7 @@ export class RateLimits {
       starknetGlobal: this.starknetGlobal,
       starknetFriSpends: this.starknetFriSpends,
       starknetDeployIpDay: [...this.starknetDeployIpDay],
+      proposalVaultHits: [...this.proposalVaultHits],
     };
   }
 
@@ -115,9 +119,14 @@ export class RateLimits {
     this.starknetGlobal = raw.starknetGlobal ?? [];
     this.starknetFriSpends = raw.starknetFriSpends ?? [];
     this.starknetDeployIpDay = new Map(raw.starknetDeployIpDay ?? []);
+    this.proposalVaultHits = new Map(raw.proposalVaultHits ?? []);
   }
 
   /** Override Starknet sponsor budgets after construction (env-driven). */
+  configureProposalLimits(opts: { proposalsPerVaultPerHour?: number }) {
+    if (opts.proposalsPerVaultPerHour != null) this.proposalsPerVaultPerHour = opts.proposalsPerVaultPerHour;
+  }
+
   configureStarknetSponsor(opts: { friPerHour?: bigint; deploysPerIpPerDay?: number; perIpPerMinute?: number; globalPerMinute?: number }) {
     if (opts.friPerHour != null) this.starknetFriPerHour = opts.friPerHour;
     if (opts.deploysPerIpPerDay != null) this.starknetDeploysPerIpPerDay = opts.deploysPerIpPerDay;
@@ -232,8 +241,12 @@ export class RateLimits {
     this.globalHits.push(t);
   }
 
-  admit(ip: string, seen: { vaults: string[]; inits: string[]; initLamports: number; protect?: { rentLamports: number }; sponsorLamports?: number }) {
+  admit(ip: string, seen: { vaults: string[]; inits: string[]; initLamports: number; proposalCreates?: number; protect?: { rentLamports: number }; sponsorLamports?: number }) {
     if (seen.protect) this.hitProtect(ip, seen.vaults[0] ?? "", seen.protect.rentLamports);
+    for (const vault of seen.vaults) {
+      const n = seen.proposalCreates ?? 0;
+      if (n > 0) this.hitProposal(vault, n);
+    }
     this.hitRelay(ip, seen.vaults, seen.inits, seen.initLamports, true);
     const spend = seen.sponsorLamports ?? 0;
     if (spend > 0) this.hitSponsored(spend);
@@ -304,6 +317,17 @@ export class RateLimits {
       this.rpcGlobal.push(t);
     }
     this.ipHits.set(ip, list);
+  }
+
+  /** Tag-10 proposal opens for one vault. */
+  hitProposal(vault: string, count = 1) {
+    if (!vault || count < 1) return;
+    const t = this.now();
+    const list = this.proposalVaultHits.get(vault) ?? [];
+    this.keep(list, t, 3_600_000);
+    if (list.length + count > this.proposalsPerVaultPerHour) throw new RelayRefuse("too many proposals for this vault");
+    for (let i = 0; i < count; i++) list.push(t);
+    this.proposalVaultHits.set(vault, list);
   }
 
   /** Starknet sponsor request: per IP and global per-minute caps. */
