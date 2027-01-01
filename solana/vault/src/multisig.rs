@@ -23,7 +23,8 @@
 //!
 //! - **generation** is the slot at which shared mode was enabled. It is part of
 //!   the proposal PDA seeds, so proposal ids may restart at zero after recovery
-//!   without landing on a leftover account. Finish recovery is refused in the
+//!   without landing on a leftover account. It is also in the hash members sign,
+//!   so their old signatures do not work on a new proposal. Finish recovery is refused in the
 //!   enable slot itself, so two generations of one vault never share a value,
 //!   even if the vault is closed and created again in between.
 //! - **epoch** counts member removals within a generation. Approvals are bits
@@ -189,6 +190,13 @@ fn find_bump_pda(seeds: &[&[u8]], program_id: &[u8; 32]) -> Option<([u8; 32], u8
         }
         bump = bump.checked_sub(1)?;
     }
+}
+
+/// What members sign when they open, approve or cancel a proposal, and what the
+/// proposal stores. Without the generation, signatures from before a recovery could
+/// be sent again after shared mode is re-enabled and rebuild the old proposal.
+pub fn proposal_action_hash(generation: u64, action: &[u8]) -> [u8; 32] {
+    hashv(&[&generation.to_le_bytes(), action])
 }
 
 pub fn msig_digest(
@@ -519,8 +527,9 @@ pub fn create_proposal(
 
     let (proposal_id, threshold, generation, epoch) = {
         let cfg = accounts[1].try_borrow()?;
+        let generation = read_u64(&cfg, OFF_MSIG_GENERATION);
         verify_active_signer(&cfg, signer_index, &ed_sig, pq_sig, |ed, ed_sig, pq, prepared| {
-            let action_hash = hashv(&[action]);
+            let action_hash = proposal_action_hash(generation, action);
             // id in the signed message is the next proposal id
             let next = u64::from_le_bytes(cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].try_into().unwrap());
             let digest = msig_digest(
@@ -543,7 +552,7 @@ pub fn create_proposal(
         (
             next,
             cfg[OFF_MSIG_THRESHOLD],
-            read_u64(&cfg, OFF_MSIG_GENERATION),
+            generation,
             read_u64(&cfg, OFF_MSIG_EPOCH),
         )
     };
@@ -597,7 +606,7 @@ pub fn create_proposal(
         prop[OFF_PROP_PROPOSER] = signer_index;
         prop[OFF_PROP_ID..OFF_PROP_ID + 8].copy_from_slice(&proposal_id.to_le_bytes());
         prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].copy_from_slice(&expiry.to_le_bytes());
-        let action_hash = hashv(&[action]);
+        let action_hash = proposal_action_hash(generation, action);
         prop[OFF_PROP_HASH..OFF_PROP_HASH + 32].copy_from_slice(&action_hash);
         prop[OFF_PROP_RENT_PAYER..OFF_PROP_RENT_PAYER + 32].copy_from_slice(&prop_rent_payer);
         prop[OFF_PROP_ACTION_LEN..OFF_PROP_ACTION_LEN + 2]
@@ -1191,3 +1200,24 @@ pub fn refuse_direct_spend_if_multisig(vault: &AccountView) -> ProgramResult {
     }
 }
 
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn proposal_pda_depends_on_the_generation() {
+        let (vault, _) = crate::find_vault_pda(&crate::ID_BYTES, &[3u8; 32]).unwrap();
+        let (first, _) = find_proposal_pda(&crate::ID_BYTES, &vault, 1, 0).unwrap();
+        let (second, _) = find_proposal_pda(&crate::ID_BYTES, &vault, 2, 0).unwrap();
+        assert_ne!(first, second);
+        // Shared with packages/extension/test/solana-vault.test.ts.
+        assert_eq!(
+            first,
+            [
+                89, 0, 15, 247, 161, 50, 69, 186, 16, 4, 208, 166, 145, 189, 157, 130,
+                242, 152, 128, 124, 140, 14, 185, 98, 51, 133, 154, 48, 210, 83, 221, 58,
+            ]
+        );
+    }
+}

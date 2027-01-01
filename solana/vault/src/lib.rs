@@ -85,7 +85,7 @@ mod multisig;
 pub use multisig::{
     accept_invite, approve_proposal, cancel_proposal, close_msig_for_recovery, clear_mode,
     create_proposal, enable_multisig, execute_proposal, find_msig_pda, find_proposal_pda,
-    msig_digest, refuse_direct_spend_if_multisig, ACTION_ADD_SIGNER, ACTION_REMOVE_SIGNER,
+    msig_digest, proposal_action_hash, refuse_direct_spend_if_multisig, ACTION_ADD_SIGNER, ACTION_REMOVE_SIGNER,
     ACTION_SET_BACKUP, ACTION_SET_INVITE, ACTION_SET_THRESHOLD, E_APPROVED, E_MULTISIG, E_PROPOSAL, E_SIGNER,
     E_THRESHOLD, MAX_INVITES, MAX_PROP_ACTION, MAX_SIGNERS, MODE_MULTISIG, MODE_SINGLE,
     MSIG_DISC, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN, OFF_MODE, OFF_MSIG_EPOCH,

@@ -22,7 +22,7 @@ import {
 import {
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, approvedMemberLabels, b58decode, b58encode,
   schemeOfVault, vaultRentOf,
-  PURSE_RENT, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigMembers, readMsigNextProposal, readNonce, readProposal, readRecoveryReady, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
+  PURSE_RENT, approvalsNeeded, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, proposalIsCurrent, readMode, readMsigMembers, readMsigState, readNonce, readProposal, readRecoveryReady, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
   spendMessageV2, stageInstruction, stageMessage, type PreviewLine, type ProposalView,
 } from "../shared/solana-vault.js";
 import {
@@ -3398,14 +3398,15 @@ async function compileMsigSigned(args: {
   signerIndex: number;
   id: bigint;
   body: Uint8Array;
-  bodyIsHash?: boolean;
+  /** Proposal hash to sign instead of sha256(body). It is not sent. */
+  signedHash?: Uint8Array;
   accounts: Uint8Array[];
 }): Promise<{ data: Uint8Array; expiry: bigint }> {
   const program = b58decode(SOLANA_PROGRAM_ID);
   const clusterId = b58decode(await clusterRpc<string>("getGenesisHash", []));
   const slot = BigInt(await clusterRpc<number>("getSlot", [{ commitment: "confirmed" }]));
   const expiry = expiryFor(slot);
-  const message = msigMessage(program, clusterId, args.vault, args.tag, args.signerIndex, args.id, expiry, args.body, !!args.bodyIsHash);
+  const message = msigMessage(program, clusterId, args.vault, args.tag, args.signerIndex, args.id, expiry, args.signedHash ?? args.body, !!args.signedHash);
   const signed = await signBoth(args.identityIndex, args.signingIndex, message, "falcon");
   return {
     expiry,
@@ -3429,23 +3430,25 @@ export async function listSolanaProposals(accountId: string, index: number): Pro
   const msigRaw = await accountData(msig);
   if (!msigRaw) return { shared: true, proposals: [], ...recovery };
   const members = readMsigMembers(msigRaw);
-  const next = readMsigNextProposal(msigRaw);
+  const state = readMsigState(msigRaw);
   const proposals: ProposalSummary[] = [];
-  for (let pid = 0n; pid < next; pid++) {
-    const addr = findProposalPda(id.pda.address, pid).address;
+  for (let pid = 0n; pid < state.nextProposal; pid++) {
+    const addr = findProposalPda(id.pda.address, state.generation, pid).address;
     const propRaw = await accountData(addr);
     if (!propRaw) continue;
     const view = readProposal(propRaw);
-    if (view.status !== PROP_ACTIVE) continue;
+    if (view.status !== PROP_ACTIVE || !proposalIsCurrent(view, state)) continue;
+    const threshold = approvalsNeeded(view, state);
     const approvedBy = approvedMemberLabels(view.approvalMask, members);
     proposals.push({
       ...view,
+      threshold,
       id: pid.toString(),
       address: b58encode(addr),
       approvedBy,
       lines: [
         { label: "Proposal", value: `#${pid}` },
-        { label: "Approvals", value: `${approvedBy.length} of ${view.threshold}` },
+        { label: "Approvals", value: `${approvedBy.length} of ${threshold}` },
         { label: "Approved by", value: approvedBy.length ? approvedBy.join(", ") : "Nobody yet" },
         ...describeAction(view.action),
       ],
@@ -3515,6 +3518,11 @@ export async function prepareSharedMultisig(
     | { kind: "createSol"; to: string; lamports: bigint }
     | { kind: "executeSol"; proposalId: bigint | string | number; to: string },
 ): Promise<SolanaPreview & { holdId: string }> {
+  const msigState = async () => {
+    const msigRaw = await accountData(msig);
+    if (!msigRaw) throw new Error("shared vault is not configured");
+    return readMsigState(msigRaw);
+  };
   const pid = (value: bigint | string | number) => (typeof value === "bigint" ? value : BigInt(value));
   const rec = await vaultRecord(accountId, index);
   const id = await pair(rec.identityIndex, rec.signingIndex);
@@ -3541,25 +3549,23 @@ export async function prepareSharedMultisig(
     lines = [{ label: "Action", value: "Join the shared vault" }];
   } else if (step.kind === "createSol") {
     const action = solTransferAction(b58decode(step.to), step.lamports);
-    const msigRaw = await accountData(msig);
-    if (!msigRaw) throw new Error("shared vault is not configured");
-    const proposalId = readMsigNextProposal(msigRaw);
-    const proposal = findProposalPda(id.pda.address, proposalId).address;
+    const { nextProposal: proposalId, generation } = await msigState();
+    const proposal = findProposalPda(id.pda.address, generation, proposalId).address;
     const { data: ix } = await compileMsigSigned({
       vault: id.pda.address, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex,
-      tag: TAG_CREATE_PROPOSAL, signerIndex, id: proposalId, body: action, accounts: [],
+      tag: TAG_CREATE_PROPOSAL, signerIndex, id: proposalId, body: action, signedHash: proposalActionHash(generation, action), accounts: [],
     });
     data = ix;
     accounts = [id.pda.address, msig, proposal, feePayer, system];
     lines = [{ label: "Action", value: "Propose sending SOL from the vault" }, ...describeAction(action)];
   } else if (step.kind === "approve" || step.kind === "cancel") {
     const proposalId = pid(step.proposalId);
-    const proposal = findProposalPda(id.pda.address, proposalId).address;
+    const proposal = findProposalPda(id.pda.address, (await msigState()).generation, proposalId).address;
     const prop = readProposal(await accountData(proposal) ?? new Uint8Array());
     const tag = step.kind === "approve" ? TAG_APPROVE_PROPOSAL : TAG_CANCEL_PROPOSAL;
     const { data: ix } = await compileMsigSigned({
       vault: id.pda.address, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex,
-      tag, signerIndex, id: proposalId, body: proposalActionHash(prop.action), bodyIsHash: true, accounts: [],
+      tag, signerIndex, id: proposalId, body: new Uint8Array(), signedHash: proposalActionHash(prop.generation, prop.action), accounts: [],
     });
     data = ix;
     // Cancel closes the proposal and returns rent to the fee payer that funded it.
@@ -3570,7 +3576,7 @@ export async function prepareSharedMultisig(
   } else {
     const proposalId = pid(step.proposalId);
     const dest = b58decode(step.to);
-    const proposal = findProposalPda(id.pda.address, proposalId).address;
+    const proposal = findProposalPda(id.pda.address, (await msigState()).generation, proposalId).address;
     data = executeProposalData(proposalId);
     // Execute ends with msig, proposal, rent_payer so proposal rent returns to the fee payer.
     accounts = [id.pda.address, dest, system, msig, proposal, feePayer];

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use aether_vault::{
     bind_message, find_msig_pda, find_proposal_pda, find_vault_pda, init_digest, msig_digest,
-    pending_hash, spend_digest_v2, stage_digest, ACTION_REMOVE_SIGNER, ACTION_SET_BACKUP, ACTION_SET_INVITE,
+    pending_hash, proposal_action_hash, spend_digest_v2, stage_digest, ACTION_REMOVE_SIGNER, ACTION_SET_BACKUP, ACTION_SET_INVITE,
     ACTION_SET_THRESHOLD, CLUSTER_ID,
     E_APPROVED, E_ED25519, E_EXPIRED, E_MULTISIG, E_PROPOSAL, E_RECOVERY, E_SIGNER, E_THRESHOLD,
     ID_BYTES, INIT_DOMAIN, MAX_EXPIRY_SLOTS, MODE_MULTISIG, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN,
@@ -124,7 +124,7 @@ fn msig_message(
     expiry: u64,
     body: &[u8],
 ) -> Vec<u8> {
-    let body_hash = hashv(&[body]);
+    let body_hash = if tag == TAG_CREATE_PROPOSAL { proposal_action_hash(FIRST_SLOT, body) } else { hashv(&[body]) };
     msig_message_hash(vault, tag, signer_index, id, expiry, &body_hash)
 }
 
@@ -417,7 +417,7 @@ fn multisig_two_of_three_happy_path_and_guards() {
     payer_account = account(&created_prop, &payer).clone();
     let proposal_account = account(&created_prop, &proposal).clone();
 
-    let action_hash = hashv(&[sol_action.as_slice()]);
+    let action_hash = proposal_action_hash(FIRST_SLOT, &sol_action);
     let approve_msg = msig_message_hash(&vault_bytes, TAG_APPROVE_PROPOSAL, 1, 0, expiry, &action_hash);
     let approve_sigs = falcon_sign(&[("approve", 1, &approve_msg)]);
     let approve_ix = msig_ix(
@@ -645,10 +645,7 @@ fn approve_member(
     proposal_id: u64,
     expiry: u64,
 ) -> InstructionResult {
-    let action_hash = {
-        let len = u16::from_le_bytes(proposal_account.data[96..98].try_into().unwrap()) as usize;
-        hashv(&[&proposal_account.data[98..98 + len]])
-    };
+    let action_hash = proposal_account.data[32..64].try_into().unwrap();
     let msg = msig_message_hash(vault_bytes, TAG_APPROVE_PROPOSAL, signer_index, proposal_id, expiry, &action_hash);
     let fid = match signer_index {
         1 => "ap1",
@@ -1575,7 +1572,8 @@ impl Shared {
             AccountMeta::new(self.payer, true),
             AccountMeta::new_readonly(system_id(), false),
         ];
-        assert_ok(&self.signed(TAG_CREATE_PROPOSAL, 0, ed, falcon, id, hashv(&[action]), action, metas));
+        let hash = proposal_action_hash(self.cfg_u64(OFF_MSIG_GENERATION), action);
+        assert_ok(&self.signed(TAG_CREATE_PROPOSAL, 0, ed, falcon, id, hash, action, metas));
         proposal
     }
 
@@ -1883,4 +1881,49 @@ fn multisig_shared_vault_changes_its_backup_key_by_proposal() {
     assert_ok(&s.start_recovery());
     s.warp(s.ready());
     assert_ok(&s.finish_recovery());
+}
+
+#[test]
+fn multisig_signatures_do_not_replay_after_reenable() {
+    let mut s = Shared::single();
+    s.arm_backup(5);
+    assert_ok(&s.enable(&s.owner.clone(), 0));
+    s.accept_both();
+
+    // The same members hold the same slots in both generations.
+    let action = s.sol_action(900);
+    let expiry = 250;
+    let hash = proposal_action_hash(s.cfg_u64(OFF_MSIG_GENERATION), &action);
+    let open_msg = msig_message_hash(s.vault.as_array(), TAG_CREATE_PROPOSAL, 1, 0, expiry, &hash);
+    let sigs = falcon_sign(&[("open", 1, &open_msg)]);
+    let open = |s: &Shared| {
+        msig_ix(
+            TAG_CREATE_PROPOSAL,
+            1,
+            0,
+            expiry,
+            ed_sign(&MEMBER1, &open_msg),
+            sig_of(&sigs, "open"),
+            &action,
+            vec![
+                AccountMeta::new(s.vault, false),
+                AccountMeta::new(s.msig, false),
+                AccountMeta::new(s.proposal(0), false),
+                AccountMeta::new(s.payer, true),
+                AccountMeta::new_readonly(system_id(), false),
+            ],
+        )
+    };
+    let first = open(&s);
+    assert_ok(&s.run(&first));
+
+    assert_ok(&s.start_recovery());
+    s.warp(s.ready());
+    assert_ok(&s.finish_recovery());
+    assert_ok(&s.enable(&BACKUP, SPARE));
+    s.accept_both();
+
+    assert!(s.slot < expiry);
+    let replay = open(&s);
+    assert_custom(&s.run(&replay), E_ED25519);
 }

@@ -56,13 +56,19 @@ export const PROP_DISC = "AETHRPR1";
 export const MSIG_HEADER = 1 + 1 + 8 + 8 + 64 + FALCON_SIG;
 /**
  * MultisigConfig size. Header includes rent_payer at offset 56; signer slots
- * start at 88. Tags 7–8 are reserved for ML-DSA create/expand on the sibling PR.
+ * start at 88. Generation (slot of enable) and epoch (member removals) follow
+ * the slots. Tags 7–8 are reserved for ML-DSA create/expand on the sibling PR.
  */
-export const MSIG_LEN = 88 + 5 * (32 + 1 + 7 + 1024);
+export const OFF_MSIG_GENERATION = 88 + 5 * (32 + 1 + 7 + 1024);
+export const OFF_MSIG_EPOCH = OFF_MSIG_GENERATION + 8;
+export const MSIG_LEN = OFF_MSIG_EPOCH + 8;
 export const MAX_PROP_ACTION = 1200;
 /** Proposal header includes rent_payer (32) before the action bytes. */
 export const PROP_HEAD = 98;
-export const PROP_LEN = PROP_HEAD + MAX_PROP_ACTION;
+/** Copied from the config when the proposal is opened. */
+export const OFF_PROP_GENERATION = PROP_HEAD + MAX_PROP_ACTION;
+export const OFF_PROP_EPOCH = OFF_PROP_GENERATION + 8;
+export const PROP_LEN = OFF_PROP_EPOCH + 8;
 export const OFF_PROP_RENT_PAYER = 64;
 export const OFF_PROP_ACTION_LEN = 96;
 export const OFF_PROP_ACTION = 98;
@@ -88,6 +94,7 @@ export const ACTION_SET_THRESHOLD = 9;
 export const ACTION_ADD_SIGNER = 10;
 export const ACTION_REMOVE_SIGNER = 11;
 export const ACTION_SET_INVITE = 12;
+export const ACTION_SET_BACKUP = 13;
 
 /** Instruction tags. 7–8 reserved for ML-DSA; shared vault starts at 9. */
 export const TAG_ENABLE_MULTISIG = 9;
@@ -266,10 +273,10 @@ export function findMsigPda(vault: Uint8Array, programId = b58decode(SOLANA_PROG
   return findProgramAddress([text("msig"), vault], programId);
 }
 
-export function findProposalPda(vault: Uint8Array, proposalId: bigint, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
+/** `generation` comes from the vault's MultisigConfig ({@link readMsigState}). */
+export function findProposalPda(vault: Uint8Array, generation: bigint, proposalId: bigint, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
   if (vault.length !== 32) throw new Error("vault address must be 32 bytes");
-  const id = u64(proposalId);
-  return findProgramAddress([text("proposal"), vault, id], programId);
+  return findProgramAddress([text("proposal"), vault, u64(generation), u64(proposalId)], programId);
 }
 
 export function readMode(data: Uint8Array): number {
@@ -310,8 +317,9 @@ export function msigMessage(
   return concat(text(MSIG_DOMAIN), msigDigest(programId, cluster, vault, tag, signerIndex, id, expiry, body, bodyIsHash));
 }
 
-export function proposalActionHash(action: Uint8Array): Uint8Array {
-  return sha256(action);
+/** Signed to open, approve or cancel. The generation stops replay after a recovery and re-enable. */
+export function proposalActionHash(generation: bigint, action: Uint8Array): Uint8Array {
+  return sha256(concat(u64(generation), action));
 }
 
 export interface MsigInvite { ed: Uint8Array; falconHash: Uint8Array }
@@ -377,6 +385,13 @@ export function setInviteAction(ed: Uint8Array, falconHash: Uint8Array): Uint8Ar
   return concat(u8(ACTION_SET_INVITE), ed, falconHash);
 }
 
+/** Installs the staged key as the backup key of a shared vault. */
+export function setBackupAction(delay: bigint, hash: Uint8Array): Uint8Array {
+  if (hash.length !== 32) throw new Error("bad staged key hash");
+  return concat(u8(ACTION_SET_BACKUP), u64(delay), hash);
+}
+
+const OFF_MSIG_THRESHOLD = 10;
 const OFF_MSIG_NEXT = 48;
 const OFF_PROP_EXPIRY = 24;
 
@@ -386,18 +401,47 @@ export interface ProposalView {
   threshold: number;
   approvalMask: number;
   expiry: bigint;
+  generation: bigint;
+  epoch: bigint;
   action: Uint8Array;
 }
 
-export function readMsigNextProposal(data: Uint8Array): bigint {
+export interface MsigState {
+  threshold: number;
+  nextProposal: bigint;
+  generation: bigint;
+  epoch: bigint;
+}
+
+export function readMsigState(data: Uint8Array): MsigState {
   if (data.length < MSIG_LEN) throw new Error("not a multisig account");
   const head = new TextDecoder().decode(data.subarray(0, MSIG_DISC.length));
   if (head !== MSIG_DISC) throw new Error("not a multisig account");
-  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(OFF_MSIG_NEXT, true);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return {
+    threshold: data[OFF_MSIG_THRESHOLD] ?? 0,
+    nextProposal: view.getBigUint64(OFF_MSIG_NEXT, true),
+    generation: view.getBigUint64(OFF_MSIG_GENERATION, true),
+    epoch: view.getBigUint64(OFF_MSIG_EPOCH, true),
+  };
+}
+
+export function readMsigNextProposal(data: Uint8Array): bigint {
+  return readMsigState(data).nextProposal;
+}
+
+/** False once a member was removed after the proposal opened. It can only be closed. */
+export function proposalIsCurrent(prop: ProposalView, msig: MsigState): boolean {
+  return prop.generation === msig.generation && prop.epoch === msig.epoch;
+}
+
+/** Approvals the program will ask for: the stricter of then and now. */
+export function approvalsNeeded(prop: ProposalView, msig: MsigState): number {
+  return Math.max(prop.threshold, msig.threshold);
 }
 
 export function readProposal(data: Uint8Array): ProposalView {
-  if (data.length < OFF_PROP_ACTION) throw new Error("not a proposal account");
+  if (data.length < PROP_LEN) throw new Error("not a proposal account");
   const head = new TextDecoder().decode(data.subarray(0, PROP_DISC.length));
   if (head !== PROP_DISC) throw new Error("not a proposal account");
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -408,6 +452,8 @@ export function readProposal(data: Uint8Array): ProposalView {
     threshold: data[OFF_PROP_THRESHOLD] ?? 0,
     approvalMask: data[OFF_PROP_MASK] ?? 0,
     expiry: view.getBigUint64(OFF_PROP_EXPIRY, true),
+    generation: view.getBigUint64(OFF_PROP_GENERATION, true),
+    epoch: view.getBigUint64(OFF_PROP_EPOCH, true),
     action: data.subarray(OFF_PROP_ACTION, OFF_PROP_ACTION + actionLen),
   };
 }
@@ -654,6 +700,10 @@ export function describeAction(action: Uint8Array): PreviewLine[] {
   if (kind === 4 && action.length === 41) {
     const delay = new DataView(action.buffer, action.byteOffset + 1, 8).getBigUint64(0, true);
     return [{ label: "Action", value: "Arm recovery" }, { label: "Delay", value: `${delay} slots` }];
+  }
+  if (kind === ACTION_SET_BACKUP && action.length === 41) {
+    const delay = new DataView(action.buffer, action.byteOffset + 1, 8).getBigUint64(0, true);
+    return [{ label: "Action", value: "Change the backup recovery key" }, { label: "Delay", value: `${delay} slots` }];
   }
   if (kind === 5) return [{ label: "Action", value: "Cancel recovery" }];
   if (kind === 7) return [{ label: "Action", value: "Finish recovery" }];

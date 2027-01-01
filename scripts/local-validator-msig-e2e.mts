@@ -10,7 +10,7 @@ import {
   TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
   b58decode, b58encode, enableMultisigBody, executeProposalData, expiryFor,
   findMsigPda, findProposalPda, findVaultPda, initMessage, multisigInstruction, msigMessage,
-  pendingHash, proposalActionHash, readMsigNextProposal, readNonce, readProposal, readRecoveryReady,
+  pendingHash, proposalActionHash, readMsigState, readNonce, readProposal, readRecoveryReady,
   setRecoveryAction, solTransferAction, stageInstruction, stageMessage, spendMessageV2,
 } from "../packages/extension/src/shared/solana-vault.ts";
 import { SYSTEM_PROGRAM } from "../packages/extension/src/shared/solana-net.ts";
@@ -243,6 +243,7 @@ async function main() {
     });
     await relay(bytes, "enable-shared");
   }
+  const { generation } = readMsigState((await accountData(msig))!);
 
   // --- accept invites ---
   for (const m of [member1, member2]) {
@@ -269,10 +270,10 @@ async function main() {
     // Dest is a fresh system account: transfer must cover rent-exempt minimum.
     const action = solTransferAction(dest, 1_000_000n);
     const msigRaw = (await accountData(msig))!;
-    transferProposalId = readMsigNextProposal(msigRaw);
-    const proposal = findProposalPda(owner.vault, transferProposalId, program).address;
+    transferProposalId = readMsigState(msigRaw).nextProposal;
+    const proposal = findProposalPda(owner.vault, generation, transferProposalId, program).address;
     const exp = expiryFor(await slot());
-    const msg = msigMessage(program, clusterId, owner.vault, TAG_CREATE_PROPOSAL, 0, transferProposalId, exp, action);
+    const msg = msigMessage(program, clusterId, owner.vault, TAG_CREATE_PROPOSAL, 0, transferProposalId, exp, proposalActionHash(generation, action), true);
     const edSig = ed25519.sign(msg, owner.ed.secretKey);
     const pq = padFalcon(falconSign(msg, owner.falcon.secretKey));
     const data = multisigInstruction(TAG_CREATE_PROPOSAL, 0, transferProposalId, exp, edSig, pq, action);
@@ -290,9 +291,9 @@ async function main() {
 
   // --- approve by member 1 ---
   {
-    const proposal = findProposalPda(owner.vault, transferProposalId, program).address;
+    const proposal = findProposalPda(owner.vault, generation, transferProposalId, program).address;
     const prop = readProposal((await accountData(proposal))!);
-    const body = proposalActionHash(prop.action);
+    const body = proposalActionHash(generation, prop.action);
     const exp = expiryFor(await slot());
     const msg = msigMessage(program, clusterId, owner.vault, TAG_APPROVE_PROPOSAL, 1, transferProposalId, exp, body, true);
     const edSig = ed25519.sign(msg, member1.ed.secretKey);
@@ -312,7 +313,7 @@ async function main() {
 
   // --- execute transfer ---
   {
-    const proposal = findProposalPda(owner.vault, transferProposalId, program).address;
+    const proposal = findProposalPda(owner.vault, generation, transferProposalId, program).address;
     const data = executeProposalData(transferProposalId);
     const bytes = compileV1({
       signers: [feePayer],
@@ -331,10 +332,10 @@ async function main() {
   {
     const action = solTransferAction(dest, 500n);
     const msigRaw = (await accountData(msig))!;
-    cancelProposalId = readMsigNextProposal(msigRaw);
-    const proposal = findProposalPda(owner.vault, cancelProposalId, program).address;
+    cancelProposalId = readMsigState(msigRaw).nextProposal;
+    const proposal = findProposalPda(owner.vault, generation, cancelProposalId, program).address;
     const exp = expiryFor(await slot());
-    const msg = msigMessage(program, clusterId, owner.vault, TAG_CREATE_PROPOSAL, 0, cancelProposalId, exp, action);
+    const msg = msigMessage(program, clusterId, owner.vault, TAG_CREATE_PROPOSAL, 0, cancelProposalId, exp, proposalActionHash(generation, action), true);
     const edSig = ed25519.sign(msg, owner.ed.secretKey);
     const pq = padFalcon(falconSign(msg, owner.falcon.secretKey));
     const data = multisigInstruction(TAG_CREATE_PROPOSAL, 0, cancelProposalId, exp, edSig, pq, action);
@@ -350,9 +351,9 @@ async function main() {
     await relay(bytes, "propose-for-cancel");
   }
   {
-    const proposal = findProposalPda(owner.vault, cancelProposalId, program).address;
+    const proposal = findProposalPda(owner.vault, generation, cancelProposalId, program).address;
     const prop = readProposal((await accountData(proposal))!);
-    const body = proposalActionHash(prop.action);
+    const body = proposalActionHash(generation, prop.action);
     const exp = expiryFor(await slot());
     const msg = msigMessage(program, clusterId, owner.vault, TAG_CANCEL_PROPOSAL, 0, cancelProposalId, exp, body, true);
     const edSig = ed25519.sign(msg, owner.ed.secretKey);
@@ -405,10 +406,10 @@ async function main() {
   {
     const action = CANCEL_RECOVERY;
     const msigRaw = (await accountData(msig))!;
-    recoveryCancelId = readMsigNextProposal(msigRaw);
-    const proposal = findProposalPda(owner.vault, recoveryCancelId, program).address;
+    recoveryCancelId = readMsigState(msigRaw).nextProposal;
+    const proposal = findProposalPda(owner.vault, generation, recoveryCancelId, program).address;
     const exp = expiryFor(await slot());
-    const msg = msigMessage(program, clusterId, owner.vault, TAG_CREATE_PROPOSAL, 0, recoveryCancelId, exp, action);
+    const msg = msigMessage(program, clusterId, owner.vault, TAG_CREATE_PROPOSAL, 0, recoveryCancelId, exp, proposalActionHash(generation, action), true);
     const edSig = ed25519.sign(msg, owner.ed.secretKey);
     const pq = padFalcon(falconSign(msg, owner.falcon.secretKey));
     const data = multisigInstruction(TAG_CREATE_PROPOSAL, 0, recoveryCancelId, exp, edSig, pq, action);
@@ -424,9 +425,9 @@ async function main() {
     await relay(bytes, "propose-recovery-cancel");
   }
   {
-    const proposal = findProposalPda(owner.vault, recoveryCancelId, program).address;
+    const proposal = findProposalPda(owner.vault, generation, recoveryCancelId, program).address;
     const prop = readProposal((await accountData(proposal))!);
-    const body = proposalActionHash(prop.action);
+    const body = proposalActionHash(generation, prop.action);
     const exp = expiryFor(await slot());
     const msg = msigMessage(program, clusterId, owner.vault, TAG_APPROVE_PROPOSAL, 1, recoveryCancelId, exp, body, true);
     const edSig = ed25519.sign(msg, member1.ed.secretKey);
@@ -444,7 +445,7 @@ async function main() {
     await relay(bytes, "approve-recovery-cancel");
   }
   {
-    const proposal = findProposalPda(owner.vault, recoveryCancelId, program).address;
+    const proposal = findProposalPda(owner.vault, generation, recoveryCancelId, program).address;
     const data = executeProposalData(recoveryCancelId);
     const bytes = compileV1({
       signers: [feePayer],
