@@ -99,6 +99,8 @@ export interface SolanaVaultRecord {
   pending?: { role: "rotate" | "recover"; index: number; hash: string };
   /** Chosen when the vault is created. Absent means Falcon-512. The chain wins once the account exists. */
   scheme?: "falcon" | "mldsa";
+  /** Local index in the on-chain member list and optional shared-vault settings. */
+  multisig?: { enabled?: boolean; signerIndex?: number; threshold?: number };
 }
 
 export interface PendingKeyChange {

@@ -20,10 +20,16 @@ import {
   configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
+<<<<<<< HEAD
   CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode,
   schemeOfVault, vaultRentOf,
   PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
   spendMessageV2, stageInstruction, stageMessage,
+=======
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, MODE_MULTISIG, PROP_ACTIVE, START_RECOVERY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
+  PURSE_RENT, cpiAction, describeAction, enableMultisigBody, executeProposalData, expiryFor, findMsigPda, findProposalPda, findPursePda, findVaultPda, initMessage, isVaultDomain, multisigInstruction, msigMessage, pendingHash, proposalActionHash, readMode, readMsigNextProposal, readNonce, readProposal, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
+  spendMessageV2, stageInstruction, stageMessage, type PreviewLine, type ProposalView,
+>>>>>>> c9e9c54 (Wire extension shared-vault RPCs and settings UI)
 } from "../shared/solana-vault.js";
 import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, submitWithFreshSignature, swapActivityText,
@@ -3372,4 +3378,216 @@ export async function prepareVaultBridgeDeposit(args: {
   const holdId = crypto.randomUUID();
   held.set(holdId, { bytes: reviewed.bytes, preview, build, book: { accountId: args.accountId, kind: "send", symbol: args.mint ? "TOKEN" : "SOL", amount: String(args.amount), to: args.depositAddress } });
   return { ...preview, holdId };
+}
+
+export interface SharedInviteInput { ed: string; falconHash: string }
+
+export interface ProposalSummary extends Omit<ProposalView, "id"> {
+  id: string;
+  address: string;
+  lines: PreviewLine[];
+}
+
+async function compileMsigSigned(args: {
+  vault: Uint8Array;
+  identityIndex: number;
+  signingIndex: number;
+  tag: number;
+  signerIndex: number;
+  id: bigint;
+  body: Uint8Array;
+  bodyIsHash?: boolean;
+  accounts: Uint8Array[];
+}): Promise<{ data: Uint8Array; expiry: bigint }> {
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const clusterId = b58decode(await clusterRpc<string>("getGenesisHash", []));
+  const slot = BigInt(await clusterRpc<number>("getSlot", [{ commitment: "confirmed" }]));
+  const expiry = expiryFor(slot);
+  const message = msigMessage(program, clusterId, args.vault, args.tag, args.signerIndex, args.id, expiry, args.body, !!args.bodyIsHash);
+  const signed = await signBoth(args.identityIndex, args.signingIndex, message, "falcon");
+  return {
+    expiry,
+    data: multisigInstruction(args.tag, args.signerIndex, args.id, expiry, signed.edSig, signed.falcon, args.body),
+  };
+}
+
+export async function listSolanaProposals(accountId: string, index: number): Promise<{ shared: boolean; proposals: ProposalSummary[] }> {
+  const rec = await vaultRecord(accountId, index);
+  const id = await pair(rec.identityIndex, rec.signingIndex);
+  const raw = await accountData(id.pda.address);
+  if (!raw || readMode(raw) !== MODE_MULTISIG) return { shared: false, proposals: [] };
+  const msig = findMsigPda(id.pda.address).address;
+  const msigRaw = await accountData(msig);
+  if (!msigRaw) return { shared: true, proposals: [] };
+  const next = readMsigNextProposal(msigRaw);
+  const proposals: ProposalSummary[] = [];
+  for (let pid = 0n; pid < next; pid++) {
+    const addr = findProposalPda(id.pda.address, pid).address;
+    const propRaw = await accountData(addr);
+    if (!propRaw) continue;
+    const view = readProposal(propRaw);
+    if (view.status !== PROP_ACTIVE) continue;
+    proposals.push({ ...view, id: pid.toString(), address: b58encode(addr), lines: [{ label: "Proposal", value: `#${pid}` }, ...describeAction(view.action)] });
+  }
+  return { shared: true, proposals };
+}
+
+export async function falconInviteHash(index: number): Promise<string> {
+  const id = await identity(index);
+  return Buffer.from(pendingHash(id.ed.publicKey, id.falconPublic)).toString("hex");
+}
+
+export async function prepareEnableSharedVault(
+  accountId: string,
+  index: number,
+  threshold: number,
+  invites: SharedInviteInput[],
+): Promise<SolanaPreview & { holdId: string }> {
+  const rec = await vaultRecord(accountId, index);
+  const id = await pair(rec.identityIndex, rec.signingIndex);
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const system = b58decode(SYSTEM_PROGRAM);
+  const msig = findMsigPda(id.pda.address).address;
+  const vaultRaw = await accountData(id.pda.address);
+  if (!vaultRaw) throw new Error("Create the vault on chain first");
+  const nonce = readNonce(vaultRaw);
+  const body = enableMultisigBody(threshold, invites.map((row) => ({ ed: b58decode(row.ed), falconHash: hexTo32(row.falconHash) })));
+  const { data } = await compileMsigSigned({
+    vault: id.pda.address, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex,
+    tag: TAG_ENABLE_MULTISIG, signerIndex: 0, id: nonce, body, accounts: [],
+  });
+  const info = await relayerInfo();
+  const preview: SolanaPreview = {
+    cluster: SOLANA_CLUSTERS[await cluster()].label,
+    address: b58encode(id.pda.address),
+    nonce: nonce.toString(),
+    lines: [
+      { label: "Action", value: "Turn this vault into a shared vault" },
+      { label: "Approvals needed", value: String(threshold) },
+      { label: "Members invited", value: String(invites.length) },
+    ],
+    signatures: ["Ed25519", "Falcon-512"],
+    feePayer: info ? "Relayer submits this and may fund the shared vault account" : "No relayer set",
+    relayer: info?.url,
+  };
+  if (!info) return { ...preview, holdId: "" };
+  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const feePayer = b58decode(info.feePayer);
+  const bytes = compileV1({
+    signers: [feePayer],
+    writableUnsigned: [id.pda.address, msig],
+    readonlyUnsigned: [system, program],
+    blockhash: b58decode(blockhash.value.blockhash),
+    instructions: [{ program, accounts: [id.pda.address, msig, feePayer, system], data }],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+  });
+  if (accountId) await saveVaultRecord(accountId, { ...rec, multisig: { enabled: true, signerIndex: 0, threshold } });
+  return finishHold(preview, bytes, info);
+}
+
+export async function prepareSharedMultisig(
+  accountId: string,
+  index: number,
+  step: { kind: "accept"; signerIndex: number } | { kind: "approve" | "cancel"; proposalId: bigint | string | number }
+    | { kind: "createSol"; to: string; lamports: bigint }
+    | { kind: "executeSol"; proposalId: bigint | string | number; to: string },
+): Promise<SolanaPreview & { holdId: string }> {
+  const pid = (value: bigint | string | number) => (typeof value === "bigint" ? value : BigInt(value));
+  const rec = await vaultRecord(accountId, index);
+  const id = await pair(rec.identityIndex, rec.signingIndex);
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const system = b58decode(SYSTEM_PROGRAM);
+  const msig = findMsigPda(id.pda.address).address;
+  const signerIndex = rec.multisig?.signerIndex ?? 0;
+  const info = await relayerInfo();
+  const feePayer = info ? b58decode(info.feePayer) : id.ed.publicKey;
+
+  let data: Uint8Array;
+  let accounts: Uint8Array[];
+  let lines: PreviewLine[] = [];
+  let signatures: string[] = ["Ed25519", "Falcon-512"];
+
+  if (step.kind === "accept") {
+    const member = await pair(rec.identityIndex, step.signerIndex);
+    const { data: ix } = await compileMsigSigned({
+      vault: id.pda.address, identityIndex: rec.identityIndex, signingIndex: step.signerIndex,
+      tag: TAG_ACCEPT_INVITE, signerIndex: step.signerIndex, id: 0n, body: member.falconPublic, accounts: [],
+    });
+    data = ix;
+    accounts = [id.pda.address, msig];
+    lines = [{ label: "Action", value: "Join the shared vault" }];
+  } else if (step.kind === "createSol") {
+    const action = solTransferAction(b58decode(step.to), step.lamports);
+    const msigRaw = await accountData(msig);
+    if (!msigRaw) throw new Error("shared vault is not configured");
+    const proposalId = readMsigNextProposal(msigRaw);
+    const proposal = findProposalPda(id.pda.address, proposalId).address;
+    const { data: ix } = await compileMsigSigned({
+      vault: id.pda.address, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex,
+      tag: TAG_CREATE_PROPOSAL, signerIndex, id: proposalId, body: action, accounts: [],
+    });
+    data = ix;
+    accounts = [id.pda.address, msig, proposal, feePayer, system];
+    lines = [{ label: "Action", value: "Propose sending SOL from the vault" }, ...describeAction(action)];
+  } else if (step.kind === "approve" || step.kind === "cancel") {
+    const proposalId = pid(step.proposalId);
+    const proposal = findProposalPda(id.pda.address, proposalId).address;
+    const prop = readProposal(await accountData(proposal) ?? new Uint8Array());
+    const tag = step.kind === "approve" ? TAG_APPROVE_PROPOSAL : TAG_CANCEL_PROPOSAL;
+    const { data: ix } = await compileMsigSigned({
+      vault: id.pda.address, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex,
+      tag, signerIndex, id: proposalId, body: proposalActionHash(prop.action), bodyIsHash: true, accounts: [],
+    });
+    data = ix;
+    accounts = [id.pda.address, msig, proposal];
+    lines = [{ label: "Action", value: step.kind === "approve" ? "Approve a proposal" : "Cancel a proposal" }, { label: "Proposal", value: `#${proposalId}` }];
+  } else {
+    const proposalId = pid(step.proposalId);
+    const dest = b58decode(step.to);
+    const proposal = findProposalPda(id.pda.address, proposalId).address;
+    data = executeProposalData(proposalId);
+    accounts = [id.pda.address, dest, system, msig, proposal];
+    const prop = readProposal(await accountData(proposal) ?? new Uint8Array());
+    lines = [{ label: "Action", value: "Run an approved proposal" }, ...describeAction(prop.action)];
+    signatures = [];
+  }
+
+  const preview: SolanaPreview = {
+    cluster: SOLANA_CLUSTERS[await cluster()].label,
+    address: b58encode(id.pda.address),
+    nonce: String(readNonce(await accountData(id.pda.address) ?? new Uint8Array(0))),
+    lines,
+    signatures,
+    feePayer: info ? "Relayer submits this" : "No relayer set",
+    relayer: info?.url,
+  };
+  if (!info) return { ...preview, holdId: "" };
+  const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
+  const writable = accounts.filter((key) => !sameBytes(key, feePayer) && !sameBytes(key, program) && !sameBytes(key, system));
+  const readonly = [program, system].filter((key) => !accounts.some((have) => sameBytes(have, key)));
+  const bytes = compileV1({
+    signers: [feePayer],
+    writableUnsigned: writable,
+    readonlyUnsigned: readonly,
+    blockhash: b58decode(blockhash.value.blockhash),
+    instructions: [{ program, accounts, data }],
+    computeUnitLimit: V1_COMPUTE_UNITS,
+    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+  });
+  return finishHold(preview, bytes, info);
+}
+
+async function accountData(address: Uint8Array): Promise<Uint8Array | null> {
+  const res = await clusterRpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(address), { encoding: "base64" }]);
+  if (!res.value?.data?.[0]) return null;
+  return base64Bytes(res.value.data[0]);
+}
+
+function hexTo32(hex: string): Uint8Array {
+  const clean = hex.replace(/^0x/i, "");
+  if (clean.length !== 64) throw new Error("member falcon hash must be 32 bytes hex");
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
 }

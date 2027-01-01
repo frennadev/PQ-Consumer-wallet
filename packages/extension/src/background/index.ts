@@ -300,6 +300,10 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   },
   solanaPrepareKey: ({ accountId, index, step }) => solana.prepareSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
   solanaRememberKey: ({ accountId, index, step }) => solana.rememberSolanaKey(String(accountId ?? ""), Number(index) || 0, step),
+  solanaSharedState: ({ accountId, index }) => solana.listSolanaProposals(String(accountId ?? ""), Number(index) || 0),
+  solanaFalconInviteHash: ({ index }) => solana.falconInviteHash(Number(index) || 0),
+  solanaPrepareShared: ({ accountId, index, step }) => solana.prepareSharedMultisig(String(accountId ?? ""), Number(index) || 0, step),
+  solanaEnableShared: ({ accountId, index, threshold, invites }) => solana.prepareEnableSharedVault(String(accountId ?? ""), Number(index) || 0, Number(threshold) || 2, Array.isArray(invites) ? invites : []),
   suggestedChain: async () => {
     const chain = await solana.suggestedChain();
     return chain ? { chain } : null;

@@ -1277,7 +1277,11 @@ function SetRow(props: { icon: IconName; title: string; sub?: ComponentChildren;
 function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; index: number; onRefresh: () => void }) {
   const [keys, setKeys] = useState<{ signingIndex: number; recoveryIndex: number | null; pending: { role: string; index: number } | null; nextIndex: number; address: string } | null>(null);
   const [onChain, setOnChain] = useState<boolean | null>(null);
-  const [open, setOpen] = useState<"rotate" | "recover" | "close" | null>(null);
+  const [shared, setShared] = useState<{ shared: boolean; proposals: { id: string; lines: { label: string; value: string }[] }[] } | null>(null);
+  const [open, setOpen] = useState<"rotate" | "recover" | "close" | "shared" | null>(null);
+  const [sharedThreshold, setSharedThreshold] = useState("2");
+  const [inviteEd, setInviteEd] = useState("");
+  const [inviteHash, setInviteHash] = useState("");
   const [delay, setDelay] = useState("150");
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -1287,6 +1291,7 @@ function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; i
   useEffect(() => {
     let live = true;
     rpc<{ exists: boolean }>("solanaOverview", { accountId, index }).then((o) => { if (live) setOnChain(o.exists); }).catch(() => { if (live) setOnChain(false); });
+    rpc<{ shared: boolean; proposals: { id: string; lines: { label: string; value: string }[] }[] }>("solanaSharedState", { accountId, index }).then((s) => { if (live) setShared(s); }).catch(() => { if (live) setShared({ shared: false, proposals: [] }); });
     return () => { live = false; };
   }, [accountId, index]);
   if (onChain !== true) {
@@ -1346,6 +1351,34 @@ function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; i
             <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "startRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Start recovery</Btn>
             <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "finishRecovery" }, "Sign with Ed25519 + Falcon", { kind: "finish" }).catch((e) => setErr(errMsg(e)))}>Finish recovery</Btn>
             <Btn kind="ghost" onClick={() => commit({ kind: "cancelRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Cancel recovery</Btn>
+          </div>
+        )}
+        <SetRow icon="users" title="Shared vault" sub={shared?.shared ? "Members approve spends together" : "Add members who must co-sign"} open={open === "shared"} onClick={() => setOpen(open === "shared" ? null : "shared")} />
+        {open === "shared" && (
+          <div class="set-panel">
+            <p class="muted small">A shared vault needs several members to approve each move. You stay on the same vault address.</p>
+            {!shared?.shared && (
+              <>
+                <label class="label" for="shared-threshold">Approvals needed</label>
+                <input id="shared-threshold" class="field" inputMode="numeric" value={sharedThreshold} onInput={(e) => setSharedThreshold((e.target as HTMLInputElement).value)} />
+                <label class="label" for="invite-ed">Member Ed25519 address</label>
+                <input id="invite-ed" class="field" value={inviteEd} onInput={(e) => setInviteEd((e.target as HTMLInputElement).value)} placeholder="Base58 public key" />
+                <label class="label" for="invite-hash">Member Falcon fingerprint (hex)</label>
+                <input id="invite-hash" class="field" value={inviteHash} onInput={(e) => setInviteHash((e.target as HTMLInputElement).value)} placeholder="64 hex chars" />
+                <Btn kind="ghost" onClick={() => rpc<string>("solanaFalconInviteHash", { index }).then(setInviteHash).catch((e) => setErr(errMsg(e)))}>Copy this device&apos;s fingerprint</Btn>
+                <Btn onClick={() => {
+                  const preview = rpc<SolanaPreview>("solanaEnableShared", { accountId, index, threshold: Number(sharedThreshold) || 2, invites: inviteEd.trim() ? [{ ed: inviteEd.trim(), falconHash: inviteHash.trim() }] : [] });
+                  preview.then((p) => setJob({ preview: p, label: "Sign with Ed25519 + Falcon" })).catch((e) => setErr(errMsg(e)));
+                }}>Enable shared vault</Btn>
+              </>
+            )}
+            {(shared?.proposals ?? []).map((p) => (
+              <div class="set-note" key={p.id}>
+                {p.lines.map((line) => <div key={line.label} class="small"><strong>{line.label}:</strong> {line.value}</div>)}
+                <Btn kind="ghost" onClick={() => rpc<SolanaPreview>("solanaPrepareShared", { accountId, index, step: { kind: "approve", proposalId: p.id } }).then((preview) => setJob({ preview, label: "Approve proposal" })).catch((e) => setErr(errMsg(e)))}>Approve</Btn>
+              </div>
+            ))}
+            <Err msg={err} />
           </div>
         )}
         <SetRow icon="x" title="Close vault" sub="Returns the rent to whoever paid it" danger open={open === "close"} onClick={() => setOpen(open === "close" ? null : "close")} />
