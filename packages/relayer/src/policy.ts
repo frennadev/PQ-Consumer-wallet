@@ -41,6 +41,23 @@ export function mldsaInitAllowed(cluster: string | undefined): boolean {
   const name = (cluster ?? "mainnet-beta").trim().toLowerCase();
   return name === "devnet" || name === "localnet" || name === "localhost" || name === "testnet";
 }
+/**
+ * MultisigConfig and Proposal account rents. Tags 7–8 are reserved for ML-DSA;
+ * shared vault uses 9–14. Headers store rent_payer so execute/cancel/expiry
+ * can return the fee payer's rent.
+ */
+/** Both end with generation u64 and epoch u64. */
+export const MSIG_LEN = 88 + 5 * (32 + 1 + 7 + 1024) + 16;
+export const PROP_LEN = 98 + 1200 + 16;
+export const MSIG_RENT = (128 + MSIG_LEN) * 6960;
+export const PROP_RENT = (128 + PROP_LEN) * 6960;
+export const MAX_MSIG_CREATE_LAMPORTS = MSIG_RENT + PROP_RENT + INIT_LAMPORT_CUSHION;
+export const TAG_ENABLE_MULTISIG = 9;
+export const TAG_ACCEPT_INVITE = 10;
+export const TAG_CREATE_PROPOSAL = 11;
+export const TAG_APPROVE_PROPOSAL = 12;
+export const TAG_EXECUTE_PROPOSAL = 13;
+export const TAG_CANCEL_PROPOSAL = 14;
 const COMPUTE = ComputeBudgetProgram.programId.toBase58();
 
 export class RelayRefuse extends Error {}
@@ -51,6 +68,10 @@ export interface Inspected {
   /** Ed25519 identities an init would create. */
   inits: string[];
   initLamports: number;
+  /** Tag-11 create_proposal instructions in this transaction. */
+  proposalCreates: number;
+  /** Proposer identities for drain caps: `${vault}:${signerIndex}`. */
+  proposalSigners?: string[];
   /**
    * Set when this is a protect move. rentLamports is what the relayer may spend
    * on the fee and on new token accounts. It is a budget, not a charge.
@@ -346,7 +367,7 @@ function inspectTokenSend(parsed: ReturnType<typeof parseV1>, feePayer: PublicKe
     }
   }
   if (!vault || spl !== 1) throw new RelayRefuse("nothing for the vault to do");
-  return { vaults: [vault], inits: [], initLamports: 0, sponsorLamports: 15_000 };
+  return { vaults: [vault], inits: [], initLamports: 0, proposalCreates: 0, sponsorLamports: 15_000 };
 }
 
 /**
@@ -399,7 +420,7 @@ async function inspectImport(
   if (!vault) throw new RelayRefuse("nothing for the vault to do");
   const owner = await accountOwner(vault);
   if (owner !== programId.toBase58()) throw new RelayRefuse("the import must pay a vault");
-  return { vaults: [vault.toBase58()], inits: [], initLamports: 0, sponsorLamports: 15_000 };
+  return { vaults: [vault.toBase58()], inits: [], initLamports: 0, proposalCreates: 0, sponsorLamports: 15_000 };
 }
 
 function isSignerSweep(parsed: ReturnType<typeof parseV1>): boolean {
@@ -453,7 +474,7 @@ async function inspectSweep(
   if (!accountOwner) throw new RelayRefuse("sweep destination was not checked");
   const owner = await accountOwner(destination);
   if (owner !== programId.toBase58()) throw new RelayRefuse("the sweep must return to the vault");
-  return { vaults: [destination.toBase58()], inits: [], initLamports: 0, sponsorLamports: 15_000 };
+  return { vaults: [destination.toBase58()], inits: [], initLamports: 0, proposalCreates: 0, sponsorLamports: 15_000 };
 }
 
 /**
@@ -507,7 +528,7 @@ function inspectOpeningSwap(parsed: ReturnType<typeof parseV1>, feePayer: Public
     }
   }
   if (!vault || swaps < 1 || rent !== 1) throw new RelayRefuse("nothing for the vault to do");
-  return { vaults: [vault], inits: [], initLamports: 0, sponsorLamports: 15_000 };
+  return { vaults: [vault], inits: [], initLamports: 0, proposalCreates: 0, sponsorLamports: 15_000 };
 }
 
 /**
@@ -555,7 +576,7 @@ function inspectSplitSwap(parsed: ReturnType<typeof parseV1>, feePayer: PublicKe
     }
   }
   if (!vaults.length || jupiter < 1 || (!solWithdraws && !tokenWithdraws)) throw new RelayRefuse("nothing for the vault to do");
-  return { vaults, inits: [], initLamports: 0, sponsorLamports: 15_000 };
+  return { vaults, inits: [], initLamports: 0, proposalCreates: 0, sponsorLamports: 15_000 };
 }
 
 async function applyInstructions(
@@ -568,7 +589,7 @@ async function applyInstructions(
   cluster = "mainnet-beta",
 ): Promise<Inspected> {
   if (!ixs.length) throw new RelayRefuse("empty transaction");
-  const out: Inspected = { vaults: [], inits: [], initLamports: 0, sponsorLamports: 0 };
+  const out: Inspected = { vaults: [], inits: [], initLamports: 0, proposalCreates: 0, sponsorLamports: 0 };
   const budget = { limit: 0, price: 0n };
   let vaultKey: PublicKey | null = null;
   for (const ix of ixs) {
@@ -646,6 +667,37 @@ async function applyInstructions(
     } else if (tag === 1 || tag === 2 || tag === 3 || tag === 4 || tag === 5) {
       if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
       out.vaults.push(ix.keys[0].toBase58());
+    } else if (tag === TAG_ENABLE_MULTISIG) {
+      if (ix.data.length < 748) throw new RelayRefuse("bad shared vault enable");
+      if (ix.keys.length < 4) throw new RelayRefuse("bad shared vault enable");
+      if (!ix.keys[2]?.equals(feePayer)) throw new RelayRefuse("the relayer must fund the shared vault setup");
+      out.vaults.push(ix.keys[0].toBase58());
+      out.sponsorLamports += MSIG_RENT;
+    } else if (tag === TAG_ACCEPT_INVITE || tag === TAG_APPROVE_PROPOSAL) {
+      if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
+      out.vaults.push(ix.keys[0].toBase58());
+    } else if (tag === TAG_CREATE_PROPOSAL) {
+      if (ix.data.length < 748) throw new RelayRefuse("bad proposal create");
+      if (ix.keys.length < 5) throw new RelayRefuse("bad proposal create");
+      if (!ix.keys[3]?.equals(feePayer)) throw new RelayRefuse("the relayer must fund the proposal account");
+      const vault = ix.keys[0].toBase58();
+      out.vaults.push(vault);
+      out.proposalCreates += 1;
+      out.proposalSigners = out.proposalSigners ?? [];
+      out.proposalSigners.push(`${vault}:${ix.data[1] ?? 0}`);
+      out.sponsorLamports += PROP_RENT;
+    } else if (tag === TAG_EXECUTE_PROPOSAL) {
+      if (ix.data.length < 9) throw new RelayRefuse("bad proposal execute");
+      if (ix.keys.length < 3) throw new RelayRefuse("bad proposal execute");
+      const rentPayer = ix.keys[ix.keys.length - 1];
+      if (!rentPayer?.equals(feePayer)) throw new RelayRefuse("proposal rent must return to the fee payer");
+      out.vaults.push(ix.keys[0].toBase58());
+    } else if (tag === TAG_CANCEL_PROPOSAL) {
+      if (ix.data.length !== 9 && ix.data.length < 748) throw new RelayRefuse("bad proposal cancel");
+      if (ix.keys.length < 4) throw new RelayRefuse("bad proposal cancel");
+      const rentPayer = ix.keys[ix.keys.length - 1];
+      if (!rentPayer?.equals(feePayer)) throw new RelayRefuse("proposal rent must return to the fee payer");
+      out.vaults.push(ix.keys[0].toBase58());
     } else {
       throw new RelayRefuse("unknown vault instruction");
     }
@@ -678,8 +730,11 @@ function refuseFeePayerSpend(ix: Ix, feePayer: PublicKey, programId: PublicKey) 
   }
   for (let i = 0; i < ix.keys.length; i++) {
     if (!ix.keys[i]?.equals(feePayer)) continue;
-    // Only Falcon creates (tag 0) may debit the fee payer for rent. Tag 7 is user-paid.
-    const createPayer = tag === 0 && i === 0;
+    // Falcon creates (tag 0) may debit the fee payer for rent. Tag 7 is user-paid.
+    const createPayer = (tag === 0 && i === 0)
+      || (tag === TAG_ENABLE_MULTISIG && i === 2)
+      || (tag === TAG_CREATE_PROPOSAL && i === 3)
+      || ((tag === TAG_EXECUTE_PROPOSAL || tag === TAG_CANCEL_PROPOSAL) && i === ix.keys.length - 1);
     const closeRefund = tag === 6 && i === 1;
     if (createPayer || closeRefund) continue;
     if (ix.signer[i] || ix.writable[i]) throw new RelayRefuse("the transaction would spend the relayer's SOL");

@@ -28,6 +28,10 @@ export class RateLimits {
   private starknetGlobal: number[] = [];
   private starknetFriSpends: { t: number; fri: string }[] = [];
   private starknetDeployIpDay = new Map<string, { day: string; count: number }>();
+  private proposalVaultHits = new Map<string, number[]>();
+  private proposalSignerHits = new Map<string, number[]>();
+  private proposalIpHits = new Map<string, number[]>();
+  private proposalGlobalHits: number[] = [];
 
   constructor(
     private perVaultPerMinute = 6,
@@ -58,6 +62,11 @@ export class RateLimits {
     private starknetGlobalPerMinute = 60,
     private starknetFriPerHour = 50n * 10n ** 18n,
     private starknetDeploysPerIpPerDay = 5,
+    /** New proposals opened for one vault per hour. Accepts and approves use the per-vault relay cap. */
+    private proposalsPerVaultPerHour = 24,
+    private proposalsPerSignerPerHour = 24,
+    private proposalsPerIpPerHour = 48,
+    private proposalsGlobalPerHour = 240,
   ) {}
 
   snapshot() {
@@ -86,6 +95,10 @@ export class RateLimits {
       starknetGlobal: this.starknetGlobal,
       starknetFriSpends: this.starknetFriSpends,
       starknetDeployIpDay: [...this.starknetDeployIpDay],
+      proposalVaultHits: [...this.proposalVaultHits],
+      proposalSignerHits: [...this.proposalSignerHits],
+      proposalIpHits: [...this.proposalIpHits],
+      proposalGlobalHits: this.proposalGlobalHits,
     };
   }
 
@@ -115,9 +128,25 @@ export class RateLimits {
     this.starknetGlobal = raw.starknetGlobal ?? [];
     this.starknetFriSpends = raw.starknetFriSpends ?? [];
     this.starknetDeployIpDay = new Map(raw.starknetDeployIpDay ?? []);
+    this.proposalVaultHits = new Map(raw.proposalVaultHits ?? []);
+    this.proposalSignerHits = new Map((raw as { proposalSignerHits?: [string, number[]][] }).proposalSignerHits ?? []);
+    this.proposalIpHits = new Map((raw as { proposalIpHits?: [string, number[]][] }).proposalIpHits ?? []);
+    this.proposalGlobalHits = (raw as { proposalGlobalHits?: number[] }).proposalGlobalHits ?? [];
   }
 
   /** Override Starknet sponsor budgets after construction (env-driven). */
+  configureProposalLimits(opts: {
+    proposalsPerVaultPerHour?: number;
+    proposalsPerSignerPerHour?: number;
+    proposalsPerIpPerHour?: number;
+    proposalsGlobalPerHour?: number;
+  }) {
+    if (opts.proposalsPerVaultPerHour != null) this.proposalsPerVaultPerHour = opts.proposalsPerVaultPerHour;
+    if (opts.proposalsPerSignerPerHour != null) this.proposalsPerSignerPerHour = opts.proposalsPerSignerPerHour;
+    if (opts.proposalsPerIpPerHour != null) this.proposalsPerIpPerHour = opts.proposalsPerIpPerHour;
+    if (opts.proposalsGlobalPerHour != null) this.proposalsGlobalPerHour = opts.proposalsGlobalPerHour;
+  }
+
   configureStarknetSponsor(opts: { friPerHour?: bigint; deploysPerIpPerDay?: number; perIpPerMinute?: number; globalPerMinute?: number }) {
     if (opts.friPerHour != null) this.starknetFriPerHour = opts.friPerHour;
     if (opts.deploysPerIpPerDay != null) this.starknetDeploysPerIpPerDay = opts.deploysPerIpPerDay;
@@ -232,8 +261,32 @@ export class RateLimits {
     this.globalHits.push(t);
   }
 
-  admit(ip: string, seen: { vaults: string[]; inits: string[]; initLamports: number; protect?: { rentLamports: number }; sponsorLamports?: number }) {
+  admit(ip: string, seen: {
+    vaults: string[];
+    inits: string[];
+    initLamports: number;
+    proposalCreates?: number;
+    proposalSigners?: string[];
+    protect?: { rentLamports: number };
+    sponsorLamports?: number;
+  }) {
     if (seen.protect) this.hitProtect(ip, seen.vaults[0] ?? "", seen.protect.rentLamports);
+    const n = seen.proposalCreates ?? 0;
+    if (n > 0) {
+      const signers = seen.proposalSigners ?? [];
+      if (signers.length) {
+        for (const signer of signers) {
+          const vault = signer.split(":")[0] ?? "";
+          this.hitProposal(vault, 1);
+          this.hitProposalSigner(signer, 1);
+        }
+      } else {
+        for (const vault of seen.vaults) this.hitProposal(vault, n);
+      }
+      // IP and global caps stop a many-vault rent drain even when each vault is under its own limit.
+      this.hitProposalIp(ip, n);
+      this.hitProposalGlobal(n);
+    }
     this.hitRelay(ip, seen.vaults, seen.inits, seen.initLamports, true);
     const spend = seen.sponsorLamports ?? 0;
     if (spend > 0) this.hitSponsored(spend);
@@ -304,6 +357,50 @@ export class RateLimits {
       this.rpcGlobal.push(t);
     }
     this.ipHits.set(ip, list);
+  }
+
+  /** Tag-11 proposal opens for one vault. */
+  hitProposal(vault: string, count = 1) {
+    if (!vault || count < 1) return;
+    const t = this.now();
+    const list = this.proposalVaultHits.get(vault) ?? [];
+    this.keep(list, t, 3_600_000);
+    if (list.length + count > this.proposalsPerVaultPerHour) throw new RelayRefuse("too many proposals for this vault");
+    for (let i = 0; i < count; i++) list.push(t);
+    this.proposalVaultHits.set(vault, list);
+  }
+
+  /** Proposal opens attributed to one member on one vault. */
+  hitProposalSigner(signer: string, count = 1) {
+    if (!signer || count < 1) return;
+    const t = this.now();
+    const list = this.proposalSignerHits.get(signer) ?? [];
+    this.keep(list, t, 3_600_000);
+    if (list.length + count > this.proposalsPerSignerPerHour) throw new RelayRefuse("too many proposals from this signer");
+    for (let i = 0; i < count; i++) list.push(t);
+    this.proposalSignerHits.set(signer, list);
+  }
+
+  /** Proposal opens from one client IP across every vault. */
+  hitProposalIp(ip: string, count = 1) {
+    if (!ip || count < 1) return;
+    const t = this.now();
+    const list = this.proposalIpHits.get(ip) ?? [];
+    this.keep(list, t, 3_600_000);
+    if (list.length + count > this.proposalsPerIpPerHour) throw new RelayRefuse("too many proposals from this address");
+    for (let i = 0; i < count; i++) list.push(t);
+    this.proposalIpHits.set(ip, list);
+  }
+
+  /** Process-wide proposal opens. Blocks a many-vault rent drain. */
+  hitProposalGlobal(count = 1) {
+    if (count < 1) return;
+    const t = this.now();
+    this.keep(this.proposalGlobalHits, t, 3_600_000);
+    if (this.proposalGlobalHits.length + count > this.proposalsGlobalPerHour) {
+      throw new RelayRefuse("too many proposals right now");
+    }
+    for (let i = 0; i < count; i++) this.proposalGlobalHits.push(t);
   }
 
   /** Starknet sponsor request: per IP and global per-minute caps. */

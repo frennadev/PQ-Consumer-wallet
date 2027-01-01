@@ -11,7 +11,9 @@ import {
 } from "./solana-net.js";
 import { ED25519_VERIFIER_ID, MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
 import {
-  FALCON_SIG, FALCON_WIRE, MLDSA_PK_LEN, MLDSA_SIG_LEN, b58encode, describeAction,
+  FALCON_SIG, FALCON_WIRE, MLDSA_PK_LEN, MLDSA_SIG_LEN, MSIG_HEADER, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL,
+  TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
+  b58encode, describeAction,
 } from "./solana-vault.js";
 import { parseDappTransaction, type ParsedIx, type ParsedTx } from "./solana-dapp.js";
 import { formatToken } from "./solana-ux.js";
@@ -276,6 +278,28 @@ function decodeVaultAction(action: Uint8Array): { title: string; detail: string;
     if (action.length !== 1) return { title: "Vault close", detail: "This vault close does not match the known layout.", complete: false, issue: exactOrTrailing(action, 1) ?? "trailing" };
     return { title: "Vault close", detail: "Close the vault and return its rent.", complete: true };
   }
+  if (kind === 9) {
+    if (action.length !== 2) return { title: "Shared vault threshold", detail: "This shared vault threshold change does not match the known layout.", complete: false, issue: exactOrTrailing(action, 2) ?? "trailing" };
+    return { title: "Shared vault threshold", detail: `Set the shared vault threshold to ${action[1]}.`, complete: true };
+  }
+  if (kind === 10) {
+    if (action.length !== 1 + 32 + FALCON_WIRE) {
+      return { title: "Shared vault add member", detail: "This shared vault member add does not match the known layout.", complete: false, issue: exactOrTrailing(action, 1 + 32 + FALCON_WIRE) ?? "trailing" };
+    }
+    return { title: "Shared vault add member", detail: `Add member ${short(b58encode(action.subarray(1, 33)))}.`, complete: true };
+  }
+  if (kind === 11) {
+    if (action.length !== 33) {
+      return { title: "Shared vault remove member", detail: "This shared vault member remove does not match the known layout.", complete: false, issue: exactOrTrailing(action, 33) ?? "trailing" };
+    }
+    return { title: "Shared vault remove member", detail: `Remove member ${short(b58encode(action.subarray(1, 33)))}.`, complete: true };
+  }
+  if (kind === 12) {
+    if (action.length !== 65) {
+      return { title: "Shared vault invite", detail: "This shared vault invite does not match the known layout.", complete: false, issue: exactOrTrailing(action, 65) ?? "trailing" };
+    }
+    return { title: "Shared vault invite", detail: `Invite ${short(b58encode(action.subarray(1, 33)))} to the shared vault.`, complete: true };
+  }
   // Fall back to describeAction wording without claiming completeness.
   const lines = describeAction(action);
   return {
@@ -340,6 +364,7 @@ function vaultHeaderLen(tag: number, data: Uint8Array): number | null {
   // Init ML-DSA (tag 7): 1 + 32 + 1312 + 8 + 8 + 64 = 1425
   // Expand ML-DSA (tag 8): exactly [8]
   // Stage (tag 5): 1 + 32 + 897 + 64 = 994
+  // Shared vault (tags 9–12, 14): tag + signer index + id + expiry + ed + falcon = 748
   if (tag === 0) return 1 + 32 + FALCON_WIRE + 8 + 8 + 64;
   if (tag === 5) return 1 + 32 + FALCON_WIRE + 64;
   if (tag === 7) return 1 + 32 + MLDSA_PK_LEN + 8 + 8 + 64;
@@ -349,7 +374,83 @@ function vaultHeaderLen(tag: number, data: Uint8Array): number | null {
     if (data.length >= MLDSA_SPEND_HEADER) return MLDSA_SPEND_HEADER;
     return FALCON_SPEND_HEADER;
   }
+  if (
+    tag === TAG_ENABLE_MULTISIG
+    || tag === TAG_ACCEPT_INVITE
+    || tag === TAG_CREATE_PROPOSAL
+    || tag === TAG_APPROVE_PROPOSAL
+    || tag === TAG_CANCEL_PROPOSAL
+  ) {
+    return MSIG_HEADER;
+  }
+  if (tag === TAG_EXECUTE_PROPOSAL) return 1 + 8;
   return null;
+}
+
+function decodeSharedVault(ix: ParsedIx, tag: number): DecodedInstruction[] {
+  const program = SOLANA_PROGRAM_ID;
+  if (tag === TAG_EXECUTE_PROPOSAL) {
+    const issue = exactOrTrailing(ix.data, 9);
+    if (issue) return [bad(program, "Run shared vault proposal", "This shared vault execute call does not match the known layout.", issue)];
+    const id = u64(ix.data, 1);
+    return [ok(program, "Run shared vault proposal", `Run approved proposal #${id.toString()}.`)];
+  }
+  // Expired cancel is only the tag + proposal id (9 bytes), not a hybrid header.
+  if (tag === TAG_CANCEL_PROPOSAL && ix.data.length === 9) {
+    return [ok(program, "Cancel shared vault proposal", `Close expired proposal #${u64(ix.data, 1).toString()} and return its rent.`)];
+  }
+  const header = vaultHeaderLen(tag, ix.data);
+  if (!header || ix.data.length < header) {
+    return [bad(program, "Shared vault instruction", "This shared vault call is incomplete.", "partial")];
+  }
+  const signerIndex = ix.data[1] ?? 0;
+  const id = u64(ix.data, 2);
+  const body = ix.data.subarray(header);
+  if (tag === TAG_ENABLE_MULTISIG) {
+    if (body.length < 2) {
+      return [bad(program, "Turn on shared vault", "This shared vault setup is incomplete.", "partial")];
+    }
+    const threshold = body[0] ?? 0;
+    const invites = body[1] ?? 0;
+    if (body.length !== 2 + invites * 64 || invites < 1 || invites > 4 || threshold < 1) {
+      return [bad(program, "Turn on shared vault", "This shared vault setup does not match the known layout.", body.length < 2 + invites * 64 ? "partial" : "trailing")];
+    }
+    return [ok(
+      program,
+      "Turn on shared vault",
+      `Turn this vault into a shared vault. ${threshold} of ${invites + 1} members must approve each move.`,
+    )];
+  }
+  if (tag === TAG_ACCEPT_INVITE) {
+    const issue = exactOrTrailing(ix.data, header + FALCON_WIRE);
+    if (issue) return [bad(program, "Join shared vault", "This shared vault invite accept does not match the known layout.", issue)];
+    return [ok(program, "Join shared vault", `Member ${signerIndex} joins this shared vault.`)];
+  }
+  if (tag === TAG_CREATE_PROPOSAL) {
+    if (!body.length) {
+      return [bad(program, "Propose shared vault move", "This shared vault proposal is incomplete.", "partial")];
+    }
+    const decoded = decodeVaultAction(body);
+    // Also cover shared-only config actions through describeAction wording when needed.
+    if (!decoded.complete) {
+      const lines = describeAction(body);
+      if (lines.length && lines[0]!.label !== "Unknown") {
+        return [ok(program, "Propose shared vault move", `Propose #${id.toString()}: ${lines.map((line) => `${line.label} ${line.value}`).join(" · ")}.`)];
+      }
+      return [bad(program, "Propose shared vault move", decoded.detail, decoded.issue ?? "unknown")];
+    }
+    return [ok(program, "Propose shared vault move", `Propose #${id.toString()}: ${decoded.detail}`), ...(decoded.inner ?? [])];
+  }
+  if (tag === TAG_APPROVE_PROPOSAL) {
+    if (body.length) {
+      return [bad(program, "Approve shared vault proposal", "This shared vault approval has unexpected trailing bytes.", "trailing")];
+    }
+    return [ok(program, "Approve shared vault proposal", `Member ${signerIndex} approves proposal #${id.toString()}.`)];
+  }
+  if (body.length) {
+    return [bad(program, "Cancel shared vault proposal", "This shared vault cancel has unexpected trailing bytes.", "trailing")];
+  }
+  return [ok(program, "Cancel shared vault proposal", `Member ${signerIndex} cancels proposal #${id.toString()}.`)];
 }
 
 function decodeVault(ix: ParsedIx): DecodedInstruction[] {
@@ -423,6 +524,16 @@ function decodeVault(ix: ParsedIx): DecodedInstruction[] {
       ? ok(program, decoded.title, decoded.detail)
       : bad(program, decoded.title, decoded.detail, decoded.issue ?? "unknown");
     return [head, ...(decoded.inner ?? [])];
+  }
+  if (
+    tag === TAG_ENABLE_MULTISIG
+    || tag === TAG_ACCEPT_INVITE
+    || tag === TAG_CREATE_PROPOSAL
+    || tag === TAG_APPROVE_PROPOSAL
+    || tag === TAG_EXECUTE_PROPOSAL
+    || tag === TAG_CANCEL_PROPOSAL
+  ) {
+    return decodeSharedVault(ix, tag);
   }
   return [bad(program, "Vault instruction", "This vault call is not one of the layouts this wallet fully decodes.", "unknown")];
 }

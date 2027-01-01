@@ -5,7 +5,6 @@ import {
   CLOSE_VAULT,
   FINISH_RECOVERY,
   START_RECOVERY,
-  VAULT_RENT,
   vaultRentOf,
   associatedTokenAddress,
   b58decode,

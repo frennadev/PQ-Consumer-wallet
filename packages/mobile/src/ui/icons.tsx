@@ -57,6 +57,7 @@ const nodes = {
   wallet: (): ReactNode => [<Path key="0" d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" />, <Path key="1" d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />],
   forward: (): ReactNode => [<Path key="0" d="M5 12h14" />, <Path key="1" d="m12 5 7 7-7 7" />],
   more: (): ReactNode => [<Circle key="0" cx="12" cy="12" r="1" />, <Circle key="1" cx="19" cy="12" r="1" />, <Circle key="2" cx="5" cy="12" r="1" />],
+  users: (): ReactNode => [<Path key="0" d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />, <Circle key="1" cx="9" cy="7" r="4" />, <Path key="2" d="M22 21v-2a4 4 0 0 0-3-3.87" />, <Path key="3" d="M16 3.13a4 4 0 0 1 0 7.75" />],
   download: (): ReactNode => [<Path key="0" d="M12 15V3" />, <Path key="1" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />, <Path key="2" d="m7 10 5 5 5-5" />],
 };
 

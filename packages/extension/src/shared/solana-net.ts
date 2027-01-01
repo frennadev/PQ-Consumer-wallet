@@ -69,6 +69,15 @@ export function mldsaHybridCreateAllowed(flag: unknown, cluster: unknown): boole
   return flag === true && solanaClusterOf(cluster) === "devnet";
 }
 
+/**
+ * Shared vaults need a vault program that Mainnet does not run yet. Until it is
+ * upgraded they are offered on Devnet only, like extra-strong vaults. A local
+ * validator uses the Devnet cluster setting.
+ */
+export function sharedVaultUiAllowed(cluster: unknown): boolean {
+  return solanaClusterOf(cluster) === "devnet";
+}
+
 /** Homepage USD includes Solana mainnet only. Devnet, Edgenet, and Vector stay out. */
 export function clusterEntersMainnetUsd(cluster: SolanaCluster): boolean {
   return cluster === "mainnet-beta";

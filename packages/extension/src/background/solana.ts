@@ -17,13 +17,16 @@ import type { SolanaVaultRecord } from "./store.js";
 import { keysFor, isUnlocked, sessionSeed } from "./wallet.js";
 import {
   DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
-  configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster,
+  configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, sharedVaultUiAllowed, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
-  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode,
-  schemeOfVault, vaultRentOf,
-  PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
-  spendMessageV2, stageInstruction, stageMessage,
+  prepareEnableShared, prepareSharedStep, readSharedVault, refuseDirectWhenShared, sharedErrorText,
+  type PreparedShared, type SharedMe, type SharedMembership, type SharedStep, type SharedVaultView,
+} from "../shared/shared-vault.js";
+import {
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode, schemeOfVault, vaultRentOf,
+  PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction,
+  solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart, spendMessageV2, stageInstruction, stageMessage, bytesToHex, encodeMemberCode, type MemberCode,
 } from "../shared/solana-vault.js";
 import {
   ACCOUNT_RENT_LAMPORTS, type RecipientCheck, type SolanaActivity, accountKind, formatImpact, formatToken, isExpiredSpend, isOffCurve, parseDecimal, quoteMatchesSpend, registryOwner, routeLabel, slippageBpsOf, snsNameAccount, solDomainLabel, submitWithFreshSignature, swapActivityText,
@@ -90,6 +93,7 @@ async function compileSigned(args: {
 }): Promise<Uint8Array> {
   const net = await cluster();
   if (net === "edgenet" || net === "vector") throw new Error("Switch to Solana Mainnet to use the vault.");
+  if (sharedVaultUiAllowed(net)) await refuseDirectWhenShared(rpc, args.vault, args.ixs.map((ix) => ix.tag ?? 1));
   const [genesis, block, info] = await Promise.all([
     rpc<string>("getGenesisHash", []),
     rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]),
@@ -362,6 +366,10 @@ interface Held {
   /** Signs again at approval. Absent for a transaction that was already final. */
   build?: () => Promise<Uint8Array>;
   next?: string[];
+  /** A shared-vault step: its failures have their own words. */
+  shared?: boolean;
+  /** Runs once the relayer accepted the transaction. */
+  after?: () => Promise<void>;
 }
 
 const held = new Map<string, Held>();
@@ -758,9 +766,10 @@ export async function sendHeld(holdId: string): Promise<string> {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(isExpiredSpend(message) ? "This request expired. Try again." : message);
+    throw new Error(isExpiredSpend(message) ? "This request expired. Try again." : (item.shared && sharedErrorText(message)) || message);
   }
   held.delete(holdId);
+  await item.after?.();
   if (item.book) {
     await rememberSolanaActivity({
       ...item.book,
@@ -1858,12 +1867,12 @@ function simulationLine(err: unknown): string {
 }
 
 /** Sign for the review. If that signature is already outside the program window, sign once more. */
-async function simulateBuilt(build: () => Promise<Uint8Array>): Promise<{ bytes: Uint8Array; err: unknown }> {
+async function simulateBuilt(build: () => Promise<Uint8Array>, commitment?: "confirmed"): Promise<{ bytes: Uint8Array; err: unknown }> {
   let bytes = await build();
-  let err = await simulate(bytes);
+  let err = await simulate(bytes, commitment);
   if (isExpiredSpend(simText(err))) {
     bytes = await build();
-    err = await simulate(bytes);
+    err = await simulate(bytes, commitment);
   }
   return { bytes, err };
 }
@@ -1886,28 +1895,31 @@ async function signPreviewOf(owner: string, bytes: Uint8Array): Promise<SignPrev
   }
 }
 
-async function finishHold(preview: SolanaPreview, bytesOrBuild: Uint8Array | (() => Promise<Uint8Array>), info: { url: string } | null, book?: SolanaBook): Promise<SolanaPreview & { holdId: string }> {
+async function finishHold(preview: SolanaPreview, bytesOrBuild: Uint8Array | (() => Promise<Uint8Array>), info: { url: string } | null, book?: SolanaBook, opts: { shared?: boolean; after?: () => Promise<void> } = {}): Promise<SolanaPreview & { holdId: string }> {
   const build = typeof bytesOrBuild === "function" ? bytesOrBuild : async () => bytesOrBuild;
-  const reviewed = await simulateBuilt(build);
-  preview.simulation = simulationLine(reviewed.err);
+  // Members act seconds after each other, so a shared step is checked against confirmed state.
+  const reviewed = await simulateBuilt(build, opts.shared ? "confirmed" : undefined);
+  const sharedError = opts.shared && reviewed.err ? sharedErrorText(simText(reviewed.err)) : null;
+  preview.simulation = sharedError ? `Simulation: ${sharedError}` : simulationLine(reviewed.err);
   const perk = await holderSwapFeeBps(liveImportedSecret()).catch(() => null);
   preview.actionsFree = perk?.actionsFree === true;
   preview.supplyKnown = perk?.supplyKnown === true;
-  preview.signPreview = await signPreviewOf(preview.address, reviewed.bytes);
+  // The balance preview reads a vault's own spends. A shared step's lines already say what it does.
+  if (!opts.shared) preview.signPreview = await signPreviewOf(preview.address, reviewed.bytes);
   const freeLine = displayedSwapFee(true, null);
   if (preview.actionsFree && freeLine && !preview.lines.some((line) => line.label === freeLine.label && line.value === freeLine.value)) {
     preview.lines.push(freeLine);
   }
   if (reviewed.err || !info) return { ...preview, holdId: "" };
   const holdId = crypto.randomUUID();
-  held.set(holdId, { bytes: reviewed.bytes, preview, book, build });
+  held.set(holdId, { bytes: reviewed.bytes, preview, book, build, ...opts });
   return { ...preview, holdId };
 }
 
-async function simulate(bytes: Uint8Array): Promise<unknown> {
+async function simulate(bytes: Uint8Array, commitment?: "confirmed"): Promise<unknown> {
   const sim = await rpc<{ value: { err: unknown } }>("simulateTransaction", [
     bytesToBase64(bytes),
-    { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true },
+    { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, ...(commitment ? { commitment } : {}) },
   ]).catch((e: Error) => ({ value: { err: e.message } }));
   return sim.value.err;
 }
@@ -3372,4 +3384,110 @@ export async function prepareVaultBridgeDeposit(args: {
   const holdId = crypto.randomUUID();
   held.set(holdId, { bytes: reviewed.bytes, preview, build, book: { accountId: args.accountId, kind: "send", symbol: args.mint ? "TOKEN" : "SOL", amount: String(args.amount), to: args.depositAddress } });
   return { ...preview, holdId };
+}
+
+// ---------------------------------------------------------------- shared vaults
+
+const SHARED_OFF = "Shared vaults are not available on this network yet. They work on Devnet for now.";
+
+async function requireShared(): Promise<SolanaCluster> {
+  const net = await cluster();
+  if (!sharedVaultUiAllowed(net)) throw new Error(SHARED_OFF);
+  return net;
+}
+
+async function sharedMemberships(accountId: string, net: SolanaCluster): Promise<SharedMembership[]> {
+  return (((await store.getLocal("solanaSharedVaults")) ?? {})[accountId] ?? []).filter((row) => row.cluster === net);
+}
+
+async function saveMembership(accountId: string, row: SharedMembership) {
+  if (!accountId) throw new Error("no account");
+  const all = (await store.getLocal("solanaSharedVaults")) ?? {};
+  const kept = (all[accountId] ?? []).filter((have) => have.vault !== row.vault || have.cluster !== row.cluster);
+  await store.setLocal("solanaSharedVaults", { ...all, [accountId]: [...kept, row] });
+}
+
+/**
+ * The vault a shared step is for, and the keys that vault knows this account by. A joined vault
+ * keeps the key index from the day of joining, so changing this account's own keys does not
+ * lock it out of somebody else's vault.
+ */
+async function sharedTarget(accountId: string, index: number, net: SolanaCluster, vault?: string) {
+  const rec = await vaultRecord(accountId, index);
+  const own = await publicKeys(rec.identityIndex, rec.signingIndex);
+  if (!vault || vault === own.vault) return { rec, vault: own.vault, signingIndex: rec.signingIndex, me: own.me };
+  const joined = (await sharedMemberships(accountId, net)).find((row) => row.vault === vault);
+  const signingIndex = joined?.signingIndex ?? rec.signingIndex;
+  return { rec, vault, signingIndex, me: signingIndex === rec.signingIndex ? own.me : (await publicKeys(rec.identityIndex, signingIndex)).me };
+}
+
+async function publicKeys(identityIndex: number, signingIndex: number): Promise<{ vault: string; me: SharedMe }> {
+  const id = await pair(identityIndex, signingIndex);
+  id.ed.secretKey.fill(0);
+  return { vault: b58encode(id.pda.address), me: { ed: id.ed.publicKey, falcon: id.falconPublic } };
+}
+
+export interface SharedVaultList {
+  /** The line this account sends to a vault owner so they can invite it. */
+  memberCode: string;
+  /** This account's Ed25519 address and key fingerprint, as the member code spells them. */
+  ed: string;
+  falconHash: string;
+  own: string;
+  joined: SharedMembership[];
+}
+
+export async function sharedVaultList(accountId: string, index: number): Promise<SharedVaultList> {
+  const net = await requireShared();
+  const own = await sharedTarget(accountId, index, net);
+  const ed = b58encode(own.me.ed);
+  const falconHash = bytesToHex(pendingHash(own.me.ed, own.me.falcon));
+  return { memberCode: encodeMemberCode({ ed, falconHash }), ed, falconHash, own: own.vault, joined: await sharedMemberships(accountId, net) };
+}
+
+export async function sharedVaultState(accountId: string, index: number, vault?: string): Promise<SharedVaultView> {
+  const target = await sharedTarget(accountId, index, await requireShared(), vault);
+  return readSharedVault(clusterRpc, target.vault, target.me.ed);
+}
+
+/** Takes a joined vault off this account's list. The account stays a member on chain. */
+export async function forgetSharedVault(accountId: string, vault: string) {
+  const all = (await store.getLocal("solanaSharedVaults")) ?? {};
+  await store.setLocal("solanaSharedVaults", { ...all, [accountId]: (all[accountId] ?? []).filter((row) => row.vault !== vault) });
+}
+
+type SharedTarget = Awaited<ReturnType<typeof sharedTarget>>;
+
+async function holdShared(
+  target: SharedTarget, net: SolanaCluster,
+  prepare: (feePayer: Uint8Array) => Promise<PreparedShared>, after?: () => Promise<void>,
+): Promise<SolanaPreview & { holdId: string }> {
+  const info = await relayerInfo();
+  if (!info) throw new Error("No relayer is set, so this cannot be sent. Add one in Settings, under Solana.");
+  const prepared = await prepare(b58decode(info.feePayer));
+  const sign = async (message: Uint8Array) => signBoth(target.rec.identityIndex, target.signingIndex, message, "falcon");
+  return finishHold({
+    cluster: SOLANA_CLUSTERS[net].label,
+    address: prepared.vault,
+    nonce: "",
+    lines: prepared.lines,
+    signatures: prepared.signed ? ["Ed25519", "Falcon-512"] : [],
+    feePayer: "Relayer submits this",
+    relayer: info.url,
+  }, () => prepared.build(sign), info, undefined, { shared: true, after });
+}
+
+export async function prepareEnableSharedVault(accountId: string, index: number, threshold: number, invites: MemberCode[]): Promise<SolanaPreview & { holdId: string }> {
+  const net = await requireShared();
+  const target = await sharedTarget(accountId, index, net);
+  return holdShared(target, net, (feePayer) => prepareEnableShared(clusterRpc, target.me, target.vault, threshold, invites, feePayer));
+}
+
+export async function prepareSharedMultisig(accountId: string, index: number, step: SharedStep): Promise<SolanaPreview & { holdId: string }> {
+  const net = await requireShared();
+  const target = await sharedTarget(accountId, index, net, step.vault);
+  const after = step.kind === "accept"
+    ? () => saveMembership(accountId, { vault: target.vault, signerIndex: step.signerIndex, signingIndex: target.signingIndex, cluster: net })
+    : undefined;
+  return holdShared(target, net, (feePayer) => prepareSharedStep(clusterRpc, target.me, { ...step, vault: target.vault }, feePayer), after);
 }

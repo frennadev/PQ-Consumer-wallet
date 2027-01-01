@@ -22,10 +22,11 @@ import { History, RecentActivity } from "./activity.js";
 import { ActivityScreen, PopupTabs } from "./activity-feed.js";
 import { Receive, Send, TestTransfer } from "./send.js";
 import { ChainSwitcher, SolanaHome, SolanaSend, SolanaSwap, TokenPage, TxPreview, useSolanaAddresses, type ChainView, type SolanaPreview } from "./multichain.js";
-import { configuredRelayerUrl } from "../shared/solana-net.js";
+import { configuredRelayerUrl, sharedVaultUiAllowed } from "../shared/solana-net.js";
 import { PROTECT_HASH } from "../shared/site.js";
 import { CORE_TOKENS } from "../shared/tokens.js";
 import { ImportSolanaAccount } from "./import-solana.js";
+import { SharedVaultPanel } from "./shared-vault.js";
 
 type Screen =
   | { name: "home" } | { name: "add" } | { name: "add-token" } | { name: "tokens" } | { name: "migrate" } | { name: "send"; token?: string } | { name: "swap" } | { name: "bridge"; from?: string } | { name: "stake" } | { name: "receive" } | { name: "settings" } | { name: "history" } | { name: "activity" }
@@ -1274,38 +1275,25 @@ function SetRow(props: { icon: IconName; title: string; sub?: ComponentChildren;
   return <button type="button" class={cls} aria-expanded={props.open} aria-label={props.label} onClick={props.onClick}>{body}</button>;
 }
 
-function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; index: number; onRefresh: () => void }) {
+const NO_VAULT = "Create the vault on the home screen before rotating keys, setting up recovery, or closing it.";
+
+function SolanaVaultKeys({ accountId, index, sharedAllowed, onRefresh }: { accountId: string; index: number; sharedAllowed: boolean; onRefresh: () => void }) {
   const [keys, setKeys] = useState<{ signingIndex: number; recoveryIndex: number | null; pending: { role: string; index: number } | null; nextIndex: number; address: string } | null>(null);
   const [onChain, setOnChain] = useState<boolean | null>(null);
-  const [open, setOpen] = useState<"rotate" | "recover" | "close" | null>(null);
+  const [ownShared, setOwnShared] = useState(false);
+  const [open, setOpen] = useState<"rotate" | "recover" | "close" | "shared" | null>(null);
   const [delay, setDelay] = useState("150");
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [job, setJob] = useState<{ preview: SolanaPreview; label: string; remember?: { kind: string; role?: string; index?: number; hash?: string } } | null>(null);
+  const [job, setJob] = useState<{ preview: SolanaPreview; label: string; remember?: { kind: string; role?: string; index?: number; hash?: string }; done?: () => void } | null>(null);
   const load = () => rpc<NonNullable<typeof keys>>("solanaKeyState", { accountId, index }).then(setKeys).catch((e) => setErr(errMsg(e)));
   useEffect(() => { load(); }, [accountId, index]);
   useEffect(() => {
     let live = true;
     rpc<{ exists: boolean }>("solanaOverview", { accountId, index }).then((o) => { if (live) setOnChain(o.exists); }).catch(() => { if (live) setOnChain(false); });
+    if (sharedAllowed) rpc<{ shared: boolean }>("solanaSharedState", { accountId, index }).then((s) => { if (live) setOwnShared(s.shared); }).catch(() => undefined);
     return () => { live = false; };
   }, [accountId, index]);
-  if (onChain !== true) {
-    return (
-      <section class="set-section">
-        <h2>Solana vault</h2>
-        {onChain === false && <p class="muted small">Create the vault on the home screen before rotating keys, setting up recovery, or closing it.</p>}
-      </section>
-    );
-  }
-  if (job) {
-    return <TxPreview preview={job.preview} confirmLabel={job.label} onBack={() => { if (job.preview.holdId) rpc("solanaDrop", { holdId: job.preview.holdId }); setJob(null); }} onDone={() => { setJob(null); onRefresh(); }} onSend={async () => {
-      const sig = await rpc<string>("solanaSend", { holdId: job.preview.holdId });
-      if (job.remember) await rpc("solanaRememberKey", { accountId, index, step: job.remember });
-      setNote("Sent.");
-      await load();
-      return sig;
-    }} />;
-  }
   const stage = async (role: "rotate" | "recover", keyIndex: number) => {
     setErr(null);
     const preview = await rpc<SolanaPreview & { hash?: string; index?: number }>("solanaPrepareKey", { accountId, index, step: { kind: "stage", role, index: keyIndex } });
@@ -1320,18 +1308,41 @@ function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; i
     const preview = await rpc<SolanaPreview>("solanaPrepareKey", { accountId, index, step });
     setJob({ preview, label, remember });
   };
+  const review = job && (
+    <TxPreview preview={job.preview} confirmLabel={job.label} onBack={() => setJob(null)} onDone={() => { job.done?.(); setJob(null); onRefresh(); }} onSend={async () => {
+      const sig = await rpc<string>("solanaSend", { holdId: job.preview.holdId });
+      if (job.remember) await rpc("solanaRememberKey", { accountId, index, step: job.remember });
+      setNote("Sent.");
+      await load();
+      return sig;
+    }} />
+  );
+  if (onChain !== true && !sharedAllowed) {
+    return (
+      <section class="set-section">
+        <h2>Solana vault</h2>
+        {onChain === false && <p class="muted small">{NO_VAULT}</p>}
+      </section>
+    );
+  }
+  // The section stays mounted behind a review, so a typed invite or an open tab is still there after it.
   return (
-    <section class="set-section">
+    <>
+    {review}
+    <section class="set-section" style={job ? { display: "none" } : undefined}>
       <h2>Solana vault</h2>
+      {onChain === false && <p class="muted small">{NO_VAULT}</p>}
+      {ownShared && <p class="notice small"><Icon name="info" size={14} /><span>This vault is shared. Its members decide together, so its keys cannot be changed here and it cannot be closed.</span></p>}
       <div class="set-list">
+        {onChain === true && <>
         <SetRow icon="rotate" title="Rotate keys" sub={keys ? `key ${keys.signingIndex} → ${keys.nextIndex}` : "Ed25519 + Falcon"} open={open === "rotate"} onClick={() => setOpen(open === "rotate" ? null : "rotate")} />
         {open === "rotate" && (
           <div class="set-panel">
             <p class="muted small">The new Falcon key is staged first. Both signatures then install it. The vault address does not change.</p>
             <Err msg={err} />
             {note && <div class="set-note" role="status"><Icon name="check" size={14} /><span>{note}</span></div>}
-            <Btn onClick={() => stage("rotate", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage new keys</Btn>
-            <Btn kind="ghost" disabled={!keys?.pending || keys.pending.role !== "rotate"} onClick={() => commit({ kind: "rotate" }, "Sign with Ed25519 + Falcon", { kind: "rotate" }).catch((e) => setErr(errMsg(e)))}>Rotate now</Btn>
+            <Btn disabled={ownShared} onClick={() => stage("rotate", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage new keys</Btn>
+            <Btn kind="ghost" disabled={ownShared || !keys?.pending || keys.pending.role !== "rotate"} onClick={() => commit({ kind: "rotate" }, "Sign with Ed25519 + Falcon", { kind: "rotate" }).catch((e) => setErr(errMsg(e)))}>Rotate now</Btn>
           </div>
         )}
         <SetRow icon="shield" title="Recovery" sub={keys?.recoveryIndex != null ? `backup key ${keys.recoveryIndex}` : "A backup key, after a delay"} open={open === "recover"} onClick={() => setOpen(open === "recover" ? null : "recover")} />
@@ -1341,23 +1352,31 @@ function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; i
             <label class="label" for="sol-delay">Delay in slots</label>
             <input id="sol-delay" class="field" inputMode="numeric" value={delay} onInput={(e) => setDelay((e.target as HTMLInputElement).value)} />
             <Err msg={err} />
-            <Btn onClick={() => stage("recover", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage recovery key</Btn>
-            <Btn kind="ghost" disabled={!keys?.pending || keys.pending.role !== "recover"} onClick={() => commit({ kind: "setRecovery", delaySlots: Number(delay) || 0 }, "Sign with Ed25519 + Falcon", { kind: "setRecovery" }).catch((e) => setErr(errMsg(e)))}>Arm recovery</Btn>
+            <Btn disabled={ownShared} onClick={() => stage("recover", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage recovery key</Btn>
+            <Btn kind="ghost" disabled={ownShared || !keys?.pending || keys.pending.role !== "recover"} onClick={() => commit({ kind: "setRecovery", delaySlots: Number(delay) || 0 }, "Sign with Ed25519 + Falcon", { kind: "setRecovery" }).catch((e) => setErr(errMsg(e)))}>Arm recovery</Btn>
             <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "startRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Start recovery</Btn>
             <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "finishRecovery" }, "Sign with Ed25519 + Falcon", { kind: "finish" }).catch((e) => setErr(errMsg(e)))}>Finish recovery</Btn>
-            <Btn kind="ghost" onClick={() => commit({ kind: "cancelRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Cancel recovery</Btn>
+            <Btn kind="ghost" disabled={ownShared} onClick={() => commit({ kind: "cancelRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Cancel recovery</Btn>
           </div>
         )}
+        </>}
+        {sharedAllowed && <SetRow icon="users" title="Shared vault" sub={ownShared ? "Members approve each move together" : "Share yours, or join someone else's"} open={open === "shared"} onClick={() => setOpen(open === "shared" ? null : "shared")} />}
+        {sharedAllowed && open === "shared" && (
+          <SharedVaultPanel accountId={accountId} index={index} onShared={setOwnShared} onReview={(preview, label, done) => setJob({ preview, label, done })} />
+        )}
+        {onChain === true && <>
         <SetRow icon="x" title="Close vault" sub="Returns the rent to whoever paid it" danger open={open === "close"} onClick={() => setOpen(open === "close" ? null : "close")} />
         {open === "close" && (
           <div class="set-panel">
             <p class="muted small">Withdraw every token and the SOL above rent first. Closing then returns the vault rent to the account that paid it.</p>
             <Err msg={err} />
-            <Btn kind="danger" onClick={() => commit({ kind: "close" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Close vault</Btn>
+            <Btn kind="danger" disabled={ownShared} onClick={() => commit({ kind: "close" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Close vault</Btn>
           </div>
         )}
+        </>}
       </div>
     </section>
+    </>
   );
 }
 
@@ -1559,7 +1578,7 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
         </div>
       </section>
 
-      {selected && !isImportedAccount(selected) && <SolanaVaultKeys accountId={selected.id} index={selected.keyIndex} onRefresh={onRefresh} />}
+      {selected && !isImportedAccount(selected) && <SolanaVaultKeys key={`${selected.id}:${solanaCluster}`} accountId={selected.id} index={selected.keyIndex} sharedAllowed={sharedVaultUiAllowed(solanaCluster)} onRefresh={onRefresh} />}
       {selected && isImportedAccount(selected) && (
         <section class="set-section">
           <h2>Imported account</h2>

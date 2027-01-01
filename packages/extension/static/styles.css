@@ -688,6 +688,19 @@ button.set-row { cursor: pointer; transition: background-color var(--duration-fa
 @media (hover: hover) { .set-pill:hover { background: var(--raised); } }
 .set-note { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--r-md); background: var(--violet-soft); color: var(--focus); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .set-note .ico { flex: none; }
+.shared-code { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: var(--r-md); background: var(--ground); box-shadow: inset 0 0 0 1px var(--line); }
+.shared-code p { margin: 0; }
+.shared-code .preview { margin: 0; }
+.shared-code input, .shared-code textarea { background: var(--surface); }
+.shared-code__text { font-size: 11.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; user-select: all; }
+.shared-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shared-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.shared-row .badge { flex: none; }
+.shared-head { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.shared-head strong { font-size: 20px; }
+.shared-head small, .shared-members small { display: block; color: var(--muted); font-size: 12px; }
+.shared-members { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.shared-members li { display: flex; flex-direction: column; gap: 10px; }
 
 /* ---------- Account tray ---------- */
 .tray { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-end; background: var(--tray-scrim); animation: fade var(--duration-ui) var(--ease-out) both; }
