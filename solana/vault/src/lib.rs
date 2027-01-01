@@ -887,9 +887,7 @@ fn cpi_wide(
         let key = *acc.address().as_array();
         let is_signer = flags & 1 == 1;
         let is_writable = flags & 2 == 2;
-        if is_signer && key != *vault_key && key != *purse_key && !acc.is_signer() {
-            return Err(ProgramError::MissingRequiredSignature);
-        }
+        refuse_foreign_privilege(acc, &key, vault_key, purse_key, is_signer, is_writable)?;
         if key == *vault_key && is_writable {
             vault_writable = true;
         }
@@ -974,9 +972,7 @@ fn read_cpi_slots<'a>(
         let key = *acc.address().as_array();
         let is_signer = flags & 1 == 1;
         let is_writable = flags & 2 == 2;
-        if is_signer && key != *vault_key && key != *purse_key && !acc.is_signer() {
-            return Err(ProgramError::MissingRequiredSignature);
-        }
+        refuse_foreign_privilege(acc, &key, vault_key, purse_key, is_signer, is_writable)?;
         if key == *vault_key && is_writable {
             vault_writable = true;
         }
@@ -984,6 +980,28 @@ fn read_cpi_slots<'a>(
         idxs[i] = idx;
     }
     Ok(vault_writable)
+}
+
+/// A CPI may privilege the vault or the purse. Any other transaction signer,
+/// including the fee payer, stays readonly and unsigned inside the inner call.
+fn refuse_foreign_privilege(
+    acc: &AccountView,
+    key: &[u8; 32],
+    vault_key: &[u8; 32],
+    purse_key: &[u8; 32],
+    is_signer: bool,
+    is_writable: bool,
+) -> ProgramResult {
+    if key == vault_key || key == purse_key {
+        return Ok(());
+    }
+    if (is_signer || is_writable) && acc.is_signer() {
+        return Err(ProgramError::Custom(E_CPI));
+    }
+    if is_signer && !acc.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    Ok(())
 }
 
 fn check_system_cpi(
