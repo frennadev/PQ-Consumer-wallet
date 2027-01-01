@@ -2,7 +2,6 @@
 // transactions, for wallets that are not the vault's owner.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { inspect } from "../../relayer/src/policy.js";
 import { PublicKey } from "@solana/web3.js";
@@ -17,6 +16,7 @@ import {
   type SharedSetup, type SharedStepKind,
 } from "../src/shared/shared-vault.js";
 import { FEE_PAYER, GENERATION, GENESIS, chain, instructionOf, person, putProposal, putShared, putWallet, tokenAccount, type Chain, type Person } from "./shared-vault-chain.js";
+import { shownText } from "./shown-text.js";
 
 const [owner, ann, bob, cat] = [11, 12, 13, 14].map(person) as [Person, Person, Person, Person];
 const vault = b58encode(owner.vault);
@@ -293,19 +293,6 @@ describe("proposals", () => {
     }
   });
 });
-
-/** Sentences in a source file: strings and templates with a space in them, and text between tags. */
-function shownText(source: string): string[] {
-  const out: string[] = [];
-  const visit = (node: ts.Node) => {
-    if (ts.isImportDeclaration(node)) return;
-    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) && node.text.includes(" ")) out.push(node.text);
-    if (ts.isJsxText(node) && node.text.trim()) out.push(node.text);
-    ts.forEachChild(node, visit);
-  };
-  visit(ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
-  return out;
-}
 
 describe("sharing and its limits", () => {
   it("turns on sharing with the owner as member 0", async () => {
