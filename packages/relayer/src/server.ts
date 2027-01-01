@@ -482,6 +482,7 @@ export function createServer(opts: RelayerOptions) {
           (key) => loadOwner(rpcUrl, key),
           (key) => loadAccountData(rpcUrl, key),
           (key) => loadLamports(rpcUrl, key),
+          opts.cluster,
         );
         opts.limits.admit(ip, seen);
         if (opts.holder) {

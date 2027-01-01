@@ -13,7 +13,7 @@ import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type Portfol
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
-import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
+import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
 import { EdgenetHome } from "./edgenet.js";
 import { VectorHome } from "./vector.js";
 import { nothingToMove } from "../shared/solana-protect.js";
@@ -727,10 +727,11 @@ function SolanaVaultHome({
   }, [activity, selected?.id]);
 
   const cluster = overview?.clusterLabel ?? "Mainnet";
-  const create = async () => {
+  const extraStrong = mldsaHybridCreateAllowed(state.settings.mldsaHybridVaults, state.settings.solanaCluster);
+  const create = async (scheme: "falcon" | "mldsa" = "falcon") => {
     setCreating(true);
     setErr(null);
-    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme: "falcon" })); }
+    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
@@ -1041,10 +1042,11 @@ function SolanaVaultHome({
             </div>
             <DiscPair lights="two" class="setup__art" />
           </div>
-          <Btn disabled={creating} onClick={create}>Create vault</Btn>
+          <Btn disabled={creating} onClick={() => create("falcon")}>Create vault</Btn>
+          {extraStrong && <Btn kind="ghost" disabled={creating} onClick={() => create("mldsa")}>Extra-strong signatures (test network)</Btn>}
           <More summary="How does this work?">
             <p class="small muted">Creating the vault asks the relayer to pay the rent. Both keys (Ed25519 and Falcon-512) are required before anything can leave it.</p>
-            <p class="small muted">New vaults use Falcon-512. ML-DSA-44 is not offered: a spend does not fit in Solana's compute limit.</p>
+            <p class="small muted">{extraStrong ? "New vaults use Falcon-512. On this test network you can also choose extra-strong signatures." : "New vaults use Falcon-512."}</p>
           </More>
         </section>
       )}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["vault", "cpi-probe"]
+members = ["vault", "cpi-probe", "mldsa44-verifier"]
 
 [workspace.package]
 edition = "2021"
@@ -11,3 +11,10 @@ publish = false
 overflow-checks = true
 lto = "fat"
 codegen-units = 1
+
+# Checked upstream; overflow checks here blow past SBPF branch range (LLVM error).
+[profile.release.package.solana-ml-dsa]
+overflow-checks = false
+
+[profile.release.package.solana-shake]
+overflow-checks = false

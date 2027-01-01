@@ -17,10 +17,11 @@ import type { SolanaVaultRecord } from "./store.js";
 import { keysFor, isUnlocked, sessionSeed } from "./wallet.js";
 import {
   DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
-  configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, solanaClusterOf, type SolanaCluster,
+  configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
-  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, associatedTokenAddress, b58decode, b58encode,
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode,
+  schemeOfVault, vaultRentOf,
   PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, isVaultDomain, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction, solTransferAction, spendableVaultSol, splTransferAction, splitSolSend, type SolPart,
   spendMessageV2, stageInstruction, stageMessage,
 } from "../shared/solana-vault.js";
@@ -191,6 +192,25 @@ async function vaultRecord(accountId: string, fallback: number): Promise<SolanaV
   return all[accountId] ?? { identityIndex: fallback, signingIndex: fallback };
 }
 
+/** Stored scheme, then the chain. A vault created on another device still spends with the right key. */
+async function pqScheme(accountId: string, index: number, rec?: SolanaVaultRecord): Promise<PqScheme> {
+  const row = rec ?? await vaultRecord(accountId, index);
+  if (schemeOf(row.scheme) === "mldsa") return "mldsa";
+  try {
+    const id = await identity(row.identityIndex);
+    id.ed.secretKey.fill(0);
+    const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [b58encode(id.pda.address), { encoding: "base64" }]);
+    if (info.value?.data?.[0]) {
+      const raw = Uint8Array.from(atob(info.value.data[0]), (ch) => ch.charCodeAt(0));
+      if (schemeOfVault(raw) === "mldsa") {
+        if (accountId) await saveVaultRecord(accountId, { ...row, scheme: "mldsa" });
+        return "mldsa";
+      }
+    }
+  } catch { /* keep Falcon when the account cannot be read */ }
+  return "falcon";
+}
+
 async function saveVaultRecord(accountId: string, rec: SolanaVaultRecord) {
   if (!accountId) throw new Error("no account");
   const all = { ...((await store.getLocal("solanaVaults")) ?? {}), [accountId]: rec };
@@ -295,6 +315,10 @@ export async function solanaOverview(index = 0, accountId = ""): Promise<SolanaO
       const purseRent = sys ? rentExemptLamports(sys, 0) : BigInt(PURSE_RENT);
       base.sol = String(spendableVaultSol(vaultLamports, purseLamports, vaultRent, purseRent));
       if (raw.length >= VAULT_LEN) base.nonce = readNonce(raw).toString();
+      if (schemeOfVault(raw) === "mldsa" && accountId) {
+        const rec = await vaultRecord(accountId, index);
+        if (rec.scheme !== "mldsa") await saveVaultRecord(accountId, { ...rec, scheme: "mldsa" });
+      }
     }
     try {
       base.tokens = await tokenBalances(id.pda.address, meta.usdc);
@@ -353,10 +377,9 @@ async function relayerInfo(): Promise<{ url: string; feePayer: string } | null> 
   return { url, feePayer: info.feePayer };
 }
 
-/** ML-DSA-44 verification needs the 256 KB heap. Falcon stays on the default. */
-const MLDSA_HEAP = 256 * 1024;
-function heapFor(data: Uint8Array): number | undefined {
-  return data.length > 2_000 ? MLDSA_HEAP : undefined;
+/** Prepared ML-DSA verify uses the default heap. Falcon stays on the default too. */
+function heapFor(_data: Uint8Array): number | undefined {
+  return undefined;
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -599,7 +622,7 @@ export async function prepareSolTransfer(index: number, to: string, sol: string,
   }
 
   const nonce = BigInt(overview.nonce);
-  const pq = schemeOf(rec.scheme);
+  const pq = await pqScheme(accountId, index, rec);
   const vault = b58decode(overview.address);
   const payer = await signingIdentity(rec.identityIndex, rec.signingIndex);
   const info = await relayerInfo();
@@ -929,14 +952,20 @@ export async function pickMoveVault(): Promise<{ id: string; keyIndex: number; l
 }
 
 export async function createVault(index: number, accountId = "", scheme: PqScheme = "falcon"): Promise<SolanaPreview & { holdId: string }> {
-  if (scheme === "mldsa") throw new Error("ML-DSA-44 is not available. A spend does not fit in Solana's compute limit. Choose Falcon-512.");
+  const pq = schemeOf(scheme);
+  if (pq === "mldsa") {
+    const settings = await store.getSettings();
+    const net = await cluster();
+    if (net === "mainnet-beta") throw new Error("Extra-strong signatures are only available on the test network.");
+    if (!mldsaHybridCreateAllowed(settings.mldsaHybridVaults, net)) {
+      throw new Error("Turn on extra-strong signatures in settings, and switch to the test network, to create this vault.");
+    }
+  }
   const existing = await solanaOverview(index, accountId);
   if (existing.exists) throw new Error("This vault is already on chain. You can use it now.");
-  const pq = schemeOf(scheme);
   const id = await identity(index);
   const program = b58decode(SOLANA_PROGRAM_ID);
-  const mldsaRent = (128 + 4164) * 6960;
-  const lamports = BigInt(pq === "mldsa" ? mldsaRent : VAULT_RENT);
+  const lamports = BigInt(pq === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT);
   let pubkey = id.falconPublic;
   let secretWipe: Uint8Array | null = null;
   if (pq === "mldsa") {
@@ -946,8 +975,10 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     pubkey = keys.publicKey;
     secretWipe = keys.secretKey;
   }
+  const rentSol = `${(Number(lamports) / 1e9).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
   const message = initMessage(program, id.ed.publicKey, pubkey, 0n, lamports);
   const edSig = signEd25519(message, id.ed.secretKey);
+  const edSecret = id.ed.secretKey.slice();
   id.ed.secretKey.fill(0);
   secretWipe?.fill(0);
   const data = concatBytes(Uint8Array.of(pq === "mldsa" ? 7 : 0), id.ed.publicKey, pubkey, u64(0n), u64(lamports), edSig);
@@ -960,42 +991,79 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     lines: [
       { label: "Action", value: "Create the hybrid vault" },
       { label: "Scheme", value: pq === "mldsa" ? "ML-DSA-44" : "Falcon-512" },
-      { label: "Rent", value: `${Number(lamports) / 1e9} SOL, paid by the relayer` },
+      {
+        label: "Rent",
+        value: pq === "mldsa"
+          ? `You pay ${rentSol} of network rent to hold this vault (returned if you close it later). The relayer will not cover it.`
+          : `${rentSol}, paid by the relayer`,
+      },
       { label: "Signatures", value: pq === "mldsa" ? "Ed25519 now. ML-DSA-44 is required on the first spend." : "Ed25519 now. Falcon is required on the first spend." },
     ],
     signatures: ["Ed25519"],
-    feePayer: info ? "Relayer submits this and covers the rent" : "No relayer set, so this cannot be sent",
+    feePayer: !info
+      ? "No relayer set, so this cannot be sent"
+      : pq === "mldsa"
+        ? "Relayer submits this. You pay the vault rent."
+        : "Relayer submits this and covers the rent",
     relayer: info?.url,
   };
   if (!info) {
     preview.simulation = "No relayer set, so this cannot be sent";
+    edSecret.fill(0);
     return { ...preview, holdId: "" };
   }
-  const payerLamports = await lamportsOf(b58decode(info.feePayer)).catch(() => null);
-  if (payerLamports != null && payerLamports < lamports + 10_000n) {
-    preview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
-    preview.feePayer = "Relayer submits this and covers the rent";
-    return { ...preview, holdId: "" };
+  if (pq === "mldsa") {
+    const userLamports = await lamportsOf(id.ed.publicKey).catch(() => null);
+    if (userLamports == null || userLamports < lamports + 5_000n) {
+      preview.simulation = `Simulation: Fund this vault's signing key with at least ${rentSol} first. Extra-strong vault rent is paid by you, not the relayer. Nothing was sent.`;
+      edSecret.fill(0);
+      return { ...preview, holdId: "" };
+    }
+  } else {
+    const payerLamports = await lamportsOf(b58decode(info.feePayer)).catch(() => null);
+    if (payerLamports != null && payerLamports < lamports + 10_000n) {
+      preview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+      edSecret.fill(0);
+      return { ...preview, holdId: "" };
+    }
   }
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
+  const rentPayer = pq === "mldsa" ? id.ed.publicKey : feePayer;
+  const instructions = [{ program, accounts: [rentPayer, id.pda.address, system], data }];
+  if (pq === "mldsa") {
+    // Tag 8 grows the account (+10,240 each) then writes the prepared key (~1.09M CU).
+    for (let i = 0; i < 3; i++) {
+      instructions.push({ program, accounts: [id.pda.address], data: Uint8Array.of(8) });
+    }
+  }
   const bytes = compileV1({
-    signers: [feePayer],
-    writableUnsigned: [id.pda.address],
-    readonlyUnsigned: [system, program],
+    signers: pq === "mldsa" ? [feePayer, rentPayer] : [feePayer],
+    writableUnsigned: pq === "mldsa"
+      ? [id.pda.address].filter((key) => !sameBytes(key, rentPayer))
+      : [id.pda.address],
+    readonlyUnsigned: [system, program].filter((key) => !sameBytes(key, feePayer) && !sameBytes(key, rentPayer)),
     blockhash: b58decode(blockhash.value.blockhash),
-    instructions: [{ program, accounts: [feePayer, id.pda.address, system], data }],
+    instructions,
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: pq === "mldsa" ? 2 * 1024 * 1024 : V1_LOADED_DATA,
   });
+  if (pq === "mldsa") {
+    const sigs = bytes[1]!;
+    const messageLen = bytes.length - sigs * 64;
+    bytes.set(signEd25519(bytes.subarray(0, messageLen), edSecret), messageLen + 64);
+  }
+  edSecret.fill(0);
   const heldPreview = await finishHold(preview, bytes, info);
   if (heldPreview.holdId) return heldPreview;
   const sim = heldPreview.simulation ?? "";
   if (/AccountAlreadyInitialized|already in use/i.test(sim)) {
     heldPreview.simulation = "Simulation: This vault is already on chain. You can use it now.";
   } else if (/Custom"\s*:\s*1\b|custom program error: 0x1\b|insufficient lamports|ResultWithNegativeLamports/i.test(sim)) {
-    heldPreview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+    heldPreview.simulation = pq === "mldsa"
+      ? `Simulation: Not enough SOL on this vault's signing key to pay ${rentSol} of rent. Nothing was sent.`
+      : "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
   } else if (/Custom"\s*:\s*9\b|custom program error: 0x9\b/i.test(sim)) {
     heldPreview.simulation = "Simulation: The vault accounts in this transaction do not match. Nothing was sent. Review it again.";
   } else if (/Custom"\s*:\s*10\b|custom program error: 0xa\b/i.test(sim)) {
@@ -1678,7 +1746,7 @@ async function prepareTokenSwap(index: number, accountId: string, amount: string
   const routeLegs = (hopLegs ?? [inner]).map((leg) => withoutVaultAtaCreates(overview.address, leg));
   const routeInner = routeLegs[0]!;
   const nonce = BigInt(overview.nonce);
-  const pq = schemeOf(rec.scheme);
+  const pq = await pqScheme(accountId, rec.identityIndex, rec);
   const info = await relayerInfo();
   const payer = await signingIdentity(rec.identityIndex, rec.signingIndex);
   const missing: AtaOpen[] = [];
@@ -1960,6 +2028,9 @@ export async function prepareSolanaKey(
   const rec = await vaultRecord(accountId, fallback);
   const overview = await solanaOverview(rec.identityIndex, accountId);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
+  if (step.kind !== "close" && await pqScheme(accountId, fallback, rec) === "mldsa") {
+    throw new Error("This vault can send and close. Changing its keys is not available yet.");
+  }
   const meta = SOLANA_CLUSTERS[await cluster()];
   const vault = b58decode(overview.address);
   const info = await relayerInfo();
@@ -1998,11 +2069,11 @@ export async function prepareSolanaKey(
     const raw = Uint8Array.from(atob(infoAccount.value.data[0]), (ch) => ch.charCodeAt(0));
     const rentPayer = readRentPayer(raw);
     const held = BigInt(infoAccount.value.lamports);
-    if (held > BigInt(VAULT_RENT)) throw new Error("withdraw the SOL above rent before closing the vault");
+    if (held > BigInt(vaultRentOf(raw))) throw new Error("withdraw the SOL above rent before closing the vault");
     const tokenAccounts = await tokenAccountsForClose(vault);
     if (tokenAccounts.some((row) => row.amount > 0n)) throw new Error("withdraw every token before closing the vault");
     const nonce = BigInt(overview.nonce);
-    const pq = schemeOf(rec.scheme);
+    const pq = await pqScheme(accountId, fallback, rec);
     const build = () => compileSigned({
       vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,
       ixs: [{ nonce, action: CLOSE_VAULT, tag: 6 }],
@@ -2047,7 +2118,7 @@ export async function prepareSolanaKey(
     action = CANCEL_RECOVERY;
     lines = [{ label: "Action", value: "Cancel recovery" }];
   }
-  const pq = schemeOf(rec.scheme);
+  const pq = await pqScheme(accountId, fallback, rec);
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex, pq,
     ixs: [{ nonce, action, tag }],
@@ -2367,7 +2438,7 @@ export async function prepareDappTransactions(accountId: string, index: number, 
     };
   }
   const info = await relayerInfo();
-  const pq = schemeOf(rec.scheme);
+  const pq = await pqScheme(accountId, rec.identityIndex, rec);
   const flags = [];
   let nonce = BigInt(overview.nonce);
   const jobs: { bytes: Uint8Array; build: () => Promise<Uint8Array> }[] = [];
@@ -2612,7 +2683,7 @@ export async function prepareCloseToken(index: number, accountId: string, mint: 
     ],
   }], [vault, ata, purse, program]);
   const nonce = BigInt(overview.nonce);
-  const pq = schemeOf(rec.scheme);
+  const pq = await pqScheme(accountId, rec.identityIndex, rec);
   const info = await relayerInfo();
   const seedPurse = await purseNeedsSeed(purse);
   const seedLamports = await emptyAccountRent();
@@ -3257,7 +3328,7 @@ export async function prepareVaultBridgeDeposit(args: {
     { program: memoProgram, data: memoData, accounts: [{ key: vault, signer: true, writable: false }] },
   ], order);
   const nonce = BigInt(overview.nonce);
-  const pq = schemeOf(rec.scheme);
+  const pq = await pqScheme(args.accountId, rec.identityIndex, rec);
   const sweep = needSweep ? solTransferAction(vault, 0n) : null;
   const build = () => compileSigned({
     vault, identityIndex: rec.identityIndex, signingIndex: rec.signingIndex, pq,

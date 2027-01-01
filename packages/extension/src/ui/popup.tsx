@@ -1379,9 +1379,10 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
   const [showEnableFreeTx, setShowEnableFreeTx] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" || state.settings.solanaCluster === "edgenet" || state.settings.solanaCluster === "vector" ? state.settings.solanaCluster : "mainnet-beta");
+  const [mldsaHybridVaults, setMldsaHybridVaults] = useState(state.settings.mldsaHybridVaults === true);
   const [relayerUrl, setRelayerUrl] = useState(state.settings.relayerUrl ?? "");
   const toggle = (k: string) => { setErr(null); setOpen(open === k ? null : k); };
-  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector"; relayerUrl?: string }, note: string) => {
+  const save = async (settings: { autoLockMinutes?: number; rpcUrls?: string[]; solanaCluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector"; relayerUrl?: string; mldsaHybridVaults?: boolean }, note: string) => {
     try { await rpc("setSettings", { settings }); setErr(null); setMsg(note); return true; } catch (e) { setErr(errMsg(e)); return false; }
   };
   const lockChoices = LOCK_CHOICES.includes(autoLock) ? LOCK_CHOICES : [...LOCK_CHOICES, autoLock].sort((x, y) => x - y);
@@ -1510,6 +1511,18 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
                 <option value="devnet">Devnet</option>
                 <option value="vector">Vector · Prototype (Devnet)</option>
               </select>
+              {solanaCluster === "devnet" && (
+                <label class="set-inline">
+                  <input type="checkbox" checked={mldsaHybridVaults} onChange={async (e) => {
+                    const on = (e.target as HTMLInputElement).checked;
+                    if (await save({ mldsaHybridVaults: on }, on ? "Extra-strong signatures are on for the test network." : "Extra-strong signatures are off.")) setMldsaHybridVaults(on);
+                  }} />
+                  <span>Extra-strong signatures (test network)</span>
+                </label>
+              )}
+              {solanaCluster !== "devnet" && mldsaHybridVaults && (
+                <p class="small muted">Extra-strong signatures stay off on this network. Switch to the test network to use them.</p>
+              )}
               <label class="label" for="set-relayer">Relayer</label>
               <input id="set-relayer" class="field" spellcheck={false} placeholder={configuredRelayerUrl() || "https://…"} value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />
               <span class="hint">{configuredRelayerUrl() ? "Leave this empty to use the built-in relayer, the aether-relayer service. It cannot move funds out of the vault." : "Leave this empty until a relayer is running. It cannot move funds out of the vault."}</span>

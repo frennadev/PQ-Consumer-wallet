@@ -29,6 +29,8 @@ export interface WalletMeta {
   relayerUrl: string;
   autoLockMinutes: number;
   biometric: boolean;
+  /** Extra-strong hybrid vaults on the test network. Off by default. */
+  mldsaHybridVaults: boolean;
 }
 
 export interface KeyValueStore {
@@ -49,6 +51,7 @@ const emptyMeta = (): WalletMeta => ({
   relayerUrl: "https://aether-relayer.onrender.com",
   autoLockMinutes: 15,
   biometric: false,
+  mldsaHybridVaults: false,
 });
 
 export async function readMeta(store: KeyValueStore): Promise<WalletMeta> {

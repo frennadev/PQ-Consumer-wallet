@@ -8,6 +8,30 @@ export const VAULT_LEN = 3300;
 export const OFF_RENT_PAYER = 3268;
 export const FALCON_WIRE = 897;
 export const FALCON_SIG = 666;
+/** Scheme byte in the vault account. 1 is Falcon-512. 2 is the ML-DSA-44 hybrid. */
+export const SCHEME_FALCON = 1;
+export const SCHEME_MLDSA = 2;
+export const MLDSA_PK_LEN = 1312;
+export const MLDSA_SIG_LEN = 2420;
+export const MLDSA_PREPARED_LEN = 20544;
+export const ML_OFF_PK = 84;
+export const ML_OFF_DELAY = 1396;
+export const ML_OFF_READY = 1404;
+export const ML_OFF_BACKUP_ED = 1412;
+export const ML_OFF_BACKUP_PK = 1444;
+export const ML_OFF_PENDING_ED = 2756;
+export const ML_OFF_PENDING_PK = 2788;
+export const ML_OFF_PENDING_HASH = 4100;
+export const ML_OFF_RENT_PAYER = 4132;
+/** Compact ML-DSA account before tag 8 grows it for the prepared key. */
+export const VAULT_LEN_MLDSA_COMPACT = 4164;
+/** u8. 1 when the prepared key is stored. */
+export const ML_OFF_PREPARED_READY = 4164;
+/** 4-byte aligned start of the prepared key. */
+export const ML_OFF_PREPARED = 4168;
+export const VAULT_LEN_MLDSA = 24712;
+/** Tag 8 grow/prepare steps needed after tag 7 (Solana +10,240 growth cap). */
+export const MLDSA_EXPAND_STEPS = 3;
 export const SIGN_DOMAIN = "aetherbase-vault-v1";
 /** Program id, cluster genesis, and a real expiry. v1 signatures still verify on chain. */
 export const SIGN_DOMAIN_V2 = "aetherbase-vault-v2";
@@ -29,6 +53,25 @@ export function rentExempt(bytes: number): number {
   return (128 + bytes) * LAMPORTS_PER_BYTE;
 }
 export const VAULT_RENT = rentExempt(VAULT_LEN);
+export const VAULT_RENT_MLDSA = rentExempt(VAULT_LEN_MLDSA);
+
+/** Falcon unless the account is an ML-DSA vault (scheme byte 2, at least compact size). */
+export function schemeOfVault(data: Uint8Array | null | undefined): "falcon" | "mldsa" {
+  if (data && data.length >= ML_OFF_PREPARED && data[0] === 0x41 && data[9] === SCHEME_MLDSA) return "mldsa";
+  return "falcon";
+}
+
+/** True when tag 8 has finished writing the prepared key. */
+export function mldsaPreparedReady(data: Uint8Array | null | undefined): boolean {
+  return !!data
+    && data.length >= VAULT_LEN_MLDSA
+    && data[9] === SCHEME_MLDSA
+    && data[ML_OFF_PREPARED_READY] === 1;
+}
+
+export function vaultRentOf(data: Uint8Array): number {
+  return schemeOfVault(data) === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT;
+}
 
 const OFF_NONCE = 12;
 const OFF_BUMP = 10;
@@ -226,7 +269,9 @@ export function pendingHash(ed: Uint8Array, wire: Uint8Array): Uint8Array {
 }
 
 export function stageInstruction(newEd: Uint8Array, wire: Uint8Array, edSig: Uint8Array): Uint8Array {
-  if (newEd.length !== 32 || wire.length !== FALCON_WIRE || edSig.length !== 64) throw new Error("bad stage instruction");
+  if (newEd.length !== 32 || (wire.length !== FALCON_WIRE && wire.length !== MLDSA_PK_LEN) || edSig.length !== 64) {
+    throw new Error("bad stage instruction");
+  }
   return concat(u8(5), newEd, wire, edSig);
 }
 
@@ -285,12 +330,14 @@ export function cpiAction(ixs: CpiIx[], order: Uint8Array[]): Uint8Array {
 }
 
 export function readRentPayer(data: Uint8Array): Uint8Array {
+  if (schemeOfVault(data) === "mldsa") return data.slice(ML_OFF_RENT_PAYER, ML_OFF_RENT_PAYER + 32);
   if (data.length < VAULT_LEN) throw new Error("vault account is the wrong size");
   return data.slice(OFF_RENT_PAYER, OFF_RENT_PAYER + 32);
 }
 
 export function readNonce(data: Uint8Array): bigint {
-  if (data.length < VAULT_LEN || data[0] !== 0x41) return 0n;
+  const min = schemeOfVault(data) === "mldsa" ? VAULT_LEN_MLDSA : VAULT_LEN;
+  if (data.length < min || data[0] !== 0x41) return 0n;
   return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(OFF_NONCE, true);
 }
 

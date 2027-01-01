@@ -61,7 +61,7 @@ const limits = new RateLimits(
   Number(process.env.RELAY_RPC_PER_IP_PER_MINUTE || 60),
   Number(process.env.RELAY_PER_IP_PER_MINUTE || 20),
   Number(process.env.RELAY_INITS_PER_IP_PER_HOUR || 3),
-    Number(process.env.RELAY_INIT_LAMPORTS_PER_HOUR || 50_000_000),
+    Number(process.env.RELAY_INIT_LAMPORTS_PER_HOUR || 200_000_000),
   Number(process.env.RELAY_PROTECT_PER_VAULT_PER_HOUR || 12),
   Number(process.env.RELAY_PROTECT_LAMPORTS_PER_VAULT_PER_DAY || 500_000_000),
   Number(process.env.RELAY_PROTECT_LAMPORTS_PER_IP_PER_HOUR || 200_000_000),

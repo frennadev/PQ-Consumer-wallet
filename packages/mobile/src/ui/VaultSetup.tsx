@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { View } from "react-native";
 import { createVault } from "../chain/vault";
+import { mldsaHybridCreateAllowed } from "../../../extension/src/shared/solana-net";
 import { useSession } from "../state/session";
 import { DiscPair } from "./glass";
 import { haptic } from "./haptics";
@@ -17,6 +18,8 @@ export function VaultSetup({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
+  const [extra, setExtra] = useState(false);
+  const offerExtra = mldsaHybridCreateAllowed(session.meta.mldsaHybridVaults, session.meta.cluster);
   useSheetLock(busy);
   const run = async () => {
     setBusy(true);
@@ -24,7 +27,7 @@ export function VaultSetup({ onClose }: { onClose: () => void }) {
     try {
       const keys = session.vaultKeys();
       if (!keys) throw new Error("Unlock the wallet first.");
-      await createVault(keys);
+      await createVault(keys, extra && offerExtra ? "mldsa" : "falcon", session.meta.mldsaHybridVaults === true);
       haptic.confirm();
       setDone(true);
       void session.refresh();
@@ -44,6 +47,7 @@ export function VaultSetup({ onClose }: { onClose: () => void }) {
       <T v="display" center>Turn on quantum protection</T>
       <T v="body" center>Two keys guard your money instead of one. You set it up once.</T>
       <View><Line label="Cost" value="Free" /></View>
+      {offerExtra ? <Button kind={extra ? "primary" : "secondary"} label={extra ? "Extra-strong signatures (test network)" : "Use extra-strong signatures (test network)"} onPress={() => setExtra((on) => !on)} /> : null}
       <Notice>{error}</Notice>
       <SlideToSign label="Slide to turn on" busyLabel="Turning on" busy={busy} onSign={() => void run()} />
     </View>

@@ -306,6 +306,20 @@ describe("wallet crypto", () => {
     expect(pair.publicKey.length).toBe(897);
     expect(pair.secretKey.length).toBe(1281);
   });
+
+  it("derives an ML-DSA key beside Falcon and keeps extra-strong creates off by default", async () => {
+    const { mldsaHybridCreateAllowed } = await import("../../extension/src/shared/solana-net");
+    const keys = vaultKeysFromSeed(seedFromMnemonic(WORDS), 0);
+    try {
+      expect(keys.mldsaPublic.length).toBe(1312);
+      expect(keys.mldsaSecret.length).toBeGreaterThan(1312);
+      expect(mldsaHybridCreateAllowed(false, "devnet")).toBe(false);
+      expect(mldsaHybridCreateAllowed(true, "mainnet-beta")).toBe(false);
+      expect(mldsaHybridCreateAllowed(true, "devnet")).toBe(true);
+    } finally {
+      wipeKeys(keys);
+    }
+  });
 });
 
 describe("Seeker MWA 2.0 and Seed Vault", () => {

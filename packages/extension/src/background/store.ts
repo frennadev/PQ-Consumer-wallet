@@ -157,6 +157,7 @@ export const getSettings = async () => {
       s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
     }
   }
+  s.mldsaHybridVaults = s.mldsaHybridVaults === true;
   return s;
 };
 /** Settings checked before they are saved (the Settings screen sends a partial object). */
@@ -175,6 +176,7 @@ export async function saveSettings(patch: Partial<Settings>): Promise<Settings> 
   s.autoLockMinutes = Math.min(240, Math.max(1, Number(s.autoLockMinutes) || 15));
   s.activeChain = s.activeChain === "starknet" ? "starknet" : "solana";
   s.solanaCluster = s.solanaCluster === "devnet" || s.solanaCluster === "edgenet" || s.solanaCluster === "vector" ? s.solanaCluster : "mainnet-beta";
+  s.mldsaHybridVaults = s.mldsaHybridVaults === true;
   s.relayerUrl = cleanRelayerUrl(s.relayerUrl);
   s.rpcUrls = normalizeRpcUrls(s.rpcUrls);
   if (!s.rpcUrls.length) throw new Error("Add at least one RPC URL that starts with https://");

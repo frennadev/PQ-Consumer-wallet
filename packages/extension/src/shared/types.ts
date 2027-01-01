@@ -37,6 +37,11 @@ export interface Settings {
   solanaCluster?: "mainnet-beta" | "devnet" | "edgenet" | "vector";
   /** Fee-paying relayer. Empty until one is deployed. https, or http on localhost. */
   relayerUrl?: string;
+  /**
+   * Extra-strong hybrid vaults on test networks. Off by default.
+   * Creating one also requires Devnet. Mainnet never offers it.
+   */
+  mldsaHybridVaults?: boolean;
 }
 
 // Default Starknet RPC list is injected at build time (__PQ_DEFAULT_RPC_URLS__) so a mainnet
@@ -63,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   activeChain: "solana",
   solanaCluster: "mainnet-beta",
   relayerUrl: "",
+  mldsaHybridVaults: false,
   // Mainnet: only the relayer proxy. The keyed Starknet node stays on the server.
   // Before signing, readAgreed asks every configured provider; with a single URL it
   // needs one answer (still fails closed if that provider is down or on the wrong chain).

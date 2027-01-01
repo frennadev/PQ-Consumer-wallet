@@ -65,7 +65,8 @@ export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStark
           <Row icon="filter" title="Hide spam coins" right={<Toggle on={hideSpam} />} onPress={() => void session.setHideSpamTokens(!hideSpam)} last />
         </View></Section></Rise>
         <Rise index={2}><Section title="Network"><View style={boxed}>
-          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? listOut(session.networks.map((id) => infoOf(id).label)) : "Solana test network"} onPress={() => setPanel("network")} last />
+          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? listOut(session.networks.map((id) => infoOf(id).label)) : "Solana test network"} onPress={() => setPanel("network")} last={meta.cluster !== "devnet"} />
+          {meta.cluster === "devnet" ? <Row icon="shield" title="Extra-strong signatures (test network)" sub="Off unless you turn this on. New vaults can use a second signature style." right={<Toggle on={meta.mldsaHybridVaults === true} />} onPress={() => void session.setMldsaHybridVaults(!(meta.mldsaHybridVaults === true))} last /> : null}
         </View></Section></Rise>
         <Rise index={3} style={{ gap: 10 }}>
           <Button kind="secondary" icon="lock" label="Lock now" onPress={() => session.lock()} />

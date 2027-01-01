@@ -211,8 +211,11 @@ describe("fuzz: malformed instruction data never claims a full known decode", ()
         data,
       }]);
       for (const row of rows) {
-        if (row.complete) expect(data.length).toBeGreaterThan(100);
-        else expect(row.issue).toBeTruthy();
+        if (row.complete) {
+          // Tag 8 prepare is exactly one byte; every other complete vault layout is long.
+          if (data.length === 1) expect(data[0]).toBe(8);
+          else expect(data.length).toBeGreaterThan(100);
+        } else expect(row.issue).toBeTruthy();
       }
     }), { numRuns: 300 });
   });
@@ -225,5 +228,93 @@ describe("fuzz: malformed instruction data never claims a full known decode", ()
       const bad = decoded.filter((row) => row.complete === false);
       if (bad.length) expect(decodeIntegrityWarnings(bad).every((w) => w.highSeverity)).toBe(true);
     }), { numRuns: 250 });
+  });
+});
+
+describe("ML-DSA vault layouts", () => {
+  const program = b58decode(SOLANA_PROGRAM_ID);
+  const accounts = [{ key: owner, signer: false, writable: true }];
+
+  it("fully decodes tag 7 open and tag 8 prepare", () => {
+    const open = new Uint8Array(1 + 32 + 1312 + 8 + 8 + 64);
+    open[0] = 7;
+    new DataView(open.buffer).setBigUint64(1 + 32 + 1312 + 8, 172_886_400n, true);
+    const openRow = decodeInstruction({ program, accounts: [
+      { key: owner, signer: true, writable: true },
+      { key: other, signer: false, writable: true },
+      { key: owner, signer: false, writable: false },
+    ], data: open });
+    expect(openRow).toMatchObject({ title: "Open vault", complete: true });
+    expect(openRow.detail.toLowerCase()).toContain("rent");
+    expect(decodeIntegrityWarnings([openRow])).toEqual([]);
+
+    const prepare = decodeInstruction({ program, accounts, data: Uint8Array.of(8) });
+    expect(prepare).toMatchObject({ title: "Prepare vault", complete: true });
+    expect(decodeIntegrityWarnings([prepare])).toEqual([]);
+  });
+
+  it("flags trailing bytes on tag 8 and truncated tag 7", () => {
+    const trailing = decodeInstruction({ program, accounts, data: Uint8Array.of(8, 0) });
+    expect(trailing.complete).toBe(false);
+    expect(trailing.issue).toBe("trailing");
+    expect(decodeIntegrityWarnings([trailing]).some((w) => w.code === "trailing-bytes")).toBe(true);
+
+    const partial = decodeInstruction({ program, accounts, data: Uint8Array.of(7, 1, 2, 3) });
+    expect(partial.complete).toBe(false);
+    expect(partial.issue).toBe("partial");
+  });
+
+  it("fully decodes an ML-DSA SOL spend and close", () => {
+    const header = 1 + 8 + 8 + 64 + 2420;
+    const sol = new Uint8Array(header + 41);
+    sol[0] = 1;
+    sol[header] = 0;
+    sol.set(other, header + 1);
+    new DataView(sol.buffer).setBigUint64(header + 33, 1_000n, true);
+    const spend = decodeInstruction({ program, accounts: [
+      { key: owner, signer: false, writable: true },
+      { key: other, signer: false, writable: true },
+    ], data: sol });
+    expect(spend).toMatchObject({ title: "Vault SOL transfer", complete: true });
+    expect(decodeIntegrityWarnings([spend])).toEqual([]);
+
+    const close = new Uint8Array(header + 1);
+    close[0] = 6;
+    close[header] = 8;
+    const closeRow = decodeInstruction({ program, accounts, data: close });
+    expect(closeRow).toMatchObject({ title: "Vault close", complete: true });
+  });
+
+  it("flags a truncated ML-DSA spend", () => {
+    const shortHeader = new Uint8Array(700);
+    shortHeader[0] = 1;
+    const partial = decodeInstruction({ program, accounts, data: shortHeader });
+    expect(partial.complete).toBe(false);
+    expect(partial.issue).toBe("partial");
+
+    // Full ML-DSA header (2501) plus a truncated SOL-transfer action.
+    const truncated = new Uint8Array(2501 + 10);
+    truncated[0] = 1;
+    truncated[2501] = 0;
+    const row = decodeInstruction({ program, accounts, data: truncated });
+    expect(row.complete).toBe(false);
+    expect(["partial", "trailing"]).toContain(row.issue);
+    expect(decodeIntegrityWarnings([row]).length).toBeGreaterThan(0);
+  });
+
+  it("create review with tag 7 plus three prepares needs no unknown-instruction warning", () => {
+    const open = new Uint8Array(1425);
+    open[0] = 7;
+    new DataView(open.buffer).setBigUint64(1 + 32 + 1312 + 8, 172_886_400n, true);
+    const ixs = [
+      { program, accounts: [{ key: owner, signer: true, writable: true }, { key: other, signer: false, writable: true }], data: open },
+      { program, accounts, data: Uint8Array.of(8) },
+      { program, accounts, data: Uint8Array.of(8) },
+      { program, accounts, data: Uint8Array.of(8) },
+    ];
+    const rows = decodeInstructions(ixs);
+    expect(rows.every((row) => row.complete)).toBe(true);
+    expect(decodeIntegrityWarnings(rows)).toEqual([]);
+    expect(rows.filter((row) => row.title === "Prepare vault")).toHaveLength(3);
   });
 });

@@ -6,6 +6,7 @@ import {
   FINISH_RECOVERY,
   START_RECOVERY,
   VAULT_RENT,
+  vaultRentOf,
   associatedTokenAddress,
   b58decode,
   b58encode,
@@ -70,6 +71,7 @@ export async function stageVaultKey(
 ): Promise<{ preview: Preview; hash: string; index: number; signature: string }> {
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
+  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
   if (index === keys.signingIndex) throw new Error("pick a different key");
   const seed = seedFromMnemonic(mnemonic);
   const next = vaultKeysFromSeed(seed, keys.identityIndex, index);
@@ -100,6 +102,7 @@ export async function stageVaultKey(
     next.edSecret.fill(0);
     next.signSecret.fill(0);
     next.falconSecret.fill(0);
+    next.mldsaSecret.fill(0);
   }
 }
 
@@ -107,6 +110,7 @@ export async function rotateVaultKeys(keys: VaultKeys, pending: { role: "rotate"
   if (!pending || pending.role !== "rotate") throw new Error("stage a new key first");
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
+  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
   const nonce = BigInt(overview.nonce);
   const action = rotateAction(b58decode(pending.hash));
   const bytes = await compileSigned(
@@ -137,6 +141,8 @@ export async function armRecovery(
 ): Promise<{ preview: Preview; signature: string; recoveryIndex: number }> {
   if (!pending || pending.role !== "recover") throw new Error("stage a recovery key first");
   const overview = await vaultOverview(keys.address);
+  if (!overview.exists) throw new Error("this vault is not on chain yet");
+  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
   const delay = BigInt(Math.max(0, Math.floor(delaySlots)));
   const action = setRecoveryAction(delay, b58decode(pending.hash));
   const bytes = await compileSigned(
@@ -169,6 +175,7 @@ export async function recoveryStep(
 ): Promise<{ preview: Preview; signature: string; signingIndex?: number }> {
   const overview = await vaultOverview(keys.address);
   if (!overview.exists) throw new Error("this vault is not on chain yet");
+  if (overview.scheme === "mldsa") throw new Error("This vault can send and close. Changing its keys is not available yet.");
   let signer = keys;
   let wipe: VaultKeys | null = null;
   let action: Uint8Array;
@@ -208,6 +215,7 @@ export async function recoveryStep(
       wipe.edSecret.fill(0);
       wipe.signSecret.fill(0);
       wipe.falconSecret.fill(0);
+      wipe.mldsaSecret.fill(0);
     }
   }
 }
@@ -222,7 +230,7 @@ export async function closeVault(keys: VaultKeys): Promise<{ preview: Preview; s
   if (!infoAccount.value) throw new Error("this vault is not on chain yet");
   const raw = base64ToBytes(infoAccount.value.data[0] ?? "");
   const rentPayer = readRentPayer(raw);
-  if (BigInt(infoAccount.value.lamports) > BigInt(VAULT_RENT)) throw new Error("withdraw the SOL above rent before closing the vault");
+  if (BigInt(infoAccount.value.lamports) > BigInt(vaultRentOf(raw))) throw new Error("withdraw the SOL above rent before closing the vault");
   const tokens: { address: Uint8Array; program: Uint8Array; amount: bigint }[] = [];
   for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
     const page = await rpc<{
