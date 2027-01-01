@@ -18,12 +18,48 @@ const NOT_SENT = "Nothing was sent and no fee was charged.";
 /** Network fees moved above the limits signed at review time: a fresh review fixes it. */
 const FEES_ROSE = `Network fees rose since your review. Review again to get a new fee. ${NOT_SENT}`;
 
+const RELAYER_RENT = "The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+const VAULT_EXISTS = "This vault is already on chain. You can use it now.";
+const REVIEW_GONE = "This review is no longer available. Go back and review the transaction again.";
+const SPONSOR_OFF = "Sponsored transactions are not available right now. You can still pay with STRK.";
+
+function vaultProgramMessage(raw: string): string | null {
+  if (/AccountAlreadyInitialized|already in use|already initialized/i.test(raw)) return VAULT_EXISTS;
+  if (/insufficient lamports|ResultWithNegativeLamports/i.test(raw)) return RELAYER_RENT;
+  if (/custom program error: 0x1\b|"Custom"\s*:\s*1\b|InstructionError.:\s*\[\s*\d+\s*,\s*\{\s*"Custom"\s*:\s*1/i.test(raw)) {
+    return /create|rent|lamport|fee payer/i.test(raw)
+      ? RELAYER_RENT
+      : "The vault refused this Falcon check. Nothing was sent. Review the transaction again.";
+  }
+  if (/custom program error: 0x9\b|"Custom"\s*:\s*9\b/i.test(raw)) return "The vault accounts in this transaction do not match. Nothing was sent. Review it again.";
+  if (/custom program error: 0xa\b|"Custom"\s*:\s*10\b/i.test(raw)) return "This vault's rent is too low for the network. Nothing was sent. Review it again.";
+  return null;
+}
+
 const RULES: [RegExp, (m: RegExpMatchArray, raw: string) => string][] = [
   [/^this vault is not on chain yet\.?$/i, () => "This vault is not on chain yet. Create it first."],
+  [/^review this again\.?$/i, () => REVIEW_GONE],
+  [/^This vault is already on chain/i, () => VAULT_EXISTS],
+  [/PAYMASTER_API_KEY|AVNU_PAYMASTER_API_KEY|paymaster is not configured|Sponsored transactions are not configured/i, () => SPONSOR_OFF],
   [/^No relayer set, so this cannot be sent\.?$/i, () => "No relayer is set, so this cannot be sent."],
   [/^a relayer has to pay the rent/i, () => "A relayer has to pay the rent for a new vault, and none is set."],
+  [/The relayer cannot pay this vault's rent/i, () => RELAYER_RENT],
   [/MaxLoadedAccountsDataSizeExceeded/i, () => "This route's programs do not fit in the 8 MiB limit. Try a smaller amount or a different pair."],
-  [/^Simulation:/i, () => "The simulation failed, so nothing was signed."],
+  [/AccountAlreadyInitialized|already in use/i, () => VAULT_EXISTS],
+  [/insufficient lamports|ResultWithNegativeLamports/i, () => RELAYER_RENT],
+  [/custom program error: 0x1\b|"Custom"\s*:\s*1\b|InstructionError.:\s*\[\s*\d+\s*,\s*\{\s*"Custom"\s*:\s*1/i, (_m, raw) =>
+    /create|rent|lamport|fee payer/i.test(raw)
+      ? RELAYER_RENT
+      : "The vault refused this Falcon check. Nothing was sent. Review the transaction again."],
+  [/custom program error: 0x9\b|"Custom"\s*:\s*9\b/i, () => "The vault accounts in this transaction do not match. Nothing was sent. Review it again."],
+  [/custom program error: 0xa\b|"Custom"\s*:\s*10\b/i, () => "This vault's rent is too low for the network. Nothing was sent. Review it again."],
+  [/^Simulation:/i, (_m, raw) => {
+    const mapped = vaultProgramMessage(raw);
+    if (mapped) return mapped;
+    const rest = raw.replace(/^Simulation:\s*/i, "").trim();
+    if (/^[A-Z]/.test(rest) && !/InstructionError|Custom|0x[0-9a-f]/i.test(rest)) return rest;
+    return "The simulation failed, so nothing was signed.";
+  }],
   [/base64 encoded data too large|1232-byte packet limit|4096-byte packet limit/i, () => "This transaction is too large for the network, so nothing was signed."],
   [/^RPC error$/i, () => "The network did not answer. Try again."],
   [/^rpc failed\.?$/i, () => "Could not reach Solana. Try again."],

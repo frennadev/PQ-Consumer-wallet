@@ -968,6 +968,12 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
   // Deploying spends STRK: show the fee and ask first.
   const [quote, setQuote] = useState<{ likely: string; max: string; balance: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sponsored, setSponsored] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    rpc<boolean>("paymasterAvailable").then((ok) => { if (live) setSponsored(ok); }).catch(() => { if (live) setSponsored(false); });
+    return () => { live = false; };
+  }, [account.id]);
   const funded = account.balances && !account.balancesCachedAt && BigInt(account.balances.STRK) > 0n;
   const estimate = async () => { setBusy(true); try { setErr(null); setQuote(await rpc("estimateDeploy", { id: account.id })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } };
   const box = useRef<HTMLDivElement>(null);
@@ -991,10 +997,14 @@ function Activate({ account, onDone }: { account: AccountView; onDone: () => voi
       <Btn disabled={!funded || busy} onClick={estimate}>
         {funded ? "Deploy account" : "Waiting for STRK…"}
       </Btn>
-      <Btn kind="ghost" disabled={busy} onClick={async () => { setBusy(true); try { setErr(null); await rpc("activateSponsored", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } }}>Deploy without STRK</Btn>
+      {sponsored ? (
+        <Btn kind="ghost" disabled={busy} onClick={async () => { setBusy(true); try { setErr(null); await rpc("activateSponsored", { id: account.id }); onDone(); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } }}>Deploy without STRK</Btn>
+      ) : sponsored === false ? (
+        <p class="small muted">Sponsored deploy is not available right now. You can still deploy with STRK.</p>
+      ) : null}
       <More summary="How does this work?">
         <p class="small muted">The account exists only as an address until it is deployed. Send it {IS_MAINNET ? "" : "Sepolia "}STRK for gas: {IS_MAINNET ? "deploying costs a few cents and the upgrade a few STRK at mainnet prices" : "about 5 STRK covers deploy, upgrade and the first transfers"}. Use Receive to see its address.</p>
-        <p class="small muted">Deploy without STRK uses a paymaster. The API key stays on the relayer. If it is not configured, this says so and nothing is sent.</p>
+        <p class="small muted">Deploy without STRK is offered only when sponsoring is available. You can always deploy with STRK.</p>
       </More>
       <Err msg={err} />
     </div>
@@ -1088,8 +1098,14 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
   const [quote, setQuote] = useState<(FeeQuote & { info: any }) | null>(null);
   const [progress, setProgress] = useState<MigrationProgress | null>(null);
   const [running, setRunning] = useState(false);
+  const [sponsored, setSponsored] = useState<boolean | null>(null);
 
   useEffect(() => { rpc("inspect", { id: account.id }).then(setInfo).catch((e) => setErr(errMsg(e))); }, []);
+  useEffect(() => {
+    let live = true;
+    rpc<boolean>("paymasterAvailable").then((ok) => { if (live) setSponsored(ok); }).catch(() => { if (live) setSponsored(false); });
+    return () => { live = false; };
+  }, [account.id]);
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => rpc<MigrationProgress>("migrationProgress").then(setProgress).catch(() => {}), 1500);
@@ -1155,7 +1171,8 @@ function Migrate({ account, onBack }: { account: AccountView; onBack: () => void
                 catch (e) { setErr(errMsg(e)); setProgress(await rpc("migrationProgress")); }
                 finally { setRunning(false); }
               }}>{rescue ? "Register keys now" : "Upgrade now"}</Btn>
-              {!rescue && <Btn kind="ghost" onClick={async () => { try { setErr(null); setProgress(await rpc("upgradeSponsored", { id: account.id })); } catch (e) { setErr(errMsg(e)); } }}>Upgrade without STRK</Btn>}
+              {!rescue && sponsored && <Btn kind="ghost" onClick={async () => { try { setErr(null); setProgress(await rpc("upgradeSponsored", { id: account.id })); } catch (e) { setErr(errMsg(e)); } }}>Upgrade without STRK</Btn>}
+              {!rescue && sponsored === false && <p class="small muted">Sponsored upgrade is not available right now. You can still upgrade with STRK.</p>}
             </>
           )}
           {progress && (

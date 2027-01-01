@@ -42,7 +42,7 @@ if (MAINNET) {
   const m = JSON.parse(readFileSync(resolve(out, "manifest.json"), "utf8"));
   m.name = "AetherBase";
   m.description = "Post-quantum wallet for Solana and Starknet. Adds a quantum-resistant second signature. Solana swaps carry a fee of up to 0.8%.";
-  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://edgenet.solana.com/*", "https://lite-api.jup.ag/*", "https://api.geckoterminal.com/*", "https://api.coingecko.com/*", "https://li.quest/*", "https://rpc.xlayer.tech/*", "https://xlayerrpc.okx.com/*", "https://xlayer.drpc.org/*", "https://testrpc.xlayer.tech/*", "https://aether-relayer.onrender.com/*", "https://api.layerswap.io/*"];
+  m.host_permissions = ["https://api.zan.top/*", "https://starknet-rpc.publicnode.com/*", "https://starknet-mainnet.g.alchemy.com/*", "https://solana-rpc.publicnode.com/*", "https://api.devnet.solana.com/*", "https://edgenet.solana.com/*", "https://lite-api.jup.ag/*", "https://api.geckoterminal.com/*", "https://api.coingecko.com/*", "https://li.quest/*", "https://rpc.xlayer.tech/*", "https://xlayerrpc.okx.com/*", "https://xlayer.drpc.org/*", "https://testrpc.xlayer.tech/*", "https://aether-relayer.onrender.com/*", "https://api.layerswap.io/*"];
   if (BUILTIN_RPC) m.host_permissions.unshift(`${new URL(BUILTIN_RPC).origin}/*`);
   writeFileSync(resolve(out, "manifest.json"), JSON.stringify(m, null, 2) + "\n");
 }

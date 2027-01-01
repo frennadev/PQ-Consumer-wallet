@@ -723,7 +723,7 @@ export async function holderStatus(): Promise<HolderView | { error: string }> {
 
 export async function sendHeld(holdId: string): Promise<string> {
   const item = held.get(holdId);
-  if (!item?.build) throw new Error("review this again");
+  if (!item?.build) throw new Error("This review is no longer available. Go back and review the transaction again.");
   const info = await relayerInfo();
   if (!info) throw new Error("no relayer");
   let signature: string;
@@ -915,8 +915,23 @@ export async function listSolanaActivity(accountId: string): Promise<SolanaActiv
   return mine.slice().reverse();
 }
 
+/** Prefer a vault that is already on chain so a move does not offer Create again. */
+export async function pickMoveVault(): Promise<{ id: string; keyIndex: number; label: string; address: string; exists: boolean } | null> {
+  const accounts = (await store.getAccounts()).filter((row) => row.origin !== "imported-solana");
+  let fallback: { id: string; keyIndex: number; label: string; address: string; exists: boolean } | null = null;
+  for (const acc of accounts) {
+    const overview = await solanaOverview(acc.keyIndex, acc.id);
+    const row = { id: acc.id, keyIndex: acc.keyIndex, label: acc.label, address: overview.address, exists: !!overview.exists };
+    if (row.exists) return row;
+    if (!fallback) fallback = row;
+  }
+  return fallback;
+}
+
 export async function createVault(index: number, accountId = "", scheme: PqScheme = "falcon"): Promise<SolanaPreview & { holdId: string }> {
   if (scheme === "mldsa") throw new Error("ML-DSA-44 is not available. A spend does not fit in Solana's compute limit. Choose Falcon-512.");
+  const existing = await solanaOverview(index, accountId);
+  if (existing.exists) throw new Error("This vault is already on chain. You can use it now.");
   const pq = schemeOf(scheme);
   const id = await identity(index);
   const program = b58decode(SOLANA_PROGRAM_ID);
@@ -956,6 +971,12 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     preview.simulation = "No relayer set, so this cannot be sent";
     return { ...preview, holdId: "" };
   }
+  const payerLamports = await lamportsOf(b58decode(info.feePayer)).catch(() => null);
+  if (payerLamports != null && payerLamports < lamports + 10_000n) {
+    preview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+    preview.feePayer = "Relayer submits this and covers the rent";
+    return { ...preview, holdId: "" };
+  }
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
@@ -968,7 +989,19 @@ export async function createVault(index: number, accountId = "", scheme: PqSchem
     computeUnitLimit: V1_COMPUTE_UNITS,
     loadedAccountsDataSizeLimit: pq === "mldsa" ? 2 * 1024 * 1024 : V1_LOADED_DATA,
   });
-  return finishHold(preview, bytes, info);
+  const heldPreview = await finishHold(preview, bytes, info);
+  if (heldPreview.holdId) return heldPreview;
+  const sim = heldPreview.simulation ?? "";
+  if (/AccountAlreadyInitialized|already in use/i.test(sim)) {
+    heldPreview.simulation = "Simulation: This vault is already on chain. You can use it now.";
+  } else if (/Custom"\s*:\s*1\b|custom program error: 0x1\b|insufficient lamports|ResultWithNegativeLamports/i.test(sim)) {
+    heldPreview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+  } else if (/Custom"\s*:\s*9\b|custom program error: 0x9\b/i.test(sim)) {
+    heldPreview.simulation = "Simulation: The vault accounts in this transaction do not match. Nothing was sent. Review it again.";
+  } else if (/Custom"\s*:\s*10\b|custom program error: 0xa\b/i.test(sim)) {
+    heldPreview.simulation = "Simulation: This vault's rent is too low for the network. Nothing was sent. Review it again.";
+  }
+  return heldPreview;
 }
 
 /** A dapp message. Vault-domain bytes are refused so this cannot become a spend. */
@@ -2513,7 +2546,7 @@ async function waitForSignature(signature: string): Promise<void> {
 
 export async function signHeld(holdId: string, broadcast = false): Promise<{ transaction: string; signature: string }> {
   const item = held.get(holdId);
-  if (!item?.build) throw new Error("review this again");
+  if (!item?.build) throw new Error("This review is no longer available. Go back and review the transaction again.");
   const parsedHold = parseDappTransaction(item.bytes);
   if (parsedHold.ok && !inspectExpiry(parsedHold.tx).expires) {
     throw new Error("This transaction does not expire. Review it again.");
