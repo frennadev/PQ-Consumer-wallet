@@ -377,6 +377,99 @@ export function setInviteAction(ed: Uint8Array, falconHash: Uint8Array): Uint8Ar
   return concat(u8(ACTION_SET_INVITE), ed, falconHash);
 }
 
+/** One line a vault owner sends to the person they invited. Safe to share: it holds no secret. */
+export interface SharedInvite {
+  vault: string;
+  /** Slot the person was given in the member list. The owner is 0. */
+  memberIndex: number;
+  /** Ed25519 key the vault expects to join. */
+  ed: string;
+  /** SHA-256 over that key and its Falcon-512 key, as 64 hex characters. */
+  falconHash: string;
+}
+
+/** One line a person sends to a vault owner so they can be invited. */
+export interface MemberCode { ed: string; falconHash: string }
+
+export const SHARED_INVITE_PREFIX = "pq-shared-vault";
+export const MEMBER_CODE_PREFIX = "pq-shared-member";
+export const MAX_MSIG_MEMBERS = 5;
+
+export function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
+  return out;
+}
+
+export function hexTo32(hex: string): Uint8Array {
+  const clean = hex.trim().replace(/^0x/i, "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) throw new Error("A key fingerprint is 64 characters, 0-9 and a-f.");
+  return Uint8Array.from({ length: 32 }, (_, i) => Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16));
+}
+
+/** The same 32-byte key in its one canonical spelling, or null. */
+function key32(text: string): string | null {
+  if (text.length < 32 || text.length > 44) return null;
+  try {
+    const raw = b58decode(text);
+    return raw.length === 32 ? b58encode(raw) : null;
+  } catch { return null; }
+}
+
+function hash32(text: string): string | null {
+  return /^[0-9a-f]{64}$/i.test(text) ? text.toLowerCase() : null;
+}
+
+export function encodeSharedInvite(invite: SharedInvite): string {
+  const vault = key32(invite.vault);
+  const ed = key32(invite.ed);
+  const hash = hash32(invite.falconHash);
+  if (!vault || !ed || !hash || !Number.isInteger(invite.memberIndex) || invite.memberIndex < 1 || invite.memberIndex >= MAX_MSIG_MEMBERS) {
+    throw new Error("bad invite");
+  }
+  return [SHARED_INVITE_PREFIX, "1", vault, invite.memberIndex, ed, hash].join(":");
+}
+
+/** Reads an invite back. Line breaks a chat app added are ignored. */
+export function parseSharedInvite(text: string): SharedInvite {
+  const parts = text.replace(/\s+/g, "").split(":");
+  if (parts[0] === MEMBER_CODE_PREFIX) throw new Error("That is a member code. Ask the vault owner for the invite they made from it.");
+  if (parts[0] !== SHARED_INVITE_PREFIX) throw new Error("That is not a shared vault invite. It starts with pq-shared-vault.");
+  if (parts[1] !== "1") throw new Error("This invite is from a newer version. Update Aetherbase and try again.");
+  const vault = key32(parts[2] ?? "");
+  const ed = key32(parts[4] ?? "");
+  const falconHash = hash32(parts[5] ?? "");
+  const memberIndex = /^[1-4]$/.test(parts[3] ?? "") ? Number(parts[3]) : 0;
+  if (parts.length !== 6 || !vault || !ed || !falconHash || !memberIndex) throw new Error("This invite is incomplete. Copy the whole line and try again.");
+  return { vault, memberIndex, ed, falconHash };
+}
+
+export function encodeMemberCode(code: MemberCode): string {
+  const ed = key32(code.ed);
+  const hash = hash32(code.falconHash);
+  if (!ed || !hash) throw new Error("bad member code");
+  return [MEMBER_CODE_PREFIX, "1", ed, hash].join(":");
+}
+
+/** Reads a member code, or an address and fingerprint typed next to each other. */
+export function parseMemberCode(text: string): MemberCode {
+  const trimmed = text.trim();
+  const flat = trimmed.replace(/\s+/g, "");
+  if (flat.startsWith(`${SHARED_INVITE_PREFIX}:`)) throw new Error("That is an invite, not a member code. Ask the person for their member code.");
+  let parts: string[];
+  if (flat.startsWith(`${MEMBER_CODE_PREFIX}:`)) {
+    const [, version, ...rest] = flat.split(":");
+    if (version !== "1") throw new Error("This member code is from a newer version. Update Aetherbase and try again.");
+    parts = rest;
+  } else parts = trimmed.split(/[\s:,]+/);
+  const ed = key32(parts[0] ?? "");
+  const falconHash = hash32(parts[1] ?? "");
+  if (parts.length !== 2 || !ed || !falconHash) throw new Error("This member code is incomplete. Copy the whole line and try again.");
+  // A vault address never signs, so a member built on one could never join.
+  if (!onCurve(b58decode(ed))) throw new Error("That address is a vault, not a person's key. Ask them for the member code from their app.");
+  return { ed, falconHash };
+}
+
 const OFF_MSIG_NEXT = 48;
 const OFF_PROP_EXPIRY = 24;
 
@@ -387,6 +480,8 @@ export interface ProposalView {
   approvalMask: number;
   expiry: bigint;
   action: Uint8Array;
+  /** Account that paid the proposal's rent. Execute and cancel must return it there. */
+  rentPayer: Uint8Array;
 }
 
 export function readMsigNextProposal(data: Uint8Array): bigint {
@@ -409,6 +504,7 @@ export function readProposal(data: Uint8Array): ProposalView {
     approvalMask: data[OFF_PROP_MASK] ?? 0,
     expiry: view.getBigUint64(OFF_PROP_EXPIRY, true),
     action: data.subarray(OFF_PROP_ACTION, OFF_PROP_ACTION + actionLen),
+    rentPayer: data.subarray(OFF_PROP_RENT_PAYER, OFF_PROP_RENT_PAYER + 32),
   };
 }
 
@@ -422,6 +518,16 @@ export interface MsigMemberView {
   index: number;
   ed: Uint8Array;
   state: number;
+  /** Key fingerprint the invited person has to prove. Only set while the invite is open. */
+  inviteHash?: Uint8Array;
+}
+
+const OFF_MSIG_THRESHOLD = 10;
+
+/** How many members must approve a new proposal. */
+export function readMsigThreshold(data: Uint8Array): number {
+  if (data.length < MSIG_LEN) throw new Error("not a multisig account");
+  return data[OFF_MSIG_THRESHOLD] ?? 0;
 }
 
 /** Active and invited members from a MultisigConfig account. */
@@ -434,7 +540,12 @@ export function readMsigMembers(data: Uint8Array): MsigMemberView[] {
     const at = OFF_MSIG_SLOTS + i * MSIG_SLOT_LEN;
     const state = data[at + 32] ?? SLOT_EMPTY;
     if (state === SLOT_EMPTY) continue;
-    out.push({ index: i, ed: data.subarray(at, at + 32), state });
+    out.push({
+      index: i,
+      ed: data.subarray(at, at + 32),
+      state,
+      ...(state === SLOT_INVITED ? { inviteHash: data.subarray(at + 40, at + 72) } : {}),
+    });
   }
   return out;
 }
@@ -443,7 +554,7 @@ export function readMsigMembers(data: Uint8Array): MsigMemberView[] {
 export function approvedMemberLabels(mask: number, members: MsigMemberView[]): string[] {
   const labels: string[] = [];
   for (const member of members) {
-    if ((mask & (1 << member.index)) === 0) continue;
+    if (member.state !== SLOT_ACTIVE || (mask & (1 << member.index)) === 0) continue;
     const ed = b58encode(member.ed);
     labels.push(`Member ${member.index} (${ed.slice(0, 4)}…${ed.slice(-4)})`);
   }
