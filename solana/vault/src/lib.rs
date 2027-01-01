@@ -47,10 +47,10 @@
 //!
 //! M-of-N multisig: 9 enable, 10 accept invite, 11 create proposal, 12 approve,
 //! 13 execute proposal, 14 cancel. LEGACY Falcon vaults keep Ed25519+Falcon
-//! members. Pure ML-DSA member authorization is not in this change set:
-//! `enable_multisig` on a scheme-2 vault fails with [`E_SCHEME`]. Byte 11 was
-//! unused on every existing 3300-byte vault (always zero); it is now
-//! [`multisig::OFF_MODE`] (`MODE_SINGLE` = 0, `MODE_MULTISIG` = 1).
+//! members. Pure ML-DSA-44 vaults use ML-DSA member keys with prepared-key PDAs
+//! (`mprep || vault || index`); see [`multisig_mldsa`]. Byte 11 was unused on
+//! every existing 3300-byte vault (always zero); it is now [`multisig::OFF_MODE`]
+//! (`MODE_SINGLE` = 0, `MODE_MULTISIG` = 1).
 //!
 //! On shared Falcon vaults the backup key may still start recovery (tag 2).
 //! Members veto during the delay with a threshold proposal whose action is
@@ -90,6 +90,7 @@ use solana_ml_dsa::ml_dsa_44::{PreparedVerifyingKey, Signature as MlDsaSignature
 use solana_nostd_sha256::hashv;
 
 mod multisig;
+mod multisig_mldsa;
 
 pub use multisig::{
     accept_invite, approve_proposal, cancel_proposal, close_msig_for_recovery, clear_mode,
@@ -103,6 +104,10 @@ pub use multisig::{
     PROP_CANCELLED, PROP_EXECUTED, SLOT_ACTIVE, SLOT_EMPTY, SLOT_INVITED, TAG_ACCEPT_INVITE,
     TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
     TAG_EXECUTE_PROPOSAL,
+};
+pub use multisig_mldsa::{
+    find_mprep_pda, MSIG_HEADER_MLDSA, MSIG_LEN_ML, MSIG_VERSION_MLDSA, MPREP_COMPACT_LEN, MPREP_LEN,
+    MPREP_PREPARED_OFF, SLOT_LEN_ML,
 };
 
 #[cfg(target_os = "solana")]
@@ -438,9 +443,15 @@ pub fn process_instruction(
     }
 }
 
-/// LEGACY. Tag 0. Falcon-512 + Ed25519 hybrid create for existing mainnet vaults.
+/// LEGACY Falcon create — **refused**. Existing scheme-1 vaults keep working for
+/// spend/close/recovery; new vaults must use [`init_mldsa`] (tag 7).
 #[inline(never)]
-fn init(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+fn init(_program_id: &Address, _accounts: &mut [AccountView], _data: &[u8]) -> ProgramResult {
+    Err(ProgramError::Custom(E_SCHEME))
+}
+
+#[allow(dead_code)] // Kept as reference for the LEGACY layout / tests that build Falcon accounts off-chain.
+fn init_falcon_legacy(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     if data.len() != 1 + 32 + FALCON_512_PUBKEY_LEN + 8 + 8 + 64 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -512,7 +523,7 @@ fn init(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
 /// Prepares a Falcon wire key into `dest` (1024 bytes). Own frame: the prepared
 /// key is too large to share a stack frame with the caller.
 #[inline(never)]
-pub(crate) fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
+pub fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
     let prepared = Falcon512Pubkey::<false>::try_from(wire)?.try_prepare_pubkey()?;
     dest.copy_from_slice(prepared.as_bytes());
     Ok(())
@@ -595,6 +606,7 @@ fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
 
 /// Tag 8. Anyone may call. Grows and prepares the primary ML-DSA key, then (after
 /// set_recovery) grows to [`VAULT_LEN_MLDSA_FULL`] and prepares the backup key.
+/// Also grows member `mprep` PDAs created by [`multisig_mldsa::accept_invite_mldsa`].
 #[inline(never)]
 fn expand_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     if data != [8] {
@@ -604,9 +616,15 @@ fn expand_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8])
     if !vault.is_writable() || !vault.owned_by(program_id) {
         return Err(ProgramError::InvalidAccountData);
     }
+    let is_vault = {
+        let body = vault.try_borrow()?;
+        body.len() >= 8 && &body[..8] == DISC
+    };
+    if !is_vault {
+        return multisig_mldsa::expand_mprep(program_id, accounts);
+    }
     {
         let body = vault.try_borrow()?;
-        expect_disc(&body)?;
         if body[OFF_SCHEME] != SCHEME_ML_DSA_44 {
             return Err(ProgramError::Custom(E_SCHEME));
         }
@@ -1564,6 +1582,7 @@ fn finish_recovery(program_id: &Address, accounts: &mut [AccountView], auth: &Au
         expect_disc(&body)?;
         (body[OFF_MODE], body[OFF_SCHEME])
     };
+    let mut shrink_mldsa = false;
     {
         let mut body = accounts[0].try_borrow_mut()?;
         if scheme == SCHEME_ML_DSA_44 {
@@ -1595,6 +1614,13 @@ fn finish_recovery(program_id: &Address, accounts: &mut [AccountView], auth: &Au
             }
             body[ML_OFF_BACKUP_PK..ML_OFF_BACKUP_PK + MLDSA_PK_LEN].fill(0);
             body[ML_OFF_READY..ML_OFF_READY + 8].fill(0);
+            // Drop the backup prepared region so later spends stay near ~287k CU
+            // (a 45,260-byte account measured ~305k). Excess lamports stay on the
+            // vault until the next spend sweeps them to the purse.
+            if body.len() > VAULT_LEN_MLDSA {
+                body[VAULT_LEN_MLDSA..].fill(0);
+                shrink_mldsa = true;
+            }
         } else if scheme == SCHEME_FALCON_512 {
             // LEGACY Falcon hybrid finish.
             let ready = u64::from_le_bytes(body[OFF_READY..OFF_READY + 8].try_into().unwrap());
@@ -1615,6 +1641,9 @@ fn finish_recovery(program_id: &Address, accounts: &mut [AccountView], auth: &Au
         } else {
             return Err(ProgramError::Custom(E_SCHEME));
         }
+    }
+    if shrink_mldsa {
+        accounts[0].resize(VAULT_LEN_MLDSA)?;
     }
     if mode == MODE_MULTISIG {
         if accounts.len() < 3 {
@@ -1695,7 +1724,7 @@ fn verify_mldsa_prepared(prepared: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResu
 
 /// Writes the prepared key into account memory. Own frame for the expansion work.
 #[inline(never)]
-fn prepare_mldsa_into(pk: &[u8; MLDSA_PK_LEN], dest: &mut [u8]) -> ProgramResult {
+pub(crate) fn prepare_mldsa_into(pk: &[u8; MLDSA_PK_LEN], dest: &mut [u8]) -> ProgramResult {
     let key = VerifyingKey::<false>::ref_from_bytes(pk).map_err(|_| ProgramError::Custom(E_MLDSA))?;
     let prepared =
         PreparedVerifyingKey::<false>::mut_from_bytes(dest).map_err(|_| ProgramError::Custom(E_MLDSA))?;
@@ -1704,7 +1733,7 @@ fn prepare_mldsa_into(pk: &[u8; MLDSA_PK_LEN], dest: &mut [u8]) -> ProgramResult
 }
 
 /// Refuse a public key anyone can forge with `z = 0` and no hints (FIPS 204 Table 1).
-fn mldsa_forgeable(public_key: &[u8; MLDSA_PK_LEN]) -> bool {
+pub(crate) fn mldsa_forgeable(public_key: &[u8; MLDSA_PK_LEN]) -> bool {
     const Q: u32 = 8_380_417;
     const GAMMA2: u32 = (Q - 1) / 88;
     const TAU: usize = 39;

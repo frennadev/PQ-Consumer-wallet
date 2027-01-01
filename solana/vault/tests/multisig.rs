@@ -5,11 +5,11 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aether_vault::{
-    bind_message, find_msig_pda, find_proposal_pda, find_vault_pda, init_digest, msig_digest,
-    pending_hash, proposal_action_hash, spend_digest_v2, stage_digest, ACTION_REMOVE_SIGNER, ACTION_SET_BACKUP, ACTION_SET_INVITE,
+    bind_message, find_msig_pda, find_proposal_pda, find_vault_pda, msig_digest, pending_hash,
+    proposal_action_hash, spend_digest_v2, stage_digest, ACTION_REMOVE_SIGNER, ACTION_SET_BACKUP, ACTION_SET_INVITE,
     ACTION_SET_THRESHOLD, CLUSTER_ID,
-    E_APPROVED, E_ED25519, E_EXPIRED, E_MULTISIG, E_PROPOSAL, E_RECOVERY, E_SIGNER, E_THRESHOLD,
-    ID_BYTES, INIT_DOMAIN, MAX_EXPIRY_SLOTS, MODE_MULTISIG, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN,
+    E_APPROVED, E_ED25519, E_EXPIRED, E_MULTISIG, E_PROPOSAL, E_RECOVERY, E_SCHEME, E_SIGNER, E_THRESHOLD,
+    ID_BYTES, MAX_EXPIRY_SLOTS, MODE_MULTISIG, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN,
     OFF_MODE, OFF_MSIG_EPOCH, OFF_MSIG_GENERATION, OFF_RENT_PAYER, PROP_LEN, SIGN_DOMAIN_V2, STAGE_DOMAIN, TAG_ACCEPT_INVITE,
     TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
     TAG_EXECUTE_PROPOSAL, VAULT_LEN,
@@ -24,7 +24,9 @@ use solana_pubkey::Pubkey;
 use solana_nostd_sha256::hashv;
 
 const RENT_PER_BYTE: u64 = 6960;
+const OFF_SCHEME: usize = 9;
 const OFF_NONCE: usize = 12;
+const OFF_ED: usize = 52;
 const FALCON_WIRE_LEN: usize = 897;
 const OFF_PROP_STATUS: usize = 10;
 const OFF_READY: usize = 1116;
@@ -195,40 +197,60 @@ fn nonce_of(data: &[u8]) -> u64 {
 
 fn init_vault(vm: &Mollusk, payer: &Pubkey, owner_seed: &[u8; 32], falcon_wire: &[u8], lamports: u64) -> (Pubkey, Account, Account) {
     let owner_pk = ed_pub(owner_seed);
-    let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &owner_pk).unwrap();
+    let (vault_bytes, bump) = find_vault_pda(&ID_BYTES, &owner_pk).unwrap();
     let vault = Pubkey::new_from_array(vault_bytes);
     let system = system_id();
     let (system_key, system_account) = mollusk_svm::program::keyed_account_for_system_program();
     assert_eq!(system_key, system);
 
-    let init_digest = init_digest(&ID_BYTES, &owner_pk, falcon_wire, 2, lamports);
-    let mut init_msg = [0u8; 64];
-    let n = bind_message(INIT_DOMAIN, &init_digest, &mut init_msg);
-    let init_sig = ed_sign(owner_seed, &init_msg[..n]);
-    let mut init_data = Vec::new();
-    init_data.push(0);
-    init_data.extend_from_slice(&owner_pk);
-    init_data.extend_from_slice(falcon_wire);
-    init_data.extend_from_slice(&2u64.to_le_bytes());
-    init_data.extend_from_slice(&lamports.to_le_bytes());
-    init_data.extend_from_slice(&init_sig);
-
-    let init_accounts = vec![
-        AccountMeta::new(*payer, true),
-        AccountMeta::new(vault, false),
-        AccountMeta::new_readonly(system, false),
-    ];
-    let base = vec![
-        (*payer, empty_account(system, 10_000_000_000)),
-        (vault, empty_account(system, 0)),
-        (system, system_account.clone()),
-    ];
-    let created = vm.process_instruction(
-        &Instruction { program_id: program_id(), accounts: init_accounts, data: init_data },
-        &base,
+    // Tag 0 create is refused — LEGACY Falcon vaults are seeded for spend/close tests only.
+    let mut refused = vec![0u8];
+    refused.extend_from_slice(&owner_pk);
+    refused.extend_from_slice(falcon_wire);
+    refused.extend_from_slice(&2u64.to_le_bytes());
+    refused.extend_from_slice(&lamports.to_le_bytes());
+    refused.extend_from_slice(&[0u8; 64]);
+    let refused_ix = Instruction {
+        program_id: program_id(),
+        accounts: vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(system, false),
+        ],
+        data: refused,
+    };
+    let refused_result = vm.process_instruction(
+        &refused_ix,
+        &[
+            (*payer, empty_account(system, 10_000_000_000)),
+            (vault, empty_account(system, 0)),
+            (system, system_account.clone()),
+        ],
     );
-    assert_ok(&created);
-    (vault, account(&created, &vault).clone(), account(&created, payer).clone())
+    assert_custom(&refused_result, E_SCHEME);
+
+    let mut prepared = [0u8; 1024];
+    aether_vault::prepare_into(falcon_wire, &mut prepared).unwrap();
+    let mut vault_data = vec![0u8; VAULT_LEN];
+    vault_data[..8].copy_from_slice(b"AETHRVT1");
+    vault_data[8] = 1;
+    vault_data[OFF_SCHEME] = 1;
+    vault_data[10] = bump;
+    vault_data[20..52].copy_from_slice(&owner_pk);
+    vault_data[OFF_ED..OFF_ED + 32].copy_from_slice(&owner_pk);
+    vault_data[84..84 + 1024].copy_from_slice(&prepared);
+    vault_data[1108..1116].copy_from_slice(&2u64.to_le_bytes());
+    vault_data[OFF_RENT_PAYER..OFF_RENT_PAYER + 32].copy_from_slice(payer.as_array());
+    let vault_account = Account {
+        lamports,
+        data: vault_data,
+        owner: program_id(),
+        executable: false,
+        rent_epoch: 0,
+    };
+    let payer_account = empty_account(system, 10_000_000_000);
+    let _ = vm;
+    (vault, vault_account, payer_account)
 }
 
 #[test]
