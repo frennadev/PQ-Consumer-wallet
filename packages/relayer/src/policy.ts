@@ -724,7 +724,10 @@ async function applyInstructions(
       out.vaults.push(ix.keys[0].toBase58());
     } else if (tag === TAG_APPROVE_PROPOSAL) {
       if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
-      if (ix.data.length >= MSIG_HEADER_MLDSA && ix.keys.length < 4) throw new RelayRefuse("bad shared vault approve");
+      if (ix.data.length >= MSIG_HEADER_MLDSA) {
+        const owner = (ix.data[1] ?? 0) === 0;
+        if (ix.keys.length < (owner ? 3 : 4)) throw new RelayRefuse("bad shared vault approve");
+      }
       out.vaults.push(ix.keys[0].toBase58());
     } else if (tag === TAG_CREATE_PROPOSAL) {
       const mldsa = ix.data.length >= MSIG_HEADER_MLDSA;
@@ -747,8 +750,9 @@ async function applyInstructions(
       const mldsaSigned = ix.data.length === MSIG_HEADER_MLDSA;
       if (ix.data.length !== 9 && !mldsaSigned && ix.data.length < 748) throw new RelayRefuse("bad proposal cancel");
       if (ix.keys.length < 4) throw new RelayRefuse("bad proposal cancel");
-      if (mldsaSigned && ix.keys.length < 5) throw new RelayRefuse("bad proposal cancel");
-      // Falcon signed cancel ends with rent_payer. Pure ML-DSA signed cancel adds mprep after it.
+      // Owner signed cancel is vault, msig, proposal, rent. Other members also pass mprep.
+      if (mldsaSigned && (ix.data[1] ?? 0) !== 0 && ix.keys.length < 5) throw new RelayRefuse("bad proposal cancel");
+      // Falcon signed cancel ends with rent_payer. Pure ML-DSA signed cancel keeps rent at index 3.
       const rentPayer = mldsaSigned ? ix.keys[3] : ix.keys[ix.keys.length - 1];
       if (!rentPayer?.equals(feePayer)) throw new RelayRefuse("proposal rent must return to the fee payer");
       out.vaults.push(ix.keys[0].toBase58());

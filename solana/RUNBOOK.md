@@ -398,6 +398,18 @@ Rotate, recovery, and close are in Settings, under Solana vault. Stage the new k
 4. After the window, stop creating vaults. Sponsor closes until the remaining vaults are gone.
 5. The upgrade authority then closes the program to the chosen recipient, as above. Do not close the program while vaults still hold funds.
 
+## Devnet pure ML-DSA e2e
+
+`scripts/devnet-e2e-pure-mldsa.ts` runs create+prepare, a SOL move, an SPL token move, recovery start/finish with shrink, and a shared 2-of-3 where a member proposes and the owner approves. It prints every signature as JSON.
+
+```bash
+DEVNET_RPC_URL=https://api.devnet.solana.com \
+PAYER_KEYPAIR=$HOME/.config/solana/id.json \
+npx tsx scripts/devnet-e2e-pure-mldsa.ts
+```
+
+Set `PROGRAM_ID` to skip deploy. If it is unset, the script builds with `cargo-build-sbf --manifest-path solana/vault/Cargo.toml --features devnet` and deploys a fresh program. It does not request an airdrop. It exits if the payer is underfunded.
+
 ## What this repository does not do
 
 - It does not send a transaction. The mainnet deploy above was run by the owner, outside this tree.

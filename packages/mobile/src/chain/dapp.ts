@@ -36,7 +36,7 @@ async function lookupTable(key: Uint8Array): Promise<Uint8Array[]> {
 
 export async function prepareVaultDapp(keys: VaultKeys, transactions: string[]): Promise<PreparedDapp> {
   const overview = await vaultOverview(keys.address);
-  if (!overview.exists) throw new Error("Set up the hybrid vault before connecting a site.");
+  if (!overview.exists) throw new Error("Set up your vault before connecting a site.");
   const vault = keys.vault;
   const plans: { plan: DappPlan; lookups: AddressLookup[]; requested: string }[] = [];
   for (const tx of transactions) {
@@ -100,11 +100,11 @@ export async function prepareVaultDapp(keys: VaultKeys, transactions: string[]):
           ]
         : [{ label: "Action", value: "Run a program from the vault" }]),
     { label: "Network fee", value: "Paid by the relayer" },
-    { label: "Signatures", value: "Ed25519 + Falcon-512" },
+    { label: "Signatures", value: overview.scheme === "mldsa" ? "ML-DSA-44" : "Ed25519 + Falcon-512" },
   ];
   return {
     holdId,
-    preview: { lines, signatures: ["Ed25519", "Falcon-512"], feePayer: "Relayer submits this" },
+    preview: { lines, signatures: overview.scheme === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"], feePayer: "Relayer submits this" },
     signPreview,
   };
 }

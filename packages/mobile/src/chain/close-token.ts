@@ -84,7 +84,7 @@ export async function closeTokenAccount(keys: VaultKeys, mint: string): Promise<
         { label: "Action", value: wrapped ? "Close wrapped SOL" : "Close token account" },
         { label: "Rent", value: `${formatToken(found.lamports, 9, 9)} SOL` },
       ],
-      signatures: ["Ed25519", "Falcon-512"],
+      signatures: overview.scheme === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"],
       feePayer: "Relayer submits this",
     },
     signature,

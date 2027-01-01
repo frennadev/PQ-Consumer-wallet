@@ -3,6 +3,9 @@ import { View } from "react-native";
 import { COPY } from "../copy";
 import { seedFromMnemonic, vaultKeysFromSeed } from "../crypto/keys";
 import { ensureVaultReady, moveText, reviewProtectMove, stepProtectMove, type ProtectReview } from "../chain/protect";
+import { vaultOverview } from "../chain/overview";
+import { resolveVaultScheme } from "../chain/scheme";
+import { base64ToBytes, rpc } from "../chain/rpc";
 import { useSession } from "../state/session";
 import { DiscPair } from "../ui/glass";
 import { haptic } from "../ui/haptics";
@@ -38,7 +41,14 @@ export function Protect({ onClose, onCreate }: { onClose: () => void; onCreate: 
     try {
       const words = await session.mnemonicFor(vault.id).catch(() => null);
       if (!words) throw new Error("Unlock the vault wallet to receive these funds.");
-      const scheme = vault.scheme === "falcon" ? "falcon" : "mldsa";
+      const overview = await vaultOverview(vault.address);
+      const info = await rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [
+        vault.address,
+        { encoding: "base64" },
+      ]);
+      const accountData = info.value?.data?.[0] ? base64ToBytes(info.value.data[0]) : null;
+      if (overview.error && !accountData) throw new Error("Could not read the vault from the network. Try again.");
+      const scheme = resolveVaultScheme(vault.scheme, accountData);
       const keys = vaultKeysFromSeed(seedFromMnemonic(words), vault.identityIndex, vault.signingIndex, scheme);
       try {
         if (scheme === "mldsa") {

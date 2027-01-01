@@ -243,14 +243,14 @@ function Members({ view, busy, onPrepare, onError }: { view: SharedVaultView; bu
         <Button kind="danger" label={COPY.sharedVaultStopRecovery} disabled={busy} onPress={() => void propose({ kind: "cancelRecovery" })} />
       </View> : null}
       <ChipRow items={TABS} value={tab} onChange={(next) => { onError(""); setTab(next); }} />
-      {tab === "Open" ? (view.proposals.length ? view.proposals.map((row) => <Proposal key={row.id} row={row} busy={busy} owner={view.scheme === "mldsa" && view.signerIndex === 0} onPrepare={onPrepare} />) : <T v="body" center style={{ paddingVertical: 18 }}>{COPY.sharedVaultNoProposals}</T>) : null}
+      {tab === "Open" ? (view.proposals.length ? view.proposals.map((row) => <Proposal key={row.id} row={row} busy={busy} onPrepare={onPrepare} />) : <T v="body" center style={{ paddingVertical: 18 }}>{COPY.sharedVaultNoProposals}</T>) : null}
       {tab === "Send" ? <SendForm view={view} busy={busy} onPropose={propose} /> : null}
       {tab === "Members" ? <People view={view} active={active} busy={busy} onPropose={propose} onError={onError} /> : null}
     </>
   );
 }
 
-function Proposal({ row, busy, owner, onPrepare }: { row: SharedProposalView; busy: boolean; owner?: boolean; onPrepare: Prepare }) {
+function Proposal({ row, busy, onPrepare }: { row: SharedProposalView; busy: boolean; onPrepare: Prepare }) {
   const over = row.expired || row.stale;
   return (
     <View style={card}>
@@ -265,8 +265,8 @@ function Proposal({ row, busy, owner, onPrepare }: { row: SharedProposalView; bu
       </View>
       {row.stale ? <T v="small">{COPY.sharedVaultStale}</T> : null}
       {row.ready ? <Button label={COPY.sharedVaultExecute} disabled={busy} onPress={() => void onPrepare({ kind: "execute", proposalId: row.id }, COPY.sharedVaultExecute, "Done")} /> : null}
-      {!over && !row.ready ? (row.youApproved ? <T v="small">{COPY.sharedVaultApproved}</T> : owner ? <T v="small">The owner already approved by proposing. Another member needs to approve this.</T> : <Button label={COPY.sharedVaultApprove} disabled={busy} onPress={() => void onPrepare({ kind: "approve", proposalId: row.id }, "Slide to approve", "Approved")} />) : null}
-      {(!owner || over) ? <Button kind="ghost" label={over ? COPY.sharedVaultClear : COPY.sharedVaultCancel} disabled={busy} onPress={() => void onPrepare({ kind: "cancel", proposalId: row.id }, over ? COPY.sharedVaultClear : "Slide to cancel it", over ? "Cleared" : "Proposal cancelled")} /> : null}
+      {!over && !row.ready ? (row.youApproved ? <T v="small">{COPY.sharedVaultApproved}</T> : <Button label={COPY.sharedVaultApprove} disabled={busy} onPress={() => void onPrepare({ kind: "approve", proposalId: row.id }, "Slide to approve", "Approved")} />) : null}
+      <Button kind="ghost" label={over ? COPY.sharedVaultClear : COPY.sharedVaultCancel} disabled={busy} onPress={() => void onPrepare({ kind: "cancel", proposalId: row.id }, over ? COPY.sharedVaultClear : "Slide to cancel it", over ? "Cleared" : "Proposal cancelled")} />
     </View>
   );
 }
@@ -306,15 +306,15 @@ function People({ view, active, busy, onPropose, onError }: { view: SharedVaultV
         <View key={member.index} style={card}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <View style={{ gap: 2 }}><T v="row">{memberName(member)}</T><T v="small">{shortAddress(member.ed)}</T></View>
-            {member.active && !member.you && view.scheme !== "mldsa" && active - 1 >= view.threshold
+            {member.active && !member.you && active - 1 >= view.threshold
               ? <Chip label={COPY.sharedVaultRemoveMember} onPress={() => { if (!busy) void onPropose({ kind: "removeMember", ed: member.ed }); }} />
               : <T v="label" c={colors.muted}>{member.active ? "Joined" : "Invited"}</T>}
           </View>
           {member.invite ? <HandOver text={member.invite} said="Invite copied"><T v="small">{COPY.sharedVaultInviteLede}</T></HandOver> : null}
         </View>
       ))}
-      {view.scheme !== "mldsa" && view.members.length < 5 ? (open === "invite" ? <View style={card}>
-        <CodeField label="Their member code" placeholder="pq-shared-member:1:…" value={code} onChange={(next) => { setCode(next); onError(""); }} />
+      {view.members.length < 5 ? (open === "invite" ? <View style={card}>
+        <CodeField label="Their member code" placeholder={view.scheme === "mldsa" ? "pq-shared-member:2:…" : "pq-shared-member:1:…"} value={code} onChange={(next) => { setCode(next); onError(""); }} />
         <Button label={COPY.review} disabled={busy || !code.trim()} onPress={() => {
           try { void onPropose({ kind: "inviteMember", ...parseMemberCode(code) }, () => { setCode(""); setOpen(null); }); } catch (err) { haptic.reject(); onError(saidBy(err)); }
         }} />

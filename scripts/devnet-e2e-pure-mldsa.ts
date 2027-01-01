@@ -1,0 +1,591 @@
+/**
+ * Devnet pure ML-DSA e2e.
+ *
+ * Usage (from the repo root):
+ *
+ *   DEVNET_RPC_URL=https://api.devnet.solana.com \
+ *   PAYER_KEYPAIR=$HOME/.config/solana/id.json \
+ *   npx tsx scripts/devnet-e2e-pure-mldsa.ts
+ *
+ * Optional: PROGRAM_ID=<already deployed program>. If PROGRAM_ID is unset, this
+ * builds the vault with `--features devnet` so CLUSTER_ID matches Devnet genesis,
+ * then deploys a fresh program paid by PAYER_KEYPAIR.
+ *
+ * Does not request an airdrop. Exits if the payer cannot cover vault rent, member
+ * key rent, token accounts, fees, and (when deploying) program rent.
+ *
+ * Flow: create+prepare, SOL move, SPL token move, recovery start/finish+shrink,
+ * shared 2-of-3 where a member proposes and the owner approves.
+ * Prints every signature as JSON.
+ *
+ * Not mainnet. Does not touch FUJP….
+ */
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { mldsaFromSeed, mldsaSign } from "../packages/extension/src/shared/mldsa.ts";
+import {
+  FINISH_RECOVERY, MLDSA_SIG_LEN, MPREP_LEN, MPREP_RENT, MSIG_RENT_ML, START_RECOVERY,
+  TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
+  VAULT_LEN_MLDSA, VAULT_LEN_MLDSA_FULL, VAULT_RENT_MLDSA_FULL,
+  associatedTokenAddress, b58decode, b58encode, enableMultisigBodyMldsa, executeProposalData, expiryFor,
+  findMprepPda, findMsigPda, findProposalPda, findVaultPda, initMldsaInstruction, mldsaPendingHash, mldsaVaultId,
+  msigMessage, multisigInstructionMldsa, proposalActionHash, readMsigState, readNonce, setRecoveryAction, solTransferAction, spendInstruction,
+  spendMessageV2, splTransferAction, stageMessageMldsa, stageMldsaInstruction,
+} from "../packages/extension/src/shared/solana-vault.ts";
+import { ATA_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../packages/extension/src/shared/solana-net.ts";
+import { compileV1, V1_COMPUTE_UNITS } from "../packages/extension/src/shared/solana-v1.ts";
+
+const require = createRequire(import.meta.url);
+const { PublicKey, Keypair, Connection, SystemProgram, Transaction, sendAndConfirmTransaction } = require("@solana/web3.js");
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const RPC = process.env.DEVNET_RPC_URL;
+const PAYER_PATH = process.env.PAYER_KEYPAIR;
+const SOLANA_BIN = process.env.SOLANA_BIN || `${process.env.HOME}/.local/share/solana/install/active_release/bin`;
+
+if (!RPC) {
+  console.error("Set DEVNET_RPC_URL to the Devnet RPC.");
+  process.exit(1);
+}
+if (!PAYER_PATH) {
+  console.error("Set PAYER_KEYPAIR to a JSON keypair path.");
+  process.exit(1);
+}
+
+const report: Record<string, unknown> = { cluster: "devnet", steps: [] as unknown[] };
+const signatures: Record<string, string> = {};
+const system = b58decode(SYSTEM_PROGRAM);
+const tokenProgram = b58decode(TOKEN_PROGRAM);
+const connection = new Connection(RPC, "confirmed");
+
+function note(step: string, extra: Record<string, unknown> = {}) {
+  const row = { step, ...extra, at: new Date().toISOString() };
+  (report.steps as unknown[]).push(row);
+  console.log(JSON.stringify(row));
+}
+
+function u8(n: number) { return Uint8Array.of(n); }
+
+async function rpc<T>(method: string, params: unknown[] = []): Promise<T> {
+  const res = await fetch(RPC!, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const json = await res.json() as { result?: T; error?: { message: string } };
+  if (json.error) throw new Error(`${method}: ${json.error.message}`);
+  return json.result as T;
+}
+
+async function accountData(addr: Uint8Array): Promise<Uint8Array | null> {
+  const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [
+    b58encode(addr),
+    { encoding: "base64", commitment: "confirmed" },
+  ]);
+  if (!info.value?.data?.[0]) return null;
+  return Uint8Array.from(Buffer.from(info.value.data[0], "base64"));
+}
+
+async function sendRaw(bytes: Uint8Array, label: string): Promise<string> {
+  const sig = await rpc<string>("sendTransaction", [Buffer.from(bytes).toString("base64"), { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed" }]);
+  for (let i = 0; i < 60; i++) {
+    const st = await rpc<{ value: Array<{ confirmationStatus?: string; err: unknown }> }>("getSignatureStatuses", [[sig], { searchTransactionHistory: true }]);
+    const row = st.value[0];
+    if (row?.err) throw new Error(`${label} failed: ${JSON.stringify(row.err)}`);
+    if (row?.confirmationStatus === "confirmed" || row?.confirmationStatus === "finalized") {
+      signatures[label] = sig;
+      note(label, { signature: sig });
+      return sig;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`${label} not confirmed: ${sig}`);
+}
+
+function edFromSeed(byte: number) {
+  const seed = new Uint8Array(32).fill(byte);
+  return { seed, publicKey: ed25519.getPublicKey(seed), secretKey: seed };
+}
+
+function signTx(bytes: Uint8Array, ...secrets: Uint8Array[]) {
+  const sigs = bytes[1]!;
+  const messageLen = bytes.length - sigs * 64;
+  const message = bytes.subarray(0, messageLen);
+  for (let i = 0; i < secrets.length; i++) {
+    bytes.set(ed25519.sign(message, secrets[i]!), messageLen + i * 64);
+  }
+  return bytes;
+}
+
+function which(name: string): string {
+  const local = `${SOLANA_BIN}/${name}`;
+  if (existsSync(local)) return local;
+  return name;
+}
+
+function run(cmd: string, args: string[], cwd = ROOT) {
+  const out = spawnSync(cmd, args, { cwd, encoding: "utf8", env: process.env });
+  if (out.status !== 0) {
+    throw new Error(`${cmd} ${args.join(" ")} failed:\n${out.stdout}\n${out.stderr}`);
+  }
+  return `${out.stdout}\n${out.stderr}`;
+}
+
+async function deployFresh(payerPath: string): Promise<string> {
+  const cargo = which("cargo-build-sbf");
+  const solana = which("solana");
+  const manifest = readFileSync(resolve(ROOT, "solana/vault/Cargo.toml"), "utf8");
+  if (!/^\s*devnet\s*=/m.test(manifest)) {
+    throw new Error("Vault crate has no `devnet` feature yet. Pull the program change that bakes Devnet CLUSTER_ID, then run again.");
+  }
+  note("build_program", { feature: "devnet" });
+  run(cargo, ["--manifest-path", "solana/vault/Cargo.toml", "--features", "devnet"], ROOT);
+  const elf = resolve(ROOT, "solana/target/deploy/aether_vault.so");
+  if (!existsSync(elf)) throw new Error(`built program missing at ${elf}`);
+  const deployed = run(solana, ["program", "deploy", elf, "--url", RPC!, "--keypair", payerPath, "--commitment", "confirmed"]);
+  const hit = deployed.match(/Program Id:\s+(\S+)/);
+  if (!hit) throw new Error(`deploy did not print a program id:\n${deployed}`);
+  note("deploy_program", { programId: hit[1] });
+  return hit[1]!;
+}
+
+async function fundCheck(payer: InstanceType<typeof PublicKey>, need: bigint) {
+  const have = BigInt(await connection.getBalance(payer));
+  report.payerLamports = have.toString();
+  report.neededLamports = need.toString();
+  if (have < need) {
+    console.error(`Payer ${payer.toBase58()} has ${have} lamports and needs at least ${need}. Fund the account and run again. This script does not request an airdrop.`);
+    process.exit(1);
+  }
+}
+
+async function main() {
+  const payerSecret = Uint8Array.from(JSON.parse(readFileSync(PAYER_PATH!, "utf8")));
+  const payer = Keypair.fromSecretKey(payerSecret);
+  const feePayer = payer.publicKey.toBytes();
+  const feeSeed = payer.secretKey.slice(0, 32);
+
+  const deploy = !process.env.PROGRAM_ID;
+  const rentNeed = BigInt(VAULT_RENT_MLDSA_FULL)
+    + BigInt(MSIG_RENT_ML)
+    + 2n * BigInt(MPREP_RENT)
+    + 80_000_000n
+    + (deploy ? 8_000_000_000n : 0n);
+  await fundCheck(payer.publicKey, rentNeed);
+
+  const PROGRAM_ID = process.env.PROGRAM_ID || await deployFresh(PAYER_PATH!);
+  report.programId = PROGRAM_ID;
+  const program = b58decode(PROGRAM_ID);
+  PROGRAM_BYTES = program;
+  const genesis = b58decode(await rpc<string>("getGenesisHash", []));
+  report.genesis = b58encode(genesis);
+  if (report.genesis !== "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG") {
+    throw new Error(`RPC genesis is ${report.genesis}, not Devnet. This script only runs on Devnet.`);
+  }
+
+  const walletSeed = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) walletSeed[i] = (Date.now() + i * 17) & 0xff;
+  const rentPayer = edFromSeed(7);
+  const owner = mldsaFromSeed(walletSeed, 0);
+  const vault = findVaultPda(mldsaVaultId(owner.publicKey), program).address;
+  const rentLamports = BigInt(VAULT_RENT_MLDSA_FULL);
+
+  {
+    const tx = new Transaction().add(SystemProgram.transfer({
+      fromPubkey: payer.publicKey,
+      toPubkey: new PublicKey(rentPayer.publicKey),
+      lamports: Number(rentLamports) + 80_000_000,
+    }));
+    const sig = await sendAndConfirmTransaction(connection, tx, [payer]);
+    signatures.fund_rent_payer = sig;
+    note("fund_rent_payer", { signature: sig, address: b58encode(rentPayer.publicKey) });
+  }
+
+  {
+    const data = initMldsaInstruction(owner.publicKey, 0n, rentLamports);
+    const blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    const instructions = [
+      { program, accounts: [rentPayer.publicKey, vault, system], data },
+      { program, accounts: [vault], data: u8(8) },
+      { program, accounts: [vault], data: u8(8) },
+      { program, accounts: [vault], data: u8(8) },
+    ];
+    const bytes = compileV1({
+      signers: [feePayer, rentPayer.publicKey],
+      writableUnsigned: [vault],
+      readonlyUnsigned: [system, program],
+      blockhash,
+      instructions,
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed, rentPayer.secretKey);
+    await sendRaw(bytes, "create_and_prepare");
+    const dataOnChain = await accountData(vault);
+    if (!dataOnChain) throw new Error("vault missing after create");
+    note("vault_ready", { address: b58encode(vault), len: dataOnChain.length, scheme: dataOnChain[9] ?? null });
+  }
+
+  {
+    const tx = new Transaction().add(SystemProgram.transfer({
+      fromPubkey: payer.publicKey,
+      toPubkey: new PublicKey(vault),
+      lamports: 20_000_000,
+    }));
+    const sig = await sendAndConfirmTransaction(connection, tx, [payer]);
+    signatures.fund_vault_sol = sig;
+    note("fund_vault_sol", { signature: sig });
+  }
+
+  const spend = async (signer: { secretKey: Uint8Array }, tag: number, action: Uint8Array, accounts: Uint8Array[], label: string, extraIx: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = []) => {
+    const vaultNow = await accountData(vault);
+    if (!vaultNow) throw new Error("vault missing before spend");
+    const nonce = readNonce(vaultNow);
+    const expiry = expiryFor(BigInt(await rpc<number>("getSlot", [{ commitment: "confirmed" }])));
+    const msg = spendMessageV2(program, genesis, vault, tag, nonce, expiry, action);
+    const data = spendInstruction(tag, nonce, expiry, action, { scheme: "mldsa", pqSig: mldsaSign(msg, signer.secretKey) });
+    const blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    const instructions = [{ program, accounts, data }, ...extraIx];
+    const bytes = compileV1({
+      signers: [feePayer],
+      ...classifyAccounts(feePayer, instructions),
+      blockhash,
+      instructions,
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed);
+    await sendRaw(bytes, label);
+  };
+
+  {
+    const dest = Keypair.generate().publicKey.toBytes();
+    await spend(owner, 1, solTransferAction(dest, 1_000_000n), [vault, dest, system], "sol_move");
+  }
+
+  {
+    const mint = Keypair.generate();
+    const destOwner = Keypair.generate().publicKey.toBytes();
+    const vaultAta = associatedTokenAddress(vault, mint.publicKey.toBytes(), tokenProgram);
+    const destAta = associatedTokenAddress(destOwner, mint.publicKey.toBytes(), tokenProgram);
+    const mintRent = await connection.getMinimumBalanceForRentExemption(82);
+    const createMint = new Transaction()
+      .add(SystemProgram.createAccount({
+        fromPubkey: payer.publicKey,
+        newAccountPubkey: mint.publicKey,
+        lamports: mintRent,
+        space: 82,
+        programId: new PublicKey(TOKEN_PROGRAM),
+      }))
+      .add({
+        keys: [
+          { pubkey: mint.publicKey, isSigner: false, isWritable: true },
+          { pubkey: new PublicKey("SysvarRent111111111111111111111111111111111"), isSigner: false, isWritable: false },
+        ],
+        programId: new PublicKey(TOKEN_PROGRAM),
+        data: Buffer.concat([Buffer.from([0, 6]), payer.publicKey.toBuffer(), Buffer.from([0, 0, 0, 0])]),
+      });
+    signatures.create_token = await sendAndConfirmTransaction(connection, createMint, [payer, mint]);
+    note("create_token", { signature: signatures.create_token, token: mint.publicKey.toBase58() });
+
+    const openAtas = new Transaction()
+      .add(ataIx(payer.publicKey, vaultAta, vault, mint.publicKey.toBytes()))
+      .add(ataIx(payer.publicKey, destAta, destOwner, mint.publicKey.toBytes()))
+      .add({
+        keys: [
+          { pubkey: mint.publicKey, isSigner: false, isWritable: true },
+          { pubkey: new PublicKey(vaultAta), isSigner: false, isWritable: true },
+          { pubkey: payer.publicKey, isSigner: true, isWritable: false },
+        ],
+        programId: new PublicKey(TOKEN_PROGRAM),
+        data: mintToData(1_000_000n),
+      });
+    signatures.open_token_accounts = await sendAndConfirmTransaction(connection, openAtas, [payer]);
+    note("open_token_accounts", { signature: signatures.open_token_accounts });
+
+    const action = splTransferAction(tokenProgram, vaultAta, destAta, 250_000n);
+    await spend(owner, 1, action, [vault, vaultAta, destAta, tokenProgram], "spl_move");
+  }
+
+  {
+    const backup = mldsaFromSeed(walletSeed, 1);
+    const stageMsg = stageMessageMldsa(vault, owner.publicKey, backup.publicKey);
+    const stageData = stageMldsaInstruction(backup.publicKey, mldsaSign(stageMsg, owner.secretKey));
+    let blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    let bytes = compileV1({
+      signers: [feePayer],
+      writableUnsigned: [vault],
+      readonlyUnsigned: [program],
+      blockhash,
+      instructions: [
+        { program, accounts: [vault], data: stageData },
+        { program, accounts: [vault], data: u8(8) },
+        { program, accounts: [vault], data: u8(8) },
+        { program, accounts: [vault], data: u8(8) },
+      ],
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed);
+    await sendRaw(bytes, "stage_backup");
+
+    await spend(owner, 1, setRecoveryAction(0n, mldsaPendingHash(backup.publicKey)), [vault], "arm_recovery");
+
+    blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    bytes = compileV1({
+      signers: [feePayer],
+      writableUnsigned: [vault],
+      readonlyUnsigned: [program],
+      blockhash,
+        instructions: [
+          { program, accounts: [vault], data: u8(8) },
+          { program, accounts: [vault], data: u8(8) },
+          { program, accounts: [vault], data: u8(8) },
+        ],
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed);
+    await sendRaw(bytes, "expand_backup");
+    note("backup_size", { bytes: (await accountData(vault))?.length ?? null, full: VAULT_LEN_MLDSA_FULL });
+
+    await spend(backup, 2, START_RECOVERY, [vault], "start_recovery");
+    await spend(backup, 3, FINISH_RECOVERY, [vault], "finish_recovery", [
+      { program, accounts: [vault], data: u8(8) },
+      { program, accounts: [vault], data: u8(8) },
+      { program, accounts: [vault], data: u8(8) },
+    ]);
+    const after = await accountData(vault);
+    note("recovery_size", { bytes: after?.length ?? null, shrunk: VAULT_LEN_MLDSA });
+    if (after?.length !== VAULT_LEN_MLDSA) throw new Error(`finish_recovery should shrink to ${VAULT_LEN_MLDSA}, got ${after?.length}`);
+
+    const member1 = mldsaFromSeed(walletSeed, 2);
+    const member2 = mldsaFromSeed(walletSeed, 3);
+    const active = backup;
+    const msig = findMsigPda(vault, program).address;
+    const enableBody = enableMultisigBodyMldsa(2, [mldsaPendingHash(member1.publicKey), mldsaPendingHash(member2.publicKey)]);
+    const enableId = readNonce((await accountData(vault))!);
+    const enableExpiry = expiryFor(BigInt(await rpc<number>("getSlot", [{ commitment: "confirmed" }])));
+    const enableMsg = msigMessage(program, genesis, vault, TAG_ENABLE_MULTISIG, 0, enableId, enableExpiry, enableBody);
+    const enableSig = mldsaSign(enableMsg, active.secretKey);
+    if (enableSig.length !== MLDSA_SIG_LEN) throw new Error("bad enable sig");
+    const enableData = multisigInstructionMldsa(
+      TAG_ENABLE_MULTISIG, 0, enableId, enableExpiry, enableSig, enableBody,
+    );
+    blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    bytes = compileV1({
+      signers: [feePayer],
+      writableUnsigned: [vault, msig],
+      readonlyUnsigned: [system, program],
+      blockhash,
+      instructions: [{ program, accounts: [vault, msig, feePayer, system], data: enableData }],
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed);
+    await sendRaw(bytes, "shared_enable_2of3");
+    note("shared_msig_ready", { address: b58encode(msig), len: (await accountData(msig))?.length ?? null });
+
+    async function acceptMember(index: number, keys: { publicKey: Uint8Array; secretKey: Uint8Array }) {
+      const mprep = findMprepPda(vault, index, program).address;
+      const expiry = expiryFor(BigInt(await rpc<number>("getSlot", [{ commitment: "confirmed" }])));
+      const body = keys.publicKey;
+      const msg = msigMessage(program, genesis, vault, TAG_ACCEPT_INVITE, index, 0n, expiry, body);
+      const sig = mldsaSign(msg, keys.secretKey);
+      const data = multisigInstructionMldsa(
+        TAG_ACCEPT_INVITE, index, 0n, expiry, sig, body,
+      );
+      let hash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+      let packet = compileV1({
+        signers: [feePayer],
+        writableUnsigned: [vault, msig, mprep],
+        readonlyUnsigned: [system, program],
+        blockhash: hash,
+        instructions: [{ program, accounts: [vault, msig, mprep, feePayer, system], data }],
+        computeUnitLimit: V1_COMPUTE_UNITS,
+        loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+      });
+      signTx(packet, feeSeed);
+      await sendRaw(packet, `shared_accept_park_${index}`);
+      {
+        const tx = new Transaction().add(SystemProgram.transfer({
+          fromPubkey: payer.publicKey,
+          toPubkey: new PublicKey(mprep),
+          lamports: MPREP_RENT,
+        }));
+        const fundSig = await sendAndConfirmTransaction(connection, tx, [payer]);
+        signatures[`shared_mprep_fund_${index}`] = fundSig;
+        note(`shared_mprep_fund_${index}`, { signature: fundSig });
+      }
+      hash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+      packet = compileV1({
+        signers: [feePayer],
+        writableUnsigned: [mprep],
+        readonlyUnsigned: [program],
+        blockhash: hash,
+        instructions: [
+          { program, accounts: [mprep], data: u8(8) },
+          { program, accounts: [mprep], data: u8(8) },
+        ],
+        computeUnitLimit: V1_COMPUTE_UNITS,
+        loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+      });
+      signTx(packet, feeSeed);
+      await sendRaw(packet, `shared_mprep_expand_${index}`);
+      note(`shared_mprep_size_${index}`, { bytes: (await accountData(mprep))?.length ?? null, ready: MPREP_LEN });
+      hash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+      packet = compileV1({
+        signers: [feePayer],
+        writableUnsigned: [vault, msig, mprep],
+        readonlyUnsigned: [system, program],
+        blockhash: hash,
+        instructions: [{ program, accounts: [vault, msig, mprep, feePayer, system], data }],
+        computeUnitLimit: V1_COMPUTE_UNITS,
+        loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+      });
+      signTx(packet, feeSeed);
+      await sendRaw(packet, `shared_accept_confirm_${index}`);
+      return mprep;
+    }
+
+    const mprep1 = await acceptMember(1, member1);
+    await acceptMember(2, member2);
+
+    const dest = Keypair.generate().publicKey.toBytes();
+    {
+      const tx = new Transaction().add(SystemProgram.transfer({
+        fromPubkey: payer.publicKey,
+        toPubkey: new PublicKey(dest),
+        lamports: 1_000_000,
+      }));
+      const sig = await sendAndConfirmTransaction(connection, tx, [payer]);
+      signatures.shared_fund_dest = sig;
+      note("shared_fund_dest", { signature: sig, dest: b58encode(dest) });
+    }
+    const action = solTransferAction(dest, 500_000n);
+    const msigNow = await accountData(msig);
+    if (!msigNow) throw new Error("msig missing before proposal");
+    const { generation, nextProposal: proposalId } = readMsigState(msigNow);
+    note("shared_proposal_ids", { generation: generation.toString(), proposalId: proposalId.toString() });
+    const proposal = findProposalPda(vault, generation, proposalId, program).address;
+    const createExpiry = expiryFor(BigInt(await rpc<number>("getSlot", [{ commitment: "confirmed" }])));
+    const actionHash = proposalActionHash(generation, action);
+    const createMsg = msigMessage(program, genesis, vault, TAG_CREATE_PROPOSAL, 1, proposalId, createExpiry, actionHash, true);
+    const createData = multisigInstructionMldsa(
+      TAG_CREATE_PROPOSAL, 1, proposalId, createExpiry, mldsaSign(createMsg, member1.secretKey), action,
+    );
+    blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    bytes = compileV1({
+      signers: [feePayer],
+      writableUnsigned: [vault, msig, proposal, mprep1],
+      readonlyUnsigned: [system, program],
+      blockhash,
+      instructions: [{ program, accounts: [vault, msig, proposal, feePayer, system, mprep1], data: createData }],
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed);
+    await sendRaw(bytes, "shared_member_create_proposal");
+
+    const approveExpiry = expiryFor(BigInt(await rpc<number>("getSlot", [{ commitment: "confirmed" }])));
+    const approveMsg = msigMessage(program, genesis, vault, TAG_APPROVE_PROPOSAL, 0, proposalId, approveExpiry, actionHash, true);
+    const approveData = multisigInstructionMldsa(
+      TAG_APPROVE_PROPOSAL, 0, proposalId, approveExpiry, mldsaSign(approveMsg, active.secretKey),
+    );
+    blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    bytes = compileV1({
+      signers: [feePayer],
+      writableUnsigned: [vault, proposal],
+      readonlyUnsigned: [msig, program],
+      blockhash,
+      instructions: [{ program, accounts: [vault, msig, proposal], data: approveData }],
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed);
+    await sendRaw(bytes, "shared_owner_approve");
+
+    const execData = executeProposalData(proposalId);
+    blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
+    bytes = compileV1({
+      signers: [feePayer],
+      writableUnsigned: [vault, dest, msig, proposal],
+      readonlyUnsigned: [system, program],
+      blockhash,
+      instructions: [{ program, accounts: [vault, dest, system, msig, proposal, feePayer], data: execData }],
+      computeUnitLimit: V1_COMPUTE_UNITS,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    signTx(bytes, feeSeed);
+    await sendRaw(bytes, "shared_execute");
+    note("shared_2of3_complete", { dest: b58encode(dest) });
+    void TAG_EXECUTE_PROPOSAL;
+  }
+
+  report.signatures = signatures;
+  const out = "/tmp/devnet-e2e-pure-mldsa.json";
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify(report, null, 2));
+  console.log(JSON.stringify({ ok: true, programId: PROGRAM_ID, signatures }, null, 2));
+}
+
+function accountsSame(a: Uint8Array, b: Uint8Array) {
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
+function classifyAccounts(feePayer: Uint8Array, instructions: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[]) {
+  const readonlyFixed = [programIdBytes(), system, tokenProgram];
+  const writable: Uint8Array[] = [];
+  const readonly: Uint8Array[] = [];
+  const seen = new Set<string>();
+  const mark = (key: Uint8Array, asReadonly: boolean) => {
+    if (accountsSame(key, feePayer)) return;
+    const id = Buffer.from(key).toString("hex");
+    if (seen.has(id)) return;
+    seen.add(id);
+    (asReadonly ? readonly : writable).push(key);
+  };
+  for (const ix of instructions) {
+    mark(ix.program, true);
+    for (const key of ix.accounts) mark(key, readonlyFixed.some((fixed) => accountsSame(fixed, key)));
+  }
+  return { writableUnsigned: writable, readonlyUnsigned: readonly };
+}
+
+let PROGRAM_BYTES: Uint8Array | null = null;
+function programIdBytes() {
+  if (!PROGRAM_BYTES) throw new Error("program id is not set");
+  return PROGRAM_BYTES;
+}
+
+function ataIx(payer: InstanceType<typeof PublicKey>, ata: Uint8Array, owner: Uint8Array, mint: Uint8Array) {
+  return {
+    keys: [
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: new PublicKey(ata), isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(owner), isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(mint), isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(SYSTEM_PROGRAM), isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(TOKEN_PROGRAM), isSigner: false, isWritable: false },
+    ],
+    programId: new PublicKey(ATA_PROGRAM),
+    data: Buffer.alloc(0),
+  };
+}
+
+function mintToData(amount: bigint) {
+  const data = Buffer.alloc(9);
+  data[0] = 7;
+  data.writeBigUInt64LE(amount, 1);
+  return data;
+}
+
+main().catch((err) => {
+  console.error(err);
+  writeFileSync("/tmp/devnet-e2e-pure-mldsa.json", JSON.stringify({ ...report, signatures, error: String(err) }, null, 2));
+  process.exit(1);
+});

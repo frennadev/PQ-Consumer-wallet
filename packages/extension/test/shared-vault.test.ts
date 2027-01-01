@@ -9,7 +9,7 @@ import { SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_PROGRAM, sharedVaultUiAllowed 
 import {
   CANCEL_RECOVERY, ML_OFF_PREPARED_READY, MLDSA_PK_LEN, MODE_SINGLE, MPREP_COMPACT_LEN, MPREP_LEN, MPREP_RENT_COMPACT, MSIG_DOMAIN, MSIG_HEADER, MSIG_HEADER_MLDSA, OFF_MODE, OFF_READY, SCHEME_MLDSA, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN_MLDSA,
   associatedTokenAddress, b58decode, b58encode, bytesToHex, encodeMemberCode, encodeSharedInvite, findMprepPda, findMsigPda, findProposalPda, findPursePda, msigMessage, parseMemberCode, parseSharedInvite, pendingHash, proposalActionHash,
-  removeSignerAction, setBackupAction, setInviteAction, setThresholdAction, solTransferAction, splTransferAction,
+  removeSignerAction, removeSignerActionMldsa, setBackupAction, setInviteAction, setInviteActionMldsa, setThresholdAction, solTransferAction, splTransferAction,
 } from "../src/shared/solana-vault.js";
 import {
   SHARED_BLOCKS_DIRECT, SHARED_SETUP, prepareEnableShared, prepareSharedStep, readSharedVault, refuseDirectWhenShared, setupInvites, sharedErrorText, sharedSetup, timeLeftText,
@@ -411,7 +411,7 @@ describe("pure ML-DSA shared vaults", () => {
     expect(instructionOf(await done.build(mlAnn.sign)).data[0]).toBe(TAG_ACCEPT_INVITE);
   });
 
-  it("lets a member propose, approve and cancel, and keeps the owner from approving or cancelling while it is open", async () => {
+  it("lets a member propose, and lets the owner approve or cancel with the vault prepared key", async () => {
     const dest = person(40).ed;
     const c = chain();
     putWallet(c, dest);
@@ -427,21 +427,36 @@ describe("pure ML-DSA shared vaults", () => {
     const memberCreate = await runMl(c, mlAnn, { kind: "createSol", to: b58encode(dest), amount: "0.5" });
     expect(memberCreate.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(1), payer, SYSTEM_PROGRAM, b58encode(findMprepPda(mlOwner.vault, 1).address)]);
 
-    putProposal(c, mlOwner, 0, solTransferAction(dest, 1_000n));
-    await expect(runMl(c, mlOwner, { kind: "approve", proposalId: "0" })).rejects.toThrow(/already approved by proposing/);
+    // Member proposed (mask bit 1). Owner has not approved yet.
+    putProposal(c, mlOwner, 0, solTransferAction(dest, 1_000n), { mask: 0b0010 });
+    const ownerApprove = await runMl(c, mlOwner, { kind: "approve", proposalId: "0" });
+    expect(ownerApprove.ix.data).toHaveLength(MSIG_HEADER_MLDSA);
+    expect([ownerApprove.ix.data[0], ownerApprove.ix.data[1]]).toEqual([TAG_APPROVE_PROPOSAL, 0]);
+    expect(ownerApprove.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0)]);
+    expect((await inspect(await (await prepareSharedStep(c.rpc, mlOwner, { kind: "approve", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlOwner.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+
+    const ownerCancel = await runMl(c, mlOwner, { kind: "cancel", proposalId: "0" });
+    expect(ownerCancel.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0), payer]);
+    expect((await inspect(await (await prepareSharedStep(c.rpc, mlOwner, { kind: "cancel", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlOwner.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+    const cancel = await runMl(c, mlAnn, { kind: "cancel", proposalId: "0" });
+    expect(cancel.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0), payer, b58encode(findMprepPda(mlOwner.vault, 1).address)]);
+    expect((await inspect(await (await prepareSharedStep(c.rpc, mlAnn, { kind: "cancel", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlAnn.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+
+    // Owner proposed (mask bit 0). Member has not approved yet.
+    putProposal(c, mlOwner, 0, solTransferAction(dest, 1_000n), { mask: 0b0001 });
     const approve = await runMl(c, mlAnn, { kind: "approve", proposalId: "0" });
     expect(approve.ix.data).toHaveLength(MSIG_HEADER_MLDSA);
     expect(approve.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0), b58encode(findMprepPda(mlOwner.vault, 1).address)]);
     expect((await inspect(await (await prepareSharedStep(c.rpc, mlAnn, { kind: "approve", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlAnn.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
 
-    await expect(runMl(c, mlOwner, { kind: "cancel", proposalId: "0" })).rejects.toThrow(/owner cannot cancel/);
-    const cancel = await runMl(c, mlAnn, { kind: "cancel", proposalId: "0" });
-    expect(cancel.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0), payer, b58encode(findMprepPda(mlOwner.vault, 1).address)]);
-    expect((await inspect(await (await prepareSharedStep(c.rpc, mlAnn, { kind: "cancel", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlAnn.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+    putSharedMldsa(c, mlOwner, mlMembers({ who: mlAnn }, { who: mlBob }), { threshold: 2, next: 1 });
+    const invite = await runMl(c, mlAnn, { kind: "inviteMember", ed: mldsaPerson(24).address, falconHash: mldsaPerson(24).falconHash });
+    expect(bytesToHex(invite.ix.data.slice(MSIG_HEADER_MLDSA))).toBe(bytesToHex(setInviteActionMldsa(mldsaPerson(24).ed)));
+    const remove = await runMl(c, mlAnn, { kind: "removeMember", ed: mlBob.address });
+    expect(bytesToHex(remove.ix.data.slice(MSIG_HEADER_MLDSA))).toBe(bytesToHex(removeSignerActionMldsa(mlBob.ed)));
+    await expect(runMl(c, mlAnn, { kind: "inviteMember", ed: ann.address, falconHash: ann.falconHash })).rejects.toThrow(/extra-strong member code/);
 
-    await expect(runMl(c, mlAnn, { kind: "inviteMember", ed: mlBob.address, falconHash: mlBob.falconHash })).rejects.toThrow(/cannot add members/);
-    await expect(runMl(c, mlAnn, { kind: "removeMember", ed: mlAnn.address })).rejects.toThrow(/cannot remove members/);
-
+    putSharedMldsa(c, mlOwner, mlMembers({ who: mlAnn }), { next: 1 });
     putProposal(c, mlOwner, 0, solTransferAction(dest, 1_000n), { mask: 0b0011 });
     const execute = await runMl(c, mlAnn, { kind: "execute", proposalId: "0" });
     expect(execute.prepared.signed).toBe(false);

@@ -462,9 +462,21 @@ export function removeSignerAction(ed: Uint8Array): Uint8Array {
   return concat(u8(ACTION_REMOVE_SIGNER), ed);
 }
 
+/** Pure ML-DSA remove: `11 || sha256(pk)[32]`. Same 33-byte layout as Falcon remove. */
+export function removeSignerActionMldsa(hash: Uint8Array): Uint8Array {
+  if (hash.length !== 32) throw new Error("bad signer");
+  return concat(u8(ACTION_REMOVE_SIGNER), hash);
+}
+
 export function setInviteAction(ed: Uint8Array, falconHash: Uint8Array): Uint8Array {
   if (ed.length !== 32 || falconHash.length !== 32) throw new Error("bad invite");
   return concat(u8(ACTION_SET_INVITE), ed, falconHash);
+}
+
+/** Pure ML-DSA invite: `12 || sha256(pk)[32]`. */
+export function setInviteActionMldsa(hash: Uint8Array): Uint8Array {
+  if (hash.length !== 32) throw new Error("bad invite");
+  return concat(u8(ACTION_SET_INVITE), hash);
 }
 
 /** One line a vault owner sends to the person they invited. Safe to share: it holds no secret. */
@@ -996,6 +1008,9 @@ export function describeAction(action: Uint8Array): PreviewLine[] {
     return [{ label: "Action", value: "Remove a vault member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
   }
   if (kind === ACTION_SET_INVITE && action.length === 65) {
+    return [{ label: "Action", value: "Invite a new member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
+  }
+  if (kind === ACTION_SET_INVITE && action.length === 33) {
     return [{ label: "Action", value: "Invite a new member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
   }
   return [{ label: "Action", value: "Vault instruction" }];

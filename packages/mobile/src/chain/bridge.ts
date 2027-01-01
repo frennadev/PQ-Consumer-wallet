@@ -314,7 +314,11 @@ export async function prepareMobileBridge(args: {
     bytes = await prepareVaultDeposit(args.keys, action.to_address, amountRaw, held.from.native ? null : held.from.address, verified.sequence);
   }
   const preview = feeLines(held, destination);
-  preview.signatures = args.imported ? ["Ed25519"] : ["Ed25519", "Falcon-512"];
+  if (args.imported) preview.signatures = ["Ed25519"];
+  else {
+    const scheme = args.keys ? (await vaultOverview(args.keys.address)).scheme : "falcon";
+    preview.signatures = scheme === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"];
+  }
   preview.feePayer = args.imported ? "This account pays the network fee" : "Paid by the relayer";
   trackBridge(args.quoteId, { quote: held, swapId, destAddress: destination, createdAt: Date.now() });
   return {

@@ -314,6 +314,14 @@ export async function compileSigned(
   return bytes;
 }
 
+function sigLabels(scheme: "falcon" | "mldsa" | undefined): string[] {
+  return scheme === "mldsa" ? ["ML-DSA-44"] : ["Ed25519", "Falcon-512"];
+}
+
+function signatureLine(scheme: "falcon" | "mldsa" | undefined): string {
+  return sigLabels(scheme).join(" + ");
+}
+
 async function vaultScheme(address: string): Promise<"falcon" | "mldsa"> {
   const info = await rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [address, { encoding: "base64" }]).catch(() => ({ value: null }));
   const raw = info.value?.data?.[0] ? base64ToBytes(info.value.data[0]) : null;
@@ -432,9 +440,9 @@ export async function prepareVaultSend(keys: VaultKeys, to: string, amount: stri
         { label: "To", value: to.trim() },
         { label: "Network fee", value: "Paid by the relayer" },
         { label: "Balance after", value: `${formatToken(balance - lamports, 9, 9)} SOL` },
-        { label: "Signatures", value: "Ed25519 + Falcon-512" },
+        { label: "Signatures", value: signatureLine(overview.scheme) },
       ],
-      signatures: ["Ed25519", "Falcon-512"],
+      signatures: sigLabels(overview.scheme),
       feePayer: "Relayer submits this",
     };
   } else {
@@ -484,10 +492,10 @@ export async function prepareVaultSend(keys: VaultKeys, to: string, amount: stri
         { label: "Amount", value: `${formatToken(raw, token.decimals, token.decimals)} ${token.symbol}` },
         { label: "To", value: to.trim() },
         { label: "Network fee", value: "Paid by the relayer" },
-        { label: "Signatures", value: "Ed25519 + Falcon-512" },
+        { label: "Signatures", value: signatureLine(overview.scheme) },
         ...(openAta ? [{ label: "Token account rent", value: `${formatToken(ataRent, 9, 9)} SOL from the vault` }] : []),
       ],
-      signatures: ["Ed25519", "Falcon-512"],
+      signatures: sigLabels(overview.scheme),
       feePayer: "Relayer submits this",
     };
   }
@@ -964,9 +972,9 @@ export async function prepareVaultSwap(
       ...(feeLine ? [feeLine] : []),
       ...(holderTier ? [{ label: HOLDER_COPY.yourTier, value: holderTier }] : []),
       { label: "Network fee", value: "Paid by the relayer" },
-      { label: "Signatures", value: "Ed25519 + Falcon-512" },
+      { label: "Signatures", value: signatureLine(overview.scheme) },
     ],
-    signatures: ["Ed25519", "Falcon-512"],
+    signatures: sigLabels(overview.scheme),
     feePayer: "Relayer submits this",
   };
   return { preview, bytes, quote };

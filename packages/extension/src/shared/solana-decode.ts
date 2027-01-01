@@ -295,8 +295,9 @@ function decodeVaultAction(action: Uint8Array): { title: string; detail: string;
     return { title: "Shared vault remove member", detail: `Remove member ${short(b58encode(action.subarray(1, 33)))}.`, complete: true };
   }
   if (kind === 12) {
-    if (action.length !== 65) {
-      return { title: "Shared vault invite", detail: "This shared vault invite does not match the known layout.", complete: false, issue: exactOrTrailing(action, 65) ?? "trailing" };
+    // Falcon invite is 12 || ed[32] || hash[32]. Pure ML-DSA invite is 12 || hash[32].
+    if (action.length !== 65 && action.length !== 33) {
+      return { title: "Shared vault invite", detail: "This shared vault invite does not match the known layout.", complete: false, issue: exactOrTrailing(action, action.length < 33 ? 33 : 65) ?? "trailing" };
     }
     return { title: "Shared vault invite", detail: `Invite ${short(b58encode(action.subarray(1, 33)))} to the shared vault.`, complete: true };
   }

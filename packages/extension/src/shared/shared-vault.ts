@@ -8,8 +8,8 @@ import {
   TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
   approvalsNeeded, associatedTokenAddress, b58decode, b58encode, bytesToHex, cancelProposalData, describeAction, enableMultisigBody, enableMultisigBodyMldsa, encodeSharedInvite, executeProposalData,
   expiryFor, findMprepPda, findMsigPda, findProposalPda, findPursePda, hexTo32, mldsaPendingHash, mldsaPreparedReady, msigIsMldsa, msigMessage, multisigInstruction, multisigInstructionMldsa, parseMemberCode, pendingHash, proposalActionHash, proposalIsCurrent,
-  readMode, readMsigMembers, readMsigState, readNonce, readProposal, readRecoveryReady, removeSignerAction, schemeOfVault,
-  setInviteAction, setThresholdAction, solTransferAction, splTransferAction,
+  readMode, readMsigMembers, readMsigState, readNonce, readProposal, readRecoveryReady, removeSignerAction, removeSignerActionMldsa, schemeOfVault,
+  setInviteAction, setInviteActionMldsa, setThresholdAction, solTransferAction, splTransferAction,
   type MemberCode, type MsigMemberView, type MsigState, type PreviewLine, type ProposalView,
 } from "./solana-vault.js";
 import { accountKind, formatToken, parseDecimal } from "./solana-ux.js";
@@ -446,20 +446,25 @@ async function createAction(rpc: SharedRpc, step: SharedStep, state: SharedAccou
     return described(setThresholdAction(step.threshold));
   }
   if (step.kind === "inviteMember") {
-    if (state.scheme === "mldsa") throw new Error("This extra-strong shared vault cannot add members after it is shared. Invite everyone when you turn sharing on.");
-    const ed = vaultKey(step.ed);
+    const hash = hexTo32(step.falconHash);
     if (state.members.length >= MAX_MSIG_MEMBERS) throw new Error(`A shared vault has room for ${MAX_MSIG_MEMBERS} members.`);
+    if (state.scheme === "mldsa") {
+      const id = vaultKey(step.ed);
+      if (!sameBytes(id, hash)) throw new Error("Ask that person for the extra-strong member code from their app.");
+      if (state.members.some((member) => sameBytes(member.ed, hash))) throw new Error("That person is already in this vault.");
+      return described(setInviteActionMldsa(hash));
+    }
+    const ed = vaultKey(step.ed);
     if (state.members.some((member) => sameBytes(member.ed, ed))) throw new Error("That person is already in this vault.");
-    return described(setInviteAction(ed, hexTo32(step.falconHash)));
+    return described(setInviteAction(ed, hash));
   }
   if (step.kind === "removeMember") {
-    if (state.scheme === "mldsa") throw new Error("This extra-strong shared vault cannot remove members yet.");
     const ed = vaultKey(step.ed);
     const target = state.members.find((member) => sameBytes(member.ed, ed));
     if (!target) throw new Error("That person is not in this vault.");
     if (target.state !== SLOT_ACTIVE) throw new Error("An open invite cannot be withdrawn. It can be removed after the person joins.");
     if (active - 1 < state.config.threshold) throw new Error("Lower the number of approvals needed first. Otherwise nobody could move money.");
-    return described(removeSignerAction(ed));
+    return described(state.scheme === "mldsa" ? removeSignerActionMldsa(ed) : removeSignerAction(ed));
   }
   if (step.kind === "cancelRecovery") {
     if (readRecoveryReady(state.vaultAccount.data) === 0n) throw new Error("No recovery is in progress.");
@@ -554,9 +559,12 @@ export async function prepareSharedStep(rpc: SharedRpc, me: SharedMe, step: Shar
       const signerIndex = signerIndexOf(members, meId);
       if (expired) throw new Error(TIME_UP);
       if (stale) throw new Error(STALE);
-      if (mldsa && signerIndex === 0) throw new Error("The owner already approved by proposing. Another member needs to approve this.");
       if (approved.some((member) => member.index === signerIndex)) throw new Error("You already approved this.");
-      const accounts = mldsa ? [vault, msig, proposal, findMprepPda(vault, signerIndex).address] : [vault, msig, proposal];
+      // Owner approve uses the vault prepared key, so the account list is vault, msig, proposal.
+      // Other pure ML-DSA members also pass their prepared-key account.
+      const accounts = mldsa && signerIndex !== 0
+        ? [vault, msig, proposal, findMprepPda(vault, signerIndex).address]
+        : [vault, msig, proposal];
       return {
         vault: address, signed: true,
         lines: [{ label: "Action", value: `Approve: ${title}` }, ...rest, { label: "Approvals after this", value: `${approved.length + 1} of ${needed}` }],
@@ -567,9 +575,9 @@ export async function prepareSharedStep(rpc: SharedRpc, me: SharedMe, step: Shar
       // Anyone may clear a proposal that can no longer run. Once time is up the program refuses a signature.
       const open = !expired && !stale;
       const signerIndex = open ? signerIndexOf(members, meId) : 0;
-      if (mldsa && open && signerIndex === 0) throw new Error("The owner cannot cancel this until time is up. Another member can cancel it, or wait and clear it.");
       const over = async () => stale || (await readSlot(rpc)) > prop.expiry;
-      const cancelAccounts = mldsa && open
+      // Signed owner cancel uses the vault prepared key. Other members also pass mprep.
+      const cancelAccounts = mldsa && open && signerIndex !== 0
         ? [vault, msig, proposal, rentPayer, findMprepPda(vault, signerIndex).address]
         : [vault, msig, proposal, rentPayer];
       return {

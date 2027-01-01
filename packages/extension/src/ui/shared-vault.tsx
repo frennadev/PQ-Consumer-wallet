@@ -234,7 +234,7 @@ function SharedVault({ view, onPrepare, onErr }: { view: SharedVaultView; onPrep
         ))}
       </div>
       {tab === "proposals" && (view.proposals.length
-        ? view.proposals.map((row) => <Proposal key={row.id} row={row} owner={view.scheme === "mldsa" && view.signerIndex === 0} onPrepare={onPrepare} />)
+        ? view.proposals.map((row) => <Proposal key={row.id} row={row} onPrepare={onPrepare} />)
         : <p class="muted small">Nothing is waiting for approval.</p>)}
       {tab === "send" && <SendForm view={view} onPrepare={(step, done) => onPrepare(step, "Propose", () => { done(); setTab("proposals"); })} />}
       {tab === "members" && <Members view={view} onPrepare={(step, done) => onPrepare(step, "Propose", () => { done?.(); setTab("proposals"); })} onErr={onErr} />}
@@ -242,7 +242,7 @@ function SharedVault({ view, onPrepare, onErr }: { view: SharedVaultView; onPrep
   );
 }
 
-function Proposal({ row, owner, onPrepare }: { row: SharedProposalView; owner?: boolean; onPrepare: Prepare }) {
+function Proposal({ row, onPrepare }: { row: SharedProposalView; onPrepare: Prepare }) {
   const over = row.expired || row.stale;
   return (
     <article class="shared-code" aria-label={`Proposal ${row.id}`}>
@@ -254,10 +254,9 @@ function Proposal({ row, owner, onPrepare }: { row: SharedProposalView; owner?: 
       </section>
       {row.stale && <p class="muted small">A member was removed after this was proposed. Propose it again.</p>}
       {row.ready && <Btn onClick={() => onPrepare({ kind: "execute", proposalId: row.id }, "Execute")}>Execute</Btn>}
-      {!over && !row.ready && !row.youApproved && !owner && <Btn onClick={() => onPrepare({ kind: "approve", proposalId: row.id }, "Approve")}>Approve</Btn>}
+      {!over && !row.ready && !row.youApproved && <Btn onClick={() => onPrepare({ kind: "approve", proposalId: row.id }, "Approve")}>Approve</Btn>}
       {!over && !row.ready && row.youApproved && <p class="muted small">You approved this. Waiting for the others.</p>}
-      {owner && !over && !row.youApproved && <p class="muted small">The owner already approved by proposing. Another member needs to approve this.</p>}
-      {(!owner || over) && <Btn kind="ghost" onClick={() => onPrepare({ kind: "cancel", proposalId: row.id }, over ? "Clear" : "Cancel proposal")}>{over ? "Clear this proposal" : "Cancel proposal"}</Btn>}
+      <Btn kind="ghost" onClick={() => onPrepare({ kind: "cancel", proposalId: row.id }, over ? "Clear" : "Cancel proposal")}>{over ? "Clear this proposal" : "Cancel proposal"}</Btn>
     </article>
   );
 }
@@ -303,17 +302,17 @@ function Members({ view, onPrepare, onErr }: { view: SharedVaultView; onPrepare:
             <div class="shared-row">
               <span><strong>{memberName(member)}</strong><small title={member.ed}>{shortAddr(member.ed)}</small></span>
               {member.active
-                ? (!member.you && view.scheme !== "mldsa" && active - 1 >= view.threshold ? <Btn kind="ghost" small onClick={() => onPrepare({ kind: "removeMember", ed: member.ed })}>{`Remove ${memberName(member).toLowerCase()}`}</Btn> : <span class="badge">Joined</span>)
+                ? (!member.you && active - 1 >= view.threshold ? <Btn kind="ghost" small onClick={() => onPrepare({ kind: "removeMember", ed: member.ed })}>{`Remove ${memberName(member).toLowerCase()}`}</Btn> : <span class="badge">Joined</span>)
                 : <span class="badge badge--pending">Invited</span>}
             </div>
             {member.invite && <Shareable text={member.invite} what="invite"><p class="muted small">Send this to them. It only works with their wallet.</p></Shareable>}
           </li>
         ))}
       </ul>
-      {view.scheme !== "mldsa" && view.members.length < 5 && (
+      {view.members.length < 5 && (
         <More summary="Invite someone">
           <Field label="Their member code">
-            <textarea rows={3} spellcheck={false} autoComplete="off" placeholder="pq-shared-member:1:…" value={code} onInput={(e) => { setCode((e.target as HTMLTextAreaElement).value); onErr(null); }} />
+            <textarea rows={3} spellcheck={false} autoComplete="off" placeholder={view.scheme === "mldsa" ? "pq-shared-member:2:…" : "pq-shared-member:1:…"} value={code} onInput={(e) => { setCode((e.target as HTMLTextAreaElement).value); onErr(null); }} />
           </Field>
           <Btn kind="ghost" disabled={!code.trim()} onClick={async () => {
             try { await onPrepare({ kind: "inviteMember", ...parseMemberCode(code) }, () => setCode("")); } catch (e) { onErr(errMsg(e)); }
