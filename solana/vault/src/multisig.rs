@@ -16,7 +16,39 @@
 //! returns the vault to single-signer mode. That path is intentional break-glass
 //! if the delay elapsed **without** a successful cancel proposal. Finish does not
 //! skip the delay (`ready` / slot checks unchanged). Wallets should warn members
-//! whenever `ready != 0`.
+//! whenever `ready != 0`. Enabling shared mode is refused while `ready != 0`, so a
+//! recovery started before the switch cannot finish against the new members.
+//!
+//! ## Proposal lifetime: generation and epoch
+//!
+//! - **generation** is the slot at which shared mode was enabled. It is part of
+//!   the proposal PDA seeds, so proposal ids may restart at zero after recovery
+//!   without landing on a leftover account. Finish recovery is refused in the
+//!   enable slot itself, so two generations of one vault never share a value,
+//!   even if the vault is closed and created again in between.
+//! - **epoch** counts member removals within a generation. Approvals are bits
+//!   indexed by member slot, and the program cannot walk every open proposal to
+//!   clear a bit, so a removal retires all of them at once.
+//!
+//! A proposal must match both to be approved or executed. One that does not, or
+//! whose vault is no longer shared, is stale: it can never run, and anyone may
+//! close it (tag 14, short form) with its rent going to the stored rent payer.
+//!
+//! ## Threshold
+//!
+//! Execute needs the larger of the threshold stored at creation and the current
+//! one. Raising the threshold therefore applies to proposals already open;
+//! lowering it does not relax them.
+//!
+//! ## Backup key on a shared vault
+//!
+//! A key and a signature do not fit in one packet together with the approvals,
+//! so the change has two halves. Tag 5 stages the key, signed by the vault's own
+//! Ed25519 key as on a single-signer vault; staging alone changes no authority.
+//! A threshold proposal ([`ACTION_SET_BACKUP`]) then installs it. The action
+//! commits to the hash of the staged key, so members approve that exact key and
+//! a different one staged later makes execution fail. Rotate (action 3) is
+//! refused on the proposal path, so a staged key can only become the backup.
 //!
 //! Each member is still Ed25519 + Falcon-512. ML-DSA-44 members are not part of
 //! this layout; that lands separately.
@@ -31,9 +63,9 @@ use solana_falcon512::{Falcon512Pubkey, FALCON_512_PUBKEY_LEN, FALCON_512_SIGNAT
 use solana_nostd_sha256::hashv;
 
 use crate::{
-    bind_message, execute, expect_disc, pending_hash, prepare_into, require_falcon, verify_ed25519,
+    bind_message, commit_backup, execute, expect_disc, pending_hash, prepare_into, require_falcon, verify_ed25519,
     verify_pq, Auth, CLUSTER_ID, MAX_EXPIRY_SLOTS, OFF_BUMP, OFF_ED, OFF_FALCON, OFF_ID, OFF_NONCE,
-    SCHEME_FALCON_512, VAULT_LEN,
+    OFF_READY, SCHEME_FALCON_512, VAULT_LEN,
 };
 
 /// Unused on every existing vault (still zero). Now the authority mode.
@@ -76,12 +108,18 @@ pub const MSIG_HEADER: usize = 1 + 1 + 8 + 8 + 64 + FALCON_512_SIGNATURE_LEN;
 
 const SLOT_LEN: usize = 32 + 1 + 7 + 1024;
 const MSIG_HEAD: usize = 88;
-pub const MSIG_LEN: usize = MSIG_HEAD + MAX_SIGNERS * SLOT_LEN;
+/// Generation and epoch follow the slots, so earlier offsets do not move.
+pub const OFF_MSIG_GENERATION: usize = MSIG_HEAD + MAX_SIGNERS * SLOT_LEN;
+pub const OFF_MSIG_EPOCH: usize = OFF_MSIG_GENERATION + 8;
+pub const MSIG_LEN: usize = OFF_MSIG_EPOCH + 8;
 pub const OFF_MSIG_RENT_PAYER: usize = 56;
 
 const PROP_HEAD: usize = 98;
 pub const MAX_PROP_ACTION: usize = 1200;
-pub const PROP_LEN: usize = PROP_HEAD + MAX_PROP_ACTION;
+/// Copied from the config at creation. They follow the action area.
+pub const OFF_PROP_GENERATION: usize = PROP_HEAD + MAX_PROP_ACTION;
+pub const OFF_PROP_EPOCH: usize = OFF_PROP_GENERATION + 8;
+pub const PROP_LEN: usize = OFF_PROP_EPOCH + 8;
 pub const OFF_PROP_RENT_PAYER: usize = 64;
 pub const OFF_PROP_ACTION_LEN: usize = 96;
 pub const OFF_PROP_ACTION: usize = 98;
@@ -110,6 +148,9 @@ pub const ACTION_SET_THRESHOLD: u8 = 9;
 pub const ACTION_ADD_SIGNER: u8 = 10;
 pub const ACTION_REMOVE_SIGNER: u8 = 11;
 pub const ACTION_SET_INVITE: u8 = 12;
+/// 13 || delay u64 || hash[32]. Same body as set-recovery (action 4).
+pub const ACTION_SET_BACKUP: u8 = 13;
+const ACTION_ROTATE: u8 = 3;
 
 pub fn find_msig_pda(program_id: &[u8; 32], vault: &[u8; 32]) -> Option<([u8; 32], u8)> {
     find_bump_pda(&[b"msig", vault], program_id)
@@ -118,10 +159,12 @@ pub fn find_msig_pda(program_id: &[u8; 32], vault: &[u8; 32]) -> Option<([u8; 32
 pub fn find_proposal_pda(
     program_id: &[u8; 32],
     vault: &[u8; 32],
+    generation: u64,
     proposal_id: u64,
 ) -> Option<([u8; 32], u8)> {
+    let generation = generation.to_le_bytes();
     let id = proposal_id.to_le_bytes();
-    find_bump_pda(&[b"proposal", vault, &id], program_id)
+    find_bump_pda(&[b"proposal", vault, &generation, &id], program_id)
 }
 
 fn find_bump_pda(seeds: &[&[u8]], program_id: &[u8; 32]) -> Option<([u8; 32], u8)> {
@@ -168,6 +211,10 @@ pub fn msig_digest(
         &expiry.to_le_bytes(),
         body_hash,
     ])
+}
+
+fn read_u64(body: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(body[at..at + 8].try_into().unwrap())
 }
 
 fn slot_off(i: usize) -> usize {
@@ -231,16 +278,13 @@ pub fn enable_multisig(
         return Err(ProgramError::InvalidAccountData);
     }
 
-    let (id, bump, stored_nonce) = {
+    let (stored_nonce, ready) = {
         let v = accounts[0].try_borrow()?;
-        let mut id = [0u8; 32];
-        id.copy_from_slice(&v[OFF_ID..OFF_ID + 32]);
-        (
-            id,
-            v[OFF_BUMP],
-            u64::from_le_bytes(v[OFF_NONCE..OFF_NONCE + 8].try_into().unwrap()),
-        )
+        (read_u64(&v, OFF_NONCE), read_u64(&v, OFF_READY))
     };
+    if ready != 0 {
+        return Err(ProgramError::Custom(crate::E_RECOVERY));
+    }
     if stored_nonce != nonce {
         return Err(ProgramError::Custom(crate::E_NONCE));
     }
@@ -323,6 +367,7 @@ pub fn enable_multisig(
         cfg[OFF_MSIG_VAULT..OFF_MSIG_VAULT + 32].copy_from_slice(&vault_key);
         cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].copy_from_slice(&0u64.to_le_bytes());
         cfg[OFF_MSIG_RENT_PAYER..OFF_MSIG_RENT_PAYER + 32].copy_from_slice(&rent_payer);
+        cfg[OFF_MSIG_GENERATION..OFF_MSIG_GENERATION + 8].copy_from_slice(&slot.to_le_bytes());
 
         let slot0 = slot_off(0);
         cfg[slot0..slot0 + 32].copy_from_slice(&signer0_ed);
@@ -355,7 +400,6 @@ pub fn enable_multisig(
         let next = nonce.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?;
         v[OFF_NONCE..OFF_NONCE + 8].copy_from_slice(&next.to_le_bytes());
     }
-    let _ = (id, bump);
     Ok(())
 }
 
@@ -473,7 +517,7 @@ pub fn create_proposal(
         return Err(ProgramError::Custom(crate::E_EXPIRED));
     }
 
-    let (proposal_id, threshold, msig_bump) = {
+    let (proposal_id, threshold, generation, epoch) = {
         let cfg = accounts[1].try_borrow()?;
         verify_active_signer(&cfg, signer_index, &ed_sig, pq_sig, |ed, ed_sig, pq, prepared| {
             let action_hash = hashv(&[action]);
@@ -496,10 +540,15 @@ pub fn create_proposal(
             Ok(())
         })?;
         let next = u64::from_le_bytes(cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].try_into().unwrap());
-        (next, cfg[OFF_MSIG_THRESHOLD], cfg[OFF_MSIG_BUMP])
+        (
+            next,
+            cfg[OFF_MSIG_THRESHOLD],
+            read_u64(&cfg, OFF_MSIG_GENERATION),
+            read_u64(&cfg, OFF_MSIG_EPOCH),
+        )
     };
 
-    let (prop_pda, prop_bump) = find_proposal_pda(program_id.as_array(), &vault_key, proposal_id)
+    let (prop_pda, prop_bump) = find_proposal_pda(program_id.as_array(), &vault_key, generation, proposal_id)
         .ok_or(ProgramError::Custom(crate::E_PDA))?;
     if accounts[2].address().as_array() != &prop_pda {
         return Err(ProgramError::Custom(crate::E_PDA));
@@ -516,11 +565,13 @@ pub fn create_proposal(
     }
 
     let rent = Rent::get()?.try_minimum_balance(PROP_LEN).map_err(|_| ProgramError::InvalidArgument)?;
+    let generation_bytes = generation.to_le_bytes();
     let id_bytes = proposal_id.to_le_bytes();
     let bump_seed = [prop_bump];
     let seeds = [
         Seed::from(b"proposal".as_slice()),
         Seed::from(vault_key.as_slice()),
+        Seed::from(generation_bytes.as_slice()),
         Seed::from(id_bytes.as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
@@ -552,6 +603,8 @@ pub fn create_proposal(
         prop[OFF_PROP_ACTION_LEN..OFF_PROP_ACTION_LEN + 2]
             .copy_from_slice(&(action.len() as u16).to_le_bytes());
         prop[OFF_PROP_ACTION..OFF_PROP_ACTION + action.len()].copy_from_slice(action);
+        prop[OFF_PROP_GENERATION..OFF_PROP_GENERATION + 8].copy_from_slice(&generation_bytes);
+        prop[OFF_PROP_EPOCH..OFF_PROP_EPOCH + 8].copy_from_slice(&epoch.to_le_bytes());
     }
     {
         let mut cfg = accounts[1].try_borrow_mut()?;
@@ -560,7 +613,6 @@ pub fn create_proposal(
             .ok_or(ProgramError::ArithmeticOverflow)?;
         cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].copy_from_slice(&next.to_le_bytes());
     }
-    let _ = msig_bump;
     Ok(())
 }
 
@@ -602,6 +654,7 @@ pub fn approve_proposal(
         if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
             return Err(ProgramError::Custom(E_PROPOSAL));
         }
+        require_current(&accounts[1].try_borrow()?, &prop)?;
         let prop_expiry = u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap());
         if slot > prop_expiry {
             return Err(ProgramError::Custom(crate::E_EXPIRED));
@@ -644,7 +697,7 @@ pub fn approve_proposal(
 }
 
 /// Tag [`TAG_EXECUTE_PROPOSAL`]. Anyone may submit once active approvals meet the
-/// snapshotted threshold.
+/// stricter of the proposal's threshold and the vault's current one.
 /// Accounts: vault, then the same accounts a normal execute needs, then msig,
 /// proposal, and the proposal's stored rent_payer (receives the closed proposal rent).
 #[inline(never)]
@@ -685,12 +738,13 @@ pub fn execute_proposal(
         if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
             return Err(ProgramError::Custom(E_PROPOSAL));
         }
+        require_current(&cfg, &prop)?;
         let prop_expiry =
             u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap());
         if slot > prop_expiry {
             return Err(ProgramError::Custom(crate::E_EXPIRED));
         }
-        let threshold = prop[OFF_PROP_THRESHOLD];
+        let threshold = prop[OFF_PROP_THRESHOLD].max(cfg[OFF_MSIG_THRESHOLD]);
         let mask = prop[OFF_PROP_MASK];
         if count_active_approvals(&cfg, mask) < threshold as u32 {
             return Err(ProgramError::Custom(E_THRESHOLD));
@@ -733,13 +787,20 @@ pub fn execute_proposal(
         ACTION_ADD_SIGNER => add_signer(accounts, action)?,
         ACTION_REMOVE_SIGNER => remove_signer(accounts, action)?,
         ACTION_SET_INVITE => set_invite(accounts, action)?,
+        ACTION_SET_BACKUP => set_backup(accounts, action)?,
+        ACTION_ROTATE => return Err(ProgramError::Custom(E_MULTISIG)),
         _ => execute(&mut accounts[..msig_i], &auth)?,
     }
     let (before_rent, rent_tail) = accounts.split_at_mut(rent_i);
     refund_proposal_account(&mut before_rent[prop_i], &mut rent_tail[0])
 }
 
-/// Tag [`TAG_CANCEL_PROPOSAL`]. Active member cancels, or anyone cancels after expiry.
+/// Tag [`TAG_CANCEL_PROPOSAL`]. Two forms:
+/// - full multisig header: an active member cancels a proposal before it expires.
+/// - tag || proposal id: anyone closes a proposal that is expired or stale.
+///
+/// The short form works after recovery returned the vault to one signer, and after
+/// the vault itself was closed. The config account is not read in those cases.
 /// Accounts: vault, msig, proposal, rent_payer (stored on the proposal).
 #[inline(never)]
 pub fn cancel_proposal(
@@ -750,45 +811,41 @@ pub fn cancel_proposal(
     if accounts.len() < 4 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
-    require_falcon(&accounts[0])?;
-    require_mode(&accounts[0], MODE_MULTISIG)?;
+    let signed = match data.len() {
+        MSIG_HEADER => true,
+        9 => false,
+        _ => return Err(ProgramError::InvalidInstructionData),
+    };
+    let proposal_id = read_u64(data, if signed { 2 } else { 1 });
     let vault_key = *accounts[0].address().as_array();
-    check_msig_account(program_id, &accounts[1], &vault_key)?;
     if !accounts[2].is_writable() || !accounts[3].is_writable() {
         return Err(ProgramError::InvalidAccountData);
     }
+    check_proposal_account(program_id, &accounts[2], &vault_key, proposal_id)?;
+    let shared = accounts[0].owned_by(program_id) && read_mode(&accounts[0])? == MODE_MULTISIG;
+    if shared {
+        check_msig_account(program_id, &accounts[1], &vault_key)?;
+    }
 
     let slot = Clock::get()?.slot;
-    let (prop_expiry, stored_rent_payer) = {
+    let (expired, stale) = {
         let prop = accounts[2].try_borrow()?;
         if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
             return Err(ProgramError::Custom(E_PROPOSAL));
         }
-        let mut rent_payer = [0u8; 32];
-        rent_payer.copy_from_slice(&prop[OFF_PROP_RENT_PAYER..OFF_PROP_RENT_PAYER + 32]);
+        if accounts[3].address().as_array() != &prop[OFF_PROP_RENT_PAYER..OFF_PROP_RENT_PAYER + 32] {
+            return Err(ProgramError::InvalidAccountData);
+        }
         (
-            u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap()),
-            rent_payer,
+            slot > read_u64(&prop, OFF_PROP_EXPIRY),
+            !shared || require_current(&accounts[1].try_borrow()?, &prop).is_err(),
         )
     };
-    if accounts[3].address().as_array() != &stored_rent_payer {
-        return Err(ProgramError::InvalidAccountData);
-    }
 
-    let proposal_id = if slot <= prop_expiry {
-        if data.len() != MSIG_HEADER {
+    if signed {
+        if expired || !shared {
             return Err(ProgramError::InvalidInstructionData);
         }
-        u64::from_le_bytes(data[2..10].try_into().unwrap())
-    } else if data.len() == 1 + 8 {
-        u64::from_le_bytes(data[1..9].try_into().unwrap())
-    } else {
-        return Err(ProgramError::InvalidInstructionData);
-    };
-    check_proposal_account(program_id, &accounts[2], &vault_key, proposal_id)?;
-
-    if slot <= prop_expiry {
-        // Still live: require an active member hybrid signature (full header).
         let signer_index = data[1];
         let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
         let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
@@ -820,6 +877,8 @@ pub fn cancel_proposal(
             verify_pq(SCHEME_FALCON_512, prepared, pq, &msg[..n])?;
             Ok(())
         })?;
+    } else if !expired && !stale {
+        return Err(ProgramError::InvalidInstructionData);
     }
 
     {
@@ -828,6 +887,16 @@ pub fn cancel_proposal(
     }
     let (left, right) = accounts.split_at_mut(3);
     refund_proposal_account(&mut left[2], &mut right[0])
+}
+
+/// The proposal was opened under this config, with no member removed since.
+fn require_current(cfg: &[u8], prop: &[u8]) -> ProgramResult {
+    if read_u64(prop, OFF_PROP_GENERATION) != read_u64(cfg, OFF_MSIG_GENERATION)
+        || read_u64(prop, OFF_PROP_EPOCH) != read_u64(cfg, OFF_MSIG_EPOCH)
+    {
+        return Err(ProgramError::Custom(E_PROPOSAL));
+    }
+    Ok(())
 }
 
 fn count_active_approvals(cfg: &[u8], mask: u8) -> u32 {
@@ -941,7 +1010,19 @@ fn remove_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     let at = slot_off(i);
     cfg[at..at + SLOT_LEN].fill(0);
     cfg[OFF_MSIG_ACTIVE] = active - 1;
+    // The slot can be given to someone else, and open proposals may carry its bit.
+    let epoch = read_u64(&cfg, OFF_MSIG_EPOCH)
+        .checked_add(1)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
+    cfg[OFF_MSIG_EPOCH..OFF_MSIG_EPOCH + 8].copy_from_slice(&epoch.to_le_bytes());
     Ok(())
+}
+
+fn set_backup(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
+    if action.len() != 1 + 8 + 32 || action[0] != ACTION_SET_BACKUP {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    commit_backup(&mut accounts[0], read_u64(action, 1), &action[9..41])
 }
 
 fn set_invite(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
@@ -1014,14 +1095,15 @@ fn check_proposal_account(
     if !prop.owned_by(program_id) {
         return Err(ProgramError::InvalidAccountData);
     }
-    let (pda, _) = find_proposal_pda(program_id.as_array(), vault, proposal_id)
+    let body = prop.try_borrow()?;
+    if body.len() < PROP_LEN || &body[..8] != PROP_DISC {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let generation = read_u64(&body, OFF_PROP_GENERATION);
+    let (pda, _) = find_proposal_pda(program_id.as_array(), vault, generation, proposal_id)
         .ok_or(ProgramError::Custom(crate::E_PDA))?;
     if prop.address().as_array() != &pda {
         return Err(ProgramError::Custom(crate::E_PDA));
-    }
-    let body = prop.try_borrow()?;
-    if body.len() < PROP_HEAD || &body[..8] != PROP_DISC {
-        return Err(ProgramError::InvalidAccountData);
     }
     let stored = u64::from_le_bytes(body[OFF_PROP_ID..OFF_PROP_ID + 8].try_into().unwrap());
     if stored != proposal_id {
@@ -1051,6 +1133,7 @@ fn verify_active_signer(
 }
 
 /// Close the MultisigConfig and return its rent to `to`. Used by finish recovery.
+/// Open proposals are left behind as stale accounts for anyone to close.
 pub fn close_msig_for_recovery(
     program_id: &Address,
     vault: &AccountView,
@@ -1071,6 +1154,10 @@ pub fn close_msig_for_recovery(
     }
     let stored = {
         let body = msig.try_borrow()?;
+        // Re-enabling in this same slot would reuse the generation.
+        if Clock::get()?.slot <= read_u64(&body, OFF_MSIG_GENERATION) {
+            return Err(ProgramError::Custom(crate::E_RECOVERY));
+        }
         let mut key = [0u8; 32];
         key.copy_from_slice(&body[OFF_MSIG_RENT_PAYER..OFF_MSIG_RENT_PAYER + 32]);
         key
