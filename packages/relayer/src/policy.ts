@@ -9,8 +9,14 @@ import { inspectProtect, isProtectTransaction, type AccountDataLoader } from "./
 export const VAULT_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 export const VAULT_LEN = 3300;
 /** ML-DSA-44 vault. Falcon vaults stay 3300 bytes. */
+/** Prepared ML-DSA vault (after create + expand). Recovery arming grows to FULL. */
 export const VAULT_LEN_MLDSA = 24712;
-export const MLDSA_RENT = (128 + VAULT_LEN_MLDSA) * 6960;
+/** Sized for a backup prepared key so arming recovery does not need a later top-up. */
+export const VAULT_LEN_MLDSA_FULL = 45260;
+/** Clients fund FULL rent at create (~0.316 SOL). Relayer never sponsors it. */
+export const MLDSA_RENT = (128 + VAULT_LEN_MLDSA_FULL) * 6960;
+/** @deprecated Prefer MLDSA_RENT (FULL). Kept for readers that still mean the prepared size. */
+export const MLDSA_RENT_PREPARED = (128 + VAULT_LEN_MLDSA) * 6960;
 /** Falcon verify plus a swap CPI. Above this, the relayer will not sign. */
 export const MAX_COMPUTE_UNITS = 1_400_000;
 /** price * units / 1_000_000, in lamports. An abuse cap, not a charge. On v1 this is the total priority fee. Honest swaps use 1,400. */
@@ -28,8 +34,10 @@ export const PURSE_RENT = (128 + 0) * 6960;
 /** Tiny room if the cluster rent moves by a few thousand lamports. Not a fee, and not enough to withdraw. */
 export const INIT_LAMPORT_CUSHION = 100_000;
 /**
- * Absolute create ceiling for Falcon creates the relayer may sponsor.
- * ML-DSA vault rent (~0.173 SOL) is never sponsored: the user must pay it
+ * Absolute create ceiling for legacy Falcon creates. New Falcon creates (tag 0)
+ * are refused by the program and by this relayer; the constant remains for close
+ * refund accounting and tests that still build historical Falcon init bytes.
+ * ML-DSA vault rent (~0.316 SOL FULL) is never sponsored: the user must pay it
  * so a create flood cannot drain the fee payer. Tag 7 is still refused on
  * mainnet even when the user pays.
  */
@@ -619,30 +627,28 @@ async function applyInstructions(
     }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
     const tag = ix.data[0];
+    if (tag === 0) {
+      // New Falcon creates are refused. Existing scheme-1 vaults keep withdraw/close only.
+      throw new RelayRefuse("New vaults use the extra-strong signature only. Older vaults can still move and close.");
+    }
     if (tag === 7 && !mldsaInitAllowed(cluster)) throw new RelayRefuse("ML-DSA vaults are not available");
     refuseFeePayerSpend(ix, feePayer, programId);
-    if (tag === 0 || tag === 7) {
-      const mldsa = tag === 7;
-      // Pure ML-DSA init: tag | pk[1312] | delay | lamports. Legacy Falcon: tag | ed[32] | wire | delay | lamports | edSig.
-      const lamportAt = mldsa ? 1 + 1312 + 8 : 938;
-      const minLen = mldsa ? 1 + 1312 + 8 + 8 : 946;
-      const rent = mldsa ? MLDSA_RENT : VAULT_RENT;
-      const cap = mldsa ? MLDSA_RENT + INIT_LAMPORT_CUSHION : MAX_FALCON_INIT_LAMPORTS;
+    if (tag === 7) {
+      // Pure ML-DSA init: tag | pk[1312] | delay | lamports. User pays FULL rent (~0.316 SOL).
+      const lamportAt = 1 + 1312 + 8;
+      const minLen = 1 + 1312 + 8 + 8;
+      const rent = MLDSA_RENT;
+      const cap = MLDSA_RENT + INIT_LAMPORT_CUSHION;
       if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
-      if (mldsa) {
-        // Never sponsor the ~0.173 SOL ML-DSA account. The user (not the fee payer) must fund it.
-        if (ix.keys[0]?.equals(feePayer)) {
-          throw new RelayRefuse("Extra-strong vault rent (~0.173 SOL) must be paid by you. The relayer will not cover it.");
-        }
-        if (!ix.signer[0] || !ix.writable[0]) throw new RelayRefuse("the vault create payer must sign");
-      } else if (!ix.keys[0]?.equals(feePayer)) {
-        throw new RelayRefuse("the vault create must be paid by the fee payer");
+      // Never sponsor the ML-DSA account. The user (not the fee payer) must fund it.
+      if (ix.keys[0]?.equals(feePayer)) {
+        throw new RelayRefuse("Extra-strong vault rent (~0.316 SOL) must be paid by you. The relayer will not cover it.");
       }
+      if (!ix.signer[0] || !ix.writable[0]) throw new RelayRefuse("the vault create payer must sign");
       const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(lamportAt, true));
       if (lamports < rent || lamports > cap) throw new RelayRefuse("init asks for more than vault rent");
       requireVaultCreate(ix, programId);
-      if (!mldsa) out.initLamports += lamports;
-      // Falcon: Ed25519 identity. Pure ML-DSA: first 32 bytes of the public key (fingerprint only).
+      // Fingerprint only (first 32 bytes of the public key).
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
       out.vaults.push(ix.keys[1].toBase58());
     } else if (tag === 6) {
@@ -728,13 +734,12 @@ function refuseFeePayerSpend(ix: Ix, feePayer: PublicKey, programId: PublicKey) 
   const tag = ix.data[0];
   // Never let the fee payer fund ML-DSA rent. Say so before the generic spend refuse.
   if (tag === 7 && ix.keys[0]?.equals(feePayer)) {
-    throw new RelayRefuse("Extra-strong vault rent (~0.173 SOL) must be paid by you. The relayer will not cover it.");
+    throw new RelayRefuse("Extra-strong vault rent (~0.316 SOL) must be paid by you. The relayer will not cover it.");
   }
   for (let i = 0; i < ix.keys.length; i++) {
     if (!ix.keys[i]?.equals(feePayer)) continue;
-    // Falcon creates (tag 0) may debit the fee payer for rent. Tag 7 is user-paid.
-    const createPayer = (tag === 0 && i === 0)
-      || (tag === TAG_ENABLE_MULTISIG && i === 2)
+    // Tag 0 creates are refused above. Shared-vault setup / proposal rent may still use the fee payer.
+    const createPayer = (tag === TAG_ENABLE_MULTISIG && i === 2)
       || (tag === TAG_CREATE_PROPOSAL && i === 3)
       || ((tag === TAG_EXECUTE_PROPOSAL || tag === TAG_CANCEL_PROPOSAL) && i === ix.keys.length - 1);
     const closeRefund = tag === 6 && i === 1;

@@ -307,18 +307,38 @@ describe("wallet crypto", () => {
     expect(pair.secretKey.length).toBe(1281);
   });
 
-  it("derives an ML-DSA key beside Falcon and keeps extra-strong creates off by default", async () => {
-    const { mldsaHybridCreateAllowed } = await import("../../extension/src/shared/solana-net");
+  it("derives an ML-DSA key and creates by default on the test network", async () => {
+    const { mldsaCreateAllowed } = await import("../../extension/src/shared/solana-net");
     const keys = vaultKeysFromSeed(seedFromMnemonic(WORDS), 0);
     try {
       expect(keys.mldsaPublic.length).toBe(1312);
       expect(keys.mldsaSecret.length).toBeGreaterThan(1312);
-      expect(mldsaHybridCreateAllowed(false, "devnet")).toBe(false);
-      expect(mldsaHybridCreateAllowed(true, "mainnet-beta")).toBe(false);
-      expect(mldsaHybridCreateAllowed(true, "devnet")).toBe(true);
+      expect(mldsaCreateAllowed(false, "devnet")).toBe(true);
+      expect(mldsaCreateAllowed(true, "mainnet-beta")).toBe(false);
+      expect(mldsaCreateAllowed(false, "mainnet-beta")).toBe(false);
     } finally {
       wipeKeys(keys);
     }
+  });
+
+  it("Protect rematerializes the pure ML-DSA vault address, not the Falcon PDA", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const seed = seedFromMnemonic(WORDS);
+    const falcon = vaultKeysFromSeed(seed, 0, 0, "falcon");
+    const mldsa = vaultKeysFromSeed(seed, 0, 0, "mldsa");
+    try {
+      expect(mldsa.address).not.toBe(falcon.address);
+      expect(mldsa.vault).not.toEqual(falcon.vault);
+    } finally {
+      wipeKeys(falcon);
+      wipeKeys(mldsa);
+    }
+    const protect = readFileSync(join(__dirname, "../src/screens/Protect.tsx"), "utf8");
+    expect(protect).toContain('scheme: "mldsa"');
+    expect(protect).toContain("updateVaultRecord");
+    expect(protect).toContain("keys.address");
+    expect(protect).toMatch(/dest = scheme === "mldsa" \? keys\.address : vault\.address/);
   });
 });
 

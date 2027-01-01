@@ -1530,17 +1530,10 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
                 <option value="devnet">Devnet</option>
                 <option value="vector">Vector · Prototype (Devnet)</option>
               </select>
-              {solanaCluster === "devnet" && (
-                <label class="set-inline">
-                  <input type="checkbox" checked={mldsaHybridVaults} onChange={async (e) => {
-                    const on = (e.target as HTMLInputElement).checked;
-                    if (await save({ mldsaHybridVaults: on }, on ? "Extra-strong signatures are on for the test network." : "Extra-strong signatures are off.")) setMldsaHybridVaults(on);
-                  }} />
-                  <span>Extra-strong signatures (test network)</span>
-                </label>
-              )}
-              {solanaCluster !== "devnet" && mldsaHybridVaults && (
-                <p class="small muted">Extra-strong signatures stay off on this network. Switch to the test network to use them.</p>
+              {solanaCluster === "devnet" ? (
+                <p class="small muted">On the test network, new vaults use the extra-strong signature by default.</p>
+              ) : (
+                <p class="small muted">Creating a vault on this network is not available yet. Switch to the test network to set one up.</p>
               )}
               <label class="label" for="set-relayer">Relayer</label>
               <input id="set-relayer" class="field" spellcheck={false} placeholder={configuredRelayerUrl() || "https://…"} value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />

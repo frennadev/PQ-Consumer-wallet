@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { View } from "react-native";
-import { mldsaHybridCreateAllowed } from "../../../extension/src/shared/solana-net";
 import { COPY } from "../copy";
 import { seedFromMnemonic, vaultKeysFromSeed } from "../crypto/keys";
 import { ensureVaultReady, moveText, reviewProtectMove, stepProtectMove, type ProtectReview } from "../chain/protect";
@@ -39,14 +38,21 @@ export function Protect({ onClose, onCreate }: { onClose: () => void; onCreate: 
     try {
       const words = await session.mnemonicFor(vault.id).catch(() => null);
       if (!words) throw new Error("Unlock the vault wallet to receive these funds.");
-      const scheme = vault.scheme === "mldsa" || mldsaHybridCreateAllowed(session.meta.mldsaHybridVaults, session.meta.cluster) ? "mldsa" : "falcon";
+      const scheme = vault.scheme === "falcon" ? "falcon" : "mldsa";
       const keys = vaultKeysFromSeed(seedFromMnemonic(words), vault.identityIndex, vault.signingIndex, scheme);
       try {
-        await ensureVaultReady(keys, session.meta.mldsaHybridVaults === true);
+        if (scheme === "mldsa") {
+          await ensureVaultReady(keys, true);
+          // Persist scheme + rematerialized pure PDA before moving funds.
+          await session.updateVaultRecord({ scheme: "mldsa", address: keys.address });
+        } else {
+          await ensureVaultReady(keys, false);
+        }
         const secret = session.importedSecret();
         if (!secret) throw new Error("Unlock the wallet first.");
+        const dest = scheme === "mldsa" ? keys.address : vault.address;
         let finished = false;
-        for (let i = 0; i < 12 && !finished; i++) finished = (await stepProtectMove(secret, from.address, vault.address)).done;
+        for (let i = 0; i < 12 && !finished; i++) finished = (await stepProtectMove(secret, from.address, dest)).done;
         if (!finished) throw new Error("Some coins are still here. Slide again to move the rest.");
         haptic.confirm();
         setDone(true);

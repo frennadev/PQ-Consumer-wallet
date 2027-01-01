@@ -61,18 +61,19 @@ export function solanaClusterOf(value: unknown): SolanaCluster {
 }
 
 /**
- * Pure ML-DSA-44 vaults (extra-strong) can be created only when the setting is
- * on and the wallet is on Devnet. Mainnet, Edgenet, and Vector stay on the
- * legacy Falcon-512 hybrid until the vault program is upgraded there.
- * A local validator uses the Devnet cluster setting.
- * Setting key remains `mldsaHybridVaults` for stored settings compatibility.
+ * New vaults are pure ML-DSA-44 by default on Devnet (no opt-in).
+ * Mainnet / Edgenet / Vector stay hidden until the vault program is upgraded.
+ * `flag` is ignored (kept for call-site compatibility with stored settings).
  */
-export function mldsaHybridCreateAllowed(flag: unknown, cluster: unknown): boolean {
-  return flag === true && solanaClusterOf(cluster) === "devnet";
+export function mldsaCreateAllowed(_flag: unknown, cluster: unknown): boolean {
+  return solanaClusterOf(cluster) === "devnet";
 }
 
-/** Alias: new vaults under the flag are pure ML-DSA, not hybrid. */
-export const mldsaPureCreateAllowed = mldsaHybridCreateAllowed;
+/** @deprecated Use {@link mldsaCreateAllowed}. */
+export const mldsaHybridCreateAllowed = mldsaCreateAllowed;
+
+/** Alias kept for older call sites. */
+export const mldsaPureCreateAllowed = mldsaCreateAllowed;
 
 /**
  * Shared vaults need a vault program that Mainnet does not run yet. Until it is

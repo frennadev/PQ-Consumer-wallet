@@ -13,7 +13,7 @@ import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type Portfol
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
-import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
+import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, mldsaCreateAllowed, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
 import { EdgenetHome } from "./edgenet.js";
 import { VectorHome } from "./vector.js";
 import { nothingToMove } from "../shared/solana-protect.js";
@@ -727,12 +727,12 @@ function SolanaVaultHome({
   }, [activity, selected?.id]);
 
   const cluster = overview?.clusterLabel ?? "Mainnet";
-  const extraStrong = mldsaHybridCreateAllowed(state.settings.mldsaHybridVaults, state.settings.solanaCluster);
-  // Under the Devnet extra-strong flag, new vaults are pure ML-DSA only. Falcon create stays for legacy/mainnet.
-  const create = async (scheme: "falcon" | "mldsa" = extraStrong ? "mldsa" : "falcon") => {
+  const onTestNetwork = mldsaCreateAllowed(state.settings.mldsaHybridVaults, state.settings.solanaCluster);
+  // Devnet: pure ML-DSA by default. No new Falcon creates.
+  const create = async () => {
     setCreating(true);
     setErr(null);
-    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme })); }
+    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme: "mldsa" })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
@@ -798,9 +798,7 @@ function SolanaVaultHome({
           {missing && !vaultSent ? (
             <>
               <h2 class="result__title">First, your vault</h2>
-              <p class="lede">{extraStrong
-                ? "Your funds move into a vault that needs the extra-strong signature. Create it once, then bring in your Phantom or Solflare wallet. You pay the vault rent; the relayer only pays the network fee."
-                : "Your funds move into a vault that needs both of your vault keys. Create it once, then bring in your Phantom or Solflare wallet. The relayer pays the rent."}</p>
+              <p class="lede">Your funds move into a vault that needs the extra-strong signature. Create it once, then bring in your Phantom or Solflare wallet. You pay the vault rent; the relayer only pays the network fee.</p>
               <Err msg={err} />
               <Btn disabled={creating} onClick={create}>Create vault</Btn>
             </>
@@ -901,7 +899,7 @@ function SolanaVaultHome({
   const vaultChip = imported ? (
     <span class="chip chip--none" title={NOT_POST_QUANTUM}><LightBars lights="none" />{NOT_POST_QUANTUM}</span>
   ) : overview && !overview.unreadable ? (
-    <span class={`chip chip--${vaultReady ? "two" : "none"}`} title={vaultReady ? "Ed25519 + Falcon-512 vault" : "No vault yet"}><LightBars lights={vaultReady ? "two" : "none"} />{vaultReady ? "Quantum-safe" : "Not protected"}</span>
+    <span class={`chip chip--${vaultReady ? "two" : "none"}`} title={vaultReady ? "Extra-strong vault" : "No vault yet"}><LightBars lights={vaultReady ? "two" : "none"} />{vaultReady ? "Quantum-safe" : "Not protected"}</span>
   ) : null;
   const starknetCanMove = !!selected && selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign;
   const starknetTileCount = selected
@@ -1041,18 +1039,16 @@ function SolanaVaultHome({
           <div class="setup__head">
             <div>
               <strong>Turn on quantum protection</strong>
-              <p>Your Solana money goes into a vault that needs both your keys to move. Set it up once; you see the cost before you confirm.</p>
+              <p>Your Solana money goes into a vault that needs the extra-strong signature to move. Set it up once; you see the cost before you confirm.</p>
             </div>
             <DiscPair lights="two" class="setup__art" />
           </div>
-          <Btn disabled={creating} onClick={() => create()}>Create vault</Btn>
+          <Btn disabled={creating || !onTestNetwork} onClick={() => create()}>Create vault</Btn>
           <More summary="How does this work?">
-            <p class="small muted">{extraStrong
-              ? "Extra-strong signatures (test network) create a vault that needs only that signature to move funds. You pay the network rent up front; it comes back if you close the vault. The relayer only pays the network fee."
-              : "Creating the vault asks the relayer to pay the rent. Both of your vault keys are required before anything can leave it."}</p>
-            <p class="small muted">{extraStrong
-              ? "Turn the setting off, or switch networks, to create a legacy vault instead."
-              : "New vaults use Falcon-512."}</p>
+            <p class="small muted">{onTestNetwork
+              ? "On the test network, new vaults use the extra-strong signature only. You pay the network rent up front (enough for a backup key later); it comes back if you close the vault. The relayer only pays the network fee."
+              : "Creating a vault here is not available yet. Switch to the test network to set one up."}</p>
+            <p class="small muted">Older vaults that already exist can still move and close. New vaults do not use the older signature style.</p>
           </More>
         </section>
       )}
@@ -2081,7 +2077,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
               }
             }} />
             {customSlipErr && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{customSlipErr}</span></p>}
-            {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Both of your keys (Ed25519 and Falcon-512) sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit."}</p>}
+            {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Your vault signature signs this swap. A route with more than 8 instructions or 32 accounts in one instruction does not fit."}</p>}
           </div>
         </More>
       </div>

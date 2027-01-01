@@ -95,12 +95,13 @@ export function wipeKeys(keys: VaultKeys) {
 }
 
 export function signVaultMessage(keys: VaultKeys, message: Uint8Array, scheme: "falcon" | "mldsa" = "falcon"): { edSig: Uint8Array; falcon: Uint8Array } {
-  const edSig = signEd25519(message, keys.signSecret);
   if (scheme === "mldsa") {
+    // Pure ML-DSA: no vault Ed25519 signature is packed. Fee-payer tx sigs stay elsewhere.
     const sig = mldsaSign(message, keys.mldsaSecret);
     if (sig.length !== MLDSA_SIG) throw new Error("bad ML-DSA signature");
-    return { edSig, falcon: sig };
+    return { edSig: new Uint8Array(64), falcon: sig };
   }
+  const edSig = signEd25519(message, keys.signSecret);
   const raw = falconSign(message, keys.falconSecret);
   if (!falconVerify(raw, message, keys.falconPublic)) throw new Error("Falcon signature failed verification");
   return { edSig, falcon: padFalconSignature(raw) };

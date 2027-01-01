@@ -14,6 +14,7 @@ import {
   VAULT_LEN,
   VAULT_RENT,
   VAULT_RENT_MLDSA,
+  VAULT_RENT_MLDSA_FULL,
   schemeOfVault,
   associatedTokenAddress,
   b58decode,
@@ -65,7 +66,7 @@ import { DEFAULT_SLIPPAGE_BPS, formatToken, parseDecimal, slippageBpsOf } from "
 import { displayedSwapFee } from "../../../extension/src/shared/solana-swap";
 import { HOLDER_COPY } from "../../../relayer/src/tiers";
 import { clusterMeta, getCluster, swapFeeWallet } from "./config";
-import { mldsaHybridCreateAllowed, sharedVaultUiAllowed } from "../../../extension/src/shared/solana-net";
+import { mldsaCreateAllowed, sharedVaultUiAllowed } from "../../../extension/src/shared/solana-net";
 import { buildHolderProof, holderSwapFeeBps, peekHolderFeeCache, standardHolderFee, type HolderFee } from "./holder";
 import { vaultOverview, type Overview } from "./overview";
 import { relayerInfo, relay } from "./relayer";
@@ -319,49 +320,43 @@ async function vaultScheme(address: string): Promise<"falcon" | "mldsa"> {
   return schemeOfVault(raw);
 }
 
-export async function createVault(keys: VaultKeys, scheme: "falcon" | "mldsa" = "falcon", flag = false): Promise<{ preview: Preview; signature: string }> {
-  if (scheme === "mldsa") {
-    const net = getCluster();
-    if (net === "mainnet-beta") throw new Error("Extra-strong signatures are only available on the test network.");
-    if (!mldsaHybridCreateAllowed(flag, net)) {
-      throw new Error("Turn on extra-strong signatures in settings, and switch to the test network, to create this vault.");
-    }
+export async function createVault(keys: VaultKeys, scheme: "falcon" | "mldsa" = "mldsa", flag = false): Promise<{ preview: Preview; signature: string }> {
+  if (scheme !== "mldsa") {
+    throw new Error("New vaults use extra-strong signatures only. Existing older vaults can still move and close.");
+  }
+  const net = getCluster();
+  if (!mldsaCreateAllowed(flag, net)) {
+    if (net === "mainnet-beta") throw new Error("Creating a vault here is not available yet. Use the test network for now.");
+    throw new Error("Creating a vault is only available on the test network until the network upgrade.");
   }
   const program = b58decode(SOLANA_PROGRAM_ID);
-  const pq = scheme === "mldsa" ? keys.mldsaPublic : keys.falconPublic;
-  const lamports = BigInt(scheme === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT);
+  const pq = keys.mldsaPublic;
+  // Fund FULL rent so arming a backup key can grow the account without a later top-up.
+  const lamports = BigInt(VAULT_RENT_MLDSA_FULL);
   const rentSol = `${(Number(lamports) / 1e9).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
   // Pure ML-DSA PDA is derived from the ML-DSA public key, not the Ed25519 identity.
-  const vault = scheme === "mldsa" ? findVaultPda(mldsaVaultId(keys.mldsaPublic)).address : keys.vault;
-  const data = scheme === "mldsa"
-    ? initMldsaInstruction(pq, 0n, lamports)
-    : (() => {
-      const message = initMessage(program, keys.edPublic, pq, 0n, lamports);
-      const edSig = signEd25519(message, keys.edSecret);
-      return concatBytes(Uint8Array.of(0), keys.edPublic, pq, u64(0n), u64(lamports), edSig);
-    })();
+  const vault = findVaultPda(mldsaVaultId(keys.mldsaPublic)).address;
+  const data = initMldsaInstruction(pq, 0n, lamports);
   const info = await relayerInfo();
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
-  const rentPayer = scheme === "mldsa" ? keys.edPublic : feePayer;
+  const rentPayer = keys.edPublic;
   const instructions = [{ program, accounts: [rentPayer, vault, system], data }];
-  if (scheme === "mldsa") {
-    for (let i = 0; i < 3; i++) {
-      instructions.push({ program, accounts: [vault], data: Uint8Array.of(8) });
-    }
+  for (let i = 0; i < 3; i++) {
+    instructions.push({ program, accounts: [vault], data: Uint8Array.of(8) });
   }
   const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
   const bytes = compileV1({
-    signers: scheme === "mldsa" ? [feePayer, rentPayer] : [feePayer],
+    signers: [feePayer, rentPayer],
     writableUnsigned: [vault].filter((key) => !same(key, rentPayer)),
     readonlyUnsigned: [system, program].filter((key) => !same(key, feePayer) && !same(key, rentPayer)),
     blockhash: b58decode(blockhash.value.blockhash),
     instructions,
     computeUnitLimit: V1_COMPUTE_UNITS,
-    loadedAccountsDataSizeLimit: scheme === "mldsa" ? 2 * 1024 * 1024 : V1_LOADED_DATA,
+    loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
   });
-  if (scheme === "mldsa") {
+  {
     const sigs = bytes[1]!;
     const messageLen = bytes.length - sigs * 64;
     bytes.set(signEd25519(bytes.subarray(0, messageLen), keys.edSecret), messageLen + 64);
@@ -370,23 +365,19 @@ export async function createVault(keys: VaultKeys, scheme: "falcon" | "mldsa" = 
   return {
     preview: {
       lines: [
-        { label: "Action", value: scheme === "mldsa" ? "Create the vault" : "Create the vault (legacy)" },
-        { label: "Scheme", value: scheme === "mldsa" ? "ML-DSA-44" : "Falcon-512" },
+        { label: "Action", value: "Create the vault" },
+        { label: "Scheme", value: "ML-DSA-44" },
         {
           label: "Rent",
-          value: scheme === "mldsa"
-            ? `You pay ${rentSol} of network rent to hold this vault (returned if you close it later). The relayer will not cover it.`
-            : `${rentSol}, paid by the relayer`,
+          value: `You pay ${rentSol} of network rent up front (enough for a backup key later). It comes back if you close the vault. The relayer will not cover it.`,
         },
         {
           label: "Signatures",
-          value: scheme === "mldsa"
-            ? "Extra-strong signature only. The network fee payer is separate."
-            : "Ed25519 now. Falcon is required on the first spend.",
+          value: "Extra-strong signature only. The network fee payer is separate.",
         },
       ],
-      signatures: scheme === "mldsa" ? ["ML-DSA-44"] : ["Ed25519"],
-      feePayer: scheme === "mldsa" ? "Relayer submits this. You pay the vault rent." : "Relayer submits this and covers the rent",
+      signatures: ["ML-DSA-44"],
+      feePayer: "Relayer submits this. You pay the vault rent.",
     },
     signature,
   };

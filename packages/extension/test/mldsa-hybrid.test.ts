@@ -1,23 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { mldsaHybridCreateAllowed, mldsaPureCreateAllowed } from "../src/shared/solana-net.js";
+import { mldsaCreateAllowed, mldsaHybridCreateAllowed, mldsaPureCreateAllowed } from "../src/shared/solana-net.js";
 import {
   ML_OFF_BACKUP_PREPARED, ML_OFF_BACKUP_PREPARED_READY, ML_OFF_PREPARED, ML_OFF_PREPARED_READY, ML_OFF_RENT_PAYER,
   MLDSA_EXPAND_STEPS, MLDSA_ID_DOMAIN, MLDSA_PK_LEN, MLDSA_PREPARED_LEN, MLDSA_SIG_LEN, SCHEME_MLDSA, VAULT_LEN,
-  VAULT_LEN_MLDSA, VAULT_LEN_MLDSA_COMPACT, VAULT_LEN_MLDSA_FULL, VAULT_RENT, VAULT_RENT_MLDSA,
+  VAULT_LEN_MLDSA, VAULT_LEN_MLDSA_COMPACT, VAULT_LEN_MLDSA_FULL, VAULT_RENT, VAULT_RENT_MLDSA, VAULT_RENT_MLDSA_FULL,
   initMldsaInstruction, mldsaPendingHash, mldsaPreparedReady, mldsaVaultId, readNonce, readRentPayer, rentExempt,
   schemeOfVault, spendHeaderLen, spendInstruction, stageInstruction, stageMldsaInstruction,
 } from "../src/shared/solana-vault.js";
 import { DEFAULT_SETTINGS } from "../src/shared/types.js";
 
 describe("pure ML-DSA vault clients", () => {
-  it("keeps the extra-strong setting off and refuses create unless the flag and Devnet are both set", () => {
+  it("creates pure ML-DSA by default on Devnet with no opt-in flag", () => {
     expect(DEFAULT_SETTINGS.mldsaHybridVaults).toBe(false);
-    expect(mldsaHybridCreateAllowed(false, "devnet")).toBe(false);
-    expect(mldsaHybridCreateAllowed(true, "mainnet-beta")).toBe(false);
-    expect(mldsaHybridCreateAllowed(true, "edgenet")).toBe(false);
-    expect(mldsaHybridCreateAllowed(true, "vector")).toBe(false);
-    expect(mldsaHybridCreateAllowed(true, "devnet")).toBe(true);
-    expect(mldsaPureCreateAllowed(true, "devnet")).toBe(true);
+    expect(mldsaCreateAllowed(false, "devnet")).toBe(true);
+    expect(mldsaCreateAllowed(true, "devnet")).toBe(true);
+    expect(mldsaCreateAllowed(false, "mainnet-beta")).toBe(false);
+    expect(mldsaCreateAllowed(true, "mainnet-beta")).toBe(false);
+    expect(mldsaCreateAllowed(true, "edgenet")).toBe(false);
+    expect(mldsaCreateAllowed(true, "vector")).toBe(false);
+    expect(mldsaHybridCreateAllowed(false, "devnet")).toBe(true);
+    expect(mldsaPureCreateAllowed(false, "devnet")).toBe(true);
   });
 
   it("matches the prepared ML-DSA vault layout and rent", () => {
@@ -35,8 +37,12 @@ describe("pure ML-DSA vault clients", () => {
     expect(ML_OFF_RENT_PAYER).toBe(4132);
     expect(VAULT_RENT_MLDSA).toBe(rentExempt(24712));
     expect(VAULT_RENT_MLDSA).toBe((128 + 24712) * 6960);
+    expect(VAULT_RENT_MLDSA_FULL).toBe(rentExempt(45260));
+    expect(VAULT_RENT_MLDSA_FULL).toBe((128 + 45260) * 6960);
     expect(VAULT_RENT).toBe(rentExempt(VAULT_LEN));
     expect(MLDSA_ID_DOMAIN).toBe("aetherbase-vault-mldsa-id-v1");
+    // Create funds FULL rent so arming a backup key can grow without a later top-up.
+    expect(VAULT_RENT_MLDSA_FULL).toBeGreaterThan(VAULT_RENT_MLDSA);
   });
 
   it("derives a vault id from the ML-DSA public key and packs pure init/spend/stage", () => {

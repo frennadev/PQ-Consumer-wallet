@@ -1,5 +1,5 @@
 import { signEd25519 } from "../../../kit/src/solana";
-import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM, mldsaHybridCreateAllowed } from "../../../extension/src/shared/solana-net";
+import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM, mldsaCreateAllowed } from "../../../extension/src/shared/solana-net";
 import { getCluster } from "./config";
 import { batchProtect, compileProtectTransaction, type ProtectToken } from "../../../extension/src/shared/solana-protect";
 import { associatedTokenAddress, b58decode, b58encode } from "../../../extension/src/shared/solana-vault";
@@ -150,8 +150,10 @@ export async function reviewProtectMove(from: string, vault: string): Promise<Pr
 export async function ensureVaultReady(keys: VaultKeys, flag = false): Promise<void> {
   const overview = await vaultOverview(keys.address);
   if (overview.exists) return;
-  const scheme = mldsaHybridCreateAllowed(flag, getCluster()) ? "mldsa" : "falcon";
-  await createVault(keys, scheme, flag);
+  if (!mldsaCreateAllowed(flag, getCluster())) {
+    throw new Error("Creating a vault is only available on the test network until the network upgrade.");
+  }
+  await createVault(keys, "mldsa", flag);
 }
 
 export async function stepProtectMove(secret: Uint8Array, from: string, vault: string): Promise<{ signature?: string; done: boolean; remaining: number }> {

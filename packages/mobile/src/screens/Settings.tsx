@@ -69,7 +69,9 @@ export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStark
         </View></Section></Rise>
         <Rise index={2}><Section title="Network"><View style={boxed}>
           <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? listOut(session.networks.map((id) => infoOf(id).label)) : "Solana test network"} onPress={() => setPanel("network")} last={meta.cluster !== "devnet"} />
-          {meta.cluster === "devnet" ? <Row icon="shield" title="Extra-strong signatures (test network)" sub="Off unless you turn this on. New vaults can use a second signature style." right={<Toggle on={meta.mldsaHybridVaults === true} />} onPress={() => void session.setMldsaHybridVaults(!(meta.mldsaHybridVaults === true))} last /> : null}
+          {meta.cluster === "devnet"
+            ? <Row icon="shield" title="Extra-strong signatures (test network)" sub="On by default for new vaults on the test network." last />
+            : <Row icon="shield" title="Vault create" sub="Creating a vault on this network is not available yet. Switch to the test network." last />}
         </View></Section></Rise>
         <Rise index={3} style={{ gap: 10 }}>
           <Button kind="secondary" icon="lock" label="Lock now" onPress={() => session.lock()} />

@@ -34,7 +34,7 @@ export interface WalletMeta {
   relayerUrl: string;
   autoLockMinutes: number;
   biometric: boolean;
-  /** Extra-strong (pure ML-DSA-44) vaults on the test network. Off by default. Setting key kept for compatibility. */
+  /** Kept for compatibility. New vaults on the test network are pure ML-DSA by default. */
   mldsaHybridVaults: boolean;
 }
 

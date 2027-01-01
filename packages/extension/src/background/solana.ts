@@ -19,14 +19,14 @@ import type { SolanaVaultRecord } from "./store.js";
 import { keysFor, isUnlocked, sessionSeed } from "./wallet.js";
 import {
   DEFAULT_SOLANA_CLUSTER, SOLANA_CLUSTERS, SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL,
-  configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaHybridCreateAllowed, sharedVaultUiAllowed, solanaClusterOf, type SolanaCluster,
+  configuredRelayerUrl, configuredSolanaRpc, configuredSwapFeeWallet, mldsaCreateAllowed, sharedVaultUiAllowed, solanaClusterOf, type SolanaCluster,
 } from "../shared/solana-net.js";
 import {
   prepareEnableShared, prepareSharedStep, readSharedVault, refuseDirectWhenShared, sharedErrorText,
   type PreparedShared, type SharedMe, type SharedMembership, type SharedStep, type SharedVaultView,
 } from "../shared/shared-vault.js";
 import {
-  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, associatedTokenAddress, b58decode, b58encode, schemeOfVault, vaultRentOf,
+  CANCEL_RECOVERY, CLOSE_VAULT, FALCON_SIG, FINISH_RECOVERY, START_RECOVERY, VAULT_LEN, VAULT_RENT, VAULT_RENT_MLDSA, VAULT_RENT_MLDSA_FULL, associatedTokenAddress, b58decode, b58encode, schemeOfVault, vaultRentOf,
   PURSE_RENT, cpiAction, describeAction, expiryFor, findPursePda, findVaultPda, initMessage, initMldsaInstruction, isVaultDomain, mldsaPendingHash, mldsaVaultId, pendingHash, readNonce, readRentPayer, rotateAction, setRecoveryAction,
   solTransferAction, spendableVaultSol, spendInstruction, splTransferAction, splitSolSend, type SolPart, spendMessageV2, stageInstruction, stageMessage, stageMessageMldsa, stageMldsaInstruction, bytesToHex, encodeMemberCode, type MemberCode,
 } from "../shared/solana-vault.js";
@@ -572,16 +572,19 @@ function u64(n: bigint): Uint8Array {
 async function signBoth(identityIndex: number, signingIndex: number, message: Uint8Array, pq: PqScheme = "falcon") {
   if (isVaultDomain(message) && message.length < 20) throw new Error("refusing a bare vault domain");
   const id = await pair(identityIndex, signingIndex);
-  const edSig = signEd25519(message, id.ed.secretKey);
-  id.ed.secretKey.fill(0);
   let falcon: Uint8Array;
+  let edSig = new Uint8Array(64);
   if (pq === "mldsa") {
+    // Pure ML-DSA: no vault Ed25519 signature is packed. Fee-payer tx sigs stay elsewhere.
+    id.ed.secretKey.fill(0);
     const seed = await seedFromWallet();
     const keys = mldsaFromSeed(seed, signingIndex);
     seed.fill(0);
     try { falcon = mldsaSign(message, keys.secretKey); }
     finally { keys.secretKey.fill(0); }
   } else {
+    edSig = signEd25519(message, id.ed.secretKey);
+    id.ed.secretKey.fill(0);
     falcon = padFalconSignature(falconSign(message, id.falconSecret));
   }
   return { edSig, falcon, pda: id.pda.address, edPublic: id.ed.publicKey, falconPublic: id.falconPublic, scheme: pq };
@@ -1006,42 +1009,33 @@ export async function pickMoveVault(): Promise<{ id: string; keyIndex: number; l
 export async function createVault(index: number, accountId = "", scheme?: PqScheme): Promise<SolanaPreview & { holdId: string }> {
   const settings = await store.getSettings();
   const net = await cluster();
-  // Under the Devnet flag, new vaults are pure ML-DSA. Falcon create is LEGACY for other clusters.
-  const pq = schemeOf(scheme ?? (mldsaHybridCreateAllowed(settings.mldsaHybridVaults, net) ? "mldsa" : "falcon"));
-  if (pq === "mldsa") {
-    if (net === "mainnet-beta") throw new Error("Extra-strong signatures are only available on the test network.");
-    if (!mldsaHybridCreateAllowed(settings.mldsaHybridVaults, net)) {
-      throw new Error("Turn on extra-strong signatures in settings, and switch to the test network, to create this vault.");
-    }
+  // Devnet: pure ML-DSA by default. No new Falcon creates. Mainnet create stays hidden until upgrade.
+  const want = schemeOf(scheme ?? "mldsa");
+  if (want !== "mldsa") {
+    throw new Error("New vaults use extra-strong signatures only. Existing older vaults can still move and close.");
   }
+  if (!mldsaCreateAllowed(settings.mldsaHybridVaults, net)) {
+    if (net === "mainnet-beta") throw new Error("Creating a vault here is not available yet. Use the test network for now.");
+    throw new Error("Creating a vault is only available on the test network until the network upgrade.");
+  }
+  const pq: PqScheme = "mldsa";
   const existing = await solanaOverview(index, accountId);
   if (existing.exists) throw new Error("This vault is already on chain. You can use it now.");
   const id = await identity(index, pq);
-  const program = b58decode(SOLANA_PROGRAM_ID);
-  const lamports = BigInt(pq === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT);
-  let pubkey = id.falconPublic;
-  let secretWipe: Uint8Array | null = null;
-  if (pq === "mldsa") {
-    const seed = await seedFromWallet();
-    const keys = mldsaFromSeed(seed, index);
-    seed.fill(0);
-    pubkey = keys.publicKey;
-    secretWipe = keys.secretKey;
-  }
+  // Fund FULL rent up front so arming a backup key can grow the account without a later top-up.
+  const lamports = BigInt(VAULT_RENT_MLDSA_FULL);
+  const seed = await seedFromWallet();
+  const keys = mldsaFromSeed(seed, index);
+  seed.fill(0);
+  const pubkey = keys.publicKey;
+  const secretWipe = keys.secretKey;
   const rentSol = `${(Number(lamports) / 1e9).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
+  // Keep the system-account secret only for the rent-payer transaction signature.
   const edSecret = id.ed.secretKey.slice();
   id.ed.secretKey.fill(0);
-  let data: Uint8Array;
-  if (pq === "mldsa") {
-    // Pure ML-DSA create: no Ed25519 vault key. PDA already bound to sha256(domain||pk).
-    data = initMldsaInstruction(pubkey, 0n, lamports);
-    secretWipe?.fill(0);
-  } else {
-    // LEGACY Falcon hybrid: Ed25519 binds the Falcon wire key at init.
-    const message = initMessage(program, id.ed.publicKey, pubkey, 0n, lamports);
-    const edSig = signEd25519(message, edSecret);
-    data = concatBytes(Uint8Array.of(0), id.ed.publicKey, pubkey, u64(0n), u64(lamports), edSig);
-  }
+  // Pure ML-DSA create: no Ed25519 vault key. PDA already bound to sha256(domain||pk).
+  const data = initMldsaInstruction(pubkey, 0n, lamports);
+  secretWipe.fill(0);
   if (accountId) await saveVaultRecord(accountId, { ...(await vaultRecord(accountId, index)), scheme: pq });
   const info = await relayerInfo();
   const preview: SolanaPreview = {
@@ -1049,27 +1043,21 @@ export async function createVault(index: number, accountId = "", scheme?: PqSche
     address: b58encode(id.pda.address),
     nonce: "0",
     lines: [
-      { label: "Action", value: pq === "mldsa" ? "Create the vault" : "Create the vault (legacy)" },
-      { label: "Scheme", value: pq === "mldsa" ? "ML-DSA-44" : "Falcon-512" },
+      { label: "Action", value: "Create the vault" },
+      { label: "Scheme", value: "ML-DSA-44" },
       {
         label: "Rent",
-        value: pq === "mldsa"
-          ? `You pay ${rentSol} of network rent to hold this vault (returned if you close it later). The relayer will not cover it.`
-          : `${rentSol}, paid by the relayer`,
+        value: `You pay ${rentSol} of network rent up front (enough for a backup key later). It comes back if you close the vault. The relayer will not cover it.`,
       },
       {
         label: "Signatures",
-        value: pq === "mldsa"
-          ? "Extra-strong signature only. The network fee payer is separate."
-          : "Ed25519 now. Falcon is required on the first spend.",
+        value: "Extra-strong signature only. The network fee payer is separate.",
       },
     ],
-    signatures: pq === "mldsa" ? ["ML-DSA-44"] : ["Ed25519"],
+    signatures: ["ML-DSA-44"],
     feePayer: !info
       ? "No relayer set, so this cannot be sent"
-      : pq === "mldsa"
-        ? "Relayer submits this. You pay the vault rent."
-        : "Relayer submits this and covers the rent",
+      : "Relayer submits this. You pay the vault rent.",
     relayer: info?.url,
   };
   if (!info) {
@@ -1077,46 +1065,34 @@ export async function createVault(index: number, accountId = "", scheme?: PqSche
     edSecret.fill(0);
     return { ...preview, holdId: "" };
   }
-  if (pq === "mldsa") {
-    const userLamports = await lamportsOf(id.ed.publicKey).catch(() => null);
-    if (userLamports == null || userLamports < lamports + 5_000n) {
-      preview.simulation = `Simulation: Fund this wallet's Solana key with at least ${rentSol} first. Extra-strong vault rent is paid by you, not the relayer. Nothing was sent.`;
-      edSecret.fill(0);
-      return { ...preview, holdId: "" };
-    }
-  } else {
-    const payerLamports = await lamportsOf(b58decode(info.feePayer)).catch(() => null);
-    if (payerLamports != null && payerLamports < lamports + 10_000n) {
-      preview.simulation = "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
-      edSecret.fill(0);
-      return { ...preview, holdId: "" };
-    }
+  const userLamports = await lamportsOf(id.ed.publicKey).catch(() => null);
+  if (userLamports == null || userLamports < lamports + 5_000n) {
+    preview.simulation = `Simulation: Fund this wallet's Solana key with at least ${rentSol} first. Extra-strong vault rent is paid by you, not the relayer. Nothing was sent.`;
+    edSecret.fill(0);
+    return { ...preview, holdId: "" };
   }
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
+  const program = b58decode(SOLANA_PROGRAM_ID);
   // Rent payer is still the user's Ed25519 system account (holds SOL). It is not vault authority.
-  const rentPayer = pq === "mldsa" ? id.ed.publicKey : feePayer;
+  const rentPayer = id.ed.publicKey;
   const instructions = [{ program, accounts: [rentPayer, id.pda.address, system], data }];
-  if (pq === "mldsa") {
-    // Tag 8 grows the account (+10,240 each) then writes the prepared key (~1.09M CU).
-    for (let i = 0; i < 3; i++) {
-      instructions.push({ program, accounts: [id.pda.address], data: Uint8Array.of(8) });
-    }
+  // Tag 8 grows the account (+10,240 each) then writes the prepared key (~1.09M CU).
+  for (let i = 0; i < 3; i++) {
+    instructions.push({ program, accounts: [id.pda.address], data: Uint8Array.of(8) });
   }
   const bytes = compileV1({
-    signers: pq === "mldsa" ? [feePayer, rentPayer] : [feePayer],
-    writableUnsigned: pq === "mldsa"
-      ? [id.pda.address].filter((key) => !sameBytes(key, rentPayer))
-      : [id.pda.address],
+    signers: [feePayer, rentPayer],
+    writableUnsigned: [id.pda.address].filter((key) => !sameBytes(key, rentPayer)),
     readonlyUnsigned: [system, program].filter((key) => !sameBytes(key, feePayer) && !sameBytes(key, rentPayer)),
     blockhash: b58decode(blockhash.value.blockhash),
     instructions,
     computeUnitLimit: V1_COMPUTE_UNITS,
-    loadedAccountsDataSizeLimit: pq === "mldsa" ? 2 * 1024 * 1024 : V1_LOADED_DATA,
+    loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
   });
-  if (pq === "mldsa") {
-    // Transaction-level signature from the rent-paying system account (not vault auth).
+  // Transaction-level signature from the rent-paying system account (not vault auth).
+  {
     const sigs = bytes[1]!;
     const messageLen = bytes.length - sigs * 64;
     bytes.set(signEd25519(bytes.subarray(0, messageLen), edSecret), messageLen + 64);
@@ -1128,9 +1104,7 @@ export async function createVault(index: number, accountId = "", scheme?: PqSche
   if (/AccountAlreadyInitialized|already in use/i.test(sim)) {
     heldPreview.simulation = "Simulation: This vault is already on chain. You can use it now.";
   } else if (/Custom"\s*:\s*1\b|custom program error: 0x1\b|insufficient lamports|ResultWithNegativeLamports/i.test(sim)) {
-    heldPreview.simulation = pq === "mldsa"
-      ? `Simulation: Not enough SOL on this wallet's Solana key to pay ${rentSol} of rent. Nothing was sent.`
-      : "Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.";
+    heldPreview.simulation = `Simulation: Not enough SOL on this wallet's Solana key to pay ${rentSol} of rent. Nothing was sent.`;
   } else if (/Custom"\s*:\s*9\b|custom program error: 0x9\b/i.test(sim)) {
     heldPreview.simulation = "Simulation: The vault accounts in this transaction do not match. Nothing was sent. Review it again.";
   } else if (/Custom"\s*:\s*10\b|custom program error: 0xa\b/i.test(sim)) {

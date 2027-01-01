@@ -45,22 +45,7 @@ describe("relayer policy", () => {
     await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toBeInstanceOf(RelayRefuse);
   });
 
-  it("refuses an init that asks for more than rent", async () => {
-    const data = Buffer.alloc(1010);
-    data[0] = 0;
-    data.writeBigUInt64LE(BigInt(MAX_INIT_LAMPORTS + 1), 938);
-    const tx = new Transaction().add(new TransactionInstruction({
-      programId: program,
-      keys: [
-        { pubkey: payer.publicKey, isSigner: true, isWritable: true },
-        { pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: true },
-      ],
-      data,
-    }));
-    await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toThrow(/more than vault rent/);
-  });
-
-  it("allows an init at the rent amount and refuses one that is not a vault create", async () => {
+  it("refuses new Falcon creates (tag 0)", async () => {
     const created = signedVaultInit();
     const tx = new Transaction().add(new TransactionInstruction({
       programId: program,
@@ -70,32 +55,7 @@ describe("relayer policy", () => {
       ],
       data: Buffer.from(created.data),
     }));
-    const seen = await inspect(bytesOf(tx, payer), payer.publicKey);
-    expect(seen.initLamports).toBe(VAULT_RENT);
-    expect(seen.vaults).toEqual([created.vault.toBase58()]);
-    expect(seen.inits).toEqual([Buffer.from(created.ed).toString("hex")]);
-
-    const stranger = new Transaction().add(new TransactionInstruction({
-      programId: program,
-      keys: [
-        { pubkey: payer.publicKey, isSigner: true, isWritable: true },
-        { pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: true },
-      ],
-      data: Buffer.from(created.data),
-    }));
-    await expect(inspect(bytesOf(stranger, payer), payer.publicKey)).rejects.toThrow(/not an aetherbase vault create/);
-
-    const flipped = Uint8Array.from(created.data);
-    flipped[946] ^= 0xff;
-    const badSig = new Transaction().add(new TransactionInstruction({
-      programId: program,
-      keys: [
-        { pubkey: payer.publicKey, isSigner: true, isWritable: true },
-        { pubkey: created.vault, isSigner: false, isWritable: true },
-      ],
-      data: Buffer.from(flipped),
-    }));
-    await expect(inspect(bytesOf(badSig, payer), payer.publicKey)).rejects.toThrow(/not an aetherbase vault create/);
+    await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toThrow(/extra-strong signature only|Older vaults can still move/i);
   });
 
   it("sponsors a versioned swap once the lookup table is loaded, and caps compute", async () => {
@@ -533,28 +493,25 @@ describe("v1 transactions", () => {
   const created = signedVaultInit();
   const vault = created.vault;
 
-  it("reads a v1 create, caps its config, and co-signs without changing the message", async () => {
+  it("refuses a v1 Falcon create and still parses its config bytes", async () => {
     const raw = v1Init(payer, vault, { data: created.data });
     expect(raw[0]).toBe(0x81);
     expect(raw.length).toBeLessThanOrEqual(4096);
-    const seen = await inspect(raw, payer.publicKey);
-    expect(seen.vaults).toEqual([vault.toBase58()]);
-    expect(seen.initLamports).toBe(VAULT_RENT);
     const parsed = parseV1(raw);
     expect(parsed.computeUnitLimit).toBe(200_000);
     expect(parsed.loadedAccountsDataSizeLimit).toBe(512 * 1024);
     expect(parsed.priorityFeeLamports).toBeNull();
     expect(parsed.instructions[0].data.length).toBe(1010);
     expect(parsed.instructions[0].programId.toBase58()).toBe(VAULT_PROGRAM_ID);
+    await expect(inspect(raw, payer.publicKey)).rejects.toThrow(/extra-strong signature only|Older vaults can still move/i);
 
-    const sent: Uint8Array[] = [];
     const server = createServer({
       cluster: "mainnet-beta",
       programId: VAULT_PROGRAM_ID,
       feePayer: payer,
       rpcUrl: "http://127.0.0.1:9",
       limits: new RateLimits(),
-      send: async (bytes) => { sent.push(bytes); return "sig"; },
+      send: async () => "sig",
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
@@ -564,11 +521,9 @@ describe("v1 transactions", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ transaction: Buffer.from(raw).toString("base64") }),
     });
-    expect(res.status).toBe(200);
-    expect(sent[0][0]).toBe(0x81);
-    expect(Buffer.from(sent[0].subarray(0, parsed.message.length))).toEqual(Buffer.from(parsed.message));
-    const signature = sent[0].subarray(parsed.message.length);
-    expect(ed25519.verify(signature, parsed.message, payer.publicKey.toBytes())).toBe(true);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    const body = await res.text();
+    expect(body).toMatch(/extra-strong signature only|Older vaults can still move/i);
     server.close();
   });
 
@@ -885,7 +840,7 @@ describe("v1 transactions", () => {
     const seen = await inspect(raw, payer.publicKey, program, undefined, undefined, undefined, undefined, undefined, "devnet");
     expect(seen.initLamports).toBe(0);
     expect(seen.vaults).toEqual([created.vault.toBase58()]);
-    expect(MLDSA_RENT).toBe((128 + 24712) * 6960);
+    expect(MLDSA_RENT).toBe((128 + 45260) * 6960);
     expect(MAX_INIT_LAMPORTS).toBe(MAX_FALCON_INIT_LAMPORTS);
   });
 });
