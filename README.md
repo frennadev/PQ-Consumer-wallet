@@ -48,7 +48,7 @@ PQ_NETWORK=SN_MAIN PQ_DEVNET=http://127.0.0.1:5050 npx tsx scripts/devnet-prepar
 ```
 
 The mainnet build checks that every RPC reports SN_MAIN before reading or signing through it,
-and ships two public RPCs (zan, publicnode); add your own in Settings. Solana mainnet reads go
+and ships public RPCs (publicnode, zan, and an Alchemy fallback); add your own in Settings. Solana mainnet reads go
 through the relayer at `https://aether-relayer.onrender.com/v1/rpc`, so the node URL is not in
 the package. Still unaudited: use small amounts only. Audit request: [`docs/audit-scope.md`](docs/audit-scope.md).
 Chrome Web Store package and listing: `node scripts/package-extension.mjs`, [`store/listing.md`](store/listing.md).

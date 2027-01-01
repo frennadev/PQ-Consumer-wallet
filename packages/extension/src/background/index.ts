@@ -181,6 +181,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
   estimateDeploy: ({ id }) => wallet.estimateDeploy(id),
   activate: async ({ id }) => { note(id, await wallet.activateNewAccount(id), "Deployed account"); },
   activateSponsored: async ({ id }) => { note(id, await wallet.activateSponsored(id), "Sponsored deploy"); },
+  paymasterAvailable: () => wallet.paymasterAvailable(),
   upgradeSponsored: async ({ id }) => { note(id, await wallet.upgradeSponsored(id), "Sponsored upgrade"); },
   warmSend: ({ id }) => wallet.warmSend(String(id)),
   recentRecipients: ({ id }) => wallet.recentRecipients(String(id)),
@@ -275,6 +276,7 @@ const ui: Record<string, (p: any) => Promise<unknown> | unknown> = {
     return solana.prepareSolTransfer(Number(index) || 0, String(to ?? ""), String(sol ?? ""), String(accountId ?? ""), String(mint ?? ""));
   },
   solanaCreate: ({ index, accountId, scheme }) => solana.createVault(Number(index) || 0, String(accountId ?? ""), scheme === "mldsa" ? "mldsa" : "falcon"),
+  pickMoveVault: () => solana.pickMoveVault(),
   solanaSend: async ({ holdId }) => {
     if (imported.isImportedHold(String(holdId ?? ""))) return imported.sendImportedHold(String(holdId ?? ""));
     return solana.sendHeld(String(holdId ?? ""));

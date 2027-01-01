@@ -47,6 +47,10 @@ const BUILTIN_RPC = typeof __PQ_BUILTIN_RPC__ === "string" && /^https:\/\//.test
 
 /** Mainnet defaults before the built-in RPC: saved settings equal to this are upgraded (store.getSettings). */
 export const OLD_MAINNET_DEFAULTS = ["https://api.zan.top/public/starknet-mainnet/rpc/v0_10", "https://starknet-rpc.publicnode.com"];
+/** Publicnode + zan, the 0.3.6 pair. Saved copies of this list pick up the extra fallback. */
+export const PREV_MAINNET_DEFAULTS = ["https://starknet-rpc.publicnode.com", "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"];
+/** Public Starknet RPC used when publicnode or zan does not answer. Spec 0.10, no API key. */
+export const MAINNET_RPC_FALLBACK = "https://starknet-mainnet.g.alchemy.com/starknet/version/rpc/v0_10/demo";
 
 export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
@@ -59,9 +63,10 @@ export const DEFAULT_SETTINGS: Settings = {
   // request), then our own RPC (reliable, but it pages event scans every ~10k blocks: 21 requests
   // and 50 s for 200k blocks, against 1 request and 0.8 s on publicnode, Dec 11, 2026), then
   // api.zan.top, whose public endpoint answers 429 to bursts. Before signing all are asked.
-  // Without our own RPC (a build without PQ_RPC_MAINNET) both public providers must answer.
+  // Without our own RPC (a build without PQ_RPC_MAINNET) two public providers must answer.
+  // Alchemy's public 0.10 demo endpoint is the fallback when publicnode or zan is down.
   rpcUrls: IS_MAINNET
-    ? ["https://starknet-rpc.publicnode.com", ...(BUILTIN_RPC ? [BUILTIN_RPC] : []), "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"]
+    ? ["https://starknet-rpc.publicnode.com", ...(BUILTIN_RPC ? [BUILTIN_RPC] : []), "https://api.zan.top/public/starknet-mainnet/rpc/v0_10", MAINNET_RPC_FALLBACK]
     : [
         "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
         "https://starknet-sepolia.drpc.org",

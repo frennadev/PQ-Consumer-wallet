@@ -72,6 +72,11 @@ describe("friendly error messages", () => {
     expect(friendlyError("rpc failed").text).toBe("Could not reach Solana. Try again.");
     expect(friendlyError('Transaction simulation failed: Error processing Instruction 0: custom program error: 0x4').text).toBe("This request expired. Try again.");
     expect(friendlyError('{"InstructionError":[0,{"Custom":4}]}').text).toBe("This request expired. Try again.");
+    expect(friendlyError("review this again").text).toBe("This review is no longer available. Go back and review the transaction again.");
+    expect(friendlyError('Simulation: {"InstructionError":[0,{"Custom":1}]}').text).toMatch(/Falcon check|relayer cannot pay/);
+    expect(friendlyError("Simulation: The relayer cannot pay this vault's rent right now. Nothing was sent. Try again later.").text).toMatch(/relayer cannot pay this vault's rent/);
+    expect(friendlyError("Sponsored transactions are not configured. Set PAYMASTER_API_KEY on the relayer. You can still pay with STRK.").text).toBe("Sponsored transactions are not available right now. You can still pay with STRK.");
+    expect(friendlyError("Sponsored transactions are not configured. Set PAYMASTER_API_KEY on the relayer. You can still pay with STRK.").text).not.toMatch(/PAYMASTER|API_KEY/);
   });
 
   it("status codes inside hex do not count as HTTP errors", () => {

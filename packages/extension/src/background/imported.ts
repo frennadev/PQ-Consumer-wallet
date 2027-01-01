@@ -753,7 +753,7 @@ export function isImportedHold(holdId: string): boolean {
 
 export async function sendImportedHold(holdId: string): Promise<string> {
   const item = held.get(holdId);
-  if (!item) throw new Error("review this again");
+  if (!item) throw new Error("This review is no longer available. Go back and review the transaction again.");
   const signature = await submit(item.bytes);
   held.delete(holdId);
   if (item.book) {
@@ -771,7 +771,7 @@ export async function sendImportedHold(holdId: string): Promise<string> {
 
 export async function signImportedHold(holdId: string, broadcast: boolean): Promise<{ transaction: string; signature: string }> {
   const item = held.get(holdId);
-  if (!item) throw new Error("review this again");
+  if (!item) throw new Error("This review is no longer available. Go back and review the transaction again.");
   const transaction = bytesToBase64(item.bytes);
   if (!broadcast) {
     held.delete(holdId);

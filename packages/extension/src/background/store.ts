@@ -6,7 +6,7 @@ import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } fr
 import type { SolanaActivity, SolanaRecent } from "../shared/solana-ux.js";
 import type { LocalWalletActivity } from "../shared/activity-store.js";
 import { starknetSchemeForNote } from "../shared/activity.js";
-import { DEFAULT_SETTINGS, OLD_MAINNET_DEFAULTS } from "../shared/types.js";
+import { DEFAULT_SETTINGS, OLD_MAINNET_DEFAULTS, PREV_MAINNET_DEFAULTS } from "../shared/types.js";
 import { normalizeRpcUrls, reviewRpcLines } from "../shared/rpc-urls.js";
 import type { VaultBlob } from "./vault.js";
 
@@ -130,7 +130,7 @@ export const getSettings = async () => {
   // A saved list that is still a set of defaults (the old two, or the current ones in an older
   // order) follows the current defaults and their order. A list the user edited is kept as it is.
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((u) => b.includes(u));
-  if (saved.rpcUrls && (same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) || same(saved.rpcUrls, DEFAULT_SETTINGS.rpcUrls))) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
+  if (saved.rpcUrls && (same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) || same(saved.rpcUrls, PREV_MAINNET_DEFAULTS) || same(saved.rpcUrls, DEFAULT_SETTINGS.rpcUrls))) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
   return s;
 };
 /** Settings checked before they are saved (the Settings screen sends a partial object). */

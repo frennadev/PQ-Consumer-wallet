@@ -2,6 +2,7 @@
 // background once, then cleared from this page. Nothing here logs the key.
 import { useState } from "preact/hooks";
 import { Btn, Copy, Err, Field, Header } from "./components.js";
+import { friendlyError } from "../shared/errors.js";
 import { rpc } from "./rpc.js";
 import { shortAddr } from "../shared/format.js";
 import { NOT_POST_QUANTUM } from "../shared/solana-import.js";
@@ -164,7 +165,7 @@ export function MoveImportedToVault({
   onDone: () => void;
   onBack: () => void;
 }) {
-  const [phase, setPhase] = useState<"start" | "words" | "quiz" | "password" | "vault" | "review" | "moving" | "done" | "empty">(hasWords && vaultAccounts.length ? "start" : hasWords ? "vault" : "start");
+  const [phase, setPhase] = useState<"start" | "words" | "quiz" | "password" | "vault" | "create" | "review" | "moving" | "done" | "empty">(hasWords ? "start" : "start");
   const [words, setWords] = useState("");
   const [saved, setSaved] = useState(false);
   const [quiz, setQuiz] = useState<{ i: number; v: string }[]>([]);
@@ -172,6 +173,7 @@ export function MoveImportedToVault({
   const [vaultId, setVaultId] = useState(vaultAccounts[0]?.id ?? "");
   const [vaultIndex, setVaultIndex] = useState(vaultAccounts[0]?.keyIndex ?? 0);
   const [review, setReview] = useState<{ from: string; vault: string; moves: { symbol: string; mint: string; amount: string; decimals: number }[]; batches: number; empty: boolean; relayer: boolean } | null>(null);
+  const [createPreview, setCreatePreview] = useState<{ holdId: string; address: string; simulation?: string; feePayer: string; lines: { label: string; value: string }[] } | null>(null);
   const [sigs, setSigs] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -200,35 +202,74 @@ export function MoveImportedToVault({
     setBusy(true); setErr(null);
     try {
       await rpc("attachWords", { words, password: pw });
-      const acc = await rpc<{ id: string; keyIndex: number }>("createAccount");
-      setVaultId(acc.id);
-      setVaultIndex(acc.keyIndex);
       setPhase("vault");
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
+  const makeAccount = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const acc = await rpc<{ id: string; keyIndex: number }>("createAccount");
+      setVaultId(acc.id);
+      setVaultIndex(acc.keyIndex);
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  const openMove = async (id: string, index: number) => {
+    const armed = await rpc<{ from: string; vault: string; vaultReady: boolean }>("importMoveArm", { accountId, vaultAccountId: id });
+    if (!armed.vaultReady) throw new Error("The vault is not on chain yet. Create it first, then move the funds.");
+    const row = await rpc<NonNullable<typeof review>>("solanaProtectReview", { accountId: id, index });
+    setReview(row);
+    setPhase(row.empty ? "empty" : "review");
+  };
   const ensureVault = async () => {
     setBusy(true); setErr(null);
     try {
-      let id = vaultId;
-      let index = vaultIndex;
-      if (!id) {
-        const acc = await rpc<{ id: string; keyIndex: number }>("createAccount");
-        id = acc.id;
-        index = acc.keyIndex;
-        setVaultId(id);
-        setVaultIndex(index);
+      const picked = await rpc<{ id: string; keyIndex: number; exists: boolean } | null>("pickMoveVault");
+      const id = picked?.id || vaultId;
+      const index = picked?.keyIndex ?? vaultIndex;
+      if (!id) throw new Error("Create a vault account first. Then you can put this vault on chain.");
+      setVaultId(id);
+      setVaultIndex(index);
+      if (picked?.exists) {
+        await openMove(id, index);
+        return;
       }
       const overview = await rpc<{ exists: boolean; address: string }>("solanaOverview", { accountId: id, index });
-      if (!overview.exists) {
-        const preview = await rpc<{ holdId: string }>("solanaCreate", { accountId: id, index, scheme: "falcon" });
-        await rpc("solanaSend", { holdId: preview.holdId });
+      if (overview.exists) {
+        await openMove(id, index);
+        return;
       }
-      const armed = await rpc<{ from: string; vault: string; vaultReady: boolean }>("importMoveArm", { accountId, vaultAccountId: id });
-      if (!armed.vaultReady) throw new Error("The vault is not on chain yet. Try again in a moment.");
-      const row = await rpc<NonNullable<typeof review>>("solanaProtectReview", { accountId: id, index });
-      setReview(row);
-      setPhase(row.empty ? "empty" : "review");
+      setPhase("create");
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  const reviewCreate = async () => {
+    setBusy(true); setErr(null);
+    try {
+      if (!vaultId) throw new Error("Create a vault account first. Then you can put this vault on chain.");
+      const preview = await rpc<NonNullable<typeof createPreview>>("solanaCreate", { accountId: vaultId, index: vaultIndex, scheme: "falcon" });
+      setCreatePreview(preview);
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  const confirmCreate = async () => {
+    if (!createPreview?.holdId) {
+      setErr(createPreview?.simulation || "This vault cannot be created yet. Review the reason above and try again.");
+      return;
+    }
+    setBusy(true); setErr(null);
+    try {
+      await rpc("solanaSend", { holdId: createPreview.holdId });
+      for (let i = 0; i < 20; i++) {
+        const overview = await rpc<{ exists: boolean }>("solanaOverview", { accountId: vaultId, index: vaultIndex });
+        if (overview.exists) {
+          await openMove(vaultId, vaultIndex);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+      throw new Error("The vault was sent, but it is not on chain yet. Wait a moment and continue.");
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
@@ -348,14 +389,48 @@ export function MoveImportedToVault({
       </main>
     );
   }
+  if (phase === "create") {
+    const sim = createPreview?.simulation ?? "";
+    const simBad = !!sim && !sim.startsWith("Simulation succeeded");
+    return (
+      <main>
+        <Header title="Create vault" onBack={() => { setCreatePreview(null); setPhase("vault"); setErr(null); }} />
+        <section class="stack">
+          <p class="lede">This puts your vault on Solana. The relayer pays the rent. Review it here before anything is sent.</p>
+          {createPreview && (
+            <>
+              <p class="muted small">Vault <code>{createPreview.address}</code></p>
+              {createPreview.lines.filter((line) => line.label === "Rent" || line.label === "Scheme").map((line) => (
+                <p key={line.label} class="muted small">{line.label}: {line.value}</p>
+              ))}
+              {simBad
+                ? <div class="error" role="alert">{friendlyError(sim).text}</div>
+                : <p class="muted small">{sim || "Review the vault, then confirm."}</p>}
+              {!createPreview.holdId && simBad && <p class="muted small">Nothing was sent. Try again later, or go back.</p>}
+            </>
+          )}
+          <Err msg={err} />
+          {!createPreview ? (
+            <Btn disabled={busy} onClick={reviewCreate}>Review vault creation</Btn>
+          ) : (
+            <Btn disabled={busy || !createPreview.holdId} onClick={confirmCreate}>Create vault</Btn>
+          )}
+        </section>
+      </main>
+    );
+  }
   if (phase === "vault") {
+    const hasAccount = !!(vaultId || vaultAccounts.length);
     return (
       <main>
         <Header title="Move to a post-quantum vault" onBack={onBack} />
         <section class="stack">
-          <p class="lede">The vault is a new address. Funds leave this imported account and arrive there. Create the vault if it is not on chain yet.</p>
+          <p class="lede">The vault is a new address. Funds leave this imported account and arrive there. An existing vault is reused when it is already on chain.</p>
+          {!hasAccount && <p class="notice">This wallet has no vault account yet. Create one first. Nothing is created until you confirm.</p>}
           <Err msg={err} />
-          <Btn disabled={busy} onClick={ensureVault}>Continue</Btn>
+          {!hasAccount
+            ? <Btn disabled={busy} onClick={makeAccount}>Create vault account</Btn>
+            : <Btn disabled={busy} onClick={ensureVault}>Continue</Btn>}
         </section>
       </main>
     );

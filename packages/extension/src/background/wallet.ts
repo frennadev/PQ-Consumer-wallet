@@ -298,6 +298,10 @@ async function withProvider<T>(fn: (p: RpcProvider) => Promise<T>): Promise<T> {
       } catch (e: any) {
         lastErr = e;
         // Only fail over on transport problems, not on contract/validation errors.
+        if (e instanceof WrongNetworkError) {
+          resting.set(url, Date.now() + PROVIDER_REST_MS);
+          continue;
+        }
         if (!isTransient(e)) throw e;
         resting.set(url, Date.now() + PROVIDER_REST_MS);
       }
@@ -2229,8 +2233,20 @@ async function paymasterEndpoint(): Promise<string> {
   const saved = ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
   if (!saved) throw new Error("No relayer is set, so a sponsored transaction is not available.");
   const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean };
-  if (!info.paymaster) throw new Error("Sponsored transactions are not configured. Set PAYMASTER_API_KEY on the relayer. You can still pay with STRK.");
+  if (!info.paymaster) throw new Error("Sponsored transactions are not available right now. You can still pay with STRK.");
   return saved;
+}
+
+/** Whether the relayer can sponsor a Starknet deploy. Never returns config names or keys. */
+export async function paymasterAvailable(): Promise<boolean> {
+  try {
+    const saved = ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
+    if (!saved) return false;
+    const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean };
+    return info.paymaster === true;
+  } catch {
+    return false;
+  }
 }
 
 async function paymasterRpc(url: string, method: string, params: unknown): Promise<any> {
