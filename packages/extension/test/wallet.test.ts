@@ -753,10 +753,22 @@ describe("return to classical (gate 7, D10)", () => {
   });
 });
 
-describe("upgrade to account V2 (SNIP-9)", () => {
-  it("is refused while the V2 class is not declared", async () => {
+describe("one-time account update (free transactions)", () => {
+  it("hides the Settings offer while the flag is off and the class is undeclared", async () => {
+    expect(kit.MIGRATE_TO_V2).toBe(false);
     chain.declared.delete(kit.HYBRID_V2_CLASS);
-    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/not available on this network yet/);
+    expect(await wallet.upgradeToV2Available("a1")).toBe(false);
+  });
+
+  it("offers the update when the class is declared even if the flag is off", async () => {
+    expect(kit.MIGRATE_TO_V2).toBe(false);
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    expect(await wallet.upgradeToV2Available("a1")).toBe(true);
+  });
+
+  it("is refused while the class is not declared", async () => {
+    chain.declared.delete(kit.HYBRID_V2_CLASS);
+    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/not available/);
   });
 
   it("builds upgrade(HYBRID_V2_CLASS) when declared and keys match", async () => {
@@ -767,11 +779,12 @@ describe("upgrade to account V2 (SNIP-9)", () => {
     ]);
   });
 
-  it("refuses when already on V2", async () => {
+  it("refuses when already updated", async () => {
     chain.declared.add(kit.HYBRID_V2_CLASS);
     chain.state = { ...chain.state, classHash: kit.HYBRID_V2_CLASS };
     chain.classHash = kit.HYBRID_V2_CLASS;
-    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/already runs account V2/);
+    expect(await wallet.upgradeToV2Available("a1")).toBe(false);
+    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/already updated/);
   });
 
   it("checks the class hash after send", async () => {
