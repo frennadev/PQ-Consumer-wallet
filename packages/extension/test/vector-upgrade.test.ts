@@ -24,7 +24,9 @@ describe("Vector one-tap migrate UX", () => {
   });
 
   it("keeps the mainnet home on the Falcon vault", () => {
-    expect(mainnetUi).toContain("New vaults use Falcon-512. ML-DSA-44 is not offered");
+    expect(mainnetUi).toContain("New vaults use Falcon-512.");
+    expect(mainnetUi).toContain("Extra-strong signatures (test network)");
+    expect(mainnetUi).not.toContain("ML-DSA-44 is not offered");
     expect(mainnetUi).not.toContain("Upgrade to ML-DSA-44");
     expect(mainnetUi).toContain('state.settings.solanaCluster === "vector"');
   });

@@ -30,7 +30,7 @@ export interface V1Budget {
   loadedAccountsDataSizeLimit: number;
   /** Total lamports, not micro-lamports per compute unit. Omit for zero. */
   priorityFeeLamports?: number;
-  /** Heap frame, 32–256 KB and a multiple of 1024. ML-DSA spends ask for 256 KB. */
+  /** Heap frame, 32–256 KB and a multiple of 1024. Omit to keep the default heap. */
   heapSize?: number;
 }
 

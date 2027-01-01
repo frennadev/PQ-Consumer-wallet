@@ -8,9 +8,12 @@ import {
 } from "../../../extension/src/shared/solana-net";
 import {
   FALCON_SIG,
+  MLDSA_SIG_LEN,
   PURSE_RENT,
   VAULT_LEN,
   VAULT_RENT,
+  VAULT_RENT_MLDSA,
+  schemeOfVault,
   associatedTokenAddress,
   b58decode,
   b58encode,
@@ -56,7 +59,8 @@ import {
 import { DEFAULT_SLIPPAGE_BPS, formatToken, parseDecimal, slippageBpsOf } from "../../../extension/src/shared/solana-ux";
 import { displayedSwapFee } from "../../../extension/src/shared/solana-swap";
 import { HOLDER_COPY } from "../../../relayer/src/tiers";
-import { clusterMeta, swapFeeWallet } from "./config";
+import { clusterMeta, getCluster, swapFeeWallet } from "./config";
+import { mldsaHybridCreateAllowed } from "../../../extension/src/shared/solana-net";
 import { buildHolderProof, holderSwapFeeBps, peekHolderFeeCache, standardHolderFee, type HolderFee } from "./holder";
 import { vaultOverview, type Overview } from "./overview";
 import { relayerInfo, relay } from "./relayer";
@@ -125,8 +129,8 @@ export async function solPools(vaultAddress: string) {
   };
 }
 
-function heapFor(data: Uint8Array): number | undefined {
-  return data.length > 2_000 ? 256 * 1024 : undefined;
+function heapFor(_data: Uint8Array): number | undefined {
+  return undefined;
 }
 
 export function solSpendTx(
@@ -283,8 +287,10 @@ export async function compileSigned(
   for (const ix of ixs) {
     const tag = ix.tag ?? 1;
     const message = spendMessageV2(program, clusterId, keys.vault, tag, ix.nonce, expiry, ix.action);
-    const signed = signVaultMessage(keys, message);
-    if (signed.falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
+    const scheme = await vaultScheme(keys.address);
+    const signed = signVaultMessage(keys, message, scheme);
+    if (scheme === "falcon" && signed.falcon.length !== FALCON_SIG) throw new Error("bad falcon signature");
+    if (scheme === "mldsa" && signed.falcon.length !== MLDSA_SIG_LEN) throw new Error("bad ML-DSA signature");
     datas.push(concatBytes(Uint8Array.of(tag), u64(ix.nonce), u64(expiry), signed.edSig, signed.falcon, ix.action));
   }
   const feePayer = b58decode(info.feePayer);
@@ -297,33 +303,53 @@ export async function compileSigned(
   return bytes;
 }
 
-export async function createVault(keys: VaultKeys): Promise<{ preview: Preview; signature: string }> {
+async function vaultScheme(address: string): Promise<"falcon" | "mldsa"> {
+  const info = await rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [address, { encoding: "base64" }]).catch(() => ({ value: null }));
+  const raw = info.value?.data?.[0] ? base64ToBytes(info.value.data[0]) : null;
+  return schemeOfVault(raw);
+}
+
+export async function createVault(keys: VaultKeys, scheme: "falcon" | "mldsa" = "falcon", flag = false): Promise<{ preview: Preview; signature: string }> {
+  if (scheme === "mldsa") {
+    const net = getCluster();
+    if (net === "mainnet-beta") throw new Error("Extra-strong signatures are only available on the test network.");
+    if (!mldsaHybridCreateAllowed(flag, net)) {
+      throw new Error("Turn on extra-strong signatures in settings, and switch to the test network, to create this vault.");
+    }
+  }
   const program = b58decode(SOLANA_PROGRAM_ID);
-  const lamports = BigInt(VAULT_RENT);
-  const message = initMessage(program, keys.edPublic, keys.falconPublic, 0n, lamports);
+  const pq = scheme === "mldsa" ? keys.mldsaPublic : keys.falconPublic;
+  const lamports = BigInt(scheme === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT);
+  const message = initMessage(program, keys.edPublic, pq, 0n, lamports);
   const edSig = signEd25519(message, keys.edSecret);
-  const data = concatBytes(Uint8Array.of(0), keys.edPublic, keys.falconPublic, u64(0n), u64(lamports), edSig);
+  const data = concatBytes(Uint8Array.of(scheme === "mldsa" ? 7 : 0), keys.edPublic, pq, u64(0n), u64(lamports), edSig);
   const info = await relayerInfo();
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
   const feePayer = b58decode(info.feePayer);
   const system = b58decode(SYSTEM_PROGRAM);
+  const instructions = [{ program, accounts: [feePayer, keys.vault, system], data }];
+  if (scheme === "mldsa") {
+    for (let i = 0; i < 3; i++) {
+      instructions.push({ program, accounts: [keys.vault], data: Uint8Array.of(8) });
+    }
+  }
   const bytes = compileV1({
     signers: [feePayer],
     writableUnsigned: [keys.vault],
     readonlyUnsigned: [system, program],
     blockhash: b58decode(blockhash.value.blockhash),
-    instructions: [{ program, accounts: [feePayer, keys.vault, system], data }],
+    instructions,
     computeUnitLimit: V1_COMPUTE_UNITS,
-    loadedAccountsDataSizeLimit: V1_LOADED_DATA,
+    loadedAccountsDataSizeLimit: scheme === "mldsa" ? 2 * 1024 * 1024 : V1_LOADED_DATA,
   });
   const signature = await relay(bytes, buildHolderProof(keys));
   return {
     preview: {
       lines: [
         { label: "Action", value: "Create the hybrid vault" },
-        { label: "Scheme", value: "Falcon-512" },
+        { label: "Scheme", value: scheme === "mldsa" ? "ML-DSA-44" : "Falcon-512" },
         { label: "Rent", value: `${Number(lamports) / 1e9} SOL, paid by the relayer` },
-        { label: "Signatures", value: "Ed25519 now. Falcon is required on the first spend." },
+        { label: "Signatures", value: scheme === "mldsa" ? "Ed25519 now. The extra-strong key is required on the first spend." : "Ed25519 now. Falcon is required on the first spend." },
       ],
       signatures: ["Ed25519"],
       feePayer: "Relayer submits this and covers the rent",

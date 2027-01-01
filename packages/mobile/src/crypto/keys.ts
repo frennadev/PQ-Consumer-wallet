@@ -4,6 +4,7 @@ import { mnemonicToSeedSync } from "@scure/bip39";
 import { padFalconSignature, signEd25519, solanaEd25519 } from "../../../kit/src/solana";
 import { PROFILE, isValidMnemonic, newMnemonic, normalizeMnemonic } from "../../../kit/src/keys";
 import { findVaultPda, b58encode } from "../../../extension/src/shared/solana-vault";
+import { mldsaFromSeed, mldsaSign, MLDSA_SIG } from "../../../extension/src/shared/mldsa";
 import { falconKeygen, falconSign, falconVerify } from "./falcon";
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
@@ -25,6 +26,8 @@ export interface VaultKeys {
   signPublic: Uint8Array;
   falconSecret: Uint8Array;
   falconPublic: Uint8Array;
+  mldsaSecret: Uint8Array;
+  mldsaPublic: Uint8Array;
   vault: Uint8Array;
   address: string;
   identityIndex: number;
@@ -43,6 +46,7 @@ export function vaultKeysFromSeed(seed: Uint8Array, index = 0, signingIndex = in
   const identity = solanaEd25519(seed, index);
   const signing = signingIndex === index ? identity : solanaEd25519(seed, signingIndex);
   const falcon = falconFor(seed, signingIndex);
+  const mldsa = mldsaFromSeed(seed, signingIndex);
   const pda = findVaultPda(identity.publicKey);
   return {
     edSecret: identity.secretKey,
@@ -51,6 +55,8 @@ export function vaultKeysFromSeed(seed: Uint8Array, index = 0, signingIndex = in
     signPublic: signing.publicKey,
     falconSecret: falcon.secretKey,
     falconPublic: falcon.publicKey,
+    mldsaSecret: mldsa.secretKey,
+    mldsaPublic: mldsa.publicKey,
     vault: pda.address,
     address: b58encode(pda.address),
     identityIndex: index,
@@ -62,10 +68,16 @@ export function wipeKeys(keys: VaultKeys) {
   keys.edSecret.fill(0);
   if (keys.signSecret !== keys.edSecret) keys.signSecret.fill(0);
   keys.falconSecret.fill(0);
+  keys.mldsaSecret.fill(0);
 }
 
-export function signVaultMessage(keys: VaultKeys, message: Uint8Array): { edSig: Uint8Array; falcon: Uint8Array } {
+export function signVaultMessage(keys: VaultKeys, message: Uint8Array, scheme: "falcon" | "mldsa" = "falcon"): { edSig: Uint8Array; falcon: Uint8Array } {
   const edSig = signEd25519(message, keys.signSecret);
+  if (scheme === "mldsa") {
+    const sig = mldsaSign(message, keys.mldsaSecret);
+    if (sig.length !== MLDSA_SIG) throw new Error("bad ML-DSA signature");
+    return { edSig, falcon: sig };
+  }
   const raw = falconSign(message, keys.falconSecret);
   if (!falconVerify(raw, message, keys.falconPublic)) throw new Error("Falcon signature failed verification");
   return { edSig, falcon: padFalconSignature(raw) };

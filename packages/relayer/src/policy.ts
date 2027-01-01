@@ -9,8 +9,8 @@ import { inspectProtect, isProtectTransaction, type AccountDataLoader } from "./
 export const VAULT_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 export const VAULT_LEN = 3300;
 /** ML-DSA-44 vault. Falcon vaults stay 3300 bytes. */
-export const VAULT_LEN_MLDSA = 4164;
-const MLDSA_RENT = (128 + VAULT_LEN_MLDSA) * 6960;
+export const VAULT_LEN_MLDSA = 24712;
+export const MLDSA_RENT = (128 + VAULT_LEN_MLDSA) * 6960;
 /** Falcon verify plus a swap CPI. Above this, the relayer will not sign. */
 export const MAX_COMPUTE_UNITS = 1_400_000;
 /** price * units / 1_000_000, in lamports. An abuse cap, not a charge. On v1 this is the total priority fee. Honest swaps use 1,400. */
@@ -27,8 +27,19 @@ export const VAULT_RENT = (128 + VAULT_LEN) * 6960;
 export const PURSE_RENT = (128 + 0) * 6960;
 /** Tiny room if the cluster rent moves by a few thousand lamports. Not a fee, and not enough to withdraw. */
 export const INIT_LAMPORT_CUSHION = 100_000;
-/** Falcon vault rent plus the cushion. ML-DSA creates stay refused. */
-export const MAX_INIT_LAMPORTS = VAULT_RENT + INIT_LAMPORT_CUSHION;
+/**
+ * Absolute create ceiling: the larger vault rent plus the cushion.
+ * Falcon creates still cap at Falcon rent. ML-DSA creates use MLDSA rent,
+ * and only when this relayer's cluster is Devnet or a local test chain.
+ * A mainnet relayer still refuses tag 7.
+ */
+export const MAX_FALCON_INIT_LAMPORTS = VAULT_RENT + INIT_LAMPORT_CUSHION;
+export const MAX_INIT_LAMPORTS = MLDSA_RENT + INIT_LAMPORT_CUSHION;
+/** Clusters that may sponsor an ML-DSA vault create. Mainnet stays refused. */
+export function mldsaInitAllowed(cluster: string | undefined): boolean {
+  const name = (cluster ?? "mainnet-beta").trim().toLowerCase();
+  return name === "devnet" || name === "localnet" || name === "localhost" || name === "testnet";
+}
 const COMPUTE = ComputeBudgetProgram.programId.toBase58();
 
 export class RelayRefuse extends Error {}
@@ -205,10 +216,11 @@ export async function inspect(
   accountOwner?: AccountOwnerLoader,
   accountData?: AccountDataLoader,
   lamportsOf?: LamportsLoader,
+  cluster = "mainnet-beta",
 ): Promise<Inspected> {
-  if (bytes[0] === 0x81) return inspectV1(bytes, feePayer, programId, tokenAccounts, accountOwner, accountData, lamportsOf);
+  if (bytes[0] === 0x81) return inspectV1(bytes, feePayer, programId, tokenAccounts, accountOwner, accountData, lamportsOf, cluster);
   const ixs = await instructionsOf(bytes, feePayer, loadTable);
-  return applyInstructions(ixs, feePayer, programId, tokenAccounts, false, lamportsOf);
+  return applyInstructions(ixs, feePayer, programId, tokenAccounts, false, lamportsOf, cluster);
 }
 
 const JUPITER_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
@@ -251,6 +263,7 @@ async function inspectV1(
   accountOwner?: AccountOwnerLoader,
   accountData?: AccountDataLoader,
   lamportsOf?: LamportsLoader,
+  cluster = "mainnet-beta",
 ): Promise<Inspected> {
   const parsed = parseV1(bytes);
   if (parsed.numRequiredSignatures !== 1 && parsed.numRequiredSignatures !== 2) {
@@ -281,7 +294,7 @@ async function inspectV1(
     if (isSignerSweep(parsed)) return inspectSweep(parsed, feePayer, programId, accountOwner);
     return Promise.resolve(inspectSplitSwap(parsed, feePayer, programId));
   }
-  const seen = await applyInstructions(parsed.instructions, feePayer, programId, tokenAccounts, true, lamportsOf);
+  const seen = await applyInstructions(parsed.instructions, feePayer, programId, tokenAccounts, true, lamportsOf, cluster);
   seen.sponsorLamports += parsed.priorityFeeLamports == null ? 0 : Number(parsed.priorityFeeLamports);
   return seen;
 }
@@ -541,6 +554,7 @@ async function applyInstructions(
   tokenAccounts: TokenAccountLoader | undefined,
   v1: boolean,
   lamportsOf?: LamportsLoader,
+  cluster = "mainnet-beta",
 ): Promise<Inspected> {
   if (!ixs.length) throw new RelayRefuse("empty transaction");
   const out: Inspected = { vaults: [], inits: [], initLamports: 0, sponsorLamports: 0 };
@@ -574,14 +588,17 @@ async function applyInstructions(
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
     refuseFeePayerSpend(ix, feePayer, programId);
     const tag = ix.data[0];
-    if (tag === 7) throw new RelayRefuse("ML-DSA vaults are not available");
-    if (tag === 0) {
-      const lamportAt = 938;
-      const minLen = 946;
+    if (tag === 7 && !mldsaInitAllowed(cluster)) throw new RelayRefuse("ML-DSA vaults are not available");
+    if (tag === 0 || tag === 7) {
+      const mldsa = tag === 7;
+      const lamportAt = mldsa ? 1353 : 938;
+      const minLen = mldsa ? 1361 : 946;
+      const rent = mldsa ? MLDSA_RENT : VAULT_RENT;
+      const cap = mldsa ? MAX_INIT_LAMPORTS : MAX_FALCON_INIT_LAMPORTS;
       if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
       if (!ix.keys[0]?.equals(feePayer)) throw new RelayRefuse("the vault create must be paid by the fee payer");
       const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(lamportAt, true));
-      if (lamports < VAULT_RENT || lamports > MAX_INIT_LAMPORTS) throw new RelayRefuse("init asks for more than vault rent");
+      if (lamports < rent || lamports > cap) throw new RelayRefuse("init asks for more than vault rent");
       requireVaultCreate(ix, programId);
       out.initLamports += lamports;
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
@@ -596,6 +613,10 @@ async function applyInstructions(
           if (!ix.keys.some((key) => key.equals(row.address))) throw new RelayRefuse("a token account is still open");
         }
       }
+      out.vaults.push(ix.keys[0].toBase58());
+    } else if (tag === 8) {
+      // Grow + prepare an ML-DSA vault. Anyone may submit; no fee-payer authority.
+      if (!ix.keys.length || ix.data.length !== 1) throw new RelayRefuse("bad vault expand");
       out.vaults.push(ix.keys[0].toBase58());
     } else if (tag === 1 || tag === 2 || tag === 3 || tag === 4 || tag === 5) {
       if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
@@ -628,7 +649,7 @@ function refuseFeePayerSpend(ix: Ix, feePayer: PublicKey, programId: PublicKey) 
   const tag = ix.data[0];
   for (let i = 0; i < ix.keys.length; i++) {
     if (!ix.keys[i]?.equals(feePayer)) continue;
-    const createPayer = tag === 0 && i === 0;
+    const createPayer = (tag === 0 || tag === 7) && i === 0;
     const closeRefund = tag === 6 && i === 1;
     if (createPayer || closeRefund) continue;
     if (ix.signer[i] || ix.writable[i]) throw new RelayRefuse("the transaction would spend the relayer's SOL");

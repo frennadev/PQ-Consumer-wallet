@@ -1,0 +1,28 @@
+[package]
+name = "aether-mldsa44-verifier"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "ML-DSA-44 (FIPS 204) prepared-key verifier for Aetherbase vaults. Unaudited."
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+pinocchio = { version = "0.11.0", features = ["cpi"] }
+solana-ml-dsa = { git = "https://github.com/blueshift-gg/solana-ml-dsa", tag = "v0.2.0" }
+
+[dev-dependencies]
+mollusk-svm = "0.18.1"
+solana-svm = "=4.4.0"
+solana-program-runtime = "=4.4.0"
+solana-message = "=5.1.0"
+solana-account = "5"
+solana-program-error = "3"
+solana-instruction = "4"
+solana-pubkey = "4"
+serde_json = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

@@ -60,6 +60,15 @@ export function solanaClusterOf(value: unknown): SolanaCluster {
   return DEFAULT_SOLANA_CLUSTER;
 }
 
+/**
+ * Extra-strong hybrid vaults can be created only when the setting is on and
+ * the wallet is on Devnet. Mainnet, Edgenet, and Vector stay on Falcon-512.
+ * A local validator uses the Devnet cluster setting.
+ */
+export function mldsaHybridCreateAllowed(flag: unknown, cluster: unknown): boolean {
+  return flag === true && solanaClusterOf(cluster) === "devnet";
+}
+
 /** Homepage USD includes Solana mainnet only. Devnet, Edgenet, and Vector stay out. */
 export function clusterEntersMainnetUsd(cluster: SolanaCluster): boolean {
   return cluster === "mainnet-beta";

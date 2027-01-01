@@ -3,7 +3,7 @@ import {
   AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction,
   TransactionInstruction, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
-import { inspect, MAX_COMPUTE_UNITS, MAX_INIT_LAMPORTS, MAX_LOADED_ACCOUNTS_DATA, PURSE_RENT, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
+import { inspect, MAX_COMPUTE_UNITS, MAX_FALCON_INIT_LAMPORTS, MAX_INIT_LAMPORTS, MAX_LOADED_ACCOUNTS_DATA, MLDSA_RENT, PURSE_RENT, RelayRefuse, VAULT_PROGRAM_ID, VAULT_RENT } from "../src/policy.js";
 import { RateLimits } from "../src/limits.js";
 import { createServer } from "../src/server.js";
 import { parseV1, signV1Untouched } from "../src/v1.js";
@@ -483,6 +483,32 @@ function signedVaultInit(lamports = VAULT_RENT): { data: Uint8Array; vault: Publ
   return { data, vault, ed };
 }
 
+/** An ML-DSA create the program would accept: 1312-byte key, tag 7, signed init message. */
+function signedMldsaInit(lamports = MLDSA_RENT): { data: Uint8Array; vault: PublicKey; ed: Uint8Array } {
+  const secret = new Uint8Array(32).fill(5);
+  const ed = ed25519.getPublicKey(secret);
+  const wire = new Uint8Array(1312);
+  const delay = u64(0n);
+  const rent = u64(BigInt(lamports));
+  const digest = createHash("sha256");
+  digest.update(program.toBytes());
+  digest.update(ed);
+  digest.update(wire);
+  digest.update(delay);
+  digest.update(rent);
+  const message = Buffer.concat([Buffer.from("aetherbase-vault-init-v1"), digest.digest()]);
+  const sig = ed25519.sign(message, secret);
+  const data = new Uint8Array(1425);
+  data[0] = 7;
+  data.set(ed, 1);
+  data.set(wire, 33);
+  data.set(delay, 1345);
+  data.set(rent, 1353);
+  data.set(sig, 1361);
+  const [vault] = PublicKey.findProgramAddressSync([Buffer.from("vault"), ed], program);
+  return { data, vault, ed };
+}
+
 function v1Init(payer: Keypair, vault: PublicKey, extra?: { computeUnitLimit?: number; loadedAccountsDataSizeLimit?: number; priorityFeeLamports?: number; program?: Uint8Array; data?: Uint8Array }) {
   const data = new Uint8Array(1010);
   data[0] = 0;
@@ -821,6 +847,28 @@ describe("v1 transactions", () => {
       }),
     );
     await expect(inspect(bytesOf(elsewhere, payer), payer.publicKey)).rejects.toThrow(/only the vault program/);
+  });
+
+  it("refuses an ML-DSA create on mainnet and sponsors one on Devnet", async () => {
+    const created = signedMldsaInit();
+    const raw = compileV1({
+      signers: [payer.publicKey.toBytes()],
+      writableUnsigned: [created.vault.toBytes()],
+      readonlyUnsigned: [SystemProgram.programId.toBytes(), program.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [{
+        program: program.toBytes(),
+        accounts: [payer.publicKey.toBytes(), created.vault.toBytes(), SystemProgram.programId.toBytes()],
+        data: created.data,
+      }],
+      computeUnitLimit: 200_000,
+      loadedAccountsDataSizeLimit: 512 * 1024,
+    });
+    await expect(inspect(raw, payer.publicKey)).rejects.toThrow(/not available/);
+    const seen = await inspect(raw, payer.publicKey, program, undefined, undefined, undefined, undefined, undefined, "devnet");
+    expect(seen.initLamports).toBe(MLDSA_RENT);
+    expect(seen.vaults).toEqual([created.vault.toBase58()]);
+    expect(MAX_INIT_LAMPORTS).toBeGreaterThan(MAX_FALCON_INIT_LAMPORTS);
   });
 });
 

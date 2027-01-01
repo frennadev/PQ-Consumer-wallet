@@ -167,10 +167,10 @@ Version 0.3.0 changes the vault program and the relayer. Existing Falcon vaults 
 
 What changed on chain:
 
-- Tag 7 is refused. An ML-DSA-44 verify was measured at 3,061,188 compute units, above the 1,400,000 limit, so the program will not create a vault that cannot be spent. The wallet offers Falcon-512 only.
-- Falcon init (tag 0) is unchanged. Falcon account layout, the PDA, and the upgrade authority are unchanged. Do not pass `--final`.
+- ML-DSA-44 hybrid vaults (scheme byte 2) are available again via prepared-key verify (`solana-ml-dsa` 0.2.0). Tag 7 creates a compact account; tag 8 grows it (+10,240 bytes per call) and writes the 20,544-byte prepared key. A Mollusk SOL move measured about **293,802 CU** (prepared verify alone about **258,629 CU**), under the 400k target and the 1,400,000 limit. The old in-program compact verify that measured 3,061,188 CU is gone.
+- Falcon init (tag 0) is unchanged. Falcon account layout (3300 bytes), the PDA, and the upgrade authority are unchanged. Do not pass `--final`.
 - Falcon spends signed with `aetherbase-vault-v1` still verify, including an expiry of 0. An extension built before this change can still send SOL and SPL tokens after the upgrade.
-- The SBF build of this program is 159,864 bytes. Extend the program data account by 7,960 bytes before upgrading. If you rebuild, measure again: extra bytes are the new ELF length minus 151,904.
+- Rebuild and measure the ELF before upgrading. This tree also ships `solana/mldsa44-verifier` (`9VaKDmdDbTSQNwEPhEUoP5X1RE6q1GHx7K1TDUvQZqw8`), a standalone prepared-key verifier for measurement and a future CPI path. The vault verifies in-process with the same crate today.
 
 ### Spend message v2
 
@@ -218,7 +218,7 @@ ADDITIONAL_BYTES=$(($(wc -c < target/deploy/aether_vault.so) - 151904))
 solana program extend FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK "$ADDITIONAL_BYTES" --url "$SOLANA_RPC_URL"
 ```
 
-Then deploy with the same command as the first deploy, still without `--final`. Redeploy the relayer after that. It must accept v2 spends, the CPI account hash, token sends that open an associated token account, closing an empty vault token account, import sweeps, `getSignaturesForAddress`, `getTransaction`, `getSlot`, `getGenesisHash`, and `PAYMASTER_API_KEY` if sponsored Starknet deploys should work. It refuses tag 7. Leave the key out of git. Set `RELAY_INIT_LAMPORTS_PER_HOUR` if 1 SOL of new-vault rent per hour is the wrong cap.
+Then deploy with the same command as the first deploy, still without `--final`. Redeploy the relayer after that. It must accept v2 spends, the CPI account hash, token sends that open an associated token account, closing an empty vault token account, import sweeps, `getSignaturesForAddress`, `getTransaction`, `getSlot`, `getGenesisHash`, and `PAYMASTER_API_KEY` if sponsored Starknet deploys should work. On Devnet/local it may sponsor tag 7 + tag 8 ML-DSA creates; a mainnet relayer still refuses tag 7. Leave the fee-payer key out of git. Set `RELAY_INIT_LAMPORTS_PER_HOUR` if 1 SOL of new-vault rent per hour is the wrong cap.
 
 ### Before the live checklist
 
@@ -233,7 +233,11 @@ Then deploy with the same command as the first deploy, still without `--final`. 
 
 Do not run those replays against mainnet. Sends from this extension use v2, so they fail on the program that is live today. An older extension can still send SOL after the upgrade.
 
-`mldsa_vault_spends_on_local_svm` checks that tag 7 is refused. A full verify was measured at 3,061,188 CU before that gate, which is above 1,400,000, so the program does not create ML-DSA vaults.
+`mldsa_vault_spends_on_local_svm` creates an ML-DSA vault (tag 7 + tag 8 expand/prepare), spends SOL under 400k CU, measures prepared verify CU, and rejects an invalid signature. Wycheproof and NIST ACVP vectors run in `mldsa_vectors`.
+
+### ML-DSA account layout (no mainnet migration)
+
+No mainnet ML-DSA vaults exist (tag 7 was refused). New accounts are 24,712 bytes: the historical 4,164-byte compact fields, a ready flag, then a 20,544-byte prepared key at offset 4,168. Falcon vaults stay 3,300 bytes and cannot switch scheme in place. Rotation/recovery/stage remain Falcon-only for now.
 
 ## Relayer
 

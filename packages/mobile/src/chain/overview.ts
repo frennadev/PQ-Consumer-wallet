@@ -3,6 +3,7 @@ import {
   PURSE_RENT,
   VAULT_LEN,
   VAULT_RENT,
+  schemeOfVault,
   b58decode,
   b58encode,
   findPursePda,
@@ -23,6 +24,7 @@ export interface Overview {
   nonce: string;
   tokens: TokenRow[];
   error?: string;
+  scheme?: "falcon" | "mldsa";
 }
 
 const RENT_SYSVAR = "SysvarRent111111111111111111111111111111111";
@@ -89,6 +91,7 @@ export async function vaultOverview(address: string): Promise<Overview> {
       }
       base.sol = String(spendableVaultSol(vaultLamports, purseLamports, vaultRent, purseRent));
       if (raw.length >= VAULT_LEN) base.nonce = readNonce(raw).toString();
+      base.scheme = schemeOfVault(raw);
     }
     base.tokens = [solRow(base.sol), ...(await tokenBalances(address))];
     return base;

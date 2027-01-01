@@ -10,6 +10,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aether-mldsa44-verifier"
+version = "0.1.0"
+dependencies = [
+ "mollusk-svm",
+ "pinocchio",
+ "serde_json",
+ "solana-account",
+ "solana-instruction 4.0.0",
+ "solana-message",
+ "solana-ml-dsa",
+ "solana-program-error",
+ "solana-program-runtime",
+ "solana-pubkey 4.4.0",
+ "solana-svm",
+]
+
+[[package]]
 name = "aether-vault"
 version = "0.1.0"
 dependencies = [
@@ -19,11 +36,13 @@ dependencies = [
  "mollusk-svm-programs-token",
  "pinocchio",
  "pinocchio-system",
+ "serde_json",
  "solana-account",
  "solana-address 2.9.1",
  "solana-falcon512",
  "solana-instruction 4.0.0",
  "solana-message",
+ "solana-ml-dsa",
  "solana-nostd-sha256",
  "solana-program-error",
  "solana-program-option",
@@ -1153,6 +1172,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
 name = "jiff"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1904,6 +1929,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_json"
+version = "1.0.158"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
 name = "serdect"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2503,6 +2541,14 @@ dependencies = [
  "solana-sanitize",
  "solana-sdk-ids",
  "solana-transaction-error",
+]
+
+[[package]]
+name = "solana-ml-dsa"
+version = "0.2.0"
+source = "git+https://github.com/blueshift-gg/solana-ml-dsa?tag=v0.2.0#ffbadd4c42d4f22def26374c0854a7f72a514dc1"
+dependencies = [
+ "solana-shake",
 ]
 
 [[package]]
@@ -3606,3 +3652,9 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
