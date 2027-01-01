@@ -15,6 +15,7 @@
     "typecheck": "tsc -p packages/kit && tsc -p packages/extension --noEmit && npm run typecheck -w packages/mobile",
     "test:contracts": "cd contracts && scarb build && snforge test",
     "test:independent": "tools/independent-deriver/build.sh && python3 -I tools/independent-deriver/derive.py && node tools/independent-deriver/random-diff.mjs 60",
+    "test:lean": "scripts/build-lean.sh",
     "verify:hybrid": "npx -y tsx scripts/verify-hybrid.mts",
     "build:falcon-wasm": "packages/kit/wasm/build.sh"
   },

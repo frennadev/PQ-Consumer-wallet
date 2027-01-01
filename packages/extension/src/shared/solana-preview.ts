@@ -5,7 +5,7 @@ import { ATA_PROGRAM, COMPUTE_BUDGET_PROGRAM, SOLANA_CLUSTERS, SYSTEM_PROGRAM, T
 import { formatToken } from "./solana-ux.js";
 import { b58decode, b58encode, findPursePda } from "./solana-vault.js";
 import { parseDappTransaction, type ParsedAccount, type ParsedIx, type ParsedTx } from "./solana-dapp.js";
-import { decodeParsedTx, type DecodedInstruction } from "./solana-decode.js";
+import { decodeIntegrityWarnings, decodeParsedTx, type DecodedInstruction } from "./solana-decode.js";
 import { expiryWarning, inspectExpiryBatch, type TxExpiry } from "./solana-expiry.js";
 
 const LAMPORTS_PER_SIGNATURE = 5_000n;
@@ -39,8 +39,18 @@ export interface PreviewAccount {
 
 export interface PreviewWarning {
   level: "danger" | "warn";
-  code: "delegate-approval" | "authority-transfer" | "close-account" | "high-outflow" | "simulation-revert" | "simulation-unavailable" | "non-expiring";
-  /** Authority transfer, delegate approval, or a simulated revert. */
+  code:
+    | "delegate-approval"
+    | "authority-transfer"
+    | "close-account"
+    | "high-outflow"
+    | "simulation-revert"
+    | "simulation-unavailable"
+    | "non-expiring"
+    | "unknown-instruction"
+    | "partial-decode"
+    | "trailing-bytes";
+  /** Authority transfer, delegate approval, incomplete decode, or a simulated revert. */
   highSeverity: boolean;
   text: string;
 }
@@ -551,10 +561,11 @@ export function previewTransactions(args: {
   const decoded = lifetimeTxs.flatMap(decodeParsedTx);
   const expiryWarn = expiryWarning(expiry);
   const staticWarnings = inspectInstructions(instructions, { accounts: accountMints(args.pre), mints, owner, purse });
+  const decodeWarnings = decodeIntegrityWarnings(decoded);
   const lifetimeWarnings = expiryWarn ? [expiryWarn] : [];
 
   if (!args.transactions.length) {
-    return finish("unavailable", [], 0n, false, false, [...staticWarnings, ...lifetimeWarnings, unavailableWarning()], false, expiry, decoded);
+    return finish("unavailable", [], 0n, false, false, [...staticWarnings, ...decodeWarnings, ...lifetimeWarnings, unavailableWarning()], false, expiry, decoded);
   }
 
   // The relayer pays for a vault wrap, so no network fee comes out of this wallet.
@@ -605,11 +616,11 @@ export function previewTransactions(args: {
 
   const revertWarnings = revertNotes.map((text): PreviewWarning => ({ level: "danger", code: "simulation-revert", highSeverity: true, text }));
   if (unavailable || incomplete) {
-    return finish("unavailable", [], fee, priority, false, [...staticWarnings, ...lifetimeWarnings, ...revertWarnings, unavailableWarning()], sponsored, expiry, decoded);
+    return finish("unavailable", [], fee, priority, false, [...staticWarnings, ...decodeWarnings, ...lifetimeWarnings, ...revertWarnings, unavailableWarning()], sponsored, expiry, decoded);
   }
 
   const changes = toChanges(totals, mints);
-  const warnings = [...staticWarnings, ...lifetimeWarnings, ...revertWarnings];
+  const warnings = [...staticWarnings, ...decodeWarnings, ...lifetimeWarnings, ...revertWarnings];
   const status = revertNotes.length ? "reverted" : "ok";
   if (status === "ok") {
     const balances: Record<string, bigint> = {};

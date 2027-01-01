@@ -22,7 +22,7 @@ import { Press, Rise, moves } from "../ui/motion";
 import { Sheet, SheetScroll, useBack } from "../ui/overlay";
 import { Pager } from "../ui/Pager";
 import { Button, Chip, Field, Notice, Row } from "../ui/primitives";
-import { SignPreviewCard } from "../ui/SignPreview";
+import { CareAck, SignPreviewCard } from "../ui/SignPreview";
 import { SiteMark } from "../ui/SiteMark";
 import { SlideToSign } from "../ui/SlideToSign";
 import { T } from "../ui/text";
@@ -86,6 +86,7 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
   const [tabSheet, setTabSheet] = useState(false);
   const [siteSheet, setSiteSheet] = useState(false);
   const [approval, setApproval] = useState<Approval | null>(null);
+  const [signAck, setSignAck] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [connected, setConnected] = useState(false);
@@ -250,6 +251,7 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
         if (!secret) throw new Error("Unlock the wallet first.");
         prepared = await prepareImportedDapp(secret, session.wallet.address, transactions);
       }
+      setSignAck(false);
       setApproval({
         kind: "tx",
         origin,
@@ -271,6 +273,10 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
 
   const approve = async () => {
     if (!approval) return;
+    if (approval.kind === "tx" && approval.preview?.needsAck && !signAck) {
+      setError("Confirm you have read the warning before approving.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -291,6 +297,7 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
         }
         await session.refresh();
       }
+      setSignAck(false);
       setApproval(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -301,6 +308,7 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
 
   const reject = () => {
     if (approval) reply(approval.tabId, approval.id, false, "Rejected");
+    setSignAck(false);
     setApproval(null);
     setError("");
   };
@@ -505,8 +513,18 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
           <View style={{ gap: 14 }}>
             <T v="display" center>Approve this?</T>
             {approval.blocked ? <Notice>{approval.blocked}</Notice> : <SheetScroll style={{ maxHeight: 330 }}><SignPreviewCard preview={approval.preview} loading={!approval.preview} /></SheetScroll>}
+            {approval.preview?.needsAck ? <CareAck checked={signAck} onChange={setSignAck} /> : null}
             <Notice>{error}</Notice>
-            {approval.blocked ? null : <SlideToSign label="Slide to approve" busyLabel="Signing" busy={busy} single={session.wallet?.kind === "imported"} onSign={() => void approve()} />}
+            {approval.blocked ? null : (
+              <SlideToSign
+                label="Slide to approve"
+                busyLabel="Signing"
+                busy={busy}
+                disabled={!!approval.preview?.needsAck && !signAck}
+                single={session.wallet?.kind === "imported"}
+                onSign={() => void approve()}
+              />
+            )}
             <Button kind="ghost" label={approval.blocked ? "Close" : COPY.reject} disabled={busy} onPress={reject} />
           </View>
         ) : null}

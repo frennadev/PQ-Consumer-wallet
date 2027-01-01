@@ -42,12 +42,26 @@ function transfer(lamports: bigint): Uint8Array {
 }
 
 const meta = (pubkey: Uint8Array, isWritable = true, isSigner = false) => ({ pubkey, isWritable, isSigner });
+/** Falcon execute header (747) plus a vault SOL-transfer action (41). Length matches the on-chain layout. */
+function vaultExecuteData(destKey: Uint8Array, lamports = 1_000_000n, nonce = 0): Uint8Array {
+  const header = new Uint8Array(747);
+  header[0] = 1;
+  new DataView(header.buffer).setBigUint64(1, BigInt(nonce), true);
+  const action = new Uint8Array(41);
+  action[0] = 0;
+  action.set(destKey, 1);
+  new DataView(action.buffer).setBigUint64(33, lamports, true);
+  const data = new Uint8Array(header.length + action.length);
+  data.set(header);
+  data.set(action, header.length);
+  return data;
+}
 function wrap(extra: Uint8Array[] = [], opts: { seed?: boolean; lookup?: Uint8Array[]; nonce?: number } = {}): Uint8Array {
   return compileV0({
     payer: feePayer, blockhash,
     instructions: [
       ...(opts.seed ? [{ programId: system, keys: [meta(feePayer, true, true), meta(purse)], data: transfer(SEED) }] : []),
-      { programId: program, keys: [meta(vault), meta(purse), ...extra.map((key) => meta(key))], data: Uint8Array.of(1, opts.nonce ?? 0) },
+      { programId: program, keys: [meta(vault), meta(purse), ...extra.map((key) => meta(key))], data: vaultExecuteData(extra[0] ?? dest, 1_000_000n, opts.nonce ?? 0) },
     ],
     lookups: opts.lookup ? [{ key: table, addresses: opts.lookup }] : [],
   });
