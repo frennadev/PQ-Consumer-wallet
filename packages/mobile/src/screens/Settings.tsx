@@ -2,6 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import { armRecovery, closeVault, nextKeyIndex, recoveryStep, rotateVaultKeys, stageVaultKey } from "../chain/vault-admin";
+import { falconInviteFingerprint, listSharedProposals } from "../chain/shared-vault";
 import { NETWORKS, infoOf, listOut } from "../chain/networks";
 import { COPY } from "../copy";
 import { LOCK_CHOICES, minutesLabel } from "../lock";
@@ -144,6 +145,28 @@ function Rename({ onDone }: { onDone: () => void }) {
 
 const DELAYS = [{ slots: 150, label: "1 minute" }, { slots: 9_000, label: "1 hour" }, { slots: 216_000, label: "1 day" }];
 
+function SharedVaultNote() {
+  const session = useSession();
+  const [hash, setHash] = useState("");
+  const [open, setOpen] = useState(0);
+  return (
+    <>
+      <Button kind="secondary" label="Show my invite fingerprint" onPress={() => {
+        const keys = session.vaultKeys();
+        if (!keys) return;
+        void falconInviteFingerprint(keys).then(setHash);
+      }} />
+      {hash ? <T v="caption">{COPY.sharedVaultInviteHash}: {hash}</T> : null}
+      <Button kind="ghost" label="Refresh pending proposals" onPress={() => {
+        const keys = session.vaultKeys();
+        if (!keys) return;
+        void listSharedProposals(keys).then((s) => setOpen(s.proposals.length));
+      }} />
+      {open > 0 ? <T v="body">{open} open proposal{open === 1 ? "" : "s"}</T> : null}
+    </>
+  );
+}
+
 /** Two jobs, change keys and backup key. Each shows only the step that can be done now. */
 function VaultKeys() {
   const session = useSession();
@@ -194,6 +217,11 @@ function VaultKeys() {
           {pending?.role === "rotate"
             ? <Button label="Switch to the new key" busy={busy === "rotate"} disabled={off("rotate")} onPress={() => void run("rotate", "Keys changed", async (keys) => { const done = await rotateVaultKeys(keys, pending); await session.updateVaultRecord({ signingIndex: done.signingIndex, pending: undefined }); })} />
             : <Button label="Prepare a new key" busy={busy === "stage-rotate"} disabled={off("stage-rotate")} onPress={() => void stage("rotate")} />}
+        </View>
+        <View style={{ ...boxed, padding: 20, gap: 14 }}>
+          <T v="headline">{COPY.sharedVaultTitle}</T>
+          <T v="body">{COPY.sharedVaultLede}</T>
+          <SharedVaultNote />
         </View>
         <View style={{ ...boxed, padding: 20, gap: 14 }}>
           <T v="headline">Backup key</T>
