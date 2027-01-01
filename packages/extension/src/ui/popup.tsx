@@ -1361,21 +1361,21 @@ function SolanaVaultKeys({ accountId, index, onRefresh }: { accountId: string; i
               <>
                 <label class="label" for="shared-threshold">Approvals needed</label>
                 <input id="shared-threshold" class="field" inputMode="numeric" value={sharedThreshold} onInput={(e) => setSharedThreshold((e.target as HTMLInputElement).value)} />
-                <label class="label" for="invite-ed">Member Ed25519 address</label>
-                <input id="invite-ed" class="field" value={inviteEd} onInput={(e) => setInviteEd((e.target as HTMLInputElement).value)} placeholder="Base58 public key" />
-                <label class="label" for="invite-hash">Member Falcon fingerprint (hex)</label>
-                <input id="invite-hash" class="field" value={inviteHash} onInput={(e) => setInviteHash((e.target as HTMLInputElement).value)} placeholder="64 hex chars" />
-                <Btn kind="ghost" onClick={() => rpc<string>("solanaFalconInviteHash", { index }).then(setInviteHash).catch((e) => setErr(errMsg(e)))}>Copy this device&apos;s fingerprint</Btn>
+                <label class="label" for="invite-ed">Member everyday key</label>
+                <input id="invite-ed" class="field" value={inviteEd} onInput={(e) => setInviteEd((e.target as HTMLInputElement).value)} placeholder="Their Solana address" />
+                <label class="label" for="invite-hash">Member quantum-key fingerprint</label>
+                <input id="invite-hash" class="field" value={inviteHash} onInput={(e) => setInviteHash((e.target as HTMLInputElement).value)} placeholder="64 hex characters" />
+                <Btn kind="ghost" onClick={() => rpc<string>("solanaFalconInviteHash", { index }).then(setInviteHash).catch((e) => setErr(errMsg(e)))}>Use this device&apos;s fingerprint</Btn>
                 <Btn onClick={() => {
                   const preview = rpc<SolanaPreview>("solanaEnableShared", { accountId, index, threshold: Number(sharedThreshold) || 2, invites: inviteEd.trim() ? [{ ed: inviteEd.trim(), falconHash: inviteHash.trim() }] : [] });
-                  preview.then((p) => setJob({ preview: p, label: "Sign with Ed25519 + Falcon" })).catch((e) => setErr(errMsg(e)));
-                }}>Enable shared vault</Btn>
+                  preview.then((p) => setJob({ preview: p, label: "Sign with both keys" })).catch((e) => setErr(errMsg(e)));
+                }}>Turn on shared vault</Btn>
               </>
             )}
             {(shared?.proposals ?? []).map((p) => (
               <div class="set-note" key={p.id}>
                 {p.lines.map((line) => <div key={line.label} class="small"><strong>{line.label}:</strong> {line.value}</div>)}
-                <Btn kind="ghost" onClick={() => rpc<SolanaPreview>("solanaPrepareShared", { accountId, index, step: { kind: "approve", proposalId: p.id } }).then((preview) => setJob({ preview, label: "Approve proposal" })).catch((e) => setErr(errMsg(e)))}>Approve</Btn>
+                <Btn kind="ghost" onClick={() => rpc<SolanaPreview>("solanaPrepareShared", { accountId, index, step: { kind: "approve", proposalId: p.id } }).then((preview) => setJob({ preview, label: "Approve this move" })).catch((e) => setErr(errMsg(e)))}>Approve</Btn>
               </div>
             ))}
             <Err msg={err} />

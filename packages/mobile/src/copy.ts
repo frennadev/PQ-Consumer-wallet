@@ -35,7 +35,7 @@ export const COPY = {
   settings: "Settings",
   sharedVaultTitle: "Shared vault",
   sharedVaultLede: "Several members approve each spend. The vault address stays the same.",
-  sharedVaultInviteHash: "Falcon fingerprint for an invite (hex)",
+  sharedVaultInviteHash: "Quantum-key fingerprint for an invite",
   market: "Market",
   marketSearch: "Search Solana tokens by name, ticker, or address",
   marketEmpty: "No coins match that search.",
