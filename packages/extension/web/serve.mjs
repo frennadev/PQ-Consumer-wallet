@@ -28,7 +28,13 @@ const ctx = await esbuild.context({
   define: {
     "process.env.NODE_ENV": '"development"',
     __PQ_VOYAGER_API_KEY__: JSON.stringify(process.env.PQ_VOYAGER_API_KEY ?? ""),
+    __PQ_DEFAULT_RPC_URLS__: JSON.stringify(JSON.stringify([
+      "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
+      "https://starknet-sepolia.drpc.org",
+      "https://starknet-sepolia-rpc.publicnode.com",
+    ])),
     __PQ_SOLANA_RPC__: JSON.stringify(process.env.PQ_SOLANA_RPC ?? ""),
+    __PQ_STARKNET_RPC__: JSON.stringify(process.env.PQ_STARKNET_RPC ?? ""),
     __PQ_RELAYER_URL__: JSON.stringify(process.env.PQ_RELAYER_URL ?? ""),
     __AETHER_SWAP_FEE_WALLET__: JSON.stringify(process.env.AETHER_SWAP_FEE_WALLET ?? ""),
     __PQ_LAYERSWAP_API_KEY__: JSON.stringify(process.env.PQ_LAYERSWAP_API_KEY ?? ""),

@@ -8,6 +8,17 @@ import { signV1Untouched } from "./v1.js";
 import { createExposureCache, readExposure, rpcSources, type ExposureReport } from "./exposure.js";
 import type { HolderProof, HolderService } from "./holder.js";
 import { readRelayAuth, requireRelayAuth } from "./auth.js";
+import {
+  forwardStarknetRpc,
+  normalizeStarknetCall,
+  readStarknetBalances,
+  sanitizeStarknetBody,
+  STARKNET_RPC_BATCH_LIMIT,
+  STARKNET_RPC_BODY_LIMIT,
+  starknetQuery,
+  starknetRpcError,
+} from "./starknet.js";
+export { STARKNET_RPC_METHODS } from "./starknet.js";
 
 export interface RelayerOptions {
   cluster: string;
@@ -15,10 +26,14 @@ export interface RelayerOptions {
   /** Null until RELAYER_FEE_PAYER and SOLANA_RPC_URL are both set. Health still returns 200. */
   feePayer: Keypair | null;
   rpcUrl: string | null;
+  /** Alchemy (or other) Starknet mainnet URL. Null until STARKNET_RPC_URL is set. */
+  starknetRpcUrl?: string | null;
   limits: RateLimits;
   send?: (bytes: Uint8Array) => Promise<string>;
   /** Test double for POST /v1/rpc. Production forwards to rpcUrl and never returns that URL. */
   rpcForward?: (body: string) => Promise<string>;
+  /** Test double for POST /starknet/rpc. Production forwards to starknetRpcUrl and never returns that URL. */
+  starknetRpcForward?: (body: string) => Promise<string>;
   /**
    * Test double for GET /exposure/:address. Production reads through rpcUrl,
    * never returns that URL, and does not sign or spend the fee payer.
@@ -96,7 +111,7 @@ function corsHeaders(req: http.IncomingMessage): Record<string, string> | null {
   return {
     "access-control-allow-origin": origin,
     vary: "Origin",
-    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type",
     "access-control-max-age": "600",
   };
@@ -245,7 +260,13 @@ export function createServer(opts: RelayerOptions) {
     try {
       const url = req.url?.split("?")[0];
       if (req.method === "GET" && url === "/health") {
-        json(res, 200, { ok: true, cluster: opts.cluster, programId: opts.programId, configured: !!opts.feePayer && !!opts.rpcUrl });
+        json(res, 200, {
+          ok: true,
+          cluster: opts.cluster,
+          programId: opts.programId,
+          configured: !!opts.feePayer && !!opts.rpcUrl,
+          starknetRpc: !!(opts.starknetRpcUrl || opts.starknetRpcForward),
+        });
         return;
       }
       if (req.method === "GET" && url === "/v1/info") {
@@ -256,6 +277,74 @@ export function createServer(opts: RelayerOptions) {
           cluster: opts.cluster,
           paymaster: !!opts.paymaster?.apiKey,
         });
+        return;
+      }
+      if ((req.method === "POST" || req.method === "OPTIONS" || req.method === "GET") && (url === "/starknet/rpc" || url === "/starknet/balance")) {
+        const cors = corsHeaders(req);
+        const origin = originOf(req);
+        if ((origin && !originAllowed(origin)) || (!origin && opts.requireOrigin)) {
+          json(res, 403, url === "/starknet/balance" ? { error: "origin is not allowed" } : starknetRpcError("origin is not allowed", 403), cors ?? undefined);
+          return;
+        }
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, cors ?? { vary: "Origin" });
+          res.end();
+          return;
+        }
+        try {
+          if (!opts.starknetRpcUrl && !opts.starknetRpcForward) {
+            // Plain message: do not echo the env name, upstream URL, or key.
+            json(res, 503, { error: "starknet rpc is not configured" }, cors ?? undefined);
+            return;
+          }
+          if (url === "/starknet/balance") {
+            if (req.method !== "GET") {
+              json(res, 405, { error: "method is not allowed" }, cors ?? undefined);
+              return;
+            }
+            opts.limits.hitIp(clientAddress(req), 2);
+            const address = starknetQuery(req).get("address");
+            const forward = opts.starknetRpcForward
+              ? async (body: string) => sanitizeStarknetBody(await opts.starknetRpcForward!(body), opts.starknetRpcUrl ?? null)
+              : (body: string) => forwardStarknetRpc(opts.starknetRpcUrl as string, body);
+            const balances = await readStarknetBalances(address ?? "", forward);
+            json(res, 200, balances, cors ?? undefined);
+            return;
+          }
+          if (req.method !== "POST") {
+            json(res, 405, starknetRpcError("method is not allowed", 405), cors ?? undefined);
+            return;
+          }
+          const text = await readBody(req, STARKNET_RPC_BODY_LIMIT, "request is too large");
+          const parsed = JSON.parse(text) as RpcCall | RpcCall[];
+          const batch = Array.isArray(parsed) ? parsed : [parsed];
+          if (batch.length < 1 || batch.length > STARKNET_RPC_BATCH_LIMIT) throw new RelayRefuse("bad request");
+          opts.limits.hitIp(clientAddress(req), batch.length);
+          const calls = batch.map((call, index) => normalizeStarknetCall(call, index));
+          const payload = JSON.stringify(Array.isArray(parsed) ? calls : calls[0]);
+          const upstream = opts.starknetRpcForward
+            ? sanitizeStarknetBody(await opts.starknetRpcForward(payload), opts.starknetRpcUrl ?? null)
+            : await forwardStarknetRpc(opts.starknetRpcUrl as string, payload);
+          const raw = Buffer.from(upstream);
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": raw.length,
+            ...(cors ?? {}),
+          });
+          res.end(raw);
+        } catch (e) {
+          const message = e instanceof RelayRefuse ? e.message : "rpc failed";
+          if (!(e instanceof RelayRefuse) && !(e instanceof SyntaxError)) console.error("starknet rpc failed");
+          const status = message === "too many requests" ? 429
+            : message === "starknet rpc is not configured" ? 503
+            : message === "could not read balances" ? 502
+            : 400;
+          if (url === "/starknet/balance") {
+            json(res, status, { error: e instanceof SyntaxError ? "bad request" : message }, cors ?? undefined);
+          } else {
+            json(res, status, starknetRpcError(e instanceof SyntaxError ? "bad request" : message, status), cors ?? undefined);
+          }
+        }
         return;
       }
       if ((req.method === "POST" || req.method === "OPTIONS") && url === "/v1/rpc") {

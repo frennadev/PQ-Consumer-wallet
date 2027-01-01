@@ -1,6 +1,6 @@
 # AetherBase privacy policy
 
-Last updated: December 18, 2026
+Last updated: January 1, 2027
 
 AetherBase is a non-custodial browser extension wallet for Solana and Starknet. There are no accounts
 with us, and your keys never reach us. We run one server, the relayer, which some features send
@@ -25,7 +25,12 @@ called.
   sends transactions through the relayer. These requests contain your Solana addresses and the
   transactions you sign, all of which are public on Solana anyway. The relayer passes them to a
   Solana RPC provider and pays the network fee on vault transactions. If it does not answer, your
-  activity is read from `solana-rpc.publicnode.com` instead.
+  activity is read from a public Solana RPC host instead.
+- **Starknet.** On Starknet mainnet the extension reads balances and activity and sends
+  transactions through the relayer (`/starknet/rpc`). These requests contain your Starknet
+  addresses and the transactions you sign, all of which are public on Starknet anyway. The
+  relayer passes them to a Starknet RPC provider. The provider URL and API key stay on the
+  server. You can add another Starknet RPC URL in Settings.
 - **$AETHER holder tiers.** Your swap fee, and how many Solana network fees the relayer pays for you
   each day, depend on how much $AETHER your wallet holds. To show the relayer which accounts are yours,
   each of your Solana addresses (up to 32: your vaults, the keys that control them, and an imported
@@ -47,13 +52,12 @@ password or keys. You can set a different relayer in the extension's settings.
 
 ## What else leaves your device, and to whom
 
-- **Starknet RPC providers.** To show balances and send transactions the extension sends
-  requests to Starknet RPC providers: by default Alchemy (`starknet-mainnet.g.alchemy.com`), `starknet-rpc.publicnode.com` and `api.zan.top`,
-  or the providers you set in Settings. These requests contain your account addresses, the
-  transactions you sign and their signatures (all of which are public on Starknet anyway), and
-  your IP address. The providers' own privacy policies apply to them. About once a minute, even
-  while the wallet is locked or closed, the extension also asks them about each of your accounts
-  (a safety check that warns you if an upgraded account ever needs its keys registered).
+- **Starknet RPC.** On mainnet, balances and transactions go through our relayer by default (see
+  above). If you add other Starknet RPC URLs in Settings, the extension also sends requests to
+  those hosts. These requests contain your account addresses, the transactions you sign and their
+  signatures (all of which are public on Starknet anyway), and your IP address. About once a
+  minute, even while the wallet is locked or closed, the extension also asks about each of your
+  accounts (a safety check that warns you if an upgraded account ever needs its keys registered).
 - **Token holdings.** To list the tokens an account holds, the wallet can ask Voyager
   (`public-api.voyager.online` on mainnet, `public-sepolia-api.voyager.online` on Sepolia) for that
   account's token balances. The request contains the account address and an API key, and Voyager

@@ -1,10 +1,14 @@
 // Guards for the four mainnet issues: move-to-vault errors, silent vault create,
-// Starknet RPC fallbacks, and sponsored-deploy copy.
+// Starknet RPC via the relayer only, and sponsored-deploy copy.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { friendlyError } from "../src/shared/errors.js";
-import { DEFAULT_SETTINGS, MAINNET_RPC_FALLBACK, PREV_MAINNET_DEFAULTS } from "../src/shared/types.js";
+import { DEFAULT_SETTINGS } from "../src/shared/types.js";
+import {
+  PREV_MAINNET_DEFAULTS,
+  PREV_MAINNET_DEFAULTS_WITH_FALLBACK,
+} from "../src/shared/rpc-defaults.js";
 
 const src = (rel: string) => readFileSync(resolve(__dirname, rel), "utf8");
 
@@ -34,22 +38,36 @@ describe("imported account move", () => {
   });
 });
 
-describe("Starknet RPC fallbacks", () => {
-  it("keeps a third public mainnet endpoint and upgrades the previous two-URL default", () => {
+describe("Starknet RPC via relayer", () => {
+  it("defaults mainnet to the relayer proxy and drops publicnode, zan and Alchemy hosts", () => {
     const types = src("../src/shared/types.ts");
     const build = src("../build.mjs");
     const store = src("../src/background/store.ts");
-    expect(types).toContain(MAINNET_RPC_FALLBACK);
-    expect(types).toContain("starknet-rpc.publicnode.com");
-    expect(types).toContain("api.zan.top/public/starknet-mainnet");
-    expect(build).toContain("https://starknet-mainnet.g.alchemy.com/*");
-    expect(store).toContain("PREV_MAINNET_DEFAULTS");
+    const bridge = src("../src/shared/bridge-quote.ts");
+    expect(types).toContain("/starknet/rpc");
+    expect(types).toContain("aether-relayer.onrender.com");
+    expect(types).not.toContain("MAINNET_RPC_FALLBACK");
+    expect(types).not.toContain("starknet-rpc.publicnode.com");
+    expect(types).not.toContain("api.zan.top/public/starknet-mainnet");
+    expect(types).not.toContain("starknet-mainnet.g.alchemy.com");
+    expect(build).not.toContain("https://starknet-mainnet.g.alchemy.com/*");
+    expect(build).not.toContain("https://starknet-rpc.publicnode.com/*");
+    expect(build).toContain("DEFAULT_STARKNET_RPC");
+    expect(build).toContain("__PQ_DEFAULT_RPC_URLS__");
+    expect(build).not.toContain("PQ_RPC_MAINNET");
+    expect(build).not.toContain("__PQ_BUILTIN_RPC__");
+    expect(store).toContain("isRetiredMainnetRpc");
+    expect(store).not.toContain("PREV_MAINNET_DEFAULTS");
+    expect(bridge).toContain("/starknet/rpc");
+    expect(bridge).not.toContain("https://starknet-rpc.publicnode.com");
     expect(PREV_MAINNET_DEFAULTS).toEqual([
       "https://starknet-rpc.publicnode.com",
       "https://api.zan.top/public/starknet-mainnet/rpc/v0_10",
     ]);
-    // Unit tests run as Sepolia, so DEFAULT_SETTINGS is the Sepolia list. The mainnet
-    // list is asserted from source above.
+    expect(PREV_MAINNET_DEFAULTS_WITH_FALLBACK).toContain(
+      "https://starknet-mainnet.g.alchemy.com/starknet/version/rpc/v0_10/demo",
+    );
+    // Unit tests run as Sepolia, so DEFAULT_SETTINGS is the Sepolia list.
     expect(DEFAULT_SETTINGS.rpcUrls.length).toBeGreaterThanOrEqual(2);
   });
 });

@@ -61,8 +61,7 @@ We updated the store description and the extension's summary to disclose the Aet
 - `favicon`: shows a connected or requesting site's icon from Chrome's own cache, next to its address.
 - `activeTab`: when the user opens the wallet, shows whether the site in the current tab is connected.
 - `notifications`: tells the user when an account needs urgent action (keys not registered after an upgrade).
-- Host permissions (`starknet-mainnet.g.alchemy.com`, `starknet-rpc.publicnode.com`, `api.zan.top`): the default Starknet RPC providers used to read the chain and send transactions.
-- Host permission `aether-relayer.onrender.com`: Solana account reads, the token list, blockhash and simulation go to `/v1/rpc`. Vault transactions go to `/v1/relay`. The node URL stays on the server.
+- Host permission `aether-relayer.onrender.com`: Solana account reads, the token list, blockhash and simulation go to `/v1/rpc`. Vault transactions go to `/v1/relay`. Starknet mainnet reads and sends go to `/starknet/rpc`. The keyed node URLs stay on the server.
 - Host permission `lite-api.jup.ag`: Jupiter's swap API. Solana swap quotes, token names and prices.
 - Host permission `api.geckoterminal.com`: price charts for Solana tokens, and X Layer token prices.
 - Host permission `api.coingecko.com`: the OKB dollar price on X Layer.

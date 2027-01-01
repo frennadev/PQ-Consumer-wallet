@@ -22,7 +22,7 @@ export const CHANNEL_IN = `pqvault-inpage-${IS_MAINNET ? "mainnet" : "sepolia"}`
 export const CHANNEL_OUT = `pqvault-content-${IS_MAINNET ? "mainnet" : "sepolia"}`;
 export const CHAIN_ID = IS_MAINNET ? "0x534e5f4d41494e" : "0x534e5f5345504f4c4941"; // "SN_MAIN" / "SN_SEPOLIA"
 
-/** How many different providers (origins) a list of RPC URLs names. The checks before signing need two. */
+/** How many different providers (origins) a list of RPC URLs names. Two restores the agreement check. */
 export function distinctProviders(urls: readonly string[]): number {
   const origins = new Set<string>();
   for (const u of urls) { try { origins.add(new URL(u.trim()).origin); } catch { /* not a URL */ } }

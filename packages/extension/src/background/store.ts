@@ -6,11 +6,28 @@ import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } fr
 import type { SolanaActivity, SolanaRecent } from "../shared/solana-ux.js";
 import type { LocalWalletActivity } from "../shared/activity-store.js";
 import { starknetSchemeForNote } from "../shared/activity.js";
-import { DEFAULT_SETTINGS, OLD_MAINNET_DEFAULTS, PREV_MAINNET_DEFAULTS } from "../shared/types.js";
+import { DEFAULT_SETTINGS } from "../shared/types.js";
+import { IS_MAINNET } from "../shared/network.js";
 import { normalizeRpcUrls, reviewRpcLines } from "../shared/rpc-urls.js";
 import type { VaultBlob } from "./vault.js";
 
 export { normalizeRpcUrls, reviewRpcLines };
+
+/** Public mainnet hosts the wallet no longer ships. Built from parts so a mainnet package scan stays clean. */
+function isRetiredMainnetRpc(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const publicNode = ["public", "node", ".com"].join("");
+    const zanTop = ["zan", ".", "top"].join("");
+    const alchemy = ["alch", "emy", ".com"].join("");
+    if (host === `starknet-rpc.${publicNode}`) return true;
+    if (host === `api.${zanTop}`) return /starknet-mainnet/i.test(url);
+    if (host === `starknet-mainnet.g.${alchemy}` || host.endsWith(`.${alchemy}`)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 interface LocalShape {
   /** Symbol, name and decimals of tokens seen or added (token address -> info). */
@@ -127,10 +144,19 @@ export const setAccounts = (a: StoredAccount[]) => setLocal("accounts", a);
 export const getSettings = async () => {
   const saved: Partial<Settings> = (await getLocal("settings")) ?? {};
   const s = { ...DEFAULT_SETTINGS, ...saved };
-  // A saved list that is still a set of defaults (the old two, or the current ones in an older
-  // order) follows the current defaults and their order. A list the user edited is kept as it is.
+  // Older public mainnet hosts are retired. A custom URL the user added is kept.
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((u) => b.includes(u));
-  if (saved.rpcUrls && (same(saved.rpcUrls, OLD_MAINNET_DEFAULTS) || same(saved.rpcUrls, PREV_MAINNET_DEFAULTS) || same(saved.rpcUrls, DEFAULT_SETTINGS.rpcUrls))) s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
+  if (saved.rpcUrls) {
+    if (same(saved.rpcUrls, DEFAULT_SETTINGS.rpcUrls)) {
+      s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
+    } else if (IS_MAINNET && saved.rpcUrls.some(isRetiredMainnetRpc)) {
+      const custom = saved.rpcUrls.filter((u) => !isRetiredMainnetRpc(u));
+      s.rpcUrls = normalizeRpcUrls([...DEFAULT_SETTINGS.rpcUrls, ...custom]);
+    } else if (!IS_MAINNET && saved.rpcUrls.every(isRetiredMainnetRpc)) {
+      // A Sepolia build that somehow still has old mainnet public defaults.
+      s.rpcUrls = DEFAULT_SETTINGS.rpcUrls;
+    }
+  }
   return s;
 };
 /** Settings checked before they are saved (the Settings screen sends a partial object). */

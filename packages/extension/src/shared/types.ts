@@ -39,39 +39,35 @@ export interface Settings {
   relayerUrl?: string;
 }
 
-// Our own mainnet RPC (with its key), set at build time by PQ_RPC_MAINNET (build.mjs). Empty when
-// unset (tests, the web preview, a build without it). Visible in the package like any wallet's RPC
-// key: restrict it to the extension's origin at the provider.
-declare const __PQ_BUILTIN_RPC__: string | undefined;
-const BUILTIN_RPC = typeof __PQ_BUILTIN_RPC__ === "string" && /^https:\/\//.test(__PQ_BUILTIN_RPC__) ? __PQ_BUILTIN_RPC__ : "";
+// Default Starknet RPC list is injected at build time (__PQ_DEFAULT_RPC_URLS__) so a mainnet
+// package never embeds retired public hosts. The keyed node URL stays on the relayer.
+declare const __PQ_DEFAULT_RPC_URLS__: string | undefined;
 
-/** Mainnet defaults before the built-in RPC: saved settings equal to this are upgraded (store.getSettings). */
-export const OLD_MAINNET_DEFAULTS = ["https://api.zan.top/public/starknet-mainnet/rpc/v0_10", "https://starknet-rpc.publicnode.com"];
-/** Publicnode + zan, the 0.3.6 pair. Saved copies of this list pick up the extra fallback. */
-export const PREV_MAINNET_DEFAULTS = ["https://starknet-rpc.publicnode.com", "https://api.zan.top/public/starknet-mainnet/rpc/v0_10"];
-/** Public Starknet RPC used when publicnode or zan does not answer. Spec 0.10, no API key. */
-export const MAINNET_RPC_FALLBACK = "https://starknet-mainnet.g.alchemy.com/starknet/version/rpc/v0_10/demo";
+function defaultRpcUrls(): string[] {
+  if (typeof __PQ_DEFAULT_RPC_URLS__ === "string" && __PQ_DEFAULT_RPC_URLS__) {
+    try {
+      const parsed = JSON.parse(__PQ_DEFAULT_RPC_URLS__) as unknown;
+      if (Array.isArray(parsed) && parsed.every((u) => typeof u === "string") && parsed.length) {
+        return parsed as string[];
+      }
+    } catch { /* fall through */ }
+  }
+  // Last resort when the define is missing (should not happen in a built package).
+  return IS_MAINNET
+    ? ["https://aether-relayer.onrender.com/starknet/rpc"]
+    : ["https://starknet-sepolia.drpc.org"];
+}
 
 export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
   activeChain: "solana",
   solanaCluster: "mainnet-beta",
   relayerUrl: "",
-  // Spec s6: at least two providers with failover. Three, so the agreement check before signing
-  // (two must answer, all answers must agree) still passes while one is down or rate-limiting.
-  // Mainnet reads go to the first that answers: publicnode (fastest, and it scans events in one
-  // request), then our own RPC (reliable, but it pages event scans every ~10k blocks: 21 requests
-  // and 50 s for 200k blocks, against 1 request and 0.8 s on publicnode, Dec 11, 2026), then
-  // api.zan.top, whose public endpoint answers 429 to bursts. Before signing all are asked.
-  // Without our own RPC (a build without PQ_RPC_MAINNET) two public providers must answer.
-  // Alchemy's public 0.10 demo endpoint is the fallback when publicnode or zan is down.
-  rpcUrls: IS_MAINNET
-    ? ["https://starknet-rpc.publicnode.com", ...(BUILTIN_RPC ? [BUILTIN_RPC] : []), "https://api.zan.top/public/starknet-mainnet/rpc/v0_10", MAINNET_RPC_FALLBACK]
-    : [
-        "https://api.zan.top/public/starknet-sepolia/rpc/v0_10",
-        "https://starknet-sepolia.drpc.org",
-        "https://starknet-sepolia-rpc.publicnode.com",
-      ],
+  // Mainnet: only the relayer proxy. The keyed Starknet node stays on the server.
+  // Before signing, readAgreed asks every configured provider; with a single URL it
+  // needs one answer (still fails closed if that provider is down or on the wrong chain).
+  // A second URL the user adds in Settings restores the two-provider agreement check.
+  rpcUrls: defaultRpcUrls(),
 };
 
 export interface Balances {
