@@ -7,6 +7,7 @@ import { RateLimits } from "./limits.js";
 import { VAULT_PROGRAM_ID } from "./policy.js";
 import { HolderService } from "./holder.js";
 import { storeFromEnv } from "./store.js";
+import { readSponsorEnv, StarknetSponsor } from "./starknet-sponsor.js";
 
 function keypairFromEnv(): Keypair | null {
   const raw = process.env.RELAYER_FEE_PAYER?.trim();
@@ -74,6 +75,34 @@ const limits = new RateLimits(
   Number(process.env.RELAY_HOLDER_GLOBAL_PER_MINUTE || 120),
   Number(process.env.RELAY_SIMULATE_PER_IP_PER_MINUTE || 10),
 );
+
+const sponsorEnv = readSponsorEnv();
+let starknetSponsor: StarknetSponsor | null = null;
+if (sponsorEnv) {
+  if (!starknetRpcUrl) {
+    console.warn("starknetSponsor=false reason=missing-rpc");
+  } else {
+    limits.configureStarknetSponsor({
+      friPerHour: sponsorEnv.friPerHour,
+      deploysPerIpPerDay: sponsorEnv.deploysPerIpPerDay,
+    });
+    starknetSponsor = new StarknetSponsor({
+      privateKey: sponsorEnv.privateKey,
+      address: sponsorEnv.address,
+      rpcUrl: starknetRpcUrl,
+      maxFeeFri: sponsorEnv.maxFeeFri,
+      minBalanceFri: sponsorEnv.minBalanceFri,
+    });
+    await starknetSponsor.warm();
+    // Refresh availability on a timer. Never logs secrets.
+    setInterval(() => { void starknetSponsor?.isAvailable(); }, 5 * 60_000).unref?.();
+  }
+} else if (process.env.STARKNET_SPONSOR_ENABLED?.trim() === "1") {
+  // Enabled but incomplete config already warned inside readSponsorEnv.
+} else {
+  console.log("starknetSponsor=false");
+}
+
 const state = storeFromEnv();
 if (state) {
   const raw = await state.load().catch(() => null);
@@ -92,6 +121,7 @@ const server = createServer({
   rpcUrl,
   starknetRpcUrl,
   paymaster: paymasterKey ? { url: paymasterUrl, apiKey: paymasterKey } : null,
+  starknetSponsor,
   holder,
   limits,
   requireRequestAuth: /^(1|true|yes)$/i.test(process.env.RELAY_REQUIRE_REQUEST_AUTH?.trim() || ""),

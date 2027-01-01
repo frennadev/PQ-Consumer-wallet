@@ -19,7 +19,6 @@
     "@noble/post-quantum": "0.6.1",
     "@pq-vault/kit": "0.1.0",
     "@scure/bip39": "1.6.0",
-    "starknet": "10.8.0",
     "@shopify/react-native-skia": "2.14.0",
     "expo": "58.1.5",
     "expo-camera": "~58.0.15",

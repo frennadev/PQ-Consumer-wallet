@@ -24,6 +24,10 @@ export class RateLimits {
   private simulateIpHits = new Map<string, number[]>();
   /** Standard-tier sponsored relays per IP per UTC day. A fresh vault does not reset this. */
   private ipDay = new Map<string, { day: string; count: number }>();
+  private starknetIpHits = new Map<string, number[]>();
+  private starknetGlobal: number[] = [];
+  private starknetFriSpends: { t: number; fri: string }[] = [];
+  private starknetDeployIpDay = new Map<string, { day: string; count: number }>();
 
   constructor(
     private perVaultPerMinute = 6,
@@ -50,6 +54,10 @@ export class RateLimits {
     private holderPerIpPerMinute = 30,
     private holderGlobalPerMinute = 120,
     private simulatePerIpPerMinute = 10,
+    private starknetPerIpPerMinute = 20,
+    private starknetGlobalPerMinute = 60,
+    private starknetFriPerHour = 50n * 10n ** 18n,
+    private starknetDeploysPerIpPerDay = 5,
   ) {}
 
   snapshot() {
@@ -74,6 +82,10 @@ export class RateLimits {
       holderGlobal: this.holderGlobal,
       simulateIpHits: [...this.simulateIpHits],
       ipDay: [...this.ipDay],
+      starknetIpHits: [...this.starknetIpHits],
+      starknetGlobal: this.starknetGlobal,
+      starknetFriSpends: this.starknetFriSpends,
+      starknetDeployIpDay: [...this.starknetDeployIpDay],
     };
   }
 
@@ -99,6 +111,18 @@ export class RateLimits {
     this.holderGlobal = raw.holderGlobal ?? [];
     this.simulateIpHits = new Map(raw.simulateIpHits ?? []);
     this.ipDay = new Map(raw.ipDay ?? []);
+    this.starknetIpHits = new Map(raw.starknetIpHits ?? []);
+    this.starknetGlobal = raw.starknetGlobal ?? [];
+    this.starknetFriSpends = raw.starknetFriSpends ?? [];
+    this.starknetDeployIpDay = new Map(raw.starknetDeployIpDay ?? []);
+  }
+
+  /** Override Starknet sponsor budgets after construction (env-driven). */
+  configureStarknetSponsor(opts: { friPerHour?: bigint; deploysPerIpPerDay?: number; perIpPerMinute?: number; globalPerMinute?: number }) {
+    if (opts.friPerHour != null) this.starknetFriPerHour = opts.friPerHour;
+    if (opts.deploysPerIpPerDay != null) this.starknetDeploysPerIpPerDay = opts.deploysPerIpPerDay;
+    if (opts.perIpPerMinute != null) this.starknetPerIpPerMinute = opts.perIpPerMinute;
+    if (opts.globalPerMinute != null) this.starknetGlobalPerMinute = opts.globalPerMinute;
   }
 
   /**
@@ -280,6 +304,39 @@ export class RateLimits {
       this.rpcGlobal.push(t);
     }
     this.ipHits.set(ip, list);
+  }
+
+  /** Starknet sponsor request: per IP and global per-minute caps. */
+  hitStarknetSponsor(ip: string) {
+    const t = this.now();
+    this.keep(this.starknetGlobal, t, 60_000);
+    if (this.starknetGlobal.length >= this.starknetGlobalPerMinute) throw new RelayRefuse("too many requests");
+    const list = this.starknetIpHits.get(ip) ?? [];
+    this.keep(list, t, 60_000);
+    if (list.length >= this.starknetPerIpPerMinute) throw new RelayRefuse("too many requests from this address");
+    list.push(t);
+    this.starknetIpHits.set(ip, list);
+    this.starknetGlobal.push(t);
+  }
+
+  /** Hourly STRK (fri) budget across all sponsored Starknet transactions. */
+  hitStarknetFri(fri: bigint) {
+    if (fri < 0n) throw new RelayRefuse("bad fee");
+    const t = this.now();
+    this.starknetFriSpends = this.starknetFriSpends.filter((row) => row.t > t - 3_600_000);
+    let spent = 0n;
+    for (const row of this.starknetFriSpends) spent += BigInt(row.fri);
+    if (spent + fri > this.starknetFriPerHour) throw new RelayRefuse("sponsored STRK budget is spent");
+    this.starknetFriSpends.push({ t, fri: fri.toString() });
+  }
+
+  /** One IP may only ask for this many sponsored Starknet deploys per UTC day. */
+  hitStarknetDeployIp(ip: string) {
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    const row = this.starknetDeployIpDay.get(ip);
+    const count = row?.day === day ? row.count : 0;
+    if (count >= this.starknetDeploysPerIpPerDay) throw new RelayRefuse("too many sponsored deploys from this address today");
+    this.starknetDeployIpDay.set(ip, { day, count: count + 1 });
   }
 
   private keep(list: number[], now: number, windowMs: number) {

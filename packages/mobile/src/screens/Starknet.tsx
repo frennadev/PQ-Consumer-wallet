@@ -68,11 +68,13 @@ export function Starknet({ onClose, onReceive }: { onClose: () => void; onReceiv
     <View style={{ gap: 18 }}>
       <DiscPair size={190} lights={busy && protect ? "two" : "one"} busy={busy} style={{ alignSelf: "center", marginVertical: 12 }} />
       <T v="display" center>{protect ? "Make Starknet quantum-safe" : "Switch on Starknet"}</T>
-      <T v="body" center>{add ? `Starknet charges a small fee for this. Add at least ${formatToken(add.need + add.need / 10n, 18, 2)} STRK and come back.` : protect ? "Add your second key, so it takes both to move your money." : "One small fee, once. Then you can send and swap here."}</T>
+      <T v="body" center>{add ? `Starknet charges a small fee for this. Add at least ${formatToken(add.need + add.need / 10n, 18, 2)} STRK and come back.` : protect ? "Add your second key, so it takes both to move your money." : step && "sponsored" in step && step.sponsored ? "No STRK needed for this step. Then you can send and swap here." : "One small fee, once. Then you can send and swap here."}</T>
       <View>
         {!step ? (error ? null : <View style={{ gap: 16, paddingVertical: 10 }}><Bone w="100%" /></View>)
           : step.kind === "add" ? <Line label="You have" value={`${formatToken(step.have, 18)} STRK`} />
-            : <><Line label="Network fee" value={`about ${step.fee}`} /><Line label="Never more than" value={step.most} /></>}
+            : step.sponsored
+              ? <Line label="Network fee" value="Sponsored" />
+              : <><Line label="Network fee" value={`about ${step.fee}`} /><Line label="Never more than" value={step.most} /></>}
       </View>
       <Notice>{error}</Notice>
       {!step ? (error ? <Button kind="secondary" icon="rotate" label="Try again" onPress={() => void load()} /> : null)

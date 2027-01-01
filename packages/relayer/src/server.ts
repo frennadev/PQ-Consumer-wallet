@@ -18,6 +18,7 @@ import {
   starknetQuery,
   starknetRpcError,
 } from "./starknet.js";
+import type { StarknetSponsor, SponsorNetwork } from "./starknet-sponsor.js";
 export { STARKNET_RPC_METHODS } from "./starknet.js";
 
 export interface RelayerOptions {
@@ -43,6 +44,8 @@ export interface RelayerOptions {
   exposureNow?: () => number;
   /** SNIP-29 paymaster. The key is never written to a response or a log. */
   paymaster?: { url: string; apiKey: string; forward?: (url: string, body: string, apiKey: string) => Promise<string> } | null;
+  /** Self-hosted Starknet sponsor. When available it replaces AVNU for deploy + upgrade. */
+  starknetSponsor?: StarknetSponsor | null;
   /** Tier check. Production always sets this. Tests that omit it keep the previous sponsor rules. */
   holder?: HolderService | null;
   /** Simulate the unsigned transaction before the fee payer signs. Tests stub this. */
@@ -271,11 +274,14 @@ export function createServer(opts: RelayerOptions) {
       }
       if (req.method === "GET" && url === "/v1/info") {
         if (!opts.feePayer) return json(res, 503, { error: "relayer is not configured" });
+        const starknetSponsor = opts.starknetSponsor ? await opts.starknetSponsor.isAvailable() : false;
         json(res, 200, {
           feePayer: opts.feePayer.publicKey.toBase58(),
           programId: opts.programId,
           cluster: opts.cluster,
-          paymaster: !!opts.paymaster?.apiKey,
+          starknetSponsor,
+          // Old builds only read paymaster. True when either path can sponsor.
+          paymaster: starknetSponsor || !!opts.paymaster?.apiKey,
         });
         return;
       }
@@ -390,30 +396,47 @@ export function createServer(opts: RelayerOptions) {
         }
         return;
       }
-      if ((req.method === "POST" || req.method === "OPTIONS") && url === "/v1/paymaster") {
+      if ((req.method === "POST" || req.method === "OPTIONS") && (
+        url === "/v1/paymaster"
+        || url === "/v1/starknet/sponsor/deploy"
+        || url === "/v1/starknet/sponsor/upgrade/build"
+        || url === "/v1/starknet/sponsor/upgrade/execute"
+      )) {
         const cors = corsHeaders(req);
+        const origin = originOf(req);
+        if ((origin && !originAllowed(origin)) || (!origin && opts.requireOrigin)) {
+          json(res, 403, { error: "origin is not allowed" }, cors ?? undefined);
+          return;
+        }
         if (req.method === "OPTIONS") {
           res.writeHead(204, cors ?? { vary: "Origin" });
           res.end();
           return;
         }
-        if (!opts.paymaster?.apiKey) return json(res, 503, { error: "paymaster is not configured" }, cors ?? undefined);
-        const payload = await readBody(req, 64 * 1024, "request is too large");
-        let parsed: { method?: unknown; params?: unknown; network?: unknown };
-        try { parsed = JSON.parse(payload) as { method?: unknown; params?: unknown; network?: unknown }; }
-        catch { throw new RelayRefuse("bad request"); }
-        const method = parsed.method;
-        if (method !== "paymaster_isAvailable" && method !== "paymaster_buildTransaction" && method !== "paymaster_executeTransaction" && method !== "paymaster_getSupportedTokens") {
-          throw new RelayRefuse("method is not allowed");
+        try {
+          if (url === "/v1/paymaster") {
+            await handlePaymaster(req, res, opts, cors);
+          } else {
+            await handleStarknetSponsor(req, res, opts, cors, url);
+          }
+        } catch (e) {
+          const scrubbed = opts.starknetSponsor && !(e instanceof RelayRefuse) && !(e instanceof SyntaxError)
+            ? opts.starknetSponsor.scrub(e)
+            : (e instanceof Error ? e.message : "sponsor failed");
+          const message = e instanceof RelayRefuse || e instanceof SyntaxError
+            ? (e instanceof SyntaxError ? "bad request" : e.message)
+            : scrubbed;
+          if (!(e instanceof RelayRefuse) && !(e instanceof SyntaxError)) console.error("starknet sponsor failed");
+          const status = message === "too many requests" || message.includes("from this address") || message.includes("budget is spent") || message.includes("sponsored transactions")
+            ? 429
+            : message === "paymaster is not configured" || message === "starknet sponsor is not available"
+              ? 503
+              : 400;
+          const body = url === "/v1/paymaster"
+            ? { jsonrpc: "2.0", id: 1, error: { code: status, message } }
+            : { error: message };
+          json(res, status, body, cors ?? undefined);
         }
-        const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: parsed.params });
-        const host = opts.paymaster.url || (parsed.network === "sepolia" ? "https://sepolia.paymaster.avnu.fi" : "https://starknet.paymaster.avnu.fi");
-        const upstream = opts.paymaster.forward
-          ? await opts.paymaster.forward(host, body, opts.paymaster.apiKey)
-          : await forwardPaymaster(host, body, opts.paymaster.apiKey);
-        const raw = Buffer.from(upstream);
-        res.writeHead(200, { "content-type": "application/json", "content-length": raw.length, ...(cors ?? {}) });
-        res.end(raw);
         return;
       }
       if ((req.method === "POST" || req.method === "OPTIONS") && (url === "/v1/holder" || url === "/v1/relay")) {
@@ -607,6 +630,157 @@ async function forwardPaymaster(url: string, body: string, apiKey: string): Prom
   const text = await res.text();
   if (text.includes(apiKey)) return text.split(apiKey).join("[key]");
   return text;
+}
+
+function readNetwork(raw: unknown): SponsorNetwork {
+  if (raw === "sepolia" || raw === "mainnet") return raw;
+  throw new RelayRefuse("network is not allowed");
+}
+
+async function admitStarknetHolder(opts: RelayerOptions, ip: string, proof: HolderProof | null, address?: string) {
+  if (!opts.holder) return;
+  await opts.holder.admitSponsored({ proof, address, ip });
+}
+
+async function handlePaymaster(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  opts: RelayerOptions,
+  cors: Record<string, string> | null,
+) {
+  const sponsorOn = opts.starknetSponsor ? await opts.starknetSponsor.isAvailable() : false;
+  if (!sponsorOn && !opts.paymaster?.apiKey) {
+    throw new RelayRefuse("paymaster is not configured");
+  }
+  const payload = await readBody(req, 64 * 1024, "request is too large");
+  let parsed: { method?: unknown; params?: unknown; network?: unknown; holder?: unknown };
+  try { parsed = JSON.parse(payload) as typeof parsed; }
+  catch { throw new RelayRefuse("bad request"); }
+  const method = parsed.method;
+  if (method !== "paymaster_isAvailable" && method !== "paymaster_buildTransaction" && method !== "paymaster_executeTransaction" && method !== "paymaster_getSupportedTokens") {
+    throw new RelayRefuse("method is not allowed");
+  }
+  if (sponsorOn && opts.starknetSponsor) {
+    const ip = clientAddress(req);
+    opts.limits.hitStarknetSponsor(ip);
+    const network = readNetwork(parsed.network ?? "mainnet");
+    const address = readPaymasterAddress(method as string, parsed.params);
+    const type = (parsed.params as { transaction?: { type?: string } } | undefined)?.transaction?.type;
+    if (method === "paymaster_executeTransaction") {
+      await admitStarknetHolder(opts, ip, readProof(parsed.holder), address);
+    }
+    const result = await opts.starknetSponsor.handlePaymaster(method as string, parsed.params, network);
+    if (method === "paymaster_executeTransaction" && type === "deploy" && result && typeof result === "object") {
+      const row = result as { status?: string; transaction_hash?: string; feeFri?: bigint };
+      if (row.status !== "already-deployed") {
+        opts.limits.hitStarknetDeployIp(ip);
+        if (typeof row.feeFri === "bigint") opts.limits.hitStarknetFri(row.feeFri);
+      }
+    } else if (method === "paymaster_executeTransaction" && type === "invoke" && result && typeof result === "object") {
+      const row = result as { feeFri?: bigint };
+      if (typeof row.feeFri === "bigint") opts.limits.hitStarknetFri(row.feeFri);
+    }
+    if (opts.persist) await opts.persist();
+    const publicResult = stripFeeFri(result);
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, result: publicResult });
+    const raw = Buffer.from(body);
+    res.writeHead(200, { "content-type": "application/json", "content-length": raw.length, ...(cors ?? {}) });
+    res.end(raw);
+    return;
+  }
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: parsed.params });
+  const host = opts.paymaster!.url || (parsed.network === "sepolia" ? "https://sepolia.paymaster.avnu.fi" : "https://starknet.paymaster.avnu.fi");
+  const upstream = opts.paymaster!.forward
+    ? await opts.paymaster!.forward(host, body, opts.paymaster!.apiKey)
+    : await forwardPaymaster(host, body, opts.paymaster!.apiKey);
+  const raw = Buffer.from(upstream);
+  res.writeHead(200, { "content-type": "application/json", "content-length": raw.length, ...(cors ?? {}) });
+  res.end(raw);
+}
+
+function readPaymasterAddress(method: string, params: unknown): string | undefined {
+  if (!params || typeof params !== "object") return undefined;
+  const row = params as { transaction?: { type?: string; deployment?: { address?: string }; invoke?: { user_address?: string } } };
+  const tx = row.transaction;
+  if (!tx) return undefined;
+  if (tx.type === "deploy") return typeof tx.deployment?.address === "string" ? tx.deployment.address : undefined;
+  if (tx.type === "invoke") return typeof tx.invoke?.user_address === "string" ? tx.invoke.user_address : undefined;
+  void method;
+  return undefined;
+}
+
+function stripFeeFri(result: unknown): unknown {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  const { feeFri: _feeFri, ...rest } = result as Record<string, unknown>;
+  void _feeFri;
+  return rest;
+}
+
+async function handleStarknetSponsor(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  opts: RelayerOptions,
+  cors: Record<string, string> | null,
+  url: string,
+) {
+  if (!opts.starknetSponsor || !(await opts.starknetSponsor.isAvailable())) {
+    throw new RelayRefuse("starknet sponsor is not available");
+  }
+  const ip = clientAddress(req);
+  opts.limits.hitStarknetSponsor(ip);
+  const payload = JSON.parse(await readBody(req, 64 * 1024, "request is too large")) as Record<string, unknown>;
+  const network = readNetwork(payload.network ?? "mainnet");
+  const holder = readProof(payload.holder);
+
+  if (url === "/v1/starknet/sponsor/deploy") {
+    const address = typeof payload.address === "string" ? payload.address : "";
+    await admitStarknetHolder(opts, ip, holder, address);
+    const result = await opts.starknetSponsor.deploy({
+      address,
+      classHash: String(payload.classHash ?? ""),
+      salt: String(payload.salt ?? ""),
+      calldata: Array.isArray(payload.calldata) ? payload.calldata.map(String) : [],
+      network,
+    });
+    if (!("status" in result)) {
+      opts.limits.hitStarknetDeployIp(ip);
+      opts.limits.hitStarknetFri(result.feeFri);
+    }
+    if (opts.persist) await opts.persist();
+    if ("status" in result) return json(res, 200, { status: result.status }, cors ?? undefined);
+    return json(res, 200, { transaction_hash: result.transaction_hash }, cors ?? undefined);
+  }
+
+  if (url === "/v1/starknet/sponsor/upgrade/build") {
+    const address = typeof payload.address === "string" ? payload.address : "";
+    // Build does not spend gas; only rate-limit. Quota commits on execute.
+    void address;
+    const built = await opts.starknetSponsor.buildUpgrade({
+      address,
+      calls: Array.isArray(payload.calls) ? payload.calls as never : [],
+      network,
+    });
+    return json(res, 200, {
+      buildId: built.buildId,
+      typed_data: built.typed_data,
+      parameters: built.parameters,
+    }, cors ?? undefined);
+  }
+
+  if (url === "/v1/starknet/sponsor/upgrade/execute") {
+    const buildId = typeof payload.buildId === "string" ? payload.buildId : "";
+    const build = opts.starknetSponsor.peekBuild(buildId);
+    await admitStarknetHolder(opts, ip, holder, build?.address);
+    const result = await opts.starknetSponsor.executeUpgrade({
+      buildId,
+      signature: payload.signature,
+    });
+    opts.limits.hitStarknetFri(result.feeFri);
+    if (opts.persist) await opts.persist();
+    return json(res, 200, { transaction_hash: result.transaction_hash }, cors ?? undefined);
+  }
+
+  throw new RelayRefuse("not found");
 }
 
 function feePayerSignature(bytes: Uint8Array): string {

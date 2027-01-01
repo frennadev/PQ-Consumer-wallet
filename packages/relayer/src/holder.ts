@@ -400,6 +400,43 @@ export class HolderService {
   }
 
   /**
+   * Count a Starknet sponsored deploy or upgrade against the same daily tier
+   * caps as Solana sponsoring. No Jupiter fee check: Starknet has no swap fee here.
+   */
+  async admitSponsored(args: { proof: HolderProof | null; address?: string; ip?: string }) {
+    const proved = this.readProof(args.proof);
+    let supply = 0n;
+    let tier = standardTier();
+    if (proved) {
+      try {
+        const read = await this.balanceOf(proved);
+        supply = read.supply;
+        tier = read.supplyKnown ? pricedTier(read.balance, read.supply) : standardTier();
+      } catch {
+        tier = standardTier();
+        supply = this.supplyCache?.raw ?? 0n;
+      }
+    }
+    const keys = new Set<string>();
+    if (args.address) keys.add(`starknet:${args.address}`);
+    if (proved?.length) {
+      const sorted = [...proved].sort();
+      keys.add(`set:${sorted.join(",")}`);
+      for (const address of sorted) keys.add(`acct:${address}`);
+    }
+    if (!keys.size) keys.add("anon");
+    if (args.ip && tier.dailySponsored != null) keys.add(`ip:${args.ip}`);
+    const list = [...keys];
+    try {
+      this.quota.assertWithin(list, tier.dailySponsored, supply, this.now());
+    } catch (error) {
+      if (error instanceof QuotaError) throw new RelayRefuse(error.message);
+      throw error;
+    }
+    this.quota.commit(list, this.now());
+  }
+
+  /**
    * Count this sponsored transaction and, when it swaps, require the Jupiter
    * platform fee for the tier. `waiver` is set only after this service already
    * decided the fee route does not fit in the vault.
