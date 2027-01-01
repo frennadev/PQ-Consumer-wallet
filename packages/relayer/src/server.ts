@@ -275,11 +275,13 @@ export function createServer(opts: RelayerOptions) {
       if (req.method === "GET" && url === "/v1/info") {
         if (!opts.feePayer) return json(res, 503, { error: "relayer is not configured" });
         const starknetSponsor = opts.starknetSponsor ? await opts.starknetSponsor.isAvailable() : false;
+        const starknetTxSponsor = opts.starknetSponsor ? await opts.starknetSponsor.txAvailable() : false;
         json(res, 200, {
           feePayer: opts.feePayer.publicKey.toBase58(),
           programId: opts.programId,
           cluster: opts.cluster,
           starknetSponsor,
+          starknetTxSponsor,
           // Old builds only read paymaster. True when either path can sponsor.
           paymaster: starknetSponsor || !!opts.paymaster?.apiKey,
         });
@@ -401,6 +403,8 @@ export function createServer(opts: RelayerOptions) {
         || url === "/v1/starknet/sponsor/deploy"
         || url === "/v1/starknet/sponsor/upgrade/build"
         || url === "/v1/starknet/sponsor/upgrade/execute"
+        || url === "/v1/starknet/sponsor/tx/build"
+        || url === "/v1/starknet/sponsor/tx/execute"
       )) {
         const cors = corsHeaders(req);
         const origin = originOf(req);
@@ -429,7 +433,9 @@ export function createServer(opts: RelayerOptions) {
           if (!(e instanceof RelayRefuse) && !(e instanceof SyntaxError)) console.error("starknet sponsor failed");
           const status = message === "too many requests" || message.includes("from this address") || message.includes("budget is spent") || message.includes("sponsored transactions")
             ? 429
-            : message === "paymaster is not configured" || message === "starknet sponsor is not available"
+            : message === "paymaster is not configured"
+              || message === "starknet sponsor is not available"
+              || message === "hybrid v2 class is not declared"
               ? 503
               : 400;
           const body = url === "/v1/paymaster"
@@ -772,6 +778,41 @@ async function handleStarknetSponsor(
     const build = opts.starknetSponsor.peekBuild(buildId);
     await admitStarknetHolder(opts, ip, holder, build?.address);
     const result = await opts.starknetSponsor.executeUpgrade({
+      buildId,
+      signature: payload.signature,
+    });
+    opts.limits.hitStarknetFri(result.feeFri);
+    if (opts.persist) await opts.persist();
+    return json(res, 200, { transaction_hash: result.transaction_hash }, cors ?? undefined);
+  }
+
+  if (url === "/v1/starknet/sponsor/tx/build" || url === "/v1/starknet/sponsor/tx/execute") {
+    if (!(await opts.starknetSponsor.txAvailable())) {
+      throw new RelayRefuse("starknet sponsor is not available");
+    }
+  }
+
+  if (url === "/v1/starknet/sponsor/tx/build") {
+    const address = typeof payload.address === "string" ? payload.address : "";
+    // Build does not spend gas; only rate-limit. Quota commits on execute.
+    void address;
+    const built = await opts.starknetSponsor.buildTx({
+      address,
+      calls: Array.isArray(payload.calls) ? payload.calls as never : [],
+      network,
+    });
+    return json(res, 200, {
+      buildId: built.buildId,
+      typed_data: built.typed_data,
+      parameters: built.parameters,
+    }, cors ?? undefined);
+  }
+
+  if (url === "/v1/starknet/sponsor/tx/execute") {
+    const buildId = typeof payload.buildId === "string" ? payload.buildId : "";
+    const build = opts.starknetSponsor.peekBuild(buildId);
+    await admitStarknetHolder(opts, ip, holder, build?.address);
+    const result = await opts.starknetSponsor.executeTx({
       buildId,
       signature: payload.signature,
     });
