@@ -416,15 +416,15 @@ export function Skeleton({ w = "6ch" }: { w?: string }) {
   return <span class="skeleton" style={{ width: w }} aria-label="Loading" />;
 }
 
-/** QR code of a Starknet address, drawn locally as SVG. */
-export function AddressQr({ value }: { value: string }) {
+/** QR code of an address, or of another line to share, drawn locally as SVG. */
+export function AddressQr({ value, label = "QR code of this address" }: { value: string; label?: string }) {
   const [svg, setSvg] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     import("qrcode").then((q) => q.toString(value, { type: "svg", margin: 0, errorCorrectionLevel: "M", color: { dark: "#0b0c0e", light: "#00000000" } })).then((s) => { if (live) setSvg(s); }).catch(() => {});
     return () => { live = false; };
   }, [value]);
-  return <div class="qr" role="img" aria-label="QR code of this address">{svg ? <div class="qr__code" dangerouslySetInnerHTML={{ __html: svg }} /> : <Skeleton w="100%" />}</div>;
+  return <div class="qr" role="img" aria-label={label}>{svg ? <div class="qr__code" dangerouslySetInnerHTML={{ __html: svg }} /> : <Skeleton w="100%" />}</div>;
 }
 
 /** Address split into groups of four for reading aloud and comparing, padded to 64 hex digits

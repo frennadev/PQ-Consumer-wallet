@@ -4,6 +4,7 @@
 // only, cleared on browser restart, trusted contexts only (the unlocked words).
 import type { StoredAccount, Settings, MigrationProgress, TokenInfo, TxNote } from "../shared/types.js";
 import type { SolanaActivity, SolanaRecent } from "../shared/solana-ux.js";
+import type { SharedMembership } from "../shared/shared-vault.js";
 import type { LocalWalletActivity } from "../shared/activity-store.js";
 import { starknetSchemeForNote } from "../shared/activity.js";
 import { DEFAULT_SETTINGS } from "../shared/types.js";
@@ -72,6 +73,8 @@ interface LocalShape {
   xlayerActivity?: { hash: string; accountId: string; at: number; action: string; summary: string; status: "pending" | "confirmed" | "failed" }[];
   /** Solana vault identity stays put when the signing key rotates. */
   solanaVaults?: Record<string, SolanaVaultRecord>;
+  /** Vaults other people own that an account joined (account id -> memberships). */
+  solanaSharedVaults?: Record<string, SharedMembership[]>;
   /** Solana sends and swaps this wallet submitted. Newest last, capped by the writer. */
   solanaActivity?: SolanaActivity[];
   /** Protects, Edgenet v2 transfers, and Vector migrations/transfers this wallet submitted. */
@@ -99,8 +102,6 @@ export interface SolanaVaultRecord {
   pending?: { role: "rotate" | "recover"; index: number; hash: string };
   /** Chosen when the vault is created. Absent means Falcon-512. The chain wins once the account exists. */
   scheme?: "falcon" | "mldsa";
-  /** Local index in the on-chain member list and optional shared-vault settings. */
-  multisig?: { enabled?: boolean; signerIndex?: number; threshold?: number };
 }
 
 export interface PendingKeyChange {

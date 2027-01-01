@@ -1226,6 +1226,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
   const creating = preview.lines.some((line) => line.value === "Create the hybrid vault");
   const actionLine = preview.lines.find((line) => line.label === "Action")?.value;
   const imported = !!preview.imported;
+  const unsigned = preview.signatures.length === 0;
   const summary = creating ? "Create the hybrid vault" : swap ? (imported ? "Swap from this account" : "Swap through the vault") : (actionLine || (imported ? "Send from this account" : "Send SOL from the vault"));
   useEffect(() => {
     if (!done) { setStatus(null); return; }
@@ -1310,11 +1311,13 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
       {preview.actionsFree === false && preview.supplyKnown === false && (
         <p class="notice" role="status"><Icon name="info" size={16} /><span>{HOLDER_COPY.supplyFallback}</span></p>
       )}
-      <div class="sign-stage">
-        <Lattice class="lattice--sign" auto={false} hint={false} strike={strike}>
-          <SigChips first="Your key" second={!imported && preview.signatures.length > 1 ? "Quantum key" : null} />
-        </Lattice>
-      </div>
+      {unsigned ? <p class="muted small">This needs no signature from you. The members already approved it, or its time is up.</p> : (
+        <div class="sign-stage">
+          <Lattice class="lattice--sign" auto={false} hint={false} strike={strike}>
+            <SigChips first="Your key" second={!imported && preview.signatures.length > 1 ? "Quantum key" : null} />
+          </Lattice>
+        </div>
+      )}
       <section class="preview">
         {to && <div class="preview__row"><span>To</span><b><code title={to.value}>{shortAddr(to.value)}</code></b></div>}
         <div class="preview__row"><span>{imported ? "From" : "From vault"}</span><b><code title={preview.address}>{shortAddr(preview.address)}</code></b></div>
@@ -1326,7 +1329,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
       <More summary="Details">
         <section class="preview">
           <div class="preview__row"><span>Fee payer</span><b>{preview.feePayer}</b></div>
-          <div class="preview__row"><span>Nonce</span><b>{preview.nonce}</b></div>
+          {preview.nonce && <div class="preview__row"><span>Nonce</span><b>{preview.nonce}</b></div>}
           {rest.filter((line) => TECH_LINES.has(line.label)).map((line) => (
             <div class="preview__row" key={line.label}><span>{line.label}</span><b>{line.value}</b></div>
           ))}
@@ -1343,7 +1346,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
           setSigning(true);
           setStrike((n) => n + 1);
           try { setDone(await onSend()); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setSigning(false); }
-        }}>{signing ? "Signing…" : <>{confirmLabel}<small>{preview.signatures.length > 1 ? "Signs with both of your keys" : "Signs with your usual key"}</small></>}</Btn>
+        }}>{signing ? (unsigned ? "Sending…" : "Signing…") : <>{confirmLabel}<small>{unsigned ? "No signature needed" : preview.signatures.length > 1 ? "Signs with both of your keys" : "Signs with your usual key"}</small></>}</Btn>
       </div>
     </main>
   );
