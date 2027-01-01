@@ -81,6 +81,12 @@ describe("Solana vault codec", () => {
     const prop = findProposalPda(vault, 0n);
     expect(msig.address.length).toBe(32);
     expect(prop.address.length).toBe(32);
+    // Regression: onCurve must use Point.fromBytes. A broken check always picked bump 255.
+    const localProgram = b58decode("83f9vre57gMgqwA6dUEXuNKozrXgpSaX8jrku9vxBUa9");
+    const localVault = b58decode("AuZQ2BwBdto4qXGWYp4wXE7esf654XFjJGBAYooVhjEG");
+    const localMsig = findMsigPda(localVault, localProgram);
+    expect(localMsig.bump).toBe(254);
+    expect(b58encode(localMsig.address)).toBe("AiTRDyTiYHhbd4E57wuBgF9FknLaEo3QBW5HYHQGLoZp");
     const inviteEd = new Uint8Array(32).fill(5);
     const wire = new Uint8Array(897).fill(7);
     const body = enableMultisigBody(2, [{ ed: inviteEd, falconHash: pendingHash(inviteEd, wire) }]);

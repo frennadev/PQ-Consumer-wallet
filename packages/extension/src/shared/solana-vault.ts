@@ -189,8 +189,25 @@ function u64(n: bigint): Uint8Array {
 const text = (s: string) => new TextEncoder().encode(s);
 
 export function onCurve(bytes: Uint8Array): boolean {
-  try { ed25519.ExtendedPoint.fromHex(bytes); return true; }
-  catch { return false; }
+  // @noble/curves 1.x: ExtendedPoint.fromHex. 2.x: Point.fromBytes (ExtendedPoint is gone).
+  // Calling a missing API always throws and every PDA wrongly uses bump 255.
+  try {
+    const api = ed25519 as {
+      Point?: { fromBytes: (b: Uint8Array) => unknown };
+      ExtendedPoint?: { fromHex: (b: Uint8Array | string) => unknown };
+    };
+    if (api.Point?.fromBytes) {
+      api.Point.fromBytes(bytes);
+      return true;
+    }
+    if (api.ExtendedPoint?.fromHex) {
+      api.ExtendedPoint.fromHex(bytes);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export function findProgramAddress(seeds: Uint8Array[], programId: Uint8Array): { address: Uint8Array; bump: number } {
