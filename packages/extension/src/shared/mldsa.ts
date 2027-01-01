@@ -1,4 +1,5 @@
-// ML-DSA-44 (FIPS 204) for Solana vaults that select it. Falcon-512 stays the default.
+// ML-DSA-44 (FIPS 204) for new Solana vaults under the Devnet extra-strong setting.
+// Falcon-512 remains LEGACY for existing mainnet hybrid vaults only.
 // Keys are derived from the wallet seed. Nothing here is written to disk or logged.
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha2";

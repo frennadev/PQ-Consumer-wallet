@@ -1,4 +1,6 @@
-// Instruction codec for the hybrid vault. Byte layout matches solana/vault/src/lib.rs.
+// Instruction codec for the Solana vault. Byte layout matches solana/vault/src/lib.rs.
+// Scheme 1 (Falcon-512 + Ed25519) is LEGACY for existing mainnet hybrid vaults.
+// Scheme 2 is pure ML-DSA-44: the ML-DSA signature is the only vault authorization.
 import { sha256 } from "@noble/hashes/sha2";
 import { ed25519 } from "@noble/curves/ed25519";
 import { SOLANA_PROGRAM_ID } from "./solana-net.js";
@@ -8,15 +10,18 @@ export const VAULT_LEN = 3300;
 export const OFF_RENT_PAYER = 3268;
 export const FALCON_WIRE = 897;
 export const FALCON_SIG = 666;
-/** Scheme byte in the vault account. 1 is Falcon-512. 2 is the ML-DSA-44 hybrid. */
+/** Scheme byte in the vault account. 1 is legacy Falcon-512 hybrid. 2 is pure ML-DSA-44. */
 export const SCHEME_FALCON = 1;
 export const SCHEME_MLDSA = 2;
 export const MLDSA_PK_LEN = 1312;
 export const MLDSA_SIG_LEN = 2420;
 export const MLDSA_PREPARED_LEN = 20544;
+/** Domain bound into the vault PDA id for pure ML-DSA vaults. */
+export const MLDSA_ID_DOMAIN = "aetherbase-vault-mldsa-id-v1";
 export const ML_OFF_PK = 84;
 export const ML_OFF_DELAY = 1396;
 export const ML_OFF_READY = 1404;
+/** Unused on pure ML-DSA (was hybrid Ed25519 backup). Kept so compact offsets stay stable. */
 export const ML_OFF_BACKUP_ED = 1412;
 export const ML_OFF_BACKUP_PK = 1444;
 export const ML_OFF_PENDING_ED = 2756;
@@ -30,8 +35,14 @@ export const ML_OFF_PREPARED_READY = 4164;
 /** 4-byte aligned start of the prepared key. */
 export const ML_OFF_PREPARED = 4168;
 export const VAULT_LEN_MLDSA = 24712;
+/** Backup prepared key region (grown by tag 8 after set-recovery). */
+export const ML_OFF_BACKUP_PREPARED_READY = VAULT_LEN_MLDSA;
+export const ML_OFF_BACKUP_PREPARED = 24716;
+export const VAULT_LEN_MLDSA_FULL = ML_OFF_BACKUP_PREPARED + MLDSA_PREPARED_LEN; // 45260
 /** Tag 8 grow/prepare steps needed after tag 7 (Solana +10,240 growth cap). */
 export const MLDSA_EXPAND_STEPS = 3;
+/** Extra tag 8 steps to grow from primary-ready size to backup-prepared size. */
+export const MLDSA_BACKUP_EXPAND_STEPS = 3;
 export const SIGN_DOMAIN = "aetherbase-vault-v1";
 /** Program id, cluster genesis, and a real expiry. v1 signatures still verify on chain. */
 export const SIGN_DOMAIN_V2 = "aetherbase-vault-v2";
@@ -54,6 +65,23 @@ export const MODE_MULTISIG = 1;
 export const MSIG_DISC = "AETHRMS1";
 export const PROP_DISC = "AETHRPR1";
 export const MSIG_HEADER = 1 + 1 + 8 + 8 + 64 + FALCON_SIG;
+/** Pure ML-DSA shared-vault header: tag | signer | id | expiry | mldsa_sig[2420]. */
+export const MSIG_HEADER_MLDSA = 1 + 1 + 8 + 8 + MLDSA_SIG_LEN;
+/** MultisigConfig version for pure ML-DSA members. */
+export const MSIG_VERSION_MLDSA = 2;
+/** state(1) + pad(7) + pk_or_hash(1312). */
+export const SLOT_LEN_ML = 8 + MLDSA_PK_LEN;
+export const OFF_MSIG_SLOTS_ML = 88;
+export const OFF_MSIG_GENERATION_ML = OFF_MSIG_SLOTS_ML + 5 * SLOT_LEN_ML;
+export const OFF_MSIG_EPOCH_ML = OFF_MSIG_GENERATION_ML + 8;
+export const MSIG_LEN_ML = OFF_MSIG_EPOCH_ML + 8;
+/** ready(1) + pad(3) + prepared(20544). Prepared bytes start at offset 4. */
+export const MPREP_PREPARED_OFF = 4;
+export const MPREP_LEN = MPREP_PREPARED_OFF + MLDSA_PREPARED_LEN;
+/** Compact mprep before tag 8: ready + pad + pk. */
+export const MPREP_COMPACT_LEN = MPREP_PREPARED_OFF + MLDSA_PK_LEN;
+/** Tag 8 grow steps for a compact mprep (+10,240 each). */
+export const MPREP_EXPAND_STEPS = 3;
 /**
  * MultisigConfig size. Header includes rent_payer at offset 56; signer slots
  * start at 88. Generation (slot of enable) and epoch (member removals) follow
@@ -112,11 +140,29 @@ export function rentExempt(bytes: number): number {
 }
 export const VAULT_RENT = rentExempt(VAULT_LEN);
 export const VAULT_RENT_MLDSA = rentExempt(VAULT_LEN_MLDSA);
+export const VAULT_RENT_MLDSA_FULL = rentExempt(VAULT_LEN_MLDSA_FULL);
 
-/** Falcon unless the account is an ML-DSA vault (scheme byte 2, at least compact size). */
+/**
+ * Legacy Falcon unless the on-chain account is a pure ML-DSA vault.
+ * Prefer scheme byte 2. A vault-program account that is not the 3,300-byte
+ * Falcon layout is also ML-DSA, including compact and mid-prepare sizes.
+ */
 export function schemeOfVault(data: Uint8Array | null | undefined): "falcon" | "mldsa" {
-  if (data && data.length >= ML_OFF_PREPARED && data[0] === 0x41 && data[9] === SCHEME_MLDSA) return "mldsa";
+  if (!data || data.length < 10 || data[0] !== 0x41) return "falcon";
+  if (data[9] === SCHEME_MLDSA) return "mldsa";
+  if (data.length >= VAULT_LEN_MLDSA_COMPACT && data.length !== VAULT_LEN) return "mldsa";
   return "falcon";
+}
+
+/** PDA identity for a pure ML-DSA vault: sha256(domain || pk). */
+export function mldsaVaultId(pk: Uint8Array): Uint8Array {
+  if (pk.length !== MLDSA_PK_LEN) throw new Error("bad ML-DSA public key");
+  return sha256(concat(text(MLDSA_ID_DOMAIN), pk));
+}
+
+/** Spend instruction header length: legacy hybrid includes Ed25519; pure ML-DSA does not. */
+export function spendHeaderLen(scheme: "falcon" | "mldsa"): number {
+  return scheme === "mldsa" ? 1 + 8 + 8 + MLDSA_SIG_LEN : 1 + 8 + 8 + 64 + FALCON_SIG;
 }
 
 /** True when tag 8 has finished writing the prepared key. */
@@ -131,6 +177,9 @@ export function vaultRentOf(data: Uint8Array): number {
   return schemeOfVault(data) === "mldsa" ? VAULT_RENT_MLDSA : VAULT_RENT;
 }
 export const MSIG_RENT = rentExempt(MSIG_LEN);
+export const MSIG_RENT_ML = rentExempt(MSIG_LEN_ML);
+export const MPREP_RENT = rentExempt(MPREP_LEN);
+export const MPREP_RENT_COMPACT = rentExempt(MPREP_COMPACT_LEN);
 export const PROP_RENT = rentExempt(PROP_LEN);
 
 const OFF_NONCE = 12;
@@ -279,6 +328,18 @@ export function findProposalPda(vault: Uint8Array, generation: bigint, proposalI
   return findProgramAddress([text("proposal"), vault, u64(generation), u64(proposalId)], programId);
 }
 
+/** Prepared ML-DSA member key. Seeds: "mprep" || vault || index_u8. */
+export function findMprepPda(vault: Uint8Array, index: number, programId = b58decode(SOLANA_PROGRAM_ID)): { address: Uint8Array; bump: number } {
+  if (vault.length !== 32) throw new Error("vault address must be 32 bytes");
+  if (!Number.isInteger(index) || index < 0 || index > 255) throw new Error("bad member slot");
+  return findProgramAddress([text("mprep"), vault, u8(index)], programId);
+}
+
+/** True when this MultisigConfig stores pure ML-DSA members. */
+export function msigIsMldsa(data: Uint8Array | null | undefined): boolean {
+  return !!data && data.length >= MSIG_LEN_ML && data[8] === MSIG_VERSION_MLDSA;
+}
+
 export function readMode(data: Uint8Array): number {
   if (data.length < VAULT_LEN || data[0] !== 0x41) return MODE_SINGLE;
   return data[OFF_MODE] ?? MODE_SINGLE;
@@ -335,6 +396,17 @@ export function enableMultisigBody(threshold: number, invites: MsigInvite[]): Ui
   return concat(...parts);
 }
 
+/** Tag 9 body for a pure ML-DSA vault: threshold | n_invites | sha256(pk)[32]×n. */
+export function enableMultisigBodyMldsa(threshold: number, hashes: Uint8Array[]): Uint8Array {
+  if (threshold < 1 || hashes.length < 1 || hashes.length > 4) throw new Error("bad shared vault setup");
+  const parts = [u8(threshold), u8(hashes.length)];
+  for (const hash of hashes) {
+    if (hash.length !== 32) throw new Error("bad invite");
+    parts.push(hash);
+  }
+  return concat(...parts);
+}
+
 /** Pack a hybrid-signed multisig instruction (tags 9–12, 14). */
 export function multisigInstruction(
   tag: number,
@@ -347,6 +419,19 @@ export function multisigInstruction(
 ): Uint8Array {
   if (edSig.length !== 64 || falconSig.length !== FALCON_SIG) throw new Error("bad multisig signatures");
   return concat(u8(tag), u8(signerIndex), u64(id), u64(expiry), edSig, falconSig, body);
+}
+
+/** Pack a pure ML-DSA multisig instruction (tags 9–12, 14). */
+export function multisigInstructionMldsa(
+  tag: number,
+  signerIndex: number,
+  id: bigint,
+  expiry: bigint,
+  mldsaSig: Uint8Array,
+  body: Uint8Array = new Uint8Array(),
+): Uint8Array {
+  if (mldsaSig.length !== MLDSA_SIG_LEN) throw new Error("bad ML-DSA multisig signature");
+  return concat(u8(tag), u8(signerIndex), u64(id), u64(expiry), mldsaSig, body);
 }
 
 /** Tag 13: proposal id only. */
@@ -380,9 +465,21 @@ export function removeSignerAction(ed: Uint8Array): Uint8Array {
   return concat(u8(ACTION_REMOVE_SIGNER), ed);
 }
 
+/** Pure ML-DSA remove: `11 || sha256(pk)[32]`. Same 33-byte layout as Falcon remove. */
+export function removeSignerActionMldsa(hash: Uint8Array): Uint8Array {
+  if (hash.length !== 32) throw new Error("bad signer");
+  return concat(u8(ACTION_REMOVE_SIGNER), hash);
+}
+
 export function setInviteAction(ed: Uint8Array, falconHash: Uint8Array): Uint8Array {
   if (ed.length !== 32 || falconHash.length !== 32) throw new Error("bad invite");
   return concat(u8(ACTION_SET_INVITE), ed, falconHash);
+}
+
+/** Pure ML-DSA invite: `12 || sha256(pk)[32]`. */
+export function setInviteActionMldsa(hash: Uint8Array): Uint8Array {
+  if (hash.length !== 32) throw new Error("bad invite");
+  return concat(u8(ACTION_SET_INVITE), hash);
 }
 
 /** One line a vault owner sends to the person they invited. Safe to share: it holds no secret. */
@@ -397,7 +494,12 @@ export interface SharedInvite {
 }
 
 /** One line a person sends to a vault owner so they can be invited. */
-export interface MemberCode { ed: string; falconHash: string }
+export interface MemberCode {
+  ed: string;
+  falconHash: string;
+  /** Pure ML-DSA member codes use version 2 and identify the person by sha256(pk). */
+  scheme?: "falcon" | "mldsa";
+}
 
 export const SHARED_INVITE_PREFIX = "pq-shared-vault";
 export const MEMBER_CODE_PREFIX = "pq-shared-member";
@@ -430,11 +532,16 @@ function hash32(text: string): string | null {
 
 export function encodeSharedInvite(invite: SharedInvite): string {
   const vault = key32(invite.vault);
-  const ed = key32(invite.ed);
   const hash = hash32(invite.falconHash);
-  if (!vault || !ed || !hash || !Number.isInteger(invite.memberIndex) || invite.memberIndex < 1 || invite.memberIndex >= MAX_MSIG_MEMBERS) {
+  if (!vault || !hash || !Number.isInteger(invite.memberIndex) || invite.memberIndex < 1 || invite.memberIndex >= MAX_MSIG_MEMBERS) {
     throw new Error("bad invite");
   }
+  // Version 2: the invited slot stores only sha256(pk). The fingerprint is that hash.
+  if (invite.ed === b58encode(hexTo32(hash))) {
+    return [SHARED_INVITE_PREFIX, "2", vault, invite.memberIndex, hash].join(":");
+  }
+  const ed = key32(invite.ed);
+  if (!ed) throw new Error("bad invite");
   return [SHARED_INVITE_PREFIX, "1", vault, invite.memberIndex, ed, hash].join(":");
 }
 
@@ -443,19 +550,28 @@ export function parseSharedInvite(text: string): SharedInvite {
   const parts = text.replace(/\s+/g, "").split(":");
   if (parts[0] === MEMBER_CODE_PREFIX) throw new Error("That is a member code. Ask the vault owner for the invite they made from it.");
   if (parts[0] !== SHARED_INVITE_PREFIX) throw new Error("That is not a shared vault invite. It starts with pq-shared-vault.");
-  if (parts[1] !== "1") throw new Error("This invite is from a newer version. Update Aetherbase and try again.");
+  if (parts[1] !== "1" && parts[1] !== "2") throw new Error("This invite is from a newer version. Update Aetherbase and try again.");
   const vault = key32(parts[2] ?? "");
+  const memberIndex = /^[1-4]$/.test(parts[3] ?? "") ? Number(parts[3]) : 0;
+  if (parts[1] === "2") {
+    const falconHash = hash32(parts[4] ?? "");
+    if (parts.length !== 5 || !vault || !falconHash || !memberIndex) throw new Error("This invite is incomplete. Copy the whole line and try again.");
+    return { vault, memberIndex, ed: b58encode(hexTo32(falconHash)), falconHash };
+  }
   const ed = key32(parts[4] ?? "");
   const falconHash = hash32(parts[5] ?? "");
-  const memberIndex = /^[1-4]$/.test(parts[3] ?? "") ? Number(parts[3]) : 0;
   if (parts.length !== 6 || !vault || !ed || !falconHash || !memberIndex) throw new Error("This invite is incomplete. Copy the whole line and try again.");
   return { vault, memberIndex, ed, falconHash };
 }
 
 export function encodeMemberCode(code: MemberCode): string {
-  const ed = key32(code.ed);
   const hash = hash32(code.falconHash);
-  if (!ed || !hash) throw new Error("bad member code");
+  if (!hash) throw new Error("bad member code");
+  if (code.scheme === "mldsa" || code.ed === b58encode(hexTo32(hash))) {
+    return [MEMBER_CODE_PREFIX, "2", hash].join(":");
+  }
+  const ed = key32(code.ed);
+  if (!ed) throw new Error("bad member code");
   return [MEMBER_CODE_PREFIX, "1", ed, hash].join(":");
 }
 
@@ -467,9 +583,18 @@ export function parseMemberCode(text: string): MemberCode {
   let parts: string[];
   if (flat.startsWith(`${MEMBER_CODE_PREFIX}:`)) {
     const [, version, ...rest] = flat.split(":");
+    if (version === "2") {
+      const falconHash = hash32(rest[0] ?? "");
+      if (rest.length !== 1 || !falconHash) throw new Error("This member code is incomplete. Copy the whole line and try again.");
+      return { ed: b58encode(hexTo32(falconHash)), falconHash, scheme: "mldsa" };
+    }
     if (version !== "1") throw new Error("This member code is from a newer version. Update Aetherbase and try again.");
     parts = rest;
   } else parts = trimmed.split(/[\s:,]+/);
+  if (parts.length === 1) {
+    const falconHash = hash32(parts[0] ?? "");
+    if (falconHash) return { ed: b58encode(hexTo32(falconHash)), falconHash, scheme: "mldsa" };
+  }
   const ed = key32(parts[0] ?? "");
   const falconHash = hash32(parts[1] ?? "");
   if (parts.length !== 2 || !ed || !falconHash) throw new Error("This member code is incomplete. Copy the whole line and try again.");
@@ -509,15 +634,16 @@ export interface MsigState {
 }
 
 export function readMsigState(data: Uint8Array): MsigState {
-  if (data.length < MSIG_LEN) throw new Error("not a multisig account");
+  const ml = msigIsMldsa(data);
+  if (data.length < (ml ? MSIG_LEN_ML : MSIG_LEN)) throw new Error("not a multisig account");
   const head = new TextDecoder().decode(data.subarray(0, MSIG_DISC.length));
   if (head !== MSIG_DISC) throw new Error("not a multisig account");
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   return {
     threshold: data[OFF_MSIG_THRESHOLD] ?? 0,
     nextProposal: view.getBigUint64(OFF_MSIG_NEXT, true),
-    generation: view.getBigUint64(OFF_MSIG_GENERATION, true),
-    epoch: view.getBigUint64(OFF_MSIG_EPOCH, true),
+    generation: view.getBigUint64(ml ? OFF_MSIG_GENERATION_ML : OFF_MSIG_GENERATION, true),
+    epoch: view.getBigUint64(ml ? OFF_MSIG_EPOCH_ML : OFF_MSIG_EPOCH, true),
   };
 }
 
@@ -556,8 +682,9 @@ export function readProposal(data: Uint8Array): ProposalView {
 
 /** Recovery ready-slot. `0n` means nothing is pending. */
 export function readRecoveryReady(data: Uint8Array): bigint {
-  if (data.length < OFF_READY + 8) return 0n;
-  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(OFF_READY, true);
+  const off = schemeOfVault(data) === "mldsa" ? ML_OFF_READY : OFF_READY;
+  if (data.length < off + 8) return 0n;
+  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(off, true);
 }
 
 export interface MsigMemberView {
@@ -570,11 +697,25 @@ export interface MsigMemberView {
 
 /** Active and invited members from a MultisigConfig account. */
 export function readMsigMembers(data: Uint8Array): MsigMemberView[] {
-  if (data.length < MSIG_LEN) throw new Error("not a multisig account");
+  const ml = msigIsMldsa(data);
+  if (data.length < (ml ? MSIG_LEN_ML : MSIG_LEN)) throw new Error("not a multisig account");
   const head = new TextDecoder().decode(data.subarray(0, MSIG_DISC.length));
   if (head !== MSIG_DISC) throw new Error("not a multisig account");
   const out: MsigMemberView[] = [];
   for (let i = 0; i < 5; i++) {
+    if (ml) {
+      const at = OFF_MSIG_SLOTS_ML + i * SLOT_LEN_ML;
+      const state = data[at] ?? SLOT_EMPTY;
+      if (state === SLOT_EMPTY) continue;
+      if (state === SLOT_INVITED) {
+        const inviteHash = data.subarray(at + 8, at + 40);
+        out.push({ index: i, ed: inviteHash, state, inviteHash });
+      } else {
+        const pk = data.subarray(at + 8, at + 8 + MLDSA_PK_LEN);
+        out.push({ index: i, ed: mldsaPendingHash(pk), state });
+      }
+      continue;
+    }
     const at = OFF_MSIG_SLOTS + i * MSIG_SLOT_LEN;
     const state = data[at + 32] ?? SLOT_EMPTY;
     if (state === SLOT_EMPTY) continue;
@@ -661,26 +802,75 @@ export function cpiBinding(ixHashes: Uint8Array[]): Uint8Array {
   return sha256(concat(u8(ixHashes.length), ...ixHashes));
 }
 
+/** LEGACY Falcon hybrid init message (Ed25519 binds the Falcon wire key). */
 export function initMessage(programId: Uint8Array, ed: Uint8Array, falconWire: Uint8Array, delay: bigint, lamports: bigint): Uint8Array {
   const digest = sha256(concat(programId, ed, falconWire, u64(delay), u64(lamports)));
   return concat(text(INIT_DOMAIN), digest);
 }
 
-/** Ed25519-only. The Falcon key is committed later, by a both-signature instruction over [`pendingHash`]. */
+/** Pure ML-DSA create: tag 7 | pk | delay | lamports. No Ed25519 vault key. */
+export function initMldsaInstruction(pk: Uint8Array, delay: bigint, lamports: bigint): Uint8Array {
+  if (pk.length !== MLDSA_PK_LEN) throw new Error("bad ML-DSA init");
+  return concat(u8(7), pk, u64(delay), u64(lamports));
+}
+
+/** LEGACY: Ed25519-only stage. The Falcon key is committed later over [`pendingHash`]. */
 export function stageMessage(vault: Uint8Array, currentEd: Uint8Array, newEd: Uint8Array, wire: Uint8Array): Uint8Array {
   const digest = sha256(concat(vault, currentEd, newEd, wire));
   return concat(text(STAGE_DOMAIN), digest);
 }
 
+/** Pure ML-DSA stage message: vault || current pk || new pk. */
+export function stageMessageMldsa(vault: Uint8Array, currentPk: Uint8Array, newPk: Uint8Array): Uint8Array {
+  if (vault.length !== 32 || currentPk.length !== MLDSA_PK_LEN || newPk.length !== MLDSA_PK_LEN) {
+    throw new Error("bad ML-DSA stage message");
+  }
+  return concat(text(STAGE_DOMAIN), sha256(concat(vault, currentPk, newPk)));
+}
+
+/** LEGACY Falcon pending commitment. */
 export function pendingHash(ed: Uint8Array, wire: Uint8Array): Uint8Array {
   return sha256(concat(ed, wire));
 }
 
+/** Pure ML-DSA pending / invite commitment: sha256(pk). */
+export function mldsaPendingHash(pk: Uint8Array): Uint8Array {
+  if (pk.length !== MLDSA_PK_LEN) throw new Error("bad ML-DSA public key");
+  return sha256(pk);
+}
+
+/** LEGACY Falcon stage instruction. */
 export function stageInstruction(newEd: Uint8Array, wire: Uint8Array, edSig: Uint8Array): Uint8Array {
-  if (newEd.length !== 32 || (wire.length !== FALCON_WIRE && wire.length !== MLDSA_PK_LEN) || edSig.length !== 64) {
+  if (newEd.length !== 32 || wire.length !== FALCON_WIRE || edSig.length !== 64) {
     throw new Error("bad stage instruction");
   }
   return concat(u8(5), newEd, wire, edSig);
+}
+
+/** Pure ML-DSA stage: tag 5 | new_pk | mldsa_sig. */
+export function stageMldsaInstruction(newPk: Uint8Array, mldsaSig: Uint8Array): Uint8Array {
+  if (newPk.length !== MLDSA_PK_LEN || mldsaSig.length !== MLDSA_SIG_LEN) throw new Error("bad ML-DSA stage");
+  return concat(u8(5), newPk, mldsaSig);
+}
+
+/**
+ * Pack a spend instruction.
+ * Legacy Falcon: tag | nonce | expiry | ed_sig | falcon_sig | action.
+ * Pure ML-DSA: tag | nonce | expiry | mldsa_sig | action (no Ed25519 vault sig).
+ */
+export function spendInstruction(
+  tag: number,
+  nonce: bigint,
+  expiry: bigint,
+  action: Uint8Array,
+  sigs: { scheme: "falcon"; edSig: Uint8Array; pqSig: Uint8Array } | { scheme: "mldsa"; pqSig: Uint8Array },
+): Uint8Array {
+  if (sigs.scheme === "mldsa") {
+    if (sigs.pqSig.length !== MLDSA_SIG_LEN) throw new Error("bad ML-DSA spend signature");
+    return concat(u8(tag), u64(nonce), u64(expiry), sigs.pqSig, action);
+  }
+  if (sigs.edSig.length !== 64 || sigs.pqSig.length !== FALCON_SIG) throw new Error("bad Falcon spend signatures");
+  return concat(u8(tag), u64(nonce), u64(expiry), sigs.edSig, sigs.pqSig, action);
 }
 
 export function rotateAction(hash: Uint8Array): Uint8Array {
@@ -821,6 +1011,9 @@ export function describeAction(action: Uint8Array): PreviewLine[] {
     return [{ label: "Action", value: "Remove a vault member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
   }
   if (kind === ACTION_SET_INVITE && action.length === 65) {
+    return [{ label: "Action", value: "Invite a new member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
+  }
+  if (kind === ACTION_SET_INVITE && action.length === 33) {
     return [{ label: "Action", value: "Invite a new member" }, { label: "Member", value: b58encode(action.subarray(1, 33)) }];
   }
   return [{ label: "Action", value: "Vault instruction" }];

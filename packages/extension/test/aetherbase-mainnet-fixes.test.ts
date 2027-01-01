@@ -34,7 +34,7 @@ describe("imported account move", () => {
     expect(background).toContain("This vault is already on chain. You can use it now.");
     expect(background).toContain("This review is no longer available. Go back and review the transaction again.");
     expect(background).not.toContain('throw new Error("review this again")');
-    expect(background).toContain("The relayer cannot pay this vault's rent right now.");
+    expect(background).toContain("Extra-strong vault rent is paid by you, not the relayer.");
   });
 });
 

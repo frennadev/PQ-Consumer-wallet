@@ -14,6 +14,8 @@ export interface WalletRecord {
   recoveryIndex?: number;
   pending?: { role: "rotate" | "recover"; index: number; hash: string };
   derivation?: "phantom" | "solflare" | "aether";
+  /** Pure ML-DSA vaults use `"mldsa"`. Absent / `"falcon"` is the LEGACY hybrid. */
+  scheme?: "falcon" | "mldsa";
   /** Vaults other people own that this wallet joined. */
   sharedVaults?: SharedMembership[];
 }
@@ -32,7 +34,7 @@ export interface WalletMeta {
   relayerUrl: string;
   autoLockMinutes: number;
   biometric: boolean;
-  /** Extra-strong hybrid vaults on the test network. Off by default. */
+  /** Kept for compatibility. New vaults on the test network are pure ML-DSA by default. */
   mldsaHybridVaults: boolean;
 }
 

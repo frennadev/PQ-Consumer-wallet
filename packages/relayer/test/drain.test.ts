@@ -93,7 +93,7 @@ describe("drain guards", () => {
     await expect(inspect(raw, payer.publicKey)).rejects.toThrow(/relayer's SOL/);
   });
 
-  it("still sponsors a create, a close refund, and a first purse seed", async () => {
+  it("refuses new Falcon creates, and still sponsors a close refund and a first purse seed", async () => {
     const created = signedVaultInit();
     const init = new Transaction().add(new TransactionInstruction({
       programId: program,
@@ -103,7 +103,7 @@ describe("drain guards", () => {
       ],
       data: Buffer.from(created.data),
     }));
-    expect((await inspect(bytesOf(init, payer), payer.publicKey)).initLamports).toBe(VAULT_RENT);
+    await expect(inspect(bytesOf(init, payer), payer.publicKey)).rejects.toThrow(/extra-strong signature only|Older vaults can still move/i);
 
     const close = new Transaction().add(new TransactionInstruction({
       programId: program,
@@ -140,7 +140,7 @@ describe("drain guards", () => {
       .rejects.toThrow(/already funded/);
   });
 
-  it("refuses a create above vault rent and a priority fee above the cap", async () => {
+  it("refuses a Falcon create (even above rent) and a priority fee above the cap", async () => {
     const created = signedVaultInit(MAX_INIT_LAMPORTS + 1);
     const tx = new Transaction().add(new TransactionInstruction({
       programId: program,
@@ -150,7 +150,7 @@ describe("drain guards", () => {
       ],
       data: Buffer.from(created.data),
     }));
-    await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toThrow(/more than vault rent/);
+    await expect(inspect(bytesOf(tx, payer), payer.publicKey)).rejects.toThrow(/extra-strong signature only|Older vaults can still move/i);
 
     const raw = compileV1({
       signers: [payer.publicKey.toBytes()],

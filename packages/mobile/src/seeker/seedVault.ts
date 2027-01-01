@@ -36,7 +36,7 @@ export function createSeedVaultClient(): SeedVaultClient {
     async signWithSeed() {
       throw new Error(
         status === "ready"
-          ? "Seed Vault signs the Ed25519 half. Falcon-512 still signs in the Aetherbase PQ Vault."
+          ? "This vault signs with its own key. Seed Vault is not used for vault moves."
           : "Solana Mobile Seed Vault is available on Seeker and Saga hardware.",
       );
     },

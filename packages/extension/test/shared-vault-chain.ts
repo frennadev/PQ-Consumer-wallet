@@ -3,9 +3,9 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
 import {
-  FALCON_SIG, MSIG_DISC, MSIG_LEN, MSIG_SLOT_LEN, OFF_MODE, OFF_MSIG_EPOCH, OFF_MSIG_GENERATION, OFF_MSIG_SLOTS, OFF_PROP_ACTION, OFF_PROP_ACTION_LEN, OFF_PROP_EPOCH, OFF_PROP_GENERATION, OFF_PROP_ID, OFF_PROP_MASK,
-  OFF_PROP_RENT_PAYER, OFF_PROP_THRESHOLD, OFF_READY, PROP_DISC, PROP_LEN, SLOT_ACTIVE, SLOT_INVITED, VAULT_LEN,
-  b58decode, b58encode, bytesToHex, findMsigPda, findProposalPda, findVaultPda, pendingHash,
+  FALCON_SIG, ML_OFF_PK, ML_OFF_PREPARED_READY, MLDSA_PK_LEN, MLDSA_SIG_LEN, MSIG_DISC, MSIG_LEN, MSIG_LEN_ML, MSIG_SLOT_LEN, MSIG_VERSION_MLDSA, OFF_MODE, OFF_MSIG_EPOCH, OFF_MSIG_EPOCH_ML, OFF_MSIG_GENERATION, OFF_MSIG_GENERATION_ML, OFF_MSIG_SLOTS, OFF_MSIG_SLOTS_ML, OFF_PROP_ACTION, OFF_PROP_ACTION_LEN, OFF_PROP_EPOCH, OFF_PROP_GENERATION, OFF_PROP_ID, OFF_PROP_MASK,
+  OFF_PROP_RENT_PAYER, OFF_PROP_THRESHOLD, OFF_READY, PROP_DISC, PROP_LEN, SCHEME_MLDSA, SLOT_ACTIVE, SLOT_INVITED, SLOT_LEN_ML, VAULT_LEN, VAULT_LEN_MLDSA,
+  b58decode, b58encode, bytesToHex, findMsigPda, findProposalPda, findVaultPda, mldsaPendingHash, mldsaVaultId, pendingHash,
 } from "../src/shared/solana-vault.js";
 import type { SharedRpc } from "../src/shared/shared-vault.js";
 
@@ -27,6 +27,19 @@ export function person(n: number) {
   };
 }
 export type Person = ReturnType<typeof person>;
+
+/** A pure ML-DSA member. The public key is 1312 bytes; the member id is sha256(pk). */
+export function mldsaPerson(n: number) {
+  const mldsa = new Uint8Array(MLDSA_PK_LEN).fill(n);
+  const hash = mldsaPendingHash(mldsa);
+  const messages: Uint8Array[] = [];
+  return {
+    ed: hash, falcon: mldsa, mldsa, messages, address: b58encode(hash), falconHash: bytesToHex(hash),
+    vault: findVaultPda(mldsaVaultId(mldsa)).address,
+    sign: (message: Uint8Array) => { messages.push(message); return { edSig: new Uint8Array(64), falcon: new Uint8Array(MLDSA_SIG_LEN).fill(n) }; },
+  };
+}
+export type MldsaPerson = ReturnType<typeof mldsaPerson>;
 
 export interface Chain {
   rpc: SharedRpc;
@@ -54,6 +67,10 @@ export function chain(): Chain {
         case "getTokenAccountsByOwner": return { value: params[1].programId !== TOKEN_PROGRAM ? [] : state.tokens.filter((row) => row.owner === params[0]).map((row) => ({
           pubkey: row.pubkey, account: { data: { parsed: { info: { mint: row.mint, tokenAmount: { amount: row.amount, decimals: row.decimals } } } } },
         })) };
+        case "getAccountInfo": {
+          const row = accounts.get(params[0]);
+          return { value: row ? { data: [Buffer.from(row.data).toString("base64"), "base64"], owner: row.owner, lamports: row.lamports, executable: false } : null };
+        }
         default: throw new Error(`unexpected ${method}`);
       }
     }) as SharedRpc,
@@ -89,7 +106,34 @@ export function putShared(c: Chain, owner: Person, members: ({ who: Person; invi
   c.put(findMsigPda(owner.vault).address, msig);
 }
 
-export function putProposal(c: Chain, owner: Person, id: number, action: Uint8Array, opts: { mask?: number; threshold?: number; expiry?: number; rentPayer?: Uint8Array; epoch?: number } = {}) {
+/** Pure ML-DSA shared vault: scheme-2 vault account and version-2 MultisigConfig. */
+export function putSharedMldsa(c: Chain, owner: { vault: Uint8Array; mldsa: Uint8Array }, members: ({ who: { mldsa: Uint8Array }; invited?: boolean } | null)[], opts: { threshold?: number; next?: number; ready?: number; lamports?: number; epoch?: number; prepared?: boolean } = {}) {
+  const vault = new Uint8Array(VAULT_LEN_MLDSA);
+  vault.set(text("AETHRVT1"));
+  vault[9] = SCHEME_MLDSA;
+  vault[OFF_MODE] = 1;
+  vault[ML_OFF_PREPARED_READY] = opts.prepared === false ? 0 : 1;
+  vault.set(owner.mldsa, ML_OFF_PK);
+  c.put(owner.vault, vault, SOLANA_PROGRAM_ID, opts.lamports ?? 2_000_000_000);
+  const msig = new Uint8Array(MSIG_LEN_ML);
+  msig.set(text(MSIG_DISC));
+  msig[8] = MSIG_VERSION_MLDSA;
+  msig[10] = opts.threshold ?? 2;
+  msig[11] = members.filter((row) => row && !row.invited).length;
+  new DataView(msig.buffer).setBigUint64(48, BigInt(opts.next ?? 0), true);
+  new DataView(msig.buffer).setBigUint64(OFF_MSIG_GENERATION_ML, GENERATION, true);
+  new DataView(msig.buffer).setBigUint64(OFF_MSIG_EPOCH_ML, BigInt(opts.epoch ?? 0), true);
+  members.forEach((row, i) => {
+    if (!row) return;
+    const at = OFF_MSIG_SLOTS_ML + i * SLOT_LEN_ML;
+    msig[at] = row.invited ? SLOT_INVITED : SLOT_ACTIVE;
+    if (row.invited) msig.set(mldsaPendingHash(row.who.mldsa), at + 8);
+    else msig.set(row.who.mldsa, at + 8);
+  });
+  c.put(findMsigPda(owner.vault).address, msig);
+}
+
+export function putProposal(c: Chain, owner: { vault: Uint8Array }, id: number, action: Uint8Array, opts: { mask?: number; threshold?: number; expiry?: number; rentPayer?: Uint8Array; epoch?: number } = {}) {
   const data = new Uint8Array(PROP_LEN);
   const view = new DataView(data.buffer);
   data.set(text(PROP_DISC));

@@ -7,15 +7,15 @@ import { inspect } from "../../relayer/src/policy.js";
 import { PublicKey } from "@solana/web3.js";
 import { SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_PROGRAM, sharedVaultUiAllowed } from "../src/shared/solana-net.js";
 import {
-  CANCEL_RECOVERY, MSIG_DOMAIN, MSIG_HEADER, OFF_READY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
-  associatedTokenAddress, b58decode, b58encode, bytesToHex, encodeMemberCode, encodeSharedInvite, findMsigPda, findProposalPda, findPursePda, msigMessage, parseMemberCode, parseSharedInvite, pendingHash, proposalActionHash,
-  removeSignerAction, setBackupAction, setInviteAction, setThresholdAction, solTransferAction, splTransferAction,
+  CANCEL_RECOVERY, ML_OFF_PREPARED_READY, MLDSA_PK_LEN, MODE_SINGLE, MPREP_COMPACT_LEN, MPREP_LEN, MPREP_RENT_COMPACT, MSIG_DOMAIN, MSIG_HEADER, MSIG_HEADER_MLDSA, OFF_MODE, OFF_READY, SCHEME_MLDSA, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN_MLDSA,
+  associatedTokenAddress, b58decode, b58encode, bytesToHex, encodeMemberCode, encodeSharedInvite, findMprepPda, findMsigPda, findProposalPda, findPursePda, msigMessage, parseMemberCode, parseSharedInvite, pendingHash, proposalActionHash,
+  removeSignerAction, removeSignerActionMldsa, setBackupAction, setInviteAction, setInviteActionMldsa, setThresholdAction, solTransferAction, splTransferAction,
 } from "../src/shared/solana-vault.js";
 import {
   SHARED_BLOCKS_DIRECT, SHARED_SETUP, prepareEnableShared, prepareSharedStep, readSharedVault, refuseDirectWhenShared, setupInvites, sharedErrorText, sharedSetup, timeLeftText,
   type SharedSetup, type SharedStepKind,
 } from "../src/shared/shared-vault.js";
-import { FEE_PAYER, GENERATION, GENESIS, chain, instructionOf, person, putProposal, putShared, putWallet, tokenAccount, type Chain, type Person } from "./shared-vault-chain.js";
+import { FEE_PAYER, GENERATION, GENESIS, chain, instructionOf, mldsaPerson, person, putProposal, putShared, putSharedMldsa, putWallet, tokenAccount, type Chain, type MldsaPerson, type Person } from "./shared-vault-chain.js";
 import { shownText } from "./shown-text.js";
 
 const [owner, ann, bob, cat] = [11, 12, 13, 14].map(person) as [Person, Person, Person, Person];
@@ -44,7 +44,7 @@ describe("codes people share", () => {
   it.each([
     ["nothing", "", /not a shared vault invite/],
     ["an address", vault, /not a shared vault invite/],
-    ["a later version", invite(ann, 1).replace(":1:", ":2:"), /newer version/],
+    ["a later version", invite(ann, 1).replace(":1:", ":3:"), /newer version/],
     ["a cut-off line", invite(ann, 1).slice(0, -3), /incomplete/],
     ["the owner's slot", invite(ann, 1).replace(`${vault}:1:`, `${vault}:0:`), /incomplete/],
     ["a slot past the last", invite(ann, 1).replace(`${vault}:1:`, `${vault}:5:`), /incomplete/],
@@ -332,5 +332,134 @@ describe("sharing and its limits", () => {
       expect(shown.length).toBeGreaterThan(20);
       expect(shown.filter((text) => /\bmint/i.test(text))).toEqual([]);
     }
+  });
+});
+
+describe("pure ML-DSA shared vaults", () => {
+  const [mlOwner, mlAnn, mlBob] = [21, 22, 23].map(mldsaPerson) as [MldsaPerson, MldsaPerson, MldsaPerson];
+  const mlVault = b58encode(mlOwner.vault);
+  const mlMsig = b58encode(findMsigPda(mlOwner.vault).address);
+  const mlProposal = (id: number) => b58encode(findProposalPda(mlOwner.vault, GENERATION, BigInt(id)).address);
+  const mlCode = (who: MldsaPerson) => encodeMemberCode({ ed: who.address, falconHash: who.falconHash, scheme: "mldsa" });
+  const mlMembers = (...rest: ({ who: MldsaPerson; invited?: boolean } | null)[]) => [{ who: mlOwner }, ...rest];
+
+  async function runMl(c: Chain, who: MldsaPerson, step: SharedStepKind) {
+    const prepared = await prepareSharedStep(c.rpc, who, { ...step, vault: mlVault }, FEE_PAYER);
+    return { prepared, ix: instructionOf(await prepared.build(who.sign)) };
+  }
+
+  function putUnshared(c: Chain, prepared = true) {
+    const vault = new Uint8Array(VAULT_LEN_MLDSA);
+    vault.set(new TextEncoder().encode("AETHRVT1"));
+    vault[9] = SCHEME_MLDSA;
+    vault[OFF_MODE] = MODE_SINGLE;
+    vault[ML_OFF_PREPARED_READY] = prepared ? 1 : 0;
+    c.put(mlOwner.vault, vault, undefined, 2_000_000_000);
+  }
+
+  it("round-trips a version-2 member code and invite", () => {
+    expect(mlCode(mlAnn)).toBe(`pq-shared-member:2:${mlAnn.falconHash}`);
+    expect(parseMemberCode(mlCode(mlAnn))).toEqual({ ed: mlAnn.address, falconHash: mlAnn.falconHash, scheme: "mldsa" });
+    const line = encodeSharedInvite({ vault: mlVault, memberIndex: 1, ed: mlAnn.address, falconHash: mlAnn.falconHash });
+    expect(line).toBe(`pq-shared-vault:2:${mlVault}:1:${mlAnn.falconHash}`);
+    expect(parseSharedInvite(line)).toEqual({ vault: mlVault, memberIndex: 1, ed: mlAnn.address, falconHash: mlAnn.falconHash });
+  });
+
+  it("turns on sharing only after the vault is prepared, and stores invite hashes", async () => {
+    const c = chain();
+    putUnshared(c, false);
+    await expect(prepareEnableShared(c.rpc, mlOwner, mlVault, 2, [parseMemberCode(mlCode(mlAnn))], FEE_PAYER)).rejects.toThrow(/Finish preparing/);
+    putUnshared(c, true);
+    await expect(prepareEnableShared(c.rpc, mlOwner, mlVault, 2, [parseMemberCode(code(ann))], FEE_PAYER)).rejects.toThrow(/extra-strong member code/);
+    const prepared = await prepareEnableShared(c.rpc, mlOwner, mlVault, 2, [parseMemberCode(mlCode(mlAnn))], FEE_PAYER);
+    const bytes = await prepared.build(mlOwner.sign);
+    const ix = instructionOf(bytes);
+    expect([ix.data[0], ix.data[1], ix.data.length]).toEqual([TAG_ENABLE_MULTISIG, 0, MSIG_HEADER_MLDSA + 2 + 32]);
+    expect(bytesToHex(ix.data.slice(MSIG_HEADER_MLDSA))).toBe(bytesToHex(Uint8Array.of(2, 1, ...b58decode(mlAnn.address))));
+    expect(ix.accounts).toEqual([mlVault, mlMsig, payer, SYSTEM_PROGRAM]);
+    expect((await inspect(bytes, new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+  });
+
+  it("joins in three packets: park the key, prepare it, then confirm", async () => {
+    const c = chain();
+    putSharedMldsa(c, mlOwner, mlMembers({ who: mlAnn, invited: true }));
+    const invite = parseSharedInvite(encodeSharedInvite({ vault: mlVault, memberIndex: 1, ed: mlAnn.address, falconHash: mlAnn.falconHash }));
+    const first = await prepareSharedStep(c.rpc, mlAnn, { kind: "accept", vault: invite.vault, signerIndex: invite.memberIndex, ed: invite.ed, falconHash: invite.falconHash }, FEE_PAYER);
+    const park = await first.build(mlAnn.sign);
+    expect(park.length).toBeLessThanOrEqual(4096);
+    const parkIx = instructionOf(park);
+    const mprep = b58encode(findMprepPda(mlOwner.vault, 1).address);
+    expect(parkIx.accounts).toEqual([mlVault, mlMsig, mprep, payer, SYSTEM_PROGRAM]);
+    expect([parkIx.data[0], parkIx.data[1], parkIx.data.length]).toEqual([TAG_ACCEPT_INVITE, 1, MSIG_HEADER_MLDSA + MLDSA_PK_LEN]);
+    expect(bytesToHex(parkIx.data.slice(MSIG_HEADER_MLDSA))).toBe(bytesToHex(mlAnn.mldsa));
+    expect((await inspect(park, new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+    expect(first.follow).toBeTypeOf("function");
+
+    const compact = new Uint8Array(MPREP_COMPACT_LEN);
+    c.put(findMprepPda(mlOwner.vault, 1).address, compact, undefined, MPREP_RENT_COMPACT);
+    const parked = await prepareSharedStep(c.rpc, mlAnn, { kind: "accept", vault: mlVault, signerIndex: 1 }, FEE_PAYER);
+    const expand = await parked.build(mlAnn.sign);
+    expect((await inspect(expand, new PublicKey(FEE_PAYER))).vaults.length).toBeGreaterThan(0);
+    const confirm = instructionOf((await parked.follow!(mlAnn.sign))[0]!);
+    expect([confirm.data[0], confirm.data[1]]).toEqual([TAG_ACCEPT_INVITE, 1]);
+
+    const ready = new Uint8Array(MPREP_LEN);
+    ready[0] = 1;
+    c.put(findMprepPda(mlOwner.vault, 1).address, ready);
+    const done = await prepareSharedStep(c.rpc, mlAnn, { kind: "accept", vault: mlVault, signerIndex: 1 }, FEE_PAYER);
+    expect(done.follow).toBeUndefined();
+    expect(instructionOf(await done.build(mlAnn.sign)).data[0]).toBe(TAG_ACCEPT_INVITE);
+  });
+
+  it("lets a member propose, and lets the owner approve or cancel with the vault prepared key", async () => {
+    const dest = person(40).ed;
+    const c = chain();
+    putWallet(c, dest);
+    putSharedMldsa(c, mlOwner, mlMembers({ who: mlAnn }), { next: 1 });
+    const view = await readSharedVault(c.rpc, mlVault, mlAnn.ed);
+    expect(view).toMatchObject({ shared: true, scheme: "mldsa", signerIndex: 1, joined: true, threshold: 2 });
+
+    const ownerCreate = await runMl(c, mlOwner, { kind: "createSol", to: b58encode(dest), amount: "0.5" });
+    expect(ownerCreate.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(1), payer, SYSTEM_PROGRAM]);
+    expect([ownerCreate.ix.data[0], ownerCreate.ix.data[1]]).toEqual([TAG_CREATE_PROPOSAL, 0]);
+    expect(ownerCreate.ix.data).toHaveLength(MSIG_HEADER_MLDSA + 41);
+
+    const memberCreate = await runMl(c, mlAnn, { kind: "createSol", to: b58encode(dest), amount: "0.5" });
+    expect(memberCreate.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(1), payer, SYSTEM_PROGRAM, b58encode(findMprepPda(mlOwner.vault, 1).address)]);
+
+    // Member proposed (mask bit 1). Owner has not approved yet.
+    putProposal(c, mlOwner, 0, solTransferAction(dest, 1_000n), { mask: 0b0010 });
+    const ownerApprove = await runMl(c, mlOwner, { kind: "approve", proposalId: "0" });
+    expect(ownerApprove.ix.data).toHaveLength(MSIG_HEADER_MLDSA);
+    expect([ownerApprove.ix.data[0], ownerApprove.ix.data[1]]).toEqual([TAG_APPROVE_PROPOSAL, 0]);
+    expect(ownerApprove.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0)]);
+    expect((await inspect(await (await prepareSharedStep(c.rpc, mlOwner, { kind: "approve", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlOwner.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+
+    const ownerCancel = await runMl(c, mlOwner, { kind: "cancel", proposalId: "0" });
+    expect(ownerCancel.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0), payer]);
+    expect((await inspect(await (await prepareSharedStep(c.rpc, mlOwner, { kind: "cancel", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlOwner.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+    const cancel = await runMl(c, mlAnn, { kind: "cancel", proposalId: "0" });
+    expect(cancel.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0), payer, b58encode(findMprepPda(mlOwner.vault, 1).address)]);
+    expect((await inspect(await (await prepareSharedStep(c.rpc, mlAnn, { kind: "cancel", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlAnn.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+
+    // Owner proposed (mask bit 0). Member has not approved yet.
+    putProposal(c, mlOwner, 0, solTransferAction(dest, 1_000n), { mask: 0b0001 });
+    const approve = await runMl(c, mlAnn, { kind: "approve", proposalId: "0" });
+    expect(approve.ix.data).toHaveLength(MSIG_HEADER_MLDSA);
+    expect(approve.ix.accounts).toEqual([mlVault, mlMsig, mlProposal(0), b58encode(findMprepPda(mlOwner.vault, 1).address)]);
+    expect((await inspect(await (await prepareSharedStep(c.rpc, mlAnn, { kind: "approve", vault: mlVault, proposalId: "0" }, FEE_PAYER)).build(mlAnn.sign), new PublicKey(FEE_PAYER))).vaults).toEqual([mlVault]);
+
+    putSharedMldsa(c, mlOwner, mlMembers({ who: mlAnn }, { who: mlBob }), { threshold: 2, next: 1 });
+    const invite = await runMl(c, mlAnn, { kind: "inviteMember", ed: mldsaPerson(24).address, falconHash: mldsaPerson(24).falconHash });
+    expect(bytesToHex(invite.ix.data.slice(MSIG_HEADER_MLDSA))).toBe(bytesToHex(setInviteActionMldsa(mldsaPerson(24).ed)));
+    const remove = await runMl(c, mlAnn, { kind: "removeMember", ed: mlBob.address });
+    expect(bytesToHex(remove.ix.data.slice(MSIG_HEADER_MLDSA))).toBe(bytesToHex(removeSignerActionMldsa(mlBob.ed)));
+    await expect(runMl(c, mlAnn, { kind: "inviteMember", ed: ann.address, falconHash: ann.falconHash })).rejects.toThrow(/extra-strong member code/);
+
+    putSharedMldsa(c, mlOwner, mlMembers({ who: mlAnn }), { next: 1 });
+    putProposal(c, mlOwner, 0, solTransferAction(dest, 1_000n), { mask: 0b0011 });
+    const execute = await runMl(c, mlAnn, { kind: "execute", proposalId: "0" });
+    expect(execute.prepared.signed).toBe(false);
+    expect(execute.ix.data[0]).toBe(TAG_EXECUTE_PROPOSAL);
   });
 });

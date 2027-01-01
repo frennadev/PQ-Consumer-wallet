@@ -9,8 +9,14 @@ import { inspectProtect, isProtectTransaction, type AccountDataLoader } from "./
 export const VAULT_PROGRAM_ID = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 export const VAULT_LEN = 3300;
 /** ML-DSA-44 vault. Falcon vaults stay 3300 bytes. */
+/** Prepared ML-DSA vault (after create + expand). Recovery arming grows to FULL. */
 export const VAULT_LEN_MLDSA = 24712;
-export const MLDSA_RENT = (128 + VAULT_LEN_MLDSA) * 6960;
+/** Sized for a backup prepared key so arming recovery does not need a later top-up. */
+export const VAULT_LEN_MLDSA_FULL = 45260;
+/** Clients fund FULL rent at create (~0.316 SOL). Relayer never sponsors it. */
+export const MLDSA_RENT = (128 + VAULT_LEN_MLDSA_FULL) * 6960;
+/** @deprecated Prefer MLDSA_RENT (FULL). Kept for readers that still mean the prepared size. */
+export const MLDSA_RENT_PREPARED = (128 + VAULT_LEN_MLDSA) * 6960;
 /** Falcon verify plus a swap CPI. Above this, the relayer will not sign. */
 export const MAX_COMPUTE_UNITS = 1_400_000;
 /** price * units / 1_000_000, in lamports. An abuse cap, not a charge. On v1 this is the total priority fee. Honest swaps use 1,400. */
@@ -28,8 +34,10 @@ export const PURSE_RENT = (128 + 0) * 6960;
 /** Tiny room if the cluster rent moves by a few thousand lamports. Not a fee, and not enough to withdraw. */
 export const INIT_LAMPORT_CUSHION = 100_000;
 /**
- * Absolute create ceiling for Falcon creates the relayer may sponsor.
- * ML-DSA vault rent (~0.173 SOL) is never sponsored: the user must pay it
+ * Absolute create ceiling for legacy Falcon creates. New Falcon creates (tag 0)
+ * are refused by the program and by this relayer; the constant remains for close
+ * refund accounting and tests that still build historical Falcon init bytes.
+ * ML-DSA vault rent (~0.316 SOL FULL) is never sponsored: the user must pay it
  * so a create flood cannot drain the fee payer. Tag 7 is still refused on
  * mainnet even when the user pays.
  */
@@ -48,8 +56,16 @@ export function mldsaInitAllowed(cluster: string | undefined): boolean {
  */
 /** Both end with generation u64 and epoch u64. */
 export const MSIG_LEN = 88 + 5 * (32 + 1 + 7 + 1024) + 16;
+/** Pure ML-DSA MultisigConfig: 5 slots of 8+1312 after the 88-byte head, then generation and epoch. */
+export const MSIG_LEN_ML = 88 + 5 * (8 + 1312) + 16;
 export const PROP_LEN = 98 + 1200 + 16;
 export const MSIG_RENT = (128 + MSIG_LEN) * 6960;
+export const MSIG_RENT_ML = (128 + MSIG_LEN_ML) * 6960;
+export const MPREP_LEN = 4 + 20544;
+export const MPREP_COMPACT_LEN = 4 + 1312;
+export const MPREP_RENT = (128 + MPREP_LEN) * 6960;
+export const MPREP_RENT_COMPACT = (128 + MPREP_COMPACT_LEN) * 6960;
+export const MSIG_HEADER_MLDSA = 1 + 1 + 8 + 8 + 2420;
 export const PROP_RENT = (128 + PROP_LEN) * 6960;
 export const MAX_MSIG_CREATE_LAMPORTS = MSIG_RENT + PROP_RENT + INIT_LAMPORT_CUSHION;
 export const TAG_ENABLE_MULTISIG = 9;
@@ -226,6 +242,16 @@ function isPurseSeed(ix: Ix, feePayer: PublicKey, vault: PublicKey, programId: P
   return ix.keys[1].equals(purseAddress(vault, programId));
 }
 
+/** Top up a member prepared-key account so tag 8 can grow it. Capped at full mprep rent. */
+function isMprepFund(ix: Ix, feePayer: PublicKey, expandTargets: PublicKey[]): boolean {
+  if (ix.data.length < 12 || !ix.keys[0]?.equals(feePayer) || !ix.keys[1]) return false;
+  const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
+  if (view.getUint32(0, true) !== 2) return false;
+  const amount = view.getBigUint64(4, true);
+  if (amount === 0n || amount > BigInt(MPREP_RENT)) return false;
+  return expandTargets.some((key) => key.equals(ix.keys[1]!));
+}
+
 /** Owner of one account, base58. Used to check a leftover sweep pays a vault. */
 export type AccountOwnerLoader = (key: PublicKey) => Promise<string | null>;
 
@@ -251,10 +277,10 @@ const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const SWAP_PROGRAMS = new Set([SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, ATA_PROGRAM_ID, JUPITER_PROGRAM_ID]);
-/** Tag, nonce, expiry, ed25519, Falcon. The action starts here. */
+/** LEGACY Falcon hybrid: tag, nonce, expiry, ed25519, Falcon. The action starts here. */
 const SPEND_ACTION = 1 + 8 + 8 + 64 + 666;
-/** Same header with an ML-DSA-44 signature (2420 bytes) instead of Falcon. */
-const MLDSA_SPEND_ACTION = 1 + 8 + 8 + 64 + 2420;
+/** Pure ML-DSA-44: tag, nonce, expiry, ML-DSA sig. No Ed25519 vault signature. */
+const MLDSA_SPEND_ACTION = 1 + 8 + 8 + 2420;
 
 /** Scheme byte in a vault account. Missing data is treated as Falcon. */
 export function schemeOfVault(data: Uint8Array | null | undefined): 1 | 2 {
@@ -592,13 +618,16 @@ async function applyInstructions(
   const out: Inspected = { vaults: [], inits: [], initLamports: 0, proposalCreates: 0, sponsorLamports: 0 };
   const budget = { limit: 0, price: 0n };
   let vaultKey: PublicKey | null = null;
+  const expandTargets: PublicKey[] = [];
   for (const ix of ixs) {
     if (ix.programId.equals(programId) && ix.data[0] === 1 && ix.keys[0]) {
       if (vaultKey && !vaultKey.equals(ix.keys[0])) throw new RelayRefuse("a transaction must use one vault");
       vaultKey = ix.keys[0];
     }
+    if (ix.programId.equals(programId) && ix.data[0] === 8 && ix.keys[0]) expandTargets.push(ix.keys[0]);
   }
   let seeds = 0;
+  let mprepFunds = 0;
   for (const ix of ixs) {
     const id = ix.programId.toBase58();
     if (id === COMPUTE) {
@@ -607,6 +636,16 @@ async function applyInstructions(
       continue;
     }
     if (id === SYSTEM_PROGRAM_ID) {
+      if (isMprepFund(ix, feePayer, expandTargets)) {
+        if (mprepFunds) throw new RelayRefuse("the prepared member key can be funded once");
+        if (lamportsOf) {
+          const held = await lamportsOf(ix.keys[1]!);
+          if (held != null && held >= MPREP_RENT) throw new RelayRefuse("the prepared member key is already funded");
+        }
+        mprepFunds += 1;
+        out.sponsorLamports += MPREP_RENT;
+        continue;
+      }
       if (!vaultKey || !isPurseSeed(ix, feePayer, vaultKey, programId)) throw new RelayRefuse("only the vault program is sponsored");
       if (seeds) throw new RelayRefuse("the purse can be opened once");
       if (lamportsOf) {
@@ -619,28 +658,28 @@ async function applyInstructions(
     }
     if (!ix.programId.equals(programId)) throw new RelayRefuse("only the vault program is sponsored");
     const tag = ix.data[0];
+    if (tag === 0) {
+      // New Falcon creates are refused. Existing scheme-1 vaults keep withdraw/close only.
+      throw new RelayRefuse("New vaults use the extra-strong signature only. Older vaults can still move and close.");
+    }
     if (tag === 7 && !mldsaInitAllowed(cluster)) throw new RelayRefuse("ML-DSA vaults are not available");
     refuseFeePayerSpend(ix, feePayer, programId);
-    if (tag === 0 || tag === 7) {
-      const mldsa = tag === 7;
-      const lamportAt = mldsa ? 1353 : 938;
-      const minLen = mldsa ? 1361 : 946;
-      const rent = mldsa ? MLDSA_RENT : VAULT_RENT;
-      const cap = mldsa ? MLDSA_RENT + INIT_LAMPORT_CUSHION : MAX_FALCON_INIT_LAMPORTS;
+    if (tag === 7) {
+      // Pure ML-DSA init: tag | pk[1312] | delay | lamports. User pays FULL rent (~0.316 SOL).
+      const lamportAt = 1 + 1312 + 8;
+      const minLen = 1 + 1312 + 8 + 8;
+      const rent = MLDSA_RENT;
+      const cap = MLDSA_RENT + INIT_LAMPORT_CUSHION;
       if (ix.data.length < minLen || ix.keys.length < 2) throw new RelayRefuse("bad vault init");
-      if (mldsa) {
-        // Never sponsor the ~0.173 SOL ML-DSA account. The user (not the fee payer) must fund it.
-        if (ix.keys[0]?.equals(feePayer)) {
-          throw new RelayRefuse("Extra-strong vault rent (~0.173 SOL) must be paid by you. The relayer will not cover it.");
-        }
-        if (!ix.signer[0] || !ix.writable[0]) throw new RelayRefuse("the vault create payer must sign");
-      } else if (!ix.keys[0]?.equals(feePayer)) {
-        throw new RelayRefuse("the vault create must be paid by the fee payer");
+      // Never sponsor the ML-DSA account. The user (not the fee payer) must fund it.
+      if (ix.keys[0]?.equals(feePayer)) {
+        throw new RelayRefuse("Extra-strong vault rent (~0.316 SOL) must be paid by you. The relayer will not cover it.");
       }
+      if (!ix.signer[0] || !ix.writable[0]) throw new RelayRefuse("the vault create payer must sign");
       const lamports = Number(new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength).getBigUint64(lamportAt, true));
       if (lamports < rent || lamports > cap) throw new RelayRefuse("init asks for more than vault rent");
       requireVaultCreate(ix, programId);
-      if (!mldsa) out.initLamports += lamports;
+      // Fingerprint only (first 32 bytes of the public key).
       out.inits.push(Buffer.from(ix.data.subarray(1, 33)).toString("hex"));
       out.vaults.push(ix.keys[1].toBase58());
     } else if (tag === 6) {
@@ -668,16 +707,31 @@ async function applyInstructions(
       if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
       out.vaults.push(ix.keys[0].toBase58());
     } else if (tag === TAG_ENABLE_MULTISIG) {
-      if (ix.data.length < 748) throw new RelayRefuse("bad shared vault enable");
+      const mldsa = ix.data.length >= MSIG_HEADER_MLDSA;
+      if (ix.data.length < (mldsa ? MSIG_HEADER_MLDSA : 748)) throw new RelayRefuse("bad shared vault enable");
       if (ix.keys.length < 4) throw new RelayRefuse("bad shared vault enable");
       if (!ix.keys[2]?.equals(feePayer)) throw new RelayRefuse("the relayer must fund the shared vault setup");
       out.vaults.push(ix.keys[0].toBase58());
-      out.sponsorLamports += MSIG_RENT;
-    } else if (tag === TAG_ACCEPT_INVITE || tag === TAG_APPROVE_PROPOSAL) {
+      out.sponsorLamports += mldsa ? MSIG_RENT_ML : MSIG_RENT;
+    } else if (tag === TAG_ACCEPT_INVITE) {
       if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
+      const mldsa = ix.data.length >= MSIG_HEADER_MLDSA;
+      if (mldsa) {
+        if (ix.keys.length < 5) throw new RelayRefuse("bad shared vault join");
+        if (!ix.keys[3]?.equals(feePayer)) throw new RelayRefuse("the relayer must fund the member key setup");
+        out.sponsorLamports += MPREP_RENT_COMPACT;
+      }
+      out.vaults.push(ix.keys[0].toBase58());
+    } else if (tag === TAG_APPROVE_PROPOSAL) {
+      if (!ix.keys.length) throw new RelayRefuse("vault instruction has no account");
+      if (ix.data.length >= MSIG_HEADER_MLDSA) {
+        const owner = (ix.data[1] ?? 0) === 0;
+        if (ix.keys.length < (owner ? 3 : 4)) throw new RelayRefuse("bad shared vault approve");
+      }
       out.vaults.push(ix.keys[0].toBase58());
     } else if (tag === TAG_CREATE_PROPOSAL) {
-      if (ix.data.length < 748) throw new RelayRefuse("bad proposal create");
+      const mldsa = ix.data.length >= MSIG_HEADER_MLDSA;
+      if (ix.data.length < (mldsa ? MSIG_HEADER_MLDSA : 748)) throw new RelayRefuse("bad proposal create");
       if (ix.keys.length < 5) throw new RelayRefuse("bad proposal create");
       if (!ix.keys[3]?.equals(feePayer)) throw new RelayRefuse("the relayer must fund the proposal account");
       const vault = ix.keys[0].toBase58();
@@ -693,9 +747,13 @@ async function applyInstructions(
       if (!rentPayer?.equals(feePayer)) throw new RelayRefuse("proposal rent must return to the fee payer");
       out.vaults.push(ix.keys[0].toBase58());
     } else if (tag === TAG_CANCEL_PROPOSAL) {
-      if (ix.data.length !== 9 && ix.data.length < 748) throw new RelayRefuse("bad proposal cancel");
+      const mldsaSigned = ix.data.length === MSIG_HEADER_MLDSA;
+      if (ix.data.length !== 9 && !mldsaSigned && ix.data.length < 748) throw new RelayRefuse("bad proposal cancel");
       if (ix.keys.length < 4) throw new RelayRefuse("bad proposal cancel");
-      const rentPayer = ix.keys[ix.keys.length - 1];
+      // Owner signed cancel is vault, msig, proposal, rent. Other members also pass mprep.
+      if (mldsaSigned && (ix.data[1] ?? 0) !== 0 && ix.keys.length < 5) throw new RelayRefuse("bad proposal cancel");
+      // Falcon signed cancel ends with rent_payer. Pure ML-DSA signed cancel keeps rent at index 3.
+      const rentPayer = mldsaSigned ? ix.keys[3] : ix.keys[ix.keys.length - 1];
       if (!rentPayer?.equals(feePayer)) throw new RelayRefuse("proposal rent must return to the fee payer");
       out.vaults.push(ix.keys[0].toBase58());
     } else {
@@ -726,15 +784,16 @@ function refuseFeePayerSpend(ix: Ix, feePayer: PublicKey, programId: PublicKey) 
   const tag = ix.data[0];
   // Never let the fee payer fund ML-DSA rent. Say so before the generic spend refuse.
   if (tag === 7 && ix.keys[0]?.equals(feePayer)) {
-    throw new RelayRefuse("Extra-strong vault rent (~0.173 SOL) must be paid by you. The relayer will not cover it.");
+    throw new RelayRefuse("Extra-strong vault rent (~0.316 SOL) must be paid by you. The relayer will not cover it.");
   }
   for (let i = 0; i < ix.keys.length; i++) {
     if (!ix.keys[i]?.equals(feePayer)) continue;
-    // Falcon creates (tag 0) may debit the fee payer for rent. Tag 7 is user-paid.
-    const createPayer = (tag === 0 && i === 0)
-      || (tag === TAG_ENABLE_MULTISIG && i === 2)
+    // Tag 0 creates are refused above. Shared-vault setup / proposal rent may still use the fee payer.
+    const createPayer = (tag === TAG_ENABLE_MULTISIG && i === 2)
       || (tag === TAG_CREATE_PROPOSAL && i === 3)
-      || ((tag === TAG_EXECUTE_PROPOSAL || tag === TAG_CANCEL_PROPOSAL) && i === ix.keys.length - 1);
+      || (tag === TAG_ACCEPT_INVITE && i === 3)
+      || (tag === TAG_EXECUTE_PROPOSAL && i === ix.keys.length - 1)
+      || (tag === TAG_CANCEL_PROPOSAL && (ix.data.length === MSIG_HEADER_MLDSA ? i === 3 : i === ix.keys.length - 1));
     const closeRefund = tag === 6 && i === 1;
     if (createPayer || closeRefund) continue;
     if (ix.signer[i] || ix.writable[i]) throw new RelayRefuse("the transaction would spend the relayer's SOL");
@@ -771,18 +830,42 @@ function refuseFeePayerCpi(ix: Ix, feePayer: PublicKey) {
   }
 }
 
-/** A create the vault program would accept: the right length, the vault PDA, and an Ed25519 signature over the init message. */
+const MLDSA_ID_DOMAIN = Buffer.from("aetherbase-vault-mldsa-id-v1");
+
+/**
+ * A create the vault program would accept.
+ * LEGACY Falcon (tag 0): length 1010, Ed25519 init sig, PDA = ["vault", ed].
+ * Pure ML-DSA (tag 7): length 1329, no vault Ed25519, PDA = ["vault", sha256(domain||pk)].
+ */
 function requireVaultCreate(ix: Ix, programId: PublicKey): void {
   const tag = ix.data[0];
-  const falcon = tag === 0;
-  const wireLen = falcon ? 897 : 1312;
-  const delayAt = falcon ? 930 : 1345;
-  const lamportAt = falcon ? 938 : 1353;
-  const sigAt = falcon ? 946 : 1361;
-  const len = sigAt + 64;
-  if ((tag !== 0 && tag !== 7) || ix.data.length !== len || ix.keys.length < 2) {
+  if ((tag !== 0 && tag !== 7) || ix.keys.length < 2) {
     throw new RelayRefuse("not an aetherbase vault create");
   }
+
+  if (tag === 7) {
+    // Pure ML-DSA-44: tag | pk[1312] | delay u64 | lamports u64.
+    const len = 1 + 1312 + 8 + 8;
+    if (ix.data.length !== len) throw new RelayRefuse("not an aetherbase vault create");
+    const pk = Buffer.from(ix.data.subarray(1, 1 + 1312));
+    const id = createHash("sha256").update(MLDSA_ID_DOMAIN).update(pk).digest();
+    let pda: PublicKey;
+    try {
+      [pda] = PublicKey.findProgramAddressSync([Buffer.from("vault"), id], programId);
+    } catch {
+      throw new RelayRefuse("not an aetherbase vault create");
+    }
+    if (!ix.keys[1].equals(pda)) throw new RelayRefuse("not an aetherbase vault create");
+    return;
+  }
+
+  // LEGACY Falcon hybrid create for existing mainnet vaults / pre-upgrade clusters.
+  const wireLen = 897;
+  const delayAt = 930;
+  const lamportAt = 938;
+  const sigAt = 946;
+  const len = sigAt + 64;
+  if (ix.data.length !== len) throw new RelayRefuse("not an aetherbase vault create");
   const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
   const ed = Buffer.from(ix.data.subarray(1, 33));
   const wire = ix.data.subarray(33, 33 + wireLen);

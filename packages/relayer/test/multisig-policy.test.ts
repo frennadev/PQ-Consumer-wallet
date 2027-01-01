@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
-import { inspect, MSIG_RENT, PROP_RENT, RelayRefuse, VAULT_PROGRAM_ID } from "../src/policy.js";
+import { inspect, MSIG_HEADER_MLDSA, MSIG_RENT, PROP_RENT, RelayRefuse, VAULT_PROGRAM_ID } from "../src/policy.js";
 import { MSIG_HEADER } from "../../extension/src/shared/solana-vault.ts";
+import { compileV1 } from "../../extension/src/shared/solana-v1.ts";
 import { RateLimits } from "../src/limits.js";
 
 const program = new PublicKey(VAULT_PROGRAM_ID);
@@ -152,5 +153,45 @@ describe("multisig relayer policy", () => {
     })).toThrow(/right now/);
     expect(() => new RateLimits()).not.toThrow();
     void RelayRefuse;
+  });
+
+  it("sponsors a pure ML-DSA owner approve and signed cancel without a prepared-key account", async () => {
+    const msig = Keypair.generate().publicKey;
+    const proposal = Keypair.generate().publicKey;
+    const approveData = Buffer.alloc(MSIG_HEADER_MLDSA, 0);
+    approveData[0] = 12;
+    approveData[1] = 0;
+    const approve = compileV1({
+      signers: [payer.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes(), msig.toBytes(), proposal.toBytes()],
+      readonlyUnsigned: [program.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [{
+        program: program.toBytes(),
+        accounts: [vault.toBytes(), msig.toBytes(), proposal.toBytes()],
+        data: approveData,
+      }],
+      computeUnitLimit: 200_000,
+      loadedAccountsDataSizeLimit: 512 * 1024,
+    });
+    expect((await inspect(approve, payer.publicKey)).vaults).toEqual([vault.toBase58()]);
+
+    const cancelData = Buffer.alloc(MSIG_HEADER_MLDSA, 0);
+    cancelData[0] = 14;
+    cancelData[1] = 0;
+    const cancel = compileV1({
+      signers: [payer.publicKey.toBytes()],
+      writableUnsigned: [vault.toBytes(), msig.toBytes(), proposal.toBytes()],
+      readonlyUnsigned: [program.toBytes()],
+      blockhash: Keypair.generate().publicKey.toBytes(),
+      instructions: [{
+        program: program.toBytes(),
+        accounts: [vault.toBytes(), msig.toBytes(), proposal.toBytes(), payer.publicKey.toBytes()],
+        data: cancelData,
+      }],
+      computeUnitLimit: 200_000,
+      loadedAccountsDataSizeLimit: 512 * 1024,
+    });
+    expect((await inspect(cancel, payer.publicKey)).vaults).toEqual([vault.toBase58()]);
   });
 });

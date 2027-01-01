@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aether_vault::{
-    bind_message, cpi_binding, find_purse_pda, find_vault_pda, init_digest, ix_binding, pending_hash, spend_digest, spend_digest_v2, stage_digest, CLUSTER_ID, E_BIND,
-    E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON, E_MLDSA, E_NONCE, E_RECOVERY, E_RENT, E_SCHEME, ID_BYTES, INIT_DOMAIN, MLDSA_PK_LEN,
-    MLDSA_SIG_LEN, ML_OFF_PREPARED_READY, ML_OFF_RENT_PAYER, OFF_RENT_PAYER, SIGN_DOMAIN, SIGN_DOMAIN_V2, STAGE_DOMAIN, VAULT_LEN, VAULT_LEN_MLDSA,
+    bind_message, cpi_binding, find_mprep_pda, find_msig_pda, find_proposal_pda, find_purse_pda, find_vault_pda, ix_binding, mldsa_pending_hash, mldsa_vault_id, msig_digest, pending_hash, proposal_action_hash, spend_digest, spend_digest_v2, stage_digest, stage_digest_mldsa, ACTION_REMOVE_SIGNER, ACTION_SET_INVITE, ACTION_SET_THRESHOLD, CLUSTER_ID, E_BIND,
+    E_CLOSE, E_ED25519, E_EXPIRED, E_FALCON, E_MLDSA, E_MULTISIG, E_NONCE, E_PROPOSAL, E_RECOVERY, E_RENT, E_SCHEME, E_THRESHOLD, ID_BYTES, MLDSA_PK_LEN,
+    MLDSA_SIG_LEN, ML_OFF_PREPARED_READY, ML_OFF_RENT_PAYER, MODE_MULTISIG, MSIG_DOMAIN, MSIG_HEADER_MLDSA, MSIG_LEN_ML, OFF_MODE, OFF_MSIG_EPOCH_ML, OFF_MSIG_GENERATION_ML, OFF_RENT_PAYER, SIGN_DOMAIN, SIGN_DOMAIN_V2, SLOT_ACTIVE, SLOT_INVITED, SLOT_LEN_ML, STAGE_DOMAIN, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL, VAULT_LEN, VAULT_LEN_MLDSA, VAULT_LEN_MLDSA_FULL,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::result::{InstructionResult, ProgramResult};
@@ -18,6 +18,7 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_program_option::COption;
 use solana_program_pack::Pack;
+use solana_nostd_sha256::hashv;
 use solana_pubkey::Pubkey;
 use spl_token_interface::state::{Account as TokenAccount, AccountState};
 
@@ -93,8 +94,10 @@ fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = dir.join("../..");
     let script = dir.join("scripts/sign-falcon.mts");
-    let bundle = std::env::temp_dir().join("aether-sign-falcon.mjs");
-    let req_path = std::env::temp_dir().join("aether-sign-req.txt");
+    // Unique paths: parallel cargo test workers must not share one /tmp bundle.
+    let tag = format!("{}-{}", std::process::id(), unique_temp_tag());
+    let bundle = std::env::temp_dir().join(format!("aether-sign-falcon-{tag}.mjs"));
+    let req_path = std::env::temp_dir().join(format!("aether-sign-req-{tag}.txt"));
     std::fs::write(&req_path, &req).unwrap();
     let status = Command::new(root.join("node_modules/.bin/esbuild"))
         .arg(&script)
@@ -104,6 +107,8 @@ fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
         .expect("esbuild");
     assert!(status.success(), "esbuild failed");
     let output = Command::new("node").arg(&bundle).arg(&req_path).output().expect("node");
+    let _ = std::fs::remove_file(&bundle);
+    let _ = std::fs::remove_file(&req_path);
     assert!(output.status.success(), "falcon signer failed: {}", String::from_utf8_lossy(&output.stderr));
     let mut falcon = Falcon { pubs: HashMap::new(), sigs: HashMap::new() };
     for line in String::from_utf8(output.stdout).unwrap().lines() {
@@ -119,6 +124,16 @@ fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
         }
     }
     falcon
+}
+
+fn unique_temp_tag() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    NEXT.fetch_add(1, Ordering::Relaxed).wrapping_mul(1_000_003).wrapping_add(nanos)
 }
 
 fn sig_of(falcon: &Falcon, id: &str) -> [u8; 666] {
@@ -367,21 +382,13 @@ fn hybrid_vault_on_local_svm() {
     let (system_key, system_account) = mollusk_svm::program::keyed_account_for_system_program();
     assert_eq!(system_key, system);
 
-    let init_digest = init_digest(&ID_BYTES, &owner_pk, &falcon0, 2, lamports);
-    let mut init_msg = [0u8; 64];
-    let n = bind_message(INIT_DOMAIN, &init_digest, &mut init_msg);
-    let init_sig = ed_sign(&owner_ed, &init_msg[..n]);
-    let mut init_data = Vec::new();
-    init_data.push(0);
-    init_data.extend_from_slice(&owner_pk);
-    init_data.extend_from_slice(&falcon0);
-    init_data.extend_from_slice(&2u64.to_le_bytes());
-    init_data.extend_from_slice(&lamports.to_le_bytes());
-    init_data.extend_from_slice(&init_sig);
-
-    let mut bad_init = init_data.clone();
-    let last = bad_init.len() - 1;
-    bad_init[last] ^= 0xff;
+    // Tag 0 create is refused — LEGACY Falcon vaults are seeded for spend/close tests only.
+    let mut refused_init = vec![0u8];
+    refused_init.extend_from_slice(&owner_pk);
+    refused_init.extend_from_slice(&falcon0);
+    refused_init.extend_from_slice(&2u64.to_le_bytes());
+    refused_init.extend_from_slice(&lamports.to_le_bytes());
+    refused_init.extend_from_slice(&[0u8; 64]);
     let init_accounts = vec![
         AccountMeta::new(payer, true),
         AccountMeta::new(vault, false),
@@ -392,36 +399,34 @@ fn hybrid_vault_on_local_svm() {
         (vault, empty_account(system, 0)),
         (system, system_account.clone()),
     ];
-    let bad = vm.process_instruction(
-        &Instruction { program_id: program_id(), accounts: init_accounts.clone(), data: bad_init },
+    let refused = vm.process_instruction(
+        &Instruction { program_id: program_id(), accounts: init_accounts, data: refused_init },
         &base_accounts,
     );
-    assert_custom(&bad, E_ED25519);
-    assert_eq!(account(&bad, &vault).owner, system);
+    assert_custom(&refused, E_SCHEME);
 
-    let created = vm.process_instruction(
-        &Instruction { program_id: program_id(), accounts: init_accounts.clone(), data: init_data.clone() },
-        &base_accounts,
-    );
-    assert_ok(&created);
-    let vault_account = account(&created, &vault).clone();
-    assert_eq!(vault_account.owner, program_id());
-    assert_eq!(vault_account.data.len(), VAULT_LEN);
-    assert_eq!(&vault_account.data[OFF_RENT_PAYER..OFF_RENT_PAYER + 32], payer.as_array());
-    assert_eq!(&vault_account.data[..8], b"AETHRVT1");
-    assert_eq!(vault_account.lamports, lamports);
-    assert_eq!(nonce_of(&vault_account.data), 0);
-    let payer_after_init = account(&created, &payer).lamports;
-
-    let again = vm.process_instruction(
-        &Instruction { program_id: program_id(), accounts: init_accounts, data: init_data },
-        &[
-            (payer, account(&created, &payer).clone()),
-            (vault, vault_account.clone()),
-            (system, system_account.clone()),
-        ],
-    );
-    assert!(matches!(again.program_result, ProgramResult::Failure(ProgramError::AccountAlreadyInitialized)));
+    let (_, bump) = find_vault_pda(&ID_BYTES, &owner_pk).unwrap();
+    let mut prepared = [0u8; 1024];
+    aether_vault::prepare_into(&falcon0, &mut prepared).unwrap();
+    let mut vault_data = vec![0u8; VAULT_LEN];
+    vault_data[..8].copy_from_slice(b"AETHRVT1");
+    vault_data[8] = 1;
+    vault_data[OFF_SCHEME] = 1;
+    vault_data[10] = bump;
+    vault_data[20..52].copy_from_slice(&owner_pk);
+    vault_data[OFF_ED..OFF_ED + 32].copy_from_slice(&owner_pk);
+    vault_data[84..84 + 1024].copy_from_slice(&prepared);
+    vault_data[1108..1116].copy_from_slice(&2u64.to_le_bytes());
+    vault_data[OFF_RENT_PAYER..OFF_RENT_PAYER + 32].copy_from_slice(payer.as_array());
+    let vault_account = Account {
+        lamports,
+        data: vault_data,
+        owner: program_id(),
+        executable: false,
+        rent_epoch: 0,
+    };
+    let payer_account = empty_account(system, 10_000_000_000);
+    let payer_after_init = payer_account.lamports; // seeded; no rent was debited by tag 0
 
     let measure = vm.process_instruction(
         &{
@@ -445,7 +450,7 @@ fn hybrid_vault_on_local_svm() {
         (vault, vault_account.clone()),
         (dest, empty_account(system, 1_000_000)),
         (system, system_account.clone()),
-        (payer, account(&created, &payer).clone()),
+        (payer, payer_account.clone()),
     ];
 
     let mut flipped = sig_of(&falcon, "sol");
@@ -847,7 +852,7 @@ fn hybrid_vault_on_local_svm() {
 
     let too_much = vm.process_instruction(
         &spend_ix(6, 11, 0, ed_sign(&next_ed, &close_early_msg), sig_of(&falcon, "close-early"), &close_action, close_accounts.clone()),
-        &[(vault, vault_account.clone()), (payer, account(&created, &payer).clone())],
+        &[(vault, vault_account.clone()), (payer, payer_account.clone())],
     );
     assert_custom(&too_much, E_RENT);
     assert_eq!(account(&too_much, &vault).lamports, rent(VAULT_LEN) + extra);
@@ -912,7 +917,7 @@ fn hybrid_vault_on_local_svm() {
         ),
         &[
             (vault, vault_account.clone()),
-            (payer, account(&created, &payer).clone()),
+            (payer, payer_account.clone()),
             (token_program, token_program_account.clone()),
             (dusty_key, dusty),
         ],
@@ -920,7 +925,7 @@ fn hybrid_vault_on_local_svm() {
     assert_custom(&still_open, E_CLOSE);
     assert_eq!(account(&still_open, &vault).lamports, rent(VAULT_LEN));
 
-    let payer_before_close = account(&created, &payer).lamports;
+    let payer_before_close = payer_account.lamports;
     let token_rent = empty_token.lamports;
     let closed = vm.process_instruction(
         &spend_ix(
@@ -939,7 +944,7 @@ fn hybrid_vault_on_local_svm() {
         ),
         &[
             (vault, vault_account.clone()),
-            (payer, account(&created, &payer).clone()),
+            (payer, payer_account.clone()),
             (token_program, token_program_account),
             (empty_ta, empty_token),
         ],
@@ -964,7 +969,9 @@ fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = dir.join("../..");
     let script = dir.join("scripts/sign-mldsa.mts");
-    let bundle = std::env::temp_dir().join("aether-sign-mldsa.mjs");
+    // Unique path so parallel `cargo test` workers do not clobber one shared bundle.
+    let tag = format!("{}-{}", std::process::id(), unique_temp_tag());
+    let bundle = std::env::temp_dir().join(format!("aether-sign-mldsa-{tag}.mjs"));
     let status = Command::new(root.join("node_modules/.bin/esbuild"))
         .arg(&script)
         .args(["--bundle", "--platform=node", "--format=esm"])
@@ -978,6 +985,7 @@ fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
         .arg(hex(message))
         .output()
         .expect("node");
+    let _ = std::fs::remove_file(&bundle);
     assert!(output.status.success(), "mldsa signer failed: {}", String::from_utf8_lossy(&output.stderr));
     let text = String::from_utf8(output.stdout).unwrap();
     let mut pk = Vec::new();
@@ -994,8 +1002,20 @@ fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (pk, sig)
 }
 
-fn mldsa_spend_ix(tag: u8, nonce: u64, expiry: u64, ed_sig: [u8; 64], pq_sig: &[u8], action: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
+/// Pure ML-DSA spend: no Ed25519 vault signature in the header.
+fn mldsa_spend_ix(tag: u8, nonce: u64, expiry: u64, pq_sig: &[u8], action: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
     assert_eq!(pq_sig.len(), MLDSA_SIG_LEN);
+    let mut data = Vec::with_capacity(1 + 8 + 8 + MLDSA_SIG_LEN + action.len());
+    data.push(tag);
+    data.extend_from_slice(&nonce.to_le_bytes());
+    data.extend_from_slice(&expiry.to_le_bytes());
+    data.extend_from_slice(pq_sig);
+    data.extend_from_slice(action);
+    Instruction { program_id: program_id(), accounts, data }
+}
+
+/// LEGACY hybrid-shaped header (Ed25519 + ML-DSA). Pure vaults must reject this.
+fn mldsa_hybrid_header_ix(tag: u8, nonce: u64, expiry: u64, ed_sig: [u8; 64], pq_sig: &[u8], action: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
     let mut data = Vec::with_capacity(1 + 8 + 8 + 64 + MLDSA_SIG_LEN + action.len());
     data.push(tag);
     data.extend_from_slice(&nonce.to_le_bytes());
@@ -1007,29 +1027,21 @@ fn mldsa_spend_ix(tag: u8, nonce: u64, expiry: u64, ed_sig: [u8; 64], pq_sig: &[
 }
 
 #[test]
-fn mldsa_vault_spends_on_local_svm() {
-    let owner_ed = [8u8; 32];
-    let owner_pk = ed_pub(&owner_ed);
-    let (vault_bytes, _bump) = find_vault_pda(&ID_BYTES, &owner_pk).unwrap();
-    let vault = Pubkey::new_from_array(vault_bytes);
+fn pure_mldsa_vault_spends_on_local_svm() {
     let payer = Pubkey::new_from_array([9u8; 32]);
     let dest = Pubkey::new_from_array([4u8; 32]);
-    let lamports = rent(VAULT_LEN_MLDSA) + 2_000_000;
+    let lamports = rent(VAULT_LEN_MLDSA_FULL) + 2_000_000;
     let seed = [9u8; 32];
     let (pk, _) = mldsa_sign(&seed, b"init-placeholder");
-    let init_digest = init_digest(&ID_BYTES, &owner_pk, &pk, 0, lamports);
-    let mut init_msg = [0u8; 64];
-    let n = bind_message(INIT_DOMAIN, &init_digest, &mut init_msg);
-    let init_sig = ed_sign(&owner_ed, &init_msg[..n]);
+    let id = mldsa_vault_id(&pk);
+    let (vault_bytes, _bump) = find_vault_pda(&ID_BYTES, &id).unwrap();
+    let vault = Pubkey::new_from_array(vault_bytes);
     let mut init_data = vec![7u8];
-    init_data.extend_from_slice(&owner_pk);
     init_data.extend_from_slice(&pk);
     init_data.extend_from_slice(&0u64.to_le_bytes());
     init_data.extend_from_slice(&lamports.to_le_bytes());
-    init_data.extend_from_slice(&init_sig);
 
     let mut vm = mollusk();
-    // Init prepares the key (~1.09M CU). Spend verifies prepared (~261k). Cap stays at the cluster max.
     vm.set_compute_unit_limit(1_400_000);
     let system = system_id();
     let (system_key, system_account) = mollusk_svm::program::keyed_account_for_system_program();
@@ -1049,13 +1061,12 @@ fn mldsa_vault_spends_on_local_svm() {
     );
     assert!(
         matches!(created.program_result, ProgramResult::Success),
-        "init ML-DSA: {:?} cu={}",
+        "init pure ML-DSA: {:?} cu={}",
         created.program_result,
         created.compute_units_consumed
     );
-    println!("ML-DSA-44 init (compact create) CU: {}", created.compute_units_consumed);
+    println!("pure ML-DSA-44 init (compact create) CU: {}", created.compute_units_consumed);
     let mut state = created.resulting_accounts.clone();
-    // Tag 8 grows +10,240 twice, then prepares (~1.09M CU on the last call).
     let mut expand_cu = 0u64;
     for step in 0..3 {
         let expand = vm.process_instruction(
@@ -1074,7 +1085,7 @@ fn mldsa_vault_spends_on_local_svm() {
         );
         expand_cu += expand.compute_units_consumed;
         println!(
-            "ML-DSA-44 expand step {step} CU: {} (len={})",
+            "pure ML-DSA-44 expand step {step} CU: {} (len={})",
             expand.compute_units_consumed,
             account(&expand, &vault).data.len()
         );
@@ -1085,12 +1096,14 @@ fn mldsa_vault_spends_on_local_svm() {
             break;
         }
     }
-    println!("ML-DSA-44 expand total CU: {expand_cu}");
+    println!("pure ML-DSA-44 expand total CU: {expand_cu}");
     let vault_account = state.iter().find(|(k, _)| k == &vault).unwrap().1.clone();
     assert_eq!(vault_account.data.len(), VAULT_LEN_MLDSA);
     assert_eq!(vault_account.data[9], 2);
     assert_eq!(vault_account.data[ML_OFF_PREPARED_READY], 1);
     assert_eq!(&vault_account.data[ML_OFF_RENT_PAYER..ML_OFF_RENT_PAYER + 32], payer.as_array());
+    // Pure vault has no Ed25519 vault key.
+    assert_eq!(&vault_account.data[52..84], &[0u8; 32]);
 
     let sol_action = {
         let mut a = vec![0u8];
@@ -1098,8 +1111,9 @@ fn mldsa_vault_spends_on_local_svm() {
         a.extend_from_slice(&1_000u64.to_le_bytes());
         a
     };
-    let sol_msg = message(&vault_bytes, 1, 0, 0, &sol_action);
-    let ed_sig = ed_sign(&owner_ed, &sol_msg);
+    // Pure path is v2-only and needs a real expiry inside the program window.
+    let expiry = 150u64;
+    let sol_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 0, expiry, &sol_action);
     let (_, pq_sig) = mldsa_sign(&seed, &sol_msg);
     let sol_accounts_meta = vec![
         meta_vault(vault),
@@ -1114,25 +1128,24 @@ fn mldsa_vault_spends_on_local_svm() {
         (payer, account(&created, &payer).clone()),
     ];
     let spent = vm.process_instruction(
-        &mldsa_spend_ix(1, 0, 0, ed_sig, &pq_sig, &sol_action, sol_accounts_meta.clone()),
+        &mldsa_spend_ix(1, 0, expiry, &pq_sig, &sol_action, sol_accounts_meta.clone()),
         &sol_accounts,
     );
     assert!(
         matches!(spent.program_result, ProgramResult::Success),
-        "ML-DSA spend: {:?} cu={}",
+        "pure ML-DSA spend: {:?} cu={}",
         spent.program_result,
         spent.compute_units_consumed
     );
-    println!("ML-DSA-44 hybrid vault SOL move CU: {}", spent.compute_units_consumed);
+    println!("pure ML-DSA-44 SOL move CU: {}", spent.compute_units_consumed);
     assert!(
-        spent.compute_units_consumed < 400_000,
-        "vault move target is under 400k CU, got {}",
+        spent.compute_units_consumed <= 289_000,
+        "pure SOL move must stay <= ~289k CU, got {}",
         spent.compute_units_consumed
     );
     assert_eq!(account(&spent, &vault).lamports, lamports - 1_000);
     assert_eq!(account(&spent, &dest).lamports, 1_001_000);
 
-    // Measure-only path for a prepared verify CU number without the transfer.
     let measure_msg = b"cu-mldsa";
     let (_, measure_sig) = mldsa_sign(&seed, measure_msg);
     let measure = vm.process_instruction(
@@ -1149,15 +1162,1205 @@ fn mldsa_vault_spends_on_local_svm() {
         &[(vault, vault_account.clone())],
     );
     assert_ok(&measure);
-    println!("ML-DSA-44 prepared verify (measure) CU: {}", measure.compute_units_consumed);
+    println!("pure ML-DSA-44 prepared verify (measure) CU: {}", measure.compute_units_consumed);
     assert!(measure.compute_units_consumed < 400_000);
 
-    // Invalid signature must fail.
+    // Invalid ML-DSA signature must fail.
     let mut bad_sig = pq_sig.clone();
     bad_sig[100] ^= 0xff;
     let rejected = vm.process_instruction(
-        &mldsa_spend_ix(1, 0, 0, ed_sig, &bad_sig, &sol_action, sol_accounts_meta),
+        &mldsa_spend_ix(1, 0, expiry, &bad_sig, &sol_action, sol_accounts_meta.clone()),
         &sol_accounts,
     );
     assert_custom(&rejected, E_MLDSA);
+
+    // A legacy hybrid header (Ed25519 + ML-DSA) must not authorize a pure vault.
+    let ed_only = ed_sign(&[8u8; 32], &sol_msg);
+    let hybrid_attempt = vm.process_instruction(
+        &mldsa_hybrid_header_ix(1, 0, expiry, ed_only, &pq_sig, &sol_action, sol_accounts_meta.clone()),
+        &sol_accounts,
+    );
+    assert!(
+        !matches!(hybrid_attempt.program_result, ProgramResult::Success),
+        "hybrid Ed25519+ML-DSA header must not spend a pure vault: {:?}",
+        hybrid_attempt.program_result
+    );
+
+    // Missing / truncated ML-DSA signature must not authorize.
+    let mut short = mldsa_spend_ix(1, 0, expiry, &pq_sig, &sol_action, sol_accounts_meta.clone()).data;
+    short.truncate(1 + 8 + 8 + 100);
+    let missing = vm.process_instruction(
+        &Instruction { program_id: program_id(), accounts: sol_accounts_meta.clone(), data: short },
+        &sol_accounts,
+    );
+    match &missing.program_result {
+        ProgramResult::Failure(ProgramError::InvalidInstructionData) => {}
+        other => panic!("truncated pure header must fail, got {other:?}"),
+    }
+
+    // Ed25519-only shaped header (64-byte "sig" where ML-DSA belongs) must fail.
+    let mut ed_only_data = vec![1u8];
+    ed_only_data.extend_from_slice(&0u64.to_le_bytes());
+    ed_only_data.extend_from_slice(&expiry.to_le_bytes());
+    ed_only_data.extend_from_slice(&ed_only);
+    ed_only_data.extend_from_slice(&sol_action);
+    let ed_only_attempt = vm.process_instruction(
+        &Instruction { program_id: program_id(), accounts: sol_accounts_meta, data: ed_only_data },
+        &sol_accounts,
+    );
+    match &ed_only_attempt.program_result {
+        ProgramResult::Failure(ProgramError::InvalidInstructionData) => {}
+        other => panic!("Ed25519-only header must fail on pure vault, got {other:?}"),
+    }
+}
+
+fn expand_until(vm: &Mollusk, vault: &Pubkey, mut state: Vec<(Pubkey, Account)>, ready_at: usize, ready_flag: usize) -> Vec<(Pubkey, Account)> {
+    for step in 0..8 {
+        let expand = vm.process_instruction(
+            &Instruction {
+                program_id: program_id(),
+                accounts: vec![AccountMeta::new(*vault, false)],
+                data: vec![8u8],
+            },
+            &state,
+        );
+        assert_ok(&expand);
+        println!(
+            "expand step {step} CU={} len={}",
+            expand.compute_units_consumed,
+            account(&expand, vault).data.len()
+        );
+        state = expand.resulting_accounts.clone();
+        let v = account(&expand, vault);
+        if v.data.len() >= ready_at && v.data.get(ready_flag) == Some(&1) {
+            break;
+        }
+    }
+    state
+}
+
+fn mldsa_msig_message(vault: &[u8; 32], tag: u8, signer: u8, id: u64, expiry: u64, body: &[u8]) -> Vec<u8> {
+    let body_hash = hashv(&[body]);
+    let digest = msig_digest(&ID_BYTES, &CLUSTER_ID, vault, tag, signer, id, expiry, &body_hash);
+    let mut out = [0u8; 64];
+    let n = bind_message(MSIG_DOMAIN, &digest, &mut out);
+    out[..n].to_vec()
+}
+
+fn mldsa_msig_ix(tag: u8, signer: u8, id: u64, expiry: u64, pq_sig: &[u8], body: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
+    assert_eq!(pq_sig.len(), MLDSA_SIG_LEN);
+    let mut data = Vec::with_capacity(MSIG_HEADER_MLDSA + body.len());
+    data.push(tag);
+    data.push(signer);
+    data.extend_from_slice(&id.to_le_bytes());
+    data.extend_from_slice(&expiry.to_le_bytes());
+    data.extend_from_slice(pq_sig);
+    data.extend_from_slice(body);
+    Instruction { program_id: program_id(), accounts, data }
+}
+
+#[test]
+fn pure_mldsa_spl_and_full_recovery_shrink_cu() {
+    let payer = Pubkey::new_from_array([9u8; 32]);
+    let dest = Pubkey::new_from_array([4u8; 32]);
+    let owner_seed = [21u8; 32];
+    let backup_seed = [22u8; 32];
+    let (owner_pk, _) = mldsa_sign(&owner_seed, b"init");
+    let (backup_pk, _) = mldsa_sign(&backup_seed, b"backup-init");
+    let id = mldsa_vault_id(&owner_pk);
+    let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &id).unwrap();
+    let vault = Pubkey::new_from_array(vault_bytes);
+    let mint = Pubkey::new_from_array([5u8; 32]);
+    let source_ta = Pubkey::new_from_array([6u8; 32]);
+    let dest_ta = Pubkey::new_from_array([7u8; 32]);
+    let token_program = mollusk_svm_programs_token::token::ID;
+
+    let lamports = rent(VAULT_LEN_MLDSA_FULL) + 3_000_000;
+    let mut init_data = vec![7u8];
+    init_data.extend_from_slice(&owner_pk);
+    init_data.extend_from_slice(&0u64.to_le_bytes());
+    init_data.extend_from_slice(&lamports.to_le_bytes());
+
+    let mut vm = mollusk();
+    let system = system_id();
+    let (_, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+    let created = vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![
+                AccountMeta::new(payer, true),
+                AccountMeta::new(vault, false),
+                AccountMeta::new_readonly(system, false),
+            ],
+            data: init_data,
+        },
+        &[
+            (payer, empty_account(system, 10_000_000_000)),
+            (vault, empty_account(system, 0)),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&created);
+    let mut state = expand_until(&vm, &vault, created.resulting_accounts.clone(), VAULT_LEN_MLDSA, ML_OFF_PREPARED_READY);
+    let mut vault_account = state.iter().find(|(k, _)| k == &vault).unwrap().1.clone();
+    assert_eq!(vault_account.data.len(), VAULT_LEN_MLDSA);
+
+    // SPL transfer.
+    let expiry = 150u64;
+    let spl_action = {
+        let mut a = vec![1u8];
+        a.extend_from_slice(token_program.as_array());
+        a.extend_from_slice(source_ta.as_array());
+        a.extend_from_slice(dest_ta.as_array());
+        a.extend_from_slice(&400u64.to_le_bytes());
+        a
+    };
+    let spl_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 0, expiry, &spl_action);
+    let (_, spl_sig) = mldsa_sign(&owner_seed, &spl_msg);
+    let source_account = mollusk_svm_programs_token::token::create_account_for_token_account(TokenAccount {
+        mint,
+        owner: vault,
+        amount: 1_000,
+        delegate: COption::None,
+        state: AccountState::Initialized,
+        is_native: COption::None,
+        delegated_amount: 0,
+        close_authority: COption::None,
+    });
+    let dest_token_account = mollusk_svm_programs_token::token::create_account_for_token_account(TokenAccount {
+        mint,
+        owner: dest,
+        amount: 0,
+        delegate: COption::None,
+        state: AccountState::Initialized,
+        is_native: COption::None,
+        delegated_amount: 0,
+        close_authority: COption::None,
+    });
+    let spl = vm.process_instruction(
+        &mldsa_spend_ix(
+            1,
+            0,
+            expiry,
+            &spl_sig,
+            &spl_action,
+            vec![
+                meta_vault(vault),
+                AccountMeta::new(source_ta, false),
+                AccountMeta::new(dest_ta, false),
+                AccountMeta::new_readonly(token_program, false),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (source_ta, source_account),
+            (dest_ta, dest_token_account),
+            (token_program, mollusk_svm_programs_token::token::account()),
+        ],
+    );
+    assert_ok(&spl);
+    println!("pure ML-DSA-44 SPL move CU: {}", spl.compute_units_consumed);
+    assert!(
+        spl.compute_units_consumed <= 290_000,
+        "pure SPL move must stay <= ~290k CU, got {}",
+        spl.compute_units_consumed
+    );
+    assert_eq!(TokenAccount::unpack(&account(&spl, &source_ta).data).unwrap().amount, 600);
+    assert_eq!(TokenAccount::unpack(&account(&spl, &dest_ta).data).unwrap().amount, 400);
+    vault_account = account(&spl, &vault).clone();
+    assert_eq!(nonce_of(&vault_account.data), 1);
+
+    // Stage backup key, then set_recovery (delay 2).
+    let stage_digest = stage_digest_mldsa(&vault_bytes, &owner_pk, &backup_pk);
+    let mut stage_msg = [0u8; 64];
+    let sn = bind_message(STAGE_DOMAIN, &stage_digest, &mut stage_msg);
+    let (_, stage_sig) = mldsa_sign(&owner_seed, &stage_msg[..sn]);
+    let mut stage_data = vec![5u8];
+    stage_data.extend_from_slice(&backup_pk);
+    stage_data.extend_from_slice(&stage_sig);
+    let staged = vm.process_instruction(
+        &Instruction { program_id: program_id(), accounts: vec![meta_vault(vault)], data: stage_data },
+        &[(vault, vault_account.clone())],
+    );
+    assert_ok(&staged);
+    vault_account = account(&staged, &vault).clone();
+
+    let backup_hash = mldsa_pending_hash(&backup_pk);
+    let set_action = {
+        let mut a = vec![4u8];
+        a.extend_from_slice(&2u64.to_le_bytes());
+        a.extend_from_slice(&backup_hash);
+        a
+    };
+    let set_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 1, expiry, &set_action);
+    let (_, set_sig) = mldsa_sign(&owner_seed, &set_msg);
+    let set = vm.process_instruction(
+        &mldsa_spend_ix(1, 1, expiry, &set_sig, &set_action, vec![meta_vault(vault)]),
+        &[(vault, vault_account.clone())],
+    );
+    assert_ok(&set);
+    vault_account = account(&set, &vault).clone();
+
+    // Top up rent for FULL size before arming expand (apps must fund this).
+    let need = rent(VAULT_LEN_MLDSA_FULL);
+    if vault_account.lamports < need {
+        vault_account.lamports = need + 2_000_000;
+    }
+    state = vec![(vault, vault_account.clone())];
+    state = expand_until(&vm, &vault, state, VAULT_LEN_MLDSA_FULL, VAULT_LEN_MLDSA);
+    vault_account = state.iter().find(|(k, _)| k == &vault).unwrap().1.clone();
+    assert_eq!(vault_account.data.len(), VAULT_LEN_MLDSA_FULL);
+    assert_eq!(vault_account.data[VAULT_LEN_MLDSA], 1, "backup prepared");
+
+    // Start recovery with backup key (tag 2).
+    let start_action = vec![6u8];
+    let start_msg = message_v2(&vault_bytes, &CLUSTER_ID, 2, 2, expiry, &start_action);
+    let (_, start_sig) = mldsa_sign(&backup_seed, &start_msg);
+    let started = vm.process_instruction(
+        &mldsa_spend_ix(2, 2, expiry, &start_sig, &start_action, vec![meta_vault(vault)]),
+        &[(vault, vault_account.clone())],
+    );
+    assert_ok(&started);
+    vault_account = account(&started, &vault).clone();
+
+    // Finish after delay.
+    vm.warp_to_slot(4);
+    let finish_action = vec![7u8];
+    let finish_msg = message_v2(&vault_bytes, &CLUSTER_ID, 3, 3, expiry, &finish_action);
+    let (_, finish_sig) = mldsa_sign(&backup_seed, &finish_msg);
+    let finished = vm.process_instruction(
+        &mldsa_spend_ix(3, 3, expiry, &finish_sig, &finish_action, vec![meta_vault(vault)]),
+        &[(vault, vault_account.clone())],
+    );
+    assert_ok(&finished);
+    vault_account = account(&finished, &vault).clone();
+    assert_eq!(
+        vault_account.data.len(),
+        VAULT_LEN_MLDSA,
+        "finish_recovery must shrink back from FULL"
+    );
+    assert_eq!(&vault_account.data[84..84 + MLDSA_PK_LEN], backup_pk.as_slice());
+    println!("pure ML-DSA finish_recovery CU: {}", finished.compute_units_consumed);
+
+    // Post-recovery SOL move must stay within budget on the shrunk account.
+    let after_action = {
+        let mut a = vec![0u8];
+        a.extend_from_slice(dest.as_array());
+        a.extend_from_slice(&500u64.to_le_bytes());
+        a
+    };
+    let after_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 4, expiry, &after_action);
+    let (_, after_sig) = mldsa_sign(&backup_seed, &after_msg);
+    let after = vm.process_instruction(
+        &mldsa_spend_ix(
+            1,
+            4,
+            expiry,
+            &after_sig,
+            &after_action,
+            vec![
+                meta_vault(vault),
+                AccountMeta::new(dest, false),
+                AccountMeta::new_readonly(system, false),
+                AccountMeta::new(payer, true),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (payer, empty_account(system, 1_000_000_000)),
+        ],
+    );
+    assert_ok(&after);
+    println!("pure ML-DSA SOL move after recovery CU: {}", after.compute_units_consumed);
+    assert!(
+        after.compute_units_consumed <= 289_000,
+        "post-recovery SOL move must stay <= ~289k CU, got {}",
+        after.compute_units_consumed
+    );
+}
+
+#[test]
+fn pure_mldsa_multisig_two_of_three() {
+    let owner_seed = [31u8; 32];
+    let m1_seed = [32u8; 32];
+    let m2_seed = [33u8; 32];
+    let (owner_pk, _) = mldsa_sign(&owner_seed, b"msig-owner");
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let (m2_pk, _) = mldsa_sign(&m2_seed, b"msig-m2");
+    let id = mldsa_vault_id(&owner_pk);
+    let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &id).unwrap();
+    let vault = Pubkey::new_from_array(vault_bytes);
+    let payer = Pubkey::new_from_array([9u8; 32]);
+    let dest = Pubkey::new_from_array([4u8; 32]);
+    let lamports = rent(VAULT_LEN_MLDSA_FULL) + 5_000_000;
+    let expiry = 200u64;
+
+    let mut init_data = vec![7u8];
+    init_data.extend_from_slice(&owner_pk);
+    init_data.extend_from_slice(&0u64.to_le_bytes());
+    init_data.extend_from_slice(&lamports.to_le_bytes());
+
+    let mut vm = mollusk();
+    let system = system_id();
+    let (_, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+    let created = vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![
+                AccountMeta::new(payer, true),
+                AccountMeta::new(vault, false),
+                AccountMeta::new_readonly(system, false),
+            ],
+            data: init_data,
+        },
+        &[
+            (payer, empty_account(system, 20_000_000_000)),
+            (vault, empty_account(system, 0)),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&created);
+    let state = expand_until(&vm, &vault, created.resulting_accounts.clone(), VAULT_LEN_MLDSA, ML_OFF_PREPARED_READY);
+    let mut vault_account = state.iter().find(|(k, _)| k == &vault).unwrap().1.clone();
+    let mut payer_account = state.iter().find(|(k, _)| k == &payer).unwrap().1.clone();
+
+    let (msig_bytes, _) = find_msig_pda(&ID_BYTES, &vault_bytes).unwrap();
+    let msig = Pubkey::new_from_array(msig_bytes);
+    let hash1 = mldsa_pending_hash(&m1_pk);
+    let hash2 = mldsa_pending_hash(&m2_pk);
+    let enable_body = {
+        let mut b = vec![2u8, 2u8];
+        b.extend_from_slice(&hash1);
+        b.extend_from_slice(&hash2);
+        b
+    };
+    let enable_msg = mldsa_msig_message(&vault_bytes, TAG_ENABLE_MULTISIG, 0, 0, expiry, &enable_body);
+    let (_, enable_sig) = mldsa_sign(&owner_seed, &enable_msg);
+    let enabled = vm.process_instruction(
+        &mldsa_msig_ix(
+            TAG_ENABLE_MULTISIG,
+            0,
+            0,
+            expiry,
+            &enable_sig,
+            &enable_body,
+            vec![
+                AccountMeta::new(vault, false),
+                AccountMeta::new(msig, false),
+                AccountMeta::new(payer, true),
+                AccountMeta::new_readonly(system, false),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (msig, empty_account(system, 0)),
+            (payer, payer_account.clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&enabled);
+    println!("pure ML-DSA multisig enable CU: {}", enabled.compute_units_consumed);
+    vault_account = account(&enabled, &vault).clone();
+    payer_account = account(&enabled, &payer).clone();
+    assert_eq!(vault_account.data[OFF_MODE], MODE_MULTISIG);
+    let mut msig_account = account(&enabled, &msig).clone();
+
+    // Direct spend refused while shared.
+    let sol_action = {
+        let mut a = vec![0u8];
+        a.extend_from_slice(dest.as_array());
+        a.extend_from_slice(&1_000u64.to_le_bytes());
+        a
+    };
+    let direct_msg = message_v2(&vault_bytes, &CLUSTER_ID, 1, 1, expiry, &sol_action);
+    let (_, direct_sig) = mldsa_sign(&owner_seed, &direct_msg);
+    let direct = vm.process_instruction(
+        &mldsa_spend_ix(
+            1,
+            1,
+            expiry,
+            &direct_sig,
+            &sol_action,
+            vec![
+                meta_vault(vault),
+                AccountMeta::new(dest, false),
+                AccountMeta::new_readonly(system, false),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (dest, empty_account(system, 0)),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_custom(&direct, E_MULTISIG);
+
+    // Accept member 1: create compact mprep → expand → confirm.
+    let (mprep1_bytes, _) = find_mprep_pda(&ID_BYTES, &vault_bytes, 1).unwrap();
+    let mprep1 = Pubkey::new_from_array(mprep1_bytes);
+    let accept1_msg = mldsa_msig_message(&vault_bytes, TAG_ACCEPT_INVITE, 1, 0, expiry, &m1_pk);
+    let (_, a1_sig) = mldsa_sign(&m1_seed, &accept1_msg);
+    let accept1_accounts = vec![
+        AccountMeta::new(vault, false),
+        AccountMeta::new(msig, false),
+        AccountMeta::new(mprep1, false),
+        AccountMeta::new(payer, true),
+        AccountMeta::new_readonly(system, false),
+    ];
+    let parked1 = vm.process_instruction(
+        &mldsa_msig_ix(TAG_ACCEPT_INVITE, 1, 0, expiry, &a1_sig, &m1_pk, accept1_accounts.clone()),
+        &[
+            (vault, vault_account.clone()),
+            (msig, msig_account.clone()),
+            (mprep1, empty_account(system, 0)),
+            (payer, payer_account.clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&parked1);
+    println!("pure ML-DSA accept park CU: {}", parked1.compute_units_consumed);
+    payer_account = account(&parked1, &payer).clone();
+    let mut mprep1_acc = account(&parked1, &mprep1).clone();
+    let mprep_rent = rent(aether_vault::MPREP_LEN);
+    if mprep1_acc.lamports < mprep_rent {
+        mprep1_acc.lamports = mprep_rent;
+    }
+    let mut mprep1_state = vec![(mprep1, mprep1_acc)];
+    mprep1_state = expand_until(&vm, &mprep1, mprep1_state, aether_vault::MPREP_LEN, 0);
+    let mprep1_account = mprep1_state.iter().find(|(k, _)| k == &mprep1).unwrap().1.clone();
+    assert_eq!(mprep1_account.data[0], 1);
+    let accepted1 = vm.process_instruction(
+        &mldsa_msig_ix(TAG_ACCEPT_INVITE, 1, 0, expiry, &a1_sig, &m1_pk, accept1_accounts),
+        &[
+            (vault, vault_account.clone()),
+            (msig, msig_account.clone()),
+            (mprep1, mprep1_account.clone()),
+            (payer, payer_account.clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&accepted1);
+    println!("pure ML-DSA accept confirm CU: {}", accepted1.compute_units_consumed);
+    msig_account = account(&accepted1, &msig).clone();
+
+    // Accept member 2.
+    let (mprep2_bytes, _) = find_mprep_pda(&ID_BYTES, &vault_bytes, 2).unwrap();
+    let mprep2 = Pubkey::new_from_array(mprep2_bytes);
+    let accept2_msg = mldsa_msig_message(&vault_bytes, TAG_ACCEPT_INVITE, 2, 0, expiry, &m2_pk);
+    let (_, a2_sig) = mldsa_sign(&m2_seed, &accept2_msg);
+    let accept2_accounts = vec![
+        AccountMeta::new(vault, false),
+        AccountMeta::new(msig, false),
+        AccountMeta::new(mprep2, false),
+        AccountMeta::new(payer, true),
+        AccountMeta::new_readonly(system, false),
+    ];
+    let parked2 = vm.process_instruction(
+        &mldsa_msig_ix(TAG_ACCEPT_INVITE, 2, 0, expiry, &a2_sig, &m2_pk, accept2_accounts.clone()),
+        &[
+            (vault, vault_account.clone()),
+            (msig, msig_account.clone()),
+            (mprep2, empty_account(system, 0)),
+            (payer, payer_account.clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&parked2);
+    payer_account = account(&parked2, &payer).clone();
+    let mut mprep2_acc = account(&parked2, &mprep2).clone();
+    if mprep2_acc.lamports < mprep_rent {
+        mprep2_acc.lamports = mprep_rent;
+    }
+    let mut mprep2_state = vec![(mprep2, mprep2_acc)];
+    mprep2_state = expand_until(&vm, &mprep2, mprep2_state, aether_vault::MPREP_LEN, 0);
+    let mprep2_account = mprep2_state.iter().find(|(k, _)| k == &mprep2).unwrap().1.clone();
+    let accepted2 = vm.process_instruction(
+        &mldsa_msig_ix(TAG_ACCEPT_INVITE, 2, 0, expiry, &a2_sig, &m2_pk, accept2_accounts),
+        &[
+            (vault, vault_account.clone()),
+            (msig, msig_account.clone()),
+            (mprep2, mprep2_account),
+            (payer, payer_account.clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&accepted2);
+    msig_account = account(&accepted2, &msig).clone();
+
+    // Create proposal (owner) + approve (member 1) + execute.
+    let (prop_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 1, 0).unwrap();
+    let proposal = Pubkey::new_from_array(prop_bytes);
+    let create_msg = {
+        let action_hash = proposal_action_hash(1, &sol_action);
+        let digest = msig_digest(&ID_BYTES, &CLUSTER_ID, &vault_bytes, TAG_CREATE_PROPOSAL, 0, 0, expiry, &action_hash);
+        let mut out = [0u8; 64];
+        let n = bind_message(MSIG_DOMAIN, &digest, &mut out);
+        out[..n].to_vec()
+    };
+    let (_, create_sig) = mldsa_sign(&owner_seed, &create_msg);
+    let created_prop = vm.process_instruction(
+        &mldsa_msig_ix(
+            TAG_CREATE_PROPOSAL,
+            0,
+            0,
+            expiry,
+            &create_sig,
+            &sol_action,
+            vec![
+                AccountMeta::new(vault, false),
+                AccountMeta::new(msig, false),
+                AccountMeta::new(proposal, false),
+                AccountMeta::new(payer, true),
+                AccountMeta::new_readonly(system, false),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (msig, msig_account.clone()),
+            (proposal, empty_account(system, 0)),
+            (payer, payer_account.clone()),
+            (system, system_account.clone()),
+        ],
+    );
+    assert_ok(&created_prop);
+    println!("pure ML-DSA create proposal CU: {}", created_prop.compute_units_consumed);
+    msig_account = account(&created_prop, &msig).clone();
+    payer_account = account(&created_prop, &payer).clone();
+    let mut prop_account = account(&created_prop, &proposal).clone();
+
+    let approve_msg = {
+        let action_hash = proposal_action_hash(1, &sol_action);
+        // approve signs the stored action hash from the proposal — same as create's action_hash
+        let digest = msig_digest(&ID_BYTES, &CLUSTER_ID, &vault_bytes, TAG_APPROVE_PROPOSAL, 1, 0, expiry, &action_hash);
+        let mut out = [0u8; 64];
+        let n = bind_message(MSIG_DOMAIN, &digest, &mut out);
+        out[..n].to_vec()
+    };
+    let (_, approve_sig) = mldsa_sign(&m1_seed, &approve_msg);
+    let approved = vm.process_instruction(
+        &mldsa_msig_ix(
+            TAG_APPROVE_PROPOSAL,
+            1,
+            0,
+            expiry,
+            &approve_sig,
+            &[],
+            vec![
+                AccountMeta::new(vault, false),
+                AccountMeta::new_readonly(msig, false),
+                AccountMeta::new(proposal, false),
+                AccountMeta::new_readonly(mprep1, false),
+            ],
+        ),
+        &[
+            (vault, vault_account.clone()),
+            (msig, msig_account.clone()),
+            (proposal, prop_account.clone()),
+            (mprep1, mprep1_account),
+        ],
+    );
+    assert_ok(&approved);
+    println!("pure ML-DSA approve CU: {}", approved.compute_units_consumed);
+    prop_account = account(&approved, &proposal).clone();
+
+    let executed = vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![
+                AccountMeta::new(vault, false),
+                AccountMeta::new(dest, false),
+                AccountMeta::new_readonly(system, false),
+                AccountMeta::new(msig, false),
+                AccountMeta::new(proposal, false),
+                AccountMeta::new(payer, false),
+            ],
+            data: {
+                let mut d = vec![TAG_EXECUTE_PROPOSAL];
+                d.extend_from_slice(&0u64.to_le_bytes());
+                d
+            },
+        },
+        &[
+            (vault, vault_account.clone()),
+            (dest, empty_account(system, 1_000_000)),
+            (system, system_account.clone()),
+            (msig, msig_account.clone()),
+            (proposal, prop_account),
+            (payer, payer_account.clone()),
+        ],
+    );
+    assert_ok(&executed);
+    println!("pure ML-DSA execute proposal CU: {}", executed.compute_units_consumed);
+    assert_eq!(account(&executed, &dest).lamports, 1_001_000);
+    let _ = payer_account;
+}
+
+const ML_OFF_MSIG_THRESHOLD: usize = 10;
+const ML_OFF_MSIG_ACTIVE: usize = 11;
+const ML_OFF_MSIG_INVITES: usize = 12;
+
+fn ml_u64(data: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(data[off..off + 8].try_into().unwrap())
+}
+
+fn ml_sol_action(dest: &Pubkey, lamports: u64) -> Vec<u8> {
+    let mut a = vec![0u8];
+    a.extend_from_slice(dest.as_array());
+    a.extend_from_slice(&lamports.to_le_bytes());
+    a
+}
+
+fn ml_prop_message(vault: &[u8; 32], tag: u8, signer: u8, id: u64, expiry: u64, generation: u64, action: &[u8]) -> Vec<u8> {
+    let action_hash = proposal_action_hash(generation, action);
+    let digest = msig_digest(&ID_BYTES, &CLUSTER_ID, vault, tag, signer, id, expiry, &action_hash);
+    let mut out = [0u8; 64];
+    let n = bind_message(MSIG_DOMAIN, &digest, &mut out);
+    out[..n].to_vec()
+}
+
+struct PureMlShared {
+    vm: Mollusk,
+    vault: Pubkey,
+    vault_bytes: [u8; 32],
+    msig: Pubkey,
+    payer: Pubkey,
+    dest: Pubkey,
+    system: Pubkey,
+    system_account: Account,
+    vault_account: Account,
+    msig_account: Account,
+    payer_account: Account,
+    owner_seed: [u8; 32],
+    expiry: u64,
+}
+
+impl PureMlShared {
+    fn generation(&self) -> u64 {
+        ml_u64(&self.msig_account.data, OFF_MSIG_GENERATION_ML)
+    }
+
+    fn create_and_expand(owner_seed: [u8; 32], payer_byte: u8, dest_byte: u8) -> Self {
+        let (owner_pk, _) = mldsa_sign(&owner_seed, b"msig-owner");
+        let id = mldsa_vault_id(&owner_pk);
+        let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &id).unwrap();
+        let vault = Pubkey::new_from_array(vault_bytes);
+        let payer = Pubkey::new_from_array([payer_byte; 32]);
+        let dest = Pubkey::new_from_array([dest_byte; 32]);
+        let lamports = rent(VAULT_LEN_MLDSA_FULL) + 5_000_000;
+        let mut init_data = vec![7u8];
+        init_data.extend_from_slice(&owner_pk);
+        init_data.extend_from_slice(&0u64.to_le_bytes());
+        init_data.extend_from_slice(&lamports.to_le_bytes());
+        let vm = mollusk();
+        let system = system_id();
+        let (_, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+        let created = vm.process_instruction(
+            &Instruction {
+                program_id: program_id(),
+                accounts: vec![
+                    AccountMeta::new(payer, true),
+                    AccountMeta::new(vault, false),
+                    AccountMeta::new_readonly(system, false),
+                ],
+                data: init_data,
+            },
+            &[
+                (payer, empty_account(system, 20_000_000_000)),
+                (vault, empty_account(system, 0)),
+                (system, system_account.clone()),
+            ],
+        );
+        assert_ok(&created);
+        let state = expand_until(&vm, &vault, created.resulting_accounts.clone(), VAULT_LEN_MLDSA, ML_OFF_PREPARED_READY);
+        let vault_account = state.iter().find(|(k, _)| k == &vault).unwrap().1.clone();
+        let payer_account = state.iter().find(|(k, _)| k == &payer).unwrap().1.clone();
+        let (msig_bytes, _) = find_msig_pda(&ID_BYTES, &vault_bytes).unwrap();
+        Self {
+            vm,
+            vault,
+            vault_bytes,
+            msig: Pubkey::new_from_array(msig_bytes),
+            payer,
+            dest,
+            system,
+            system_account,
+            vault_account,
+            msig_account: empty_account(system, 0),
+            payer_account,
+            owner_seed,
+            expiry: 200,
+        }
+    }
+
+    fn enable(&mut self, threshold: u8, invite_hashes: &[[u8; 32]]) {
+        let mut enable_body = vec![threshold, invite_hashes.len() as u8];
+        for hash in invite_hashes {
+            enable_body.extend_from_slice(hash);
+        }
+        let enable_msg = mldsa_msig_message(&self.vault_bytes, TAG_ENABLE_MULTISIG, 0, 0, self.expiry, &enable_body);
+        let (_, enable_sig) = mldsa_sign(&self.owner_seed, &enable_msg);
+        let enabled = self.vm.process_instruction(
+            &mldsa_msig_ix(
+                TAG_ENABLE_MULTISIG,
+                0,
+                0,
+                self.expiry,
+                &enable_sig,
+                &enable_body,
+                vec![
+                    AccountMeta::new(self.vault, false),
+                    AccountMeta::new(self.msig, false),
+                    AccountMeta::new(self.payer, true),
+                    AccountMeta::new_readonly(self.system, false),
+                ],
+            ),
+            &[
+                (self.vault, self.vault_account.clone()),
+                (self.msig, empty_account(self.system, 0)),
+                (self.payer, self.payer_account.clone()),
+                (self.system, self.system_account.clone()),
+            ],
+        );
+        assert_ok(&enabled);
+        self.vault_account = account(&enabled, &self.vault).clone();
+        self.payer_account = account(&enabled, &self.payer).clone();
+        self.msig_account = account(&enabled, &self.msig).clone();
+        assert_eq!(self.vault_account.data[OFF_MODE], MODE_MULTISIG);
+        assert_eq!(self.msig_account.data.len(), MSIG_LEN_ML);
+    }
+
+    fn accept_member(&mut self, index: u8, seed: &[u8; 32], pk: &[u8]) -> (Pubkey, Account) {
+        let (mprep_bytes, _) = find_mprep_pda(&ID_BYTES, &self.vault_bytes, index).unwrap();
+        let mprep = Pubkey::new_from_array(mprep_bytes);
+        let accept_msg = mldsa_msig_message(&self.vault_bytes, TAG_ACCEPT_INVITE, index, 0, self.expiry, pk);
+        let (_, sig) = mldsa_sign(seed, &accept_msg);
+        let accounts = vec![
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new(self.msig, false),
+            AccountMeta::new(mprep, false),
+            AccountMeta::new(self.payer, true),
+            AccountMeta::new_readonly(self.system, false),
+        ];
+        let parked = self.vm.process_instruction(
+            &mldsa_msig_ix(TAG_ACCEPT_INVITE, index, 0, self.expiry, &sig, pk, accounts.clone()),
+            &[
+                (self.vault, self.vault_account.clone()),
+                (self.msig, self.msig_account.clone()),
+                (mprep, empty_account(self.system, 0)),
+                (self.payer, self.payer_account.clone()),
+                (self.system, self.system_account.clone()),
+            ],
+        );
+        assert_ok(&parked);
+        self.payer_account = account(&parked, &self.payer).clone();
+        let mut mprep_acc = account(&parked, &mprep).clone();
+        let mprep_rent = rent(aether_vault::MPREP_LEN);
+        if mprep_acc.lamports < mprep_rent {
+            mprep_acc.lamports = mprep_rent;
+        }
+        let expanded = expand_until(&self.vm, &mprep, vec![(mprep, mprep_acc)], aether_vault::MPREP_LEN, 0);
+        let mprep_account = expanded.iter().find(|(k, _)| k == &mprep).unwrap().1.clone();
+        assert_eq!(mprep_account.data[0], 1);
+        let accepted = self.vm.process_instruction(
+            &mldsa_msig_ix(TAG_ACCEPT_INVITE, index, 0, self.expiry, &sig, pk, accounts),
+            &[
+                (self.vault, self.vault_account.clone()),
+                (self.msig, self.msig_account.clone()),
+                (mprep, mprep_account.clone()),
+                (self.payer, self.payer_account.clone()),
+                (self.system, self.system_account.clone()),
+            ],
+        );
+        assert_ok(&accepted);
+        self.msig_account = account(&accepted, &self.msig).clone();
+        (mprep, mprep_account)
+    }
+
+    fn create_proposal(&mut self, signer: u8, seed: &[u8; 32], proposal_id: u64, action: &[u8], mprep: Option<(Pubkey, Account)>) -> (Pubkey, Account) {
+        let generation = self.generation();
+        let (prop_bytes, _) = find_proposal_pda(&ID_BYTES, &self.vault_bytes, generation, proposal_id).unwrap();
+        let proposal = Pubkey::new_from_array(prop_bytes);
+        let msg = ml_prop_message(&self.vault_bytes, TAG_CREATE_PROPOSAL, signer, proposal_id, self.expiry, generation, action);
+        let (_, sig) = mldsa_sign(seed, &msg);
+        let mut metas = vec![
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new(self.msig, false),
+            AccountMeta::new(proposal, false),
+            AccountMeta::new(self.payer, true),
+            AccountMeta::new_readonly(self.system, false),
+        ];
+        let mut accs = vec![
+            (self.vault, self.vault_account.clone()),
+            (self.msig, self.msig_account.clone()),
+            (proposal, empty_account(self.system, 0)),
+            (self.payer, self.payer_account.clone()),
+            (self.system, self.system_account.clone()),
+        ];
+        if let Some((mprep_key, mprep_acc)) = mprep {
+            metas.push(AccountMeta::new_readonly(mprep_key, false));
+            accs.push((mprep_key, mprep_acc));
+        }
+        let created = self.vm.process_instruction(
+            &mldsa_msig_ix(TAG_CREATE_PROPOSAL, signer, proposal_id, self.expiry, &sig, action, metas),
+            &accs,
+        );
+        assert_ok(&created);
+        self.msig_account = account(&created, &self.msig).clone();
+        self.payer_account = account(&created, &self.payer).clone();
+        (proposal, account(&created, &proposal).clone())
+    }
+
+    fn approve(&mut self, signer: u8, seed: &[u8; 32], proposal_id: u64, proposal: Pubkey, prop_account: &Account, action: &[u8], mprep: Option<(Pubkey, Account)>) -> Account {
+        let generation = self.generation();
+        let msg = ml_prop_message(&self.vault_bytes, TAG_APPROVE_PROPOSAL, signer, proposal_id, self.expiry, generation, action);
+        let (_, sig) = mldsa_sign(seed, &msg);
+        let mut metas = vec![
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new_readonly(self.msig, false),
+            AccountMeta::new(proposal, false),
+        ];
+        let mut accs = vec![
+            (self.vault, self.vault_account.clone()),
+            (self.msig, self.msig_account.clone()),
+            (proposal, prop_account.clone()),
+        ];
+        if signer != 0 {
+            let (mprep_key, mprep_acc) = mprep.expect("member approve needs mprep");
+            metas.push(AccountMeta::new_readonly(mprep_key, false));
+            accs.push((mprep_key, mprep_acc));
+        }
+        let approved = self.vm.process_instruction(
+            &mldsa_msig_ix(TAG_APPROVE_PROPOSAL, signer, proposal_id, self.expiry, &sig, &[], metas),
+            &accs,
+        );
+        assert_ok(&approved);
+        account(&approved, &proposal).clone()
+    }
+
+    fn execute_spend(&mut self, proposal_id: u64, proposal: Pubkey, prop_account: Account) {
+        let executed = self.vm.process_instruction(
+            &Instruction {
+                program_id: program_id(),
+                accounts: vec![
+                    AccountMeta::new(self.vault, false),
+                    AccountMeta::new(self.dest, false),
+                    AccountMeta::new_readonly(self.system, false),
+                    AccountMeta::new(self.msig, false),
+                    AccountMeta::new(proposal, false),
+                    AccountMeta::new(self.payer, false),
+                ],
+                data: {
+                    let mut d = vec![TAG_EXECUTE_PROPOSAL];
+                    d.extend_from_slice(&proposal_id.to_le_bytes());
+                    d
+                },
+            },
+            &[
+                (self.vault, self.vault_account.clone()),
+                (self.dest, empty_account(self.system, 1_000_000)),
+                (self.system, self.system_account.clone()),
+                (self.msig, self.msig_account.clone()),
+                (proposal, prop_account),
+                (self.payer, self.payer_account.clone()),
+            ],
+        );
+        assert_ok(&executed);
+        self.vault_account = account(&executed, &self.vault).clone();
+        self.msig_account = account(&executed, &self.msig).clone();
+        self.payer_account = account(&executed, &self.payer).clone();
+        assert_eq!(account(&executed, &self.dest).lamports, 1_001_000);
+    }
+
+    fn execute_config(&mut self, proposal_id: u64, proposal: Pubkey, prop_account: Account) {
+        let executed = self.vm.process_instruction(
+            &Instruction {
+                program_id: program_id(),
+                accounts: vec![
+                    AccountMeta::new(self.vault, false),
+                    AccountMeta::new(self.msig, false),
+                    AccountMeta::new(proposal, false),
+                    AccountMeta::new(self.payer, false),
+                ],
+                data: {
+                    let mut d = vec![TAG_EXECUTE_PROPOSAL];
+                    d.extend_from_slice(&proposal_id.to_le_bytes());
+                    d
+                },
+            },
+            &[
+                (self.vault, self.vault_account.clone()),
+                (self.msig, self.msig_account.clone()),
+                (proposal, prop_account),
+                (self.payer, self.payer_account.clone()),
+            ],
+        );
+        assert_ok(&executed);
+        self.vault_account = account(&executed, &self.vault).clone();
+        self.msig_account = account(&executed, &self.msig).clone();
+        self.payer_account = account(&executed, &self.payer).clone();
+    }
+}
+
+#[test]
+fn pure_mldsa_init_refuses_lamports_below_full_rent() {
+    let payer = Pubkey::new_from_array([9u8; 32]);
+    let seed = [41u8; 32];
+    let (pk, _) = mldsa_sign(&seed, b"init-placeholder");
+    let id = mldsa_vault_id(&pk);
+    let (vault_bytes, _) = find_vault_pda(&ID_BYTES, &id).unwrap();
+    let vault = Pubkey::new_from_array(vault_bytes);
+    let vm = mollusk();
+    let system = system_id();
+    let (_, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+
+    let try_init = |lamports: u64| {
+        let mut init_data = vec![7u8];
+        init_data.extend_from_slice(&pk);
+        init_data.extend_from_slice(&0u64.to_le_bytes());
+        init_data.extend_from_slice(&lamports.to_le_bytes());
+        vm.process_instruction(
+            &Instruction {
+                program_id: program_id(),
+                accounts: vec![
+                    AccountMeta::new(payer, true),
+                    AccountMeta::new(vault, false),
+                    AccountMeta::new_readonly(system, false),
+                ],
+                data: init_data,
+            },
+            &[
+                (payer, empty_account(system, 10_000_000_000)),
+                (vault, empty_account(system, 0)),
+                (system, system_account.clone()),
+            ],
+        )
+    };
+
+    assert_custom(&try_init(rent(VAULT_LEN_MLDSA)), E_RENT);
+    assert_custom(&try_init(rent(VAULT_LEN_MLDSA_FULL) - 1), E_RENT);
+    assert_ok(&try_init(rent(VAULT_LEN_MLDSA_FULL)));
+}
+
+#[test]
+fn pure_mldsa_owner_approves_member_proposal_two_of_two() {
+    let owner_seed = [51u8; 32];
+    let m1_seed = [52u8; 32];
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let mut s = PureMlShared::create_and_expand(owner_seed, 9, 4);
+    s.enable(2, &[mldsa_pending_hash(&m1_pk)]);
+    let (mprep1, mprep1_acc) = s.accept_member(1, &m1_seed, &m1_pk);
+    let action = ml_sol_action(&s.dest, 1_000);
+    let (proposal, prop) = s.create_proposal(1, &m1_seed, 0, &action, Some((mprep1, mprep1_acc)));
+    let approved = s.approve(0, &owner_seed, 0, proposal, &prop, &action, None);
+    s.execute_spend(0, proposal, approved);
+}
+
+#[test]
+fn pure_mldsa_owner_approves_member_proposal_two_of_three() {
+    let owner_seed = [61u8; 32];
+    let m1_seed = [62u8; 32];
+    let m2_seed = [63u8; 32];
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let (m2_pk, _) = mldsa_sign(&m2_seed, b"msig-m2");
+    let mut s = PureMlShared::create_and_expand(owner_seed, 9, 4);
+    s.enable(2, &[mldsa_pending_hash(&m1_pk), mldsa_pending_hash(&m2_pk)]);
+    let (mprep1, mprep1_acc) = s.accept_member(1, &m1_seed, &m1_pk);
+    let _ = s.accept_member(2, &m2_seed, &m2_pk);
+    let action = ml_sol_action(&s.dest, 1_000);
+    let (proposal, prop) = s.create_proposal(1, &m1_seed, 0, &action, Some((mprep1, mprep1_acc)));
+    let approved = s.approve(0, &owner_seed, 0, proposal, &prop, &action, None);
+    s.execute_spend(0, proposal, approved);
+}
+
+#[test]
+fn pure_mldsa_set_threshold_on_shared_vault() {
+    let owner_seed = [71u8; 32];
+    let m1_seed = [72u8; 32];
+    let m2_seed = [73u8; 32];
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let (m2_pk, _) = mldsa_sign(&m2_seed, b"msig-m2");
+    let mut s = PureMlShared::create_and_expand(owner_seed, 9, 4);
+    s.enable(2, &[mldsa_pending_hash(&m1_pk), mldsa_pending_hash(&m2_pk)]);
+    let (mprep1, mprep1_acc) = s.accept_member(1, &m1_seed, &m1_pk);
+    let _ = s.accept_member(2, &m2_seed, &m2_pk);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_THRESHOLD], 2);
+    let action = vec![ACTION_SET_THRESHOLD, 3];
+    let (proposal, prop) = s.create_proposal(0, &owner_seed, 0, &action, None);
+    let approved = s.approve(1, &m1_seed, 0, proposal, &prop, &action, Some((mprep1, mprep1_acc.clone())));
+    s.execute_config(0, proposal, approved);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_THRESHOLD], 3);
+
+    let spend = ml_sol_action(&s.dest, 1_000);
+    let (spend_prop, spend_acc) = s.create_proposal(0, &owner_seed, 1, &spend, None);
+    let one = s.approve(1, &m1_seed, 1, spend_prop, &spend_acc, &spend, Some((mprep1, mprep1_acc.clone())));
+    let under = s.vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![
+                AccountMeta::new(s.vault, false),
+                AccountMeta::new(s.dest, false),
+                AccountMeta::new_readonly(s.system, false),
+                AccountMeta::new(s.msig, false),
+                AccountMeta::new(spend_prop, false),
+                AccountMeta::new(s.payer, false),
+            ],
+            data: {
+                let mut d = vec![TAG_EXECUTE_PROPOSAL];
+                d.extend_from_slice(&1u64.to_le_bytes());
+                d
+            },
+        },
+        &[
+            (s.vault, s.vault_account.clone()),
+            (s.dest, empty_account(s.system, 1_000_000)),
+            (s.system, s.system_account.clone()),
+            (s.msig, s.msig_account.clone()),
+            (spend_prop, one),
+            (s.payer, s.payer_account.clone()),
+        ],
+    );
+    assert_custom(&under, E_THRESHOLD);
+}
+
+#[test]
+fn pure_mldsa_set_invite_and_accept_new_member() {
+    let owner_seed = [81u8; 32];
+    let m1_seed = [82u8; 32];
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let mut s = PureMlShared::create_and_expand(owner_seed, 9, 4);
+    s.enable(1, &[]);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_ACTIVE], 1);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_INVITES], 0);
+    let hash = mldsa_pending_hash(&m1_pk);
+    let mut action = vec![ACTION_SET_INVITE];
+    action.extend_from_slice(&hash);
+    let (proposal, prop) = s.create_proposal(0, &owner_seed, 0, &action, None);
+    s.execute_config(0, proposal, prop);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_INVITES], 1);
+    let slot1 = 88 + SLOT_LEN_ML;
+    assert_eq!(s.msig_account.data[slot1], SLOT_INVITED);
+    assert_eq!(&s.msig_account.data[slot1 + 8..slot1 + 40], &hash);
+    let _ = s.accept_member(1, &m1_seed, &m1_pk);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_ACTIVE], 2);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_INVITES], 0);
+    assert_eq!(s.msig_account.data[slot1], SLOT_ACTIVE);
+}
+
+#[test]
+fn pure_mldsa_remove_signer_bumps_epoch_and_stales_proposal() {
+    let owner_seed = [91u8; 32];
+    let m1_seed = [92u8; 32];
+    let m2_seed = [93u8; 32];
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let (m2_pk, _) = mldsa_sign(&m2_seed, b"msig-m2");
+    let mut s = PureMlShared::create_and_expand(owner_seed, 9, 4);
+    s.enable(2, &[mldsa_pending_hash(&m1_pk), mldsa_pending_hash(&m2_pk)]);
+    let (mprep1, mprep1_acc) = s.accept_member(1, &m1_seed, &m1_pk);
+    let _ = s.accept_member(2, &m2_seed, &m2_pk);
+    assert_eq!(ml_u64(&s.msig_account.data, OFF_MSIG_EPOCH_ML), 0);
+
+    let spend = ml_sol_action(&s.dest, 1_000);
+    let (spend_prop, spend_acc) = s.create_proposal(1, &m1_seed, 0, &spend, Some((mprep1, mprep1_acc.clone())));
+
+    let mut remove = vec![ACTION_REMOVE_SIGNER];
+    remove.extend_from_slice(&mldsa_pending_hash(&m2_pk));
+    let (rm_prop, rm_acc) = s.create_proposal(0, &owner_seed, 1, &remove, None);
+    let rm_approved = s.approve(1, &m1_seed, 1, rm_prop, &rm_acc, &remove, Some((mprep1, mprep1_acc)));
+    s.execute_config(1, rm_prop, rm_approved);
+    assert_eq!(s.msig_account.data[ML_OFF_MSIG_ACTIVE], 2);
+    assert_eq!(ml_u64(&s.msig_account.data, OFF_MSIG_EPOCH_ML), 1);
+
+    let stale_exec = s.vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![
+                AccountMeta::new(s.vault, false),
+                AccountMeta::new(s.dest, false),
+                AccountMeta::new_readonly(s.system, false),
+                AccountMeta::new(s.msig, false),
+                AccountMeta::new(spend_prop, false),
+                AccountMeta::new(s.payer, false),
+            ],
+            data: {
+                let mut d = vec![TAG_EXECUTE_PROPOSAL];
+                d.extend_from_slice(&0u64.to_le_bytes());
+                d
+            },
+        },
+        &[
+            (s.vault, s.vault_account.clone()),
+            (s.dest, empty_account(s.system, 1_000_000)),
+            (s.system, s.system_account.clone()),
+            (s.msig, s.msig_account.clone()),
+            (spend_prop, spend_acc.clone()),
+            (s.payer, s.payer_account.clone()),
+        ],
+    );
+    assert_custom(&stale_exec, E_PROPOSAL);
+
+    let cancelled = s.vm.process_instruction(
+        &Instruction {
+            program_id: program_id(),
+            accounts: vec![
+                AccountMeta::new(s.vault, false),
+                AccountMeta::new(s.msig, false),
+                AccountMeta::new(spend_prop, false),
+                AccountMeta::new(s.payer, false),
+            ],
+            data: {
+                let mut d = vec![TAG_CANCEL_PROPOSAL];
+                d.extend_from_slice(&0u64.to_le_bytes());
+                d
+            },
+        },
+        &[
+            (s.vault, s.vault_account.clone()),
+            (s.msig, s.msig_account.clone()),
+            (spend_prop, spend_acc),
+            (s.payer, s.payer_account.clone()),
+        ],
+    );
+    assert_ok(&cancelled);
+    assert_eq!(account(&cancelled, &spend_prop).lamports, 0);
+}
+
+#[test]
+fn pure_mldsa_owner_cancels_member_proposal() {
+    let owner_seed = [101u8; 32];
+    let m1_seed = [102u8; 32];
+    let (m1_pk, _) = mldsa_sign(&m1_seed, b"msig-m1");
+    let mut s = PureMlShared::create_and_expand(owner_seed, 9, 4);
+    s.enable(2, &[mldsa_pending_hash(&m1_pk)]);
+    let (mprep1, mprep1_acc) = s.accept_member(1, &m1_seed, &m1_pk);
+    let action = ml_sol_action(&s.dest, 1_000);
+    let (proposal, prop) = s.create_proposal(1, &m1_seed, 0, &action, Some((mprep1, mprep1_acc)));
+    let generation = s.generation();
+    let msg = ml_prop_message(&s.vault_bytes, TAG_CANCEL_PROPOSAL, 0, 0, s.expiry, generation, &action);
+    let (_, sig) = mldsa_sign(&owner_seed, &msg);
+    let cancelled = s.vm.process_instruction(
+        &mldsa_msig_ix(
+            TAG_CANCEL_PROPOSAL,
+            0,
+            0,
+            s.expiry,
+            &sig,
+            &[],
+            vec![
+                AccountMeta::new(s.vault, false),
+                AccountMeta::new(s.msig, false),
+                AccountMeta::new(proposal, false),
+                AccountMeta::new(s.payer, false),
+            ],
+        ),
+        &[
+            (s.vault, s.vault_account.clone()),
+            (s.msig, s.msig_account.clone()),
+            (proposal, prop),
+            (s.payer, s.payer_account.clone()),
+        ],
+    );
+    assert_ok(&cancelled);
+    assert_eq!(account(&cancelled, &proposal).lamports, 0);
 }

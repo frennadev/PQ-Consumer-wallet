@@ -1,10 +1,15 @@
-//! M-of-N hybrid multisig for Falcon vaults.
+//! M-of-N multisig — LEGACY Falcon+Ed25519 members, plus pure ML-DSA-44 members.
 //!
-//! Single-signer vaults stay on the existing 3300-byte layout with mode byte 0
+//! Scheme-2 vaults dispatch tags 9–12 through [`crate::multisig_mldsa`]. Member
+//! prepared keys live in `mprep` PDAs (slots hold the 1312-byte public key or
+//! invite hash only). Execute / cancel / close stay in this module and branch
+//! on the MultisigConfig version.
+//!
+//! Single-signer Falcon vaults stay on the existing 3300-byte layout with mode byte 0
 //! (the byte at offset 11 was unused and is zero on every mainnet vault). A
 //! shared vault sets that byte to [`MODE_MULTISIG`] and owns a MultisigConfig
 //! PDA. Spends go through propose → approve → execute (instruction tags 9–14;
-//! tags 7–8 are ML-DSA create/expand on the sibling path).
+//! tags 7–8 are pure ML-DSA create/expand).
 //!
 //! ## Recovery vs M-of-N (shared vaults)
 //!
@@ -125,24 +130,24 @@ pub const OFF_PROP_RENT_PAYER: usize = 64;
 pub const OFF_PROP_ACTION_LEN: usize = 96;
 pub const OFF_PROP_ACTION: usize = 98;
 
-const OFF_MSIG_VERSION: usize = 8;
-const OFF_MSIG_BUMP: usize = 9;
-const OFF_MSIG_THRESHOLD: usize = 10;
-const OFF_MSIG_ACTIVE: usize = 11;
-const OFF_MSIG_INVITES: usize = 12;
-const OFF_MSIG_VAULT: usize = 16;
-const OFF_MSIG_NEXT: usize = 48;
-const OFF_MSIG_SLOTS: usize = 88;
+pub(crate) const OFF_MSIG_VERSION: usize = 8;
+pub(crate) const OFF_MSIG_BUMP: usize = 9;
+pub(crate) const OFF_MSIG_THRESHOLD: usize = 10;
+pub(crate) const OFF_MSIG_ACTIVE: usize = 11;
+pub(crate) const OFF_MSIG_INVITES: usize = 12;
+pub(crate) const OFF_MSIG_VAULT: usize = 16;
+pub(crate) const OFF_MSIG_NEXT: usize = 48;
+pub(crate) const OFF_MSIG_SLOTS: usize = 88;
 
-const OFF_PROP_VERSION: usize = 8;
-const OFF_PROP_BUMP: usize = 9;
-const OFF_PROP_STATUS: usize = 10;
-const OFF_PROP_THRESHOLD: usize = 11;
-const OFF_PROP_MASK: usize = 12;
-const OFF_PROP_PROPOSER: usize = 13;
-const OFF_PROP_ID: usize = 16;
-const OFF_PROP_EXPIRY: usize = 24;
-const OFF_PROP_HASH: usize = 32;
+pub(crate) const OFF_PROP_VERSION: usize = 8;
+pub(crate) const OFF_PROP_BUMP: usize = 9;
+pub(crate) const OFF_PROP_STATUS: usize = 10;
+pub(crate) const OFF_PROP_THRESHOLD: usize = 11;
+pub(crate) const OFF_PROP_MASK: usize = 12;
+pub(crate) const OFF_PROP_PROPOSER: usize = 13;
+pub(crate) const OFF_PROP_ID: usize = 16;
+pub(crate) const OFF_PROP_EXPIRY: usize = 24;
+pub(crate) const OFF_PROP_HASH: usize = 32;
 
 /// Execute-action kinds that only exist on the proposal path.
 pub const ACTION_SET_THRESHOLD: u8 = 9;
@@ -221,15 +226,23 @@ pub fn msig_digest(
     ])
 }
 
-fn read_u64(body: &[u8], at: usize) -> u64 {
+pub(crate) fn read_u64(body: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(body[at..at + 8].try_into().unwrap())
+}
+
+pub(crate) fn write_u64(body: &mut [u8], at: usize, value: u64) {
+    body[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn write_u16(body: &mut [u8], at: usize, value: u16) {
+    body[at..at + 2].copy_from_slice(&value.to_le_bytes());
 }
 
 fn slot_off(i: usize) -> usize {
     OFF_MSIG_SLOTS + i * SLOT_LEN
 }
 
-fn read_mode(vault: &AccountView) -> Result<u8, ProgramError> {
+pub(crate) fn read_mode(vault: &AccountView) -> Result<u8, ProgramError> {
     let body = vault.try_borrow()?;
     expect_disc(&body)?;
     if body.len() < VAULT_LEN {
@@ -238,7 +251,7 @@ fn read_mode(vault: &AccountView) -> Result<u8, ProgramError> {
     Ok(body[OFF_MODE])
 }
 
-fn require_mode(vault: &AccountView, mode: u8) -> ProgramResult {
+pub(crate) fn require_mode(vault: &AccountView, mode: u8) -> ProgramResult {
     if read_mode(vault)? != mode {
         Err(ProgramError::Custom(E_MULTISIG))
     } else {
@@ -246,15 +259,26 @@ fn require_mode(vault: &AccountView, mode: u8) -> ProgramResult {
     }
 }
 
-/// Tag [`TAG_ENABLE_MULTISIG`]. Current hybrid owner turns the vault into a shared vault.
-/// Body: threshold u8 | n_invites u8 | (ed[32] || hash[32]) * n_invites.
-/// Accounts: vault, msig PDA, payer (rent), system.
+/// Tag [`TAG_ENABLE_MULTISIG`]. Scheme 2 dispatches to pure ML-DSA enable.
+/// LEGACY Falcon: Body threshold | n | (ed[32]||hash[32])*n. Accounts: vault, msig, payer, system.
 #[inline(never)]
 pub fn enable_multisig(
     program_id: &Address,
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
+    {
+        let scheme = accounts
+            .first()
+            .ok_or(ProgramError::NotEnoughAccountKeys)?
+            .try_borrow()?
+            .get(crate::OFF_SCHEME)
+            .copied()
+            .unwrap_or(0);
+        if scheme == crate::SCHEME_ML_DSA_44 {
+            return crate::multisig_mldsa::enable_multisig_mldsa(program_id, accounts, data);
+        }
+    }
     if data.len() < MSIG_HEADER + 2 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -280,6 +304,7 @@ pub fn enable_multisig(
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     let vault_key = *accounts[0].address().as_array();
+    // LEGACY only — pure ML-DSA shared vaults are not in this layout yet.
     require_falcon(&accounts[0])?;
     require_mode(&accounts[0], MODE_SINGLE)?;
     if !accounts[0].is_writable() || !accounts[0].owned_by(program_id) {
@@ -417,6 +442,18 @@ pub fn enable_multisig(
 /// Accounts: vault, msig.
 #[inline(never)]
 pub fn accept_invite(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    {
+        let scheme = accounts
+            .first()
+            .ok_or(ProgramError::NotEnoughAccountKeys)?
+            .try_borrow()?
+            .get(crate::OFF_SCHEME)
+            .copied()
+            .unwrap_or(0);
+        if scheme == crate::SCHEME_ML_DSA_44 {
+            return crate::multisig_mldsa::accept_invite_mldsa(program_id, accounts, data);
+        }
+    }
     if data.len() != MSIG_HEADER + FALCON_512_PUBKEY_LEN {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -499,6 +536,18 @@ pub fn create_proposal(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
+    {
+        let scheme = accounts
+            .first()
+            .ok_or(ProgramError::NotEnoughAccountKeys)?
+            .try_borrow()?
+            .get(crate::OFF_SCHEME)
+            .copied()
+            .unwrap_or(0);
+        if scheme == crate::SCHEME_ML_DSA_44 {
+            return crate::multisig_mldsa::create_proposal_mldsa(program_id, accounts, data);
+        }
+    }
     if data.len() < MSIG_HEADER + 1 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -635,6 +684,18 @@ pub fn approve_proposal(
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
+    {
+        let scheme = accounts
+            .first()
+            .ok_or(ProgramError::NotEnoughAccountKeys)?
+            .try_borrow()?
+            .get(crate::OFF_SCHEME)
+            .copied()
+            .unwrap_or(0);
+        if scheme == crate::SCHEME_ML_DSA_44 {
+            return crate::multisig_mldsa::approve_proposal_mldsa(program_id, accounts, data);
+        }
+    }
     if data.len() != MSIG_HEADER {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -729,10 +790,18 @@ pub fn execute_proposal(
     let prop_i = n_acc - 2;
     let rent_i = n_acc - 1;
 
-    require_falcon(&accounts[0])?;
     require_mode(&accounts[0], MODE_MULTISIG)?;
     let vault_key = *accounts[0].address().as_array();
-    check_msig_account(program_id, &accounts[msig_i], &vault_key)?;
+    let mldsa = {
+        let body = accounts[0].try_borrow()?;
+        body.get(crate::OFF_SCHEME).copied() == Some(crate::SCHEME_ML_DSA_44)
+    };
+    if mldsa {
+        crate::multisig_mldsa::check_msig_ml_pub(program_id, &accounts[msig_i], &vault_key)?;
+    } else {
+        require_falcon(&accounts[0])?;
+        check_msig_account(program_id, &accounts[msig_i], &vault_key)?;
+    }
     check_proposal_account(program_id, &accounts[prop_i], &vault_key, proposal_id)?;
     if !accounts[0].is_writable()
         || !accounts[msig_i].is_writable()
@@ -757,7 +826,12 @@ pub fn execute_proposal(
         }
         let threshold = prop[OFF_PROP_THRESHOLD].max(cfg[OFF_MSIG_THRESHOLD]);
         let mask = prop[OFF_PROP_MASK];
-        if count_active_approvals(&cfg, mask) < threshold as u32 {
+        let approvals = if mldsa {
+            count_active_approvals_ml(&cfg, mask)
+        } else {
+            count_active_approvals(&cfg, mask)
+        };
+        if approvals < threshold as u32 {
             return Err(ProgramError::Custom(E_THRESHOLD));
         }
         let action_len = u16::from_le_bytes(prop[OFF_PROP_ACTION_LEN..OFF_PROP_ACTION_LEN + 2].try_into().unwrap())
@@ -795,9 +869,28 @@ pub fn execute_proposal(
     let auth = Auth { id, bump, action };
     match *action.first().unwrap_or(&0xff) {
         ACTION_SET_THRESHOLD => set_threshold(accounts, action)?,
-        ACTION_ADD_SIGNER => add_signer(accounts, action)?,
-        ACTION_REMOVE_SIGNER => remove_signer(accounts, action)?,
-        ACTION_SET_INVITE => set_invite(accounts, action)?,
+        ACTION_ADD_SIGNER => {
+            if mldsa {
+                // ML-DSA pk is 1312 bytes, larger than MAX_PROP_ACTION. Members join
+                // via set_invite, then accept park / expand / confirm.
+                return Err(ProgramError::Custom(E_MULTISIG));
+            }
+            add_signer(accounts, action)?;
+        }
+        ACTION_REMOVE_SIGNER => {
+            if mldsa {
+                crate::multisig_mldsa::remove_signer_ml(accounts, action)?;
+            } else {
+                remove_signer(accounts, action)?;
+            }
+        }
+        ACTION_SET_INVITE => {
+            if mldsa {
+                crate::multisig_mldsa::set_invite_ml(accounts, action)?;
+            } else {
+                set_invite(accounts, action)?;
+            }
+        }
         ACTION_SET_BACKUP => set_backup(accounts, action)?,
         ACTION_ROTATE => return Err(ProgramError::Custom(E_MULTISIG)),
         _ => execute(&mut accounts[..msig_i], &auth)?,
@@ -813,6 +906,8 @@ pub fn execute_proposal(
 /// The short form works after recovery returned the vault to one signer, and after
 /// the vault itself was closed. The config account is not read in those cases.
 /// Accounts: vault, msig, proposal, rent_payer (stored on the proposal).
+/// ML-DSA signed cancel: owner uses those four accounts and the vault prepared
+/// key. Other members pass `mprep` as a fifth account.
 #[inline(never)]
 pub fn cancel_proposal(
     program_id: &Address,
@@ -822,8 +917,14 @@ pub fn cancel_proposal(
     if accounts.len() < 4 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
+    let mldsa = accounts[0]
+        .try_borrow()
+        .ok()
+        .and_then(|b| b.get(crate::OFF_SCHEME).copied())
+        == Some(crate::SCHEME_ML_DSA_44);
     let signed = match data.len() {
-        MSIG_HEADER => true,
+        MSIG_HEADER if !mldsa => true,
+        n if mldsa && n == crate::MSIG_HEADER_MLDSA => true,
         9 => false,
         _ => return Err(ProgramError::InvalidInstructionData),
     };
@@ -835,7 +936,11 @@ pub fn cancel_proposal(
     check_proposal_account(program_id, &accounts[2], &vault_key, proposal_id)?;
     let shared = accounts[0].owned_by(program_id) && read_mode(&accounts[0])? == MODE_MULTISIG;
     if shared {
-        check_msig_account(program_id, &accounts[1], &vault_key)?;
+        if mldsa {
+            crate::multisig_mldsa::check_msig_ml_pub(program_id, &accounts[1], &vault_key)?;
+        } else {
+            check_msig_account(program_id, &accounts[1], &vault_key)?;
+        }
     }
 
     let slot = Clock::get()?.slot;
@@ -859,8 +964,6 @@ pub fn cancel_proposal(
         }
         let signer_index = data[1];
         let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
-        let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
-        let pq_sig = &data[82..82 + FALCON_512_SIGNATURE_LEN];
         if expiry == 0 || slot > expiry || expiry.saturating_sub(slot) > MAX_EXPIRY_SLOTS {
             return Err(ProgramError::Custom(crate::E_EXPIRED));
         }
@@ -870,24 +973,49 @@ pub fn cancel_proposal(
             hash.copy_from_slice(&prop[OFF_PROP_HASH..OFF_PROP_HASH + 32]);
             hash
         };
-        let cfg = accounts[1].try_borrow()?;
-        verify_active_signer(&cfg, signer_index, &ed_sig, pq_sig, |ed, ed_sig, pq, prepared| {
-            let digest = msig_digest(
-                program_id.as_array(),
-                &CLUSTER_ID,
+        if mldsa {
+            let mprep = if signer_index == 0 {
+                None
+            } else {
+                if accounts.len() < 5 {
+                    return Err(ProgramError::NotEnoughAccountKeys);
+                }
+                Some(&accounts[4])
+            };
+            crate::multisig_mldsa::verify_cancel_mldsa(
+                program_id,
+                &accounts[0],
                 &vault_key,
-                TAG_CANCEL_PROPOSAL,
                 signer_index,
                 proposal_id,
                 expiry,
                 &action_hash,
-            );
-            let mut msg = [0u8; 64];
-            let n = bind_message(MSIG_DOMAIN, &digest, &mut msg);
-            verify_ed25519(ed, ed_sig, &msg[..n])?;
-            verify_pq(SCHEME_FALCON_512, prepared, pq, &msg[..n])?;
-            Ok(())
-        })?;
+                &data[18..18 + crate::MLDSA_SIG_LEN],
+                &accounts[1],
+                mprep,
+            )?;
+        } else {
+            let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
+            let pq_sig = &data[82..82 + FALCON_512_SIGNATURE_LEN];
+            let cfg = accounts[1].try_borrow()?;
+            verify_active_signer(&cfg, signer_index, &ed_sig, pq_sig, |ed, ed_sig, pq, prepared| {
+                let digest = msig_digest(
+                    program_id.as_array(),
+                    &CLUSTER_ID,
+                    &vault_key,
+                    TAG_CANCEL_PROPOSAL,
+                    signer_index,
+                    proposal_id,
+                    expiry,
+                    &action_hash,
+                );
+                let mut msg = [0u8; 64];
+                let n = bind_message(MSIG_DOMAIN, &digest, &mut msg);
+                verify_ed25519(ed, ed_sig, &msg[..n])?;
+                verify_pq(SCHEME_FALCON_512, prepared, pq, &msg[..n])?;
+                Ok(())
+            })?;
+        }
     } else if !expired && !stale {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -902,12 +1030,35 @@ pub fn cancel_proposal(
 
 /// The proposal was opened under this config, with no member removed since.
 fn require_current(cfg: &[u8], prop: &[u8]) -> ProgramResult {
-    if read_u64(prop, OFF_PROP_GENERATION) != read_u64(cfg, OFF_MSIG_GENERATION)
-        || read_u64(prop, OFF_PROP_EPOCH) != read_u64(cfg, OFF_MSIG_EPOCH)
+    let (gen_off, epoch_off) = if cfg.get(OFF_MSIG_VERSION) == Some(&crate::MSIG_VERSION_MLDSA) {
+        (
+            crate::multisig_mldsa::OFF_MSIG_GENERATION_ML,
+            crate::multisig_mldsa::OFF_MSIG_EPOCH_ML,
+        )
+    } else {
+        (OFF_MSIG_GENERATION, OFF_MSIG_EPOCH)
+    };
+    if read_u64(prop, OFF_PROP_GENERATION) != read_u64(cfg, gen_off)
+        || read_u64(prop, OFF_PROP_EPOCH) != read_u64(cfg, epoch_off)
     {
         return Err(ProgramError::Custom(E_PROPOSAL));
     }
     Ok(())
+}
+
+fn count_active_approvals_ml(cfg: &[u8], mask: u8) -> u32 {
+    let mut count = 0u32;
+    for i in 0..MAX_SIGNERS {
+        let bit = 1u8 << i;
+        if mask & bit == 0 {
+            continue;
+        }
+        let at = crate::multisig_mldsa::OFF_MSIG_SLOTS_ML + i * crate::multisig_mldsa::SLOT_LEN_ML;
+        if cfg.get(at) == Some(&SLOT_ACTIVE) {
+            count += 1;
+        }
+    }
+    count
 }
 
 fn count_active_approvals(cfg: &[u8], mask: u8) -> u32 {
@@ -957,6 +1108,14 @@ fn set_threshold(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     Ok(())
 }
 
+fn refuse_mldsa_config(cfg: &[u8]) -> ProgramResult {
+    if cfg.get(OFF_MSIG_VERSION) == Some(&crate::MSIG_VERSION_MLDSA) {
+        Err(ProgramError::Custom(E_MULTISIG))
+    } else {
+        Ok(())
+    }
+}
+
 fn add_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     // action: 10 || ed[32] || wire[897]
     if action.len() != 1 + 32 + FALCON_512_PUBKEY_LEN || action[0] != ACTION_ADD_SIGNER {
@@ -970,6 +1129,7 @@ fn add_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     let _ = Falcon512Pubkey::<false>::try_from(wire)?;
     let msig_at = msig_mut(accounts)?;
     let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    refuse_mldsa_config(&cfg)?;
     let active = cfg[OFF_MSIG_ACTIVE] as usize;
     let invites = cfg[OFF_MSIG_INVITES] as usize;
     if active + invites >= MAX_SIGNERS {
@@ -1004,6 +1164,7 @@ fn remove_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     let ed: [u8; 32] = action[1..33].try_into().unwrap();
     let msig_at = msig_mut(accounts)?;
     let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    refuse_mldsa_config(&cfg)?;
     let mut found = None;
     for i in 0..MAX_SIGNERS {
         let at = slot_off(i);
@@ -1048,6 +1209,7 @@ fn set_invite(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     }
     let msig_at = msig_mut(accounts)?;
     let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    refuse_mldsa_config(&cfg)?;
     let active = cfg[OFF_MSIG_ACTIVE] as usize;
     let invites = cfg[OFF_MSIG_INVITES] as usize;
     if active + invites >= MAX_SIGNERS {
@@ -1165,8 +1327,13 @@ pub fn close_msig_for_recovery(
     }
     let stored = {
         let body = msig.try_borrow()?;
+        let gen_off = if body.get(OFF_MSIG_VERSION) == Some(&crate::MSIG_VERSION_MLDSA) {
+            crate::multisig_mldsa::OFF_MSIG_GENERATION_ML
+        } else {
+            OFF_MSIG_GENERATION
+        };
         // Re-enabling in this same slot would reuse the generation.
-        if Clock::get()?.slot <= read_u64(&body, OFF_MSIG_GENERATION) {
+        if Clock::get()?.slot <= read_u64(&body, gen_off) {
             return Err(ProgramError::Custom(crate::E_RECOVERY));
         }
         let mut key = [0u8; 32];

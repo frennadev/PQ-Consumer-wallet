@@ -143,7 +143,7 @@ export function Send({ onClose, initialMint, initialTo = "", onReceive }: { onCl
       } else if (!imported) {
         const keys = session.vaultKeys();
         if (!keys) throw new Error("Unlock the wallet first.");
-        if (!session.overview?.exists) throw new Error("Set up the hybrid vault before sending.");
+        if (!session.overview?.exists) throw new Error("Set up your vault before sending.");
         const made = await prepareVaultSend(keys, gate.address, amount, mint);
         setPrepared(await holdAndPreview({ bytes: made.bytes, owner: keys.address, imported: false, preview: made.preview }));
       } else {

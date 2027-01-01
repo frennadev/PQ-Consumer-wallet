@@ -201,6 +201,30 @@ describe("strict instruction decoding", () => {
     }
     expect(decodeIntegrityWarnings(rows)).toEqual([]);
   });
+
+  it("fully decodes pure ML-DSA shared-vault instructions", () => {
+    const header = (tag: number, signerIndex: number, id: bigint, body = new Uint8Array()) => {
+      const data = new Uint8Array(2438 + body.length);
+      data[0] = tag;
+      data[1] = signerIndex;
+      new DataView(data.buffer).setBigUint64(2, id, true);
+      new DataView(data.buffer).setBigUint64(10, 99n, true);
+      data.set(body, 2438);
+      return data;
+    };
+    const enableBody = Uint8Array.of(2, 1, ...new Uint8Array(32).fill(3));
+    const rows = [
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(9, 0, 1n, enableBody) }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(10, 1, 0n, new Uint8Array(1312)) }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(12, 1, 0n) }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(14, 1, 0n) }),
+    ];
+    for (const row of rows) {
+      expect(row.complete).toBe(true);
+      expect(row.issue).toBeUndefined();
+    }
+    expect(decodeIntegrityWarnings(rows)).toEqual([]);
+  });
 });
 
 describe("fuzz: malformed instruction data never claims a full known decode", () => {
@@ -294,9 +318,9 @@ describe("ML-DSA vault layouts", () => {
   const accounts = [{ key: owner, signer: false, writable: true }];
 
   it("fully decodes tag 7 open and tag 8 prepare", () => {
-    const open = new Uint8Array(1 + 32 + 1312 + 8 + 8 + 64);
+    const open = new Uint8Array(1 + 1312 + 8 + 8);
     open[0] = 7;
-    new DataView(open.buffer).setBigUint64(1 + 32 + 1312 + 8, 172_886_400n, true);
+    new DataView(open.buffer).setBigUint64(1 + 1312 + 8, 172_886_400n, true);
     const openRow = decodeInstruction({ program, accounts: [
       { key: owner, signer: true, writable: true },
       { key: other, signer: false, writable: true },
@@ -323,7 +347,8 @@ describe("ML-DSA vault layouts", () => {
   });
 
   it("fully decodes an ML-DSA SOL spend and close", () => {
-    const header = 1 + 8 + 8 + 64 + 2420;
+    // Pure ML-DSA: no Ed25519 vault signature in the header.
+    const header = 1 + 8 + 8 + 2420;
     const sol = new Uint8Array(header + 41);
     sol[0] = 1;
     sol[header] = 0;
@@ -350,10 +375,10 @@ describe("ML-DSA vault layouts", () => {
     expect(partial.complete).toBe(false);
     expect(partial.issue).toBe("partial");
 
-    // Full ML-DSA header (2501) plus a truncated SOL-transfer action.
-    const truncated = new Uint8Array(2501 + 10);
+    // Full pure ML-DSA header (2437) plus a truncated SOL-transfer action.
+    const truncated = new Uint8Array(2437 + 10);
     truncated[0] = 1;
-    truncated[2501] = 0;
+    truncated[2437] = 0;
     const row = decodeInstruction({ program, accounts, data: truncated });
     expect(row.complete).toBe(false);
     expect(["partial", "trailing"]).toContain(row.issue);
@@ -361,9 +386,9 @@ describe("ML-DSA vault layouts", () => {
   });
 
   it("create review with tag 7 plus three prepares needs no unknown-instruction warning", () => {
-    const open = new Uint8Array(1425);
+    const open = new Uint8Array(1 + 1312 + 8 + 8);
     open[0] = 7;
-    new DataView(open.buffer).setBigUint64(1 + 32 + 1312 + 8, 172_886_400n, true);
+    new DataView(open.buffer).setBigUint64(1 + 1312 + 8, 172_886_400n, true);
     const ixs = [
       { program, accounts: [{ key: owner, signer: true, writable: true }, { key: other, signer: false, writable: true }], data: open },
       { program, accounts, data: Uint8Array.of(8) },

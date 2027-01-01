@@ -312,7 +312,7 @@ function Members({ view, onPrepare, onErr }: { view: SharedVaultView; onPrepare:
       {view.members.length < 5 && (
         <More summary="Invite someone">
           <Field label="Their member code">
-            <textarea rows={3} spellcheck={false} autoComplete="off" placeholder="pq-shared-member:1:…" value={code} onInput={(e) => { setCode((e.target as HTMLTextAreaElement).value); onErr(null); }} />
+            <textarea rows={3} spellcheck={false} autoComplete="off" placeholder={view.scheme === "mldsa" ? "pq-shared-member:2:…" : "pq-shared-member:1:…"} value={code} onInput={(e) => { setCode((e.target as HTMLTextAreaElement).value); onErr(null); }} />
           </Field>
           <Btn kind="ghost" disabled={!code.trim()} onClick={async () => {
             try { await onPrepare({ kind: "inviteMember", ...parseMemberCode(code) }, () => setCode("")); } catch (e) { onErr(errMsg(e)); }

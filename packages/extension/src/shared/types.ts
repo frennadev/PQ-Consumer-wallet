@@ -38,8 +38,8 @@ export interface Settings {
   /** Fee-paying relayer. Empty until one is deployed. https, or http on localhost. */
   relayerUrl?: string;
   /**
-   * Extra-strong hybrid vaults on test networks. Off by default.
-   * Creating one also requires Devnet. Mainnet never offers it.
+   * Kept for storage compatibility. New vaults on Devnet are pure ML-DSA by
+   * default; this flag is ignored for create gating. Mainnet create stays hidden.
    */
   mldsaHybridVaults?: boolean;
 }

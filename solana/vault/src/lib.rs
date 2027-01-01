@@ -1,67 +1,76 @@
-//! Hybrid vault. Every spend needs an Ed25519 signature and a Falcon-512 or
-//! ML-DSA-44 signature over the same message. The Falcon check is Blueshift's
-//! `solana-falcon512` (standard SHAKE256, prepared pubkey). ML-DSA-44 uses
-//! `solana-ml-dsa` against a prepared key stored on the vault (empty FIPS 204
-//! context). The Ed25519 check is `brine-ed25519`.
-//!
-//! Vector itself is one key per account, so the AND rule lives here. The shape
-//! matches Vector: the signature covers this vault, this nonce and these exact
-//! action bytes; anyone may submit the transaction; the fee payer is never an
+//! Solana vault. New vaults are **pure ML-DSA-44** (FIPS 204, scheme byte 2):
+//! every spend, stage, rotate and recovery step is authorized by one ML-DSA
+//! signature over a prepared key stored on the vault (empty FIPS 204 context,
+//! `solana-ml-dsa`). There is no vault Ed25519 key on scheme 2. The fee payer /
+//! relayer Ed25519 signature is a Solana transaction signature, not vault
 //! authority.
 //!
-//! ML-DSA-44 is scheme byte 2. Those vaults are a larger account: the 1,312-byte
-//! public key plus a 20,544-byte prepared key written at init (~1.09M CU once).
-//! A spend then verifies the prepared key (~261k CU), so a vault move stays
-//! under Solana's per-transaction limit. Falcon vaults stay 3300 bytes and keep
-//! this instruction layout. A Falcon account cannot be switched to ML-DSA in place.
+//! **LEGACY — mainnet hybrid vaults only.** Scheme byte 1 is Falcon-512 +
+//! Ed25519. Those 3300-byte accounts keep the original instruction layout so
+//! existing mainnet vaults can still spend, recover, rotate and share. New
+//! vaults must not be created with tag 0. The Falcon check is Blueshift's
+//! `solana-falcon512`; the Ed25519 check is `brine-ed25519`. A Falcon account
+//! cannot be switched to ML-DSA in place.
+//!
+//! ML-DSA-44 vaults are a larger account: the 1,312-byte public key plus a
+//! 20,544-byte prepared key. Tag 7 creates the compact account; tag 8 grows it
+//! (Solana allows +10,240 bytes per instruction) and writes the prepared key
+//! (~1.09M CU once). A spend then verifies the prepared key (~261k CU). After
+//! `set_recovery`, tag 8 also grows a second prepared region for the backup
+//! key so start/finish recovery can verify without expanding the compact pk
+//! on the spend path.
+//!
+//! Vault id for scheme 2 is [`mldsa_vault_id`]: `sha256("aetherbase-vault-mldsa-id-v1" || pk)`.
+//! The PDA is `find_vault_pda(program, id)`, not an Ed25519 pubkey.
 //!
 //! ## Instruction data
 //!
 //! ```text
-//! init (tag 0):
+//! LEGACY init (tag 0), Falcon+Ed25519:
 //!   tag u8 | ed25519 [32] | falcon wire [897] | delay u64 | lamports u64 | ed25519 sig [64]
-//! init_mldsa (tag 7):
-//!   tag u8 | ed25519 [32] | mldsa pk [1312] | delay u64 | lamports u64 | ed25519 sig [64]
-//! execute / start / finish share a header:
-//!   tag u8 | nonce u64 | expiry u64 | ed25519 sig [64] | pq sig | action
-//!   Falcon pq sig is 666 bytes; ML-DSA-44 pq sig is 2420 bytes.
+//! init_mldsa (tag 7), pure ML-DSA-44:
+//!   tag u8 | mldsa pk [1312] | delay u64 | lamports u64
+//! LEGACY execute / start / finish (scheme 1):
+//!   tag u8 | nonce u64 | expiry u64 | ed25519 sig [64] | falcon sig [666] | action
+//! execute / start / finish (scheme 2):
+//!   tag u8 | nonce u64 | expiry u64 | mldsa sig [2420] | action
+//! LEGACY stage (tag 5, scheme 1):
+//!   tag u8 | new ed25519 [32] | falcon wire [897] | ed25519 sig [64]
+//! stage (tag 5, scheme 2):
+//!   tag u8 | new mldsa pk [1312] | mldsa sig [2420]
 //! ```
 //!
-//! Tags: 0 init, 1 execute, 2 start recovery, 3 finish recovery, 4 pq-only
-//! measure (no fund movement), 5 stage a key (Ed25519 only, Falcon vaults),
-//! 6 close the vault (both signatures), 7 init ML-DSA-44, 8 grow and prepare
-//! ML-DSA-44. Close returns the rent to the account that paid it at init.
-//! Recovery / rotate / stage stay Falcon-only for now.
+//! Tags: 0 LEGACY init, 1 execute, 2 start recovery, 3 finish recovery, 4
+//! pq-only measure (no fund movement), 5 stage a key, 6 close the vault,
+//! 7 init ML-DSA-44, 8 grow and prepare ML-DSA-44 (primary, then backup).
+//! Close returns the rent to the account that paid it at init.
 //!
-//! M-of-N multisig (Falcon vaults): 9 enable, 10 accept invite, 11 create proposal,
-//! 12 approve, 13 execute proposal, 14 cancel (tags 7–8 are ML-DSA). Byte 11 was
-//! unused on every existing 3300-byte vault (always zero); it is now
-//! [`multisig::OFF_MODE`] (`MODE_SINGLE` = 0, `MODE_MULTISIG` = 1). Single-signer
-//! vaults are unchanged.
+//! M-of-N multisig: 9 enable, 10 accept invite, 11 create proposal, 12 approve,
+//! 13 execute proposal, 14 cancel. LEGACY Falcon vaults keep Ed25519+Falcon
+//! members. Pure ML-DSA-44 vaults use ML-DSA member keys with prepared-key PDAs
+//! (`mprep || vault || index`); see [`multisig_mldsa`]. Byte 11 was unused on
+//! every existing 3300-byte vault (always zero); it is now [`multisig::OFF_MODE`]
+//! (`MODE_SINGLE` = 0, `MODE_MULTISIG` = 1).
 //!
-//! On shared vaults the backup key may still start recovery (tag 2). Members veto
-//! during the delay with a threshold proposal whose action is cancel-recovery (5).
-//! Finish recovery (tag 3) only after the delay closes multisig and is break-glass
-//! if no cancel proposal succeeded; it does not skip the delay. The backup key of a
-//! shared vault is changed by staging it (tag 5) and a threshold proposal (action 13).
+//! On shared Falcon vaults the backup key may still start recovery (tag 2).
+//! Members veto during the delay with a threshold proposal whose action is
+//! cancel-recovery (5). Finish recovery (tag 3) only after the delay closes
+//! multisig and is break-glass if no cancel proposal succeeded.
 //!
-//! A Falcon signature is 666 bytes and a Falcon public key is 897. They do not
-//! fit in one 1232-byte packet, so rotation and recovery stage the new key first
-//! (tag 5, current Ed25519 only) and the both-signature step only commits a
-//! 32-byte hash of that staged key.
+//! Falcon rotation stages the new key first (tag 5) because a Falcon signature
+//! and public key do not fit in one packet. ML-DSA does the same so a rotate
+//! commit stays a 32-byte hash: [`mldsa_pending_hash`] is `sha256(pk)`.
 //!
 //! Execute actions: 0 transfer SOL, 1 transfer SPL, 2 arbitrary CPI (account
 //! indexes, at most 8 instructions), 3 rotate, 4 set recovery, 5 cancel recovery.
 //! Finish recovery (tag 3) promotes the backup key. Its action is the byte 7.
 //! Close (tag 6) uses action byte 8. The vault must hold exactly its rent, and
-//! every token account passed in must already be empty. Those token accounts
-//! are closed in the same instruction. Their rent goes to the same payer.
+//! every token account passed in must already be empty.
 //!
-//! The signed bytes are `domain || sha256(vault || tag || nonce || expiry || action)`.
-//! Init uses a different domain and is signed only by Ed25519, over the Falcon
-//! wire key, so a fee payer cannot swap the key. The first spend proves the
-//! Falcon key. Signatures are the standard compressed Falcon-512 wire form,
-//! zero-padded to 666 bytes.
+//! Scheme 2 signed bytes are `SIGN_DOMAIN_V2 || spend_digest_v2(...)`. v1 is
+//! refused. Expiry must be a real slot within [`MAX_EXPIRY_SLOTS`]. LEGACY
+//! Falcon spends still accept v1 so vaults created before the v2 upgrade can
+//! move.
 
 #![cfg_attr(target_os = "solana", no_std)]
 
@@ -81,6 +90,7 @@ use solana_ml_dsa::ml_dsa_44::{PreparedVerifyingKey, Signature as MlDsaSignature
 use solana_nostd_sha256::hashv;
 
 mod multisig;
+mod multisig_mldsa;
 
 pub use multisig::{
     accept_invite, approve_proposal, cancel_proposal, close_msig_for_recovery, clear_mode,
@@ -94,6 +104,10 @@ pub use multisig::{
     PROP_CANCELLED, PROP_EXECUTED, SLOT_ACTIVE, SLOT_EMPTY, SLOT_INVITED, TAG_ACCEPT_INVITE,
     TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
     TAG_EXECUTE_PROPOSAL,
+};
+pub use multisig_mldsa::{
+    find_mprep_pda, MSIG_HEADER_MLDSA, MSIG_LEN_ML, MSIG_VERSION_MLDSA, MPREP_COMPACT_LEN, MPREP_LEN,
+    MPREP_PREPARED_OFF, OFF_MSIG_EPOCH_ML, OFF_MSIG_GENERATION_ML, SLOT_LEN_ML,
 };
 
 #[cfg(target_os = "solana")]
@@ -110,8 +124,11 @@ pub const ID_BYTES: [u8; 32] = [
 /// `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK`
 pub const ID_BASE58: &str = "FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK";
 
+/// LEGACY. Mainnet hybrid Falcon-512 + Ed25519 vaults only. New vaults use scheme 2.
 pub const SCHEME_FALCON_512: u8 = 1;
-/// FIPS 204 ML-DSA-44. New vaults only. The account is [`VAULT_LEN_MLDSA`] bytes.
+/// FIPS 204 ML-DSA-44. New vaults only. Pure ML-DSA authorization (no vault Ed25519).
+/// After the primary prepared key is written the account is [`VAULT_LEN_MLDSA`] bytes;
+/// backup prepare grows it to [`VAULT_LEN_MLDSA_FULL`].
 pub const SCHEME_ML_DSA_44: u8 = 2;
 pub const MLDSA_PK_LEN: usize = 1312;
 pub const MLDSA_SIG_LEN: usize = 2420;
@@ -137,18 +154,29 @@ pub const E_MLDSA: u32 = 13;
 
 pub const SIGN_DOMAIN: &[u8] = b"aetherbase-vault-v1";
 /// Binds the program id, the cluster genesis, and a real expiry. v1 signatures
-/// still verify, so a Falcon vault created before this upgrade can spend.
+/// still verify on LEGACY Falcon vaults created before this upgrade. Pure
+/// ML-DSA vaults accept v2 only.
 pub const SIGN_DOMAIN_V2: &[u8] = b"aetherbase-vault-v2";
 pub const INIT_DOMAIN: &[u8] = b"aetherbase-vault-init-v1";
 pub const STAGE_DOMAIN: &[u8] = b"aetherbase-vault-stage-v1";
+/// Domain hashed with the ML-DSA public key to form the scheme-2 vault id.
+pub const MLDSA_ID_DOMAIN: &[u8] = b"aetherbase-vault-mldsa-id-v1";
 /// About two minutes. Solana slots are ~400 ms.
 pub const MAX_EXPIRY_SLOTS: u64 = 300;
-/// Mainnet-beta genesis `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`.
-/// A devnet build replaces this constant before it is compiled. A signature
-/// for any other genesis does not verify.
+/// Cluster genesis bound into spend and multisig messages. Default is
+/// mainnet-beta `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`. Build with
+/// `--features devnet` for `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`.
+/// A signature for any other genesis does not verify.
+#[cfg(not(feature = "devnet"))]
 pub const CLUSTER_ID: [u8; 32] = [
     69, 41, 105, 152, 166, 248, 226, 167, 132, 219, 93, 159, 149, 225, 143, 194, 63, 112, 68, 26,
     16, 57, 68, 104, 1, 8, 152, 121, 176, 140, 126, 240,
+];
+/// Devnet genesis `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`.
+#[cfg(feature = "devnet")]
+pub const CLUSTER_ID: [u8; 32] = [
+    206, 89, 219, 80, 128, 252, 44, 109, 59, 207, 124, 169, 7, 18, 211, 194, 229, 230, 194, 143,
+    39, 240, 223, 187, 153, 83, 189, 176, 137, 76, 3, 171,
 ];
 pub const START_ACTION: &[u8] = &[6];
 
@@ -171,18 +199,21 @@ const OFF_PENDING_HASH: usize = 3236;
 /// Account that paid the vault's rent at init. Close refunds here and nowhere else.
 pub const OFF_RENT_PAYER: usize = 3268;
 pub const VAULT_LEN: usize = 3300;
-/// ML-DSA layout. The header through the Ed25519 key matches Falcon (offsets 0..84).
-/// Compact fields (pk, delay, recovery, pending, rent payer) match the historical
-/// 4164-byte sketch. The prepared key is appended after that: Solana allows only
-/// +10,240 bytes of growth per instruction, so tag 7 creates the compact account
-/// and tag 8 grows it and writes the prepared key. No mainnet ML-DSA vaults exist
-/// (tag 7 was refused), so this does not need a migration. Falcon offsets after
-/// byte 84 are not valid on this account.
+/// ML-DSA layout. Header through offset 84 matches Falcon (disc, scheme, bump,
+/// mode, nonce, id). `OFF_ED` (52..84) is unused and stays zero on pure vaults.
+/// Compact fields (pk, delay, recovery, pending, rent payer) occupy 84..4164.
+/// The prepared key is appended after that: Solana allows only +10,240 bytes of
+/// growth per instruction, so tag 7 creates the compact account and tag 8 grows
+/// it and writes the prepared key. After set_recovery, tag 8 grows a second
+/// prepared region for the backup key. Falcon offsets after byte 84 are not
+/// valid on this account. `ML_OFF_BACKUP_ED` and `ML_OFF_PENDING_ED` stay zero.
 pub const ML_OFF_PK: usize = 84;
 pub const ML_OFF_DELAY: usize = 1396;
 pub const ML_OFF_READY: usize = 1404;
+/// Unused on pure ML-DSA vaults. Left zero.
 pub const ML_OFF_BACKUP_ED: usize = 1412;
 pub const ML_OFF_BACKUP_PK: usize = 1444;
+/// Unused on pure ML-DSA vaults. Left zero.
 pub const ML_OFF_PENDING_ED: usize = 2756;
 pub const ML_OFF_PENDING_PK: usize = 2788;
 pub const ML_OFF_PENDING_HASH: usize = 4100;
@@ -193,12 +224,21 @@ pub const ML_OFF_PREPARED_READY: usize = 4164;
 /// 4-byte aligned start of the prepared key (pads one byte after the ready flag).
 pub const ML_OFF_PREPARED: usize = 4168;
 pub const VAULT_LEN_MLDSA: usize = ML_OFF_PREPARED + MLDSA_PREPARED_LEN; // 24712
+/// Backup prepared-ready flag. Same numeric value as [`VAULT_LEN_MLDSA`].
+pub const ML_OFF_BACKUP_PREPARED_READY: usize = VAULT_LEN_MLDSA; // 24712
+/// 4-byte aligned start of the backup prepared key.
+pub const ML_OFF_BACKUP_PREPARED: usize = 24716;
+/// Full ML-DSA account with primary and backup prepared keys.
+pub const VAULT_LEN_MLDSA_FULL: usize = ML_OFF_BACKUP_PREPARED + MLDSA_PREPARED_LEN; // 45260
 /// Solana's per-instruction account data growth cap.
 pub const MAX_PERMITTED_DATA_INCREASE: usize = 10_240;
 
 const _: () = assert!(ML_OFF_RENT_PAYER + 32 == VAULT_LEN_MLDSA_COMPACT);
 const _: () = assert!(ML_OFF_PREPARED % 4 == 0);
 const _: () = assert!(VAULT_LEN_MLDSA == 24_712);
+const _: () = assert!(ML_OFF_BACKUP_PREPARED_READY == 24_712);
+const _: () = assert!(ML_OFF_BACKUP_PREPARED % 4 == 0);
+const _: () = assert!(VAULT_LEN_MLDSA_FULL == 45_260);
 const _: () = assert!(MLDSA_PREPARED_LEN == PreparedVerifyingKey::<false>::BYTE_LEN);
 const _: () = assert!(MLDSA_PK_LEN == VerifyingKey::<false>::BYTE_LEN);
 const _: () = assert!(MLDSA_SIG_LEN == MlDsaSignature::BYTE_LEN);
@@ -345,14 +385,29 @@ pub fn cpi_binding(ix_hashes: &[[u8; 32]], count: usize) -> [u8; 32] {
     hashv(&bufs[..count + 1])
 }
 
-/// sha256(new ed25519 || falcon wire). The both-signature step commits this, not the key bytes.
+/// LEGACY. sha256(new ed25519 || falcon wire). The both-signature step commits this, not the key bytes.
 pub fn pending_hash(ed: &[u8; 32], wire: &[u8]) -> [u8; 32] {
     hashv(&[ed, wire])
 }
 
-/// sha256(vault || current ed25519 || new ed25519 || falcon wire), then [`STAGE_DOMAIN`].
+/// sha256(pk). Scheme-2 rotate and set-recovery commit this hash of the staged ML-DSA key.
+pub fn mldsa_pending_hash(pk: &[u8]) -> [u8; 32] {
+    hashv(&[pk])
+}
+
+/// sha256("aetherbase-vault-mldsa-id-v1" || pk). Stored at [`OFF_ID`]; the PDA is derived from this, not from an Ed25519 key.
+pub fn mldsa_vault_id(pk: &[u8]) -> [u8; 32] {
+    hashv(&[MLDSA_ID_DOMAIN, pk])
+}
+
+/// LEGACY. sha256(vault || current ed25519 || new ed25519 || falcon wire), then [`STAGE_DOMAIN`].
 pub fn stage_digest(vault: &[u8; 32], current_ed: &[u8; 32], new_ed: &[u8; 32], wire: &[u8]) -> [u8; 32] {
     hashv(&[vault, current_ed, new_ed, wire])
+}
+
+/// sha256(vault || current mldsa pk || new mldsa pk), then [`STAGE_DOMAIN`].
+pub fn stage_digest_mldsa(vault: &[u8; 32], current_pk: &[u8], new_pk: &[u8]) -> [u8; 32] {
+    hashv(&[vault, current_pk, new_pk])
 }
 
 pub fn init_digest(
@@ -396,8 +451,15 @@ pub fn process_instruction(
     }
 }
 
+/// LEGACY Falcon create — **refused**. Existing scheme-1 vaults keep working for
+/// spend/close/recovery; new vaults must use [`init_mldsa`] (tag 7).
 #[inline(never)]
-fn init(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+fn init(_program_id: &Address, _accounts: &mut [AccountView], _data: &[u8]) -> ProgramResult {
+    Err(ProgramError::Custom(E_SCHEME))
+}
+
+#[allow(dead_code)] // Kept as reference for the LEGACY layout / tests that build Falcon accounts off-chain.
+fn init_falcon_legacy(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     if data.len() != 1 + 32 + FALCON_512_PUBKEY_LEN + 8 + 8 + 64 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -469,45 +531,41 @@ fn init(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
 /// Prepares a Falcon wire key into `dest` (1024 bytes). Own frame: the prepared
 /// key is too large to share a stack frame with the caller.
 #[inline(never)]
-pub(crate) fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
+pub fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
     let prepared = Falcon512Pubkey::<false>::try_from(wire)?.try_prepare_pubkey()?;
     dest.copy_from_slice(prepared.as_bytes());
     Ok(())
 }
 
-/// Tag 7. Creates the compact ML-DSA vault (4,168 bytes, under the +10,240 growth
-/// cap). Tag 8 must run before the first spend to grow the account and prepare
-/// the key (~1.09M CU once). Init still rents for the final [`VAULT_LEN_MLDSA`].
+/// Tag 7. Pure ML-DSA create: compact account under the +10,240 growth cap.
+/// PDA is bound to [`mldsa_vault_id`](pk), so a fee payer cannot swap the key
+/// without missing the account the client put in the transaction. No Ed25519
+/// vault signature. Tag 8 must run before the first spend.
 #[inline(never)]
 fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-    const BODY: usize = 1 + 32 + MLDSA_PK_LEN + 8 + 8 + 64;
+    const BODY: usize = 1 + MLDSA_PK_LEN + 8 + 8;
     if data.len() != BODY {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let ed: [u8; 32] = data[1..33].try_into().unwrap();
-    let pk_bytes: [u8; MLDSA_PK_LEN] = data[33..33 + MLDSA_PK_LEN].try_into().unwrap();
-    let delay = u64::from_le_bytes(data[1345..1353].try_into().unwrap());
-    let lamports = u64::from_le_bytes(data[1353..1361].try_into().unwrap());
-    let sig: [u8; 64] = data[1361..1425].try_into().unwrap();
+    let pk_bytes: [u8; MLDSA_PK_LEN] = data[1..1 + MLDSA_PK_LEN].try_into().unwrap();
+    let delay = u64::from_le_bytes(data[1 + MLDSA_PK_LEN..1 + MLDSA_PK_LEN + 8].try_into().unwrap());
+    let lamports = u64::from_le_bytes(data[1 + MLDSA_PK_LEN + 8..BODY].try_into().unwrap());
 
     if mldsa_forgeable(&pk_bytes) {
         return Err(ProgramError::Custom(E_MLDSA));
     }
     let _ = VerifyingKey::<false>::ref_from_bytes(&pk_bytes).map_err(|_| ProgramError::Custom(E_MLDSA))?;
 
-    let digest = init_digest(program_id.as_array(), &ed, &pk_bytes, delay, lamports);
-    let mut msg = [0u8; 64];
-    let n = bind_message(INIT_DOMAIN, &digest, &mut msg);
-    verify_ed25519(&ed, &sig, &msg[..n])?;
-
-    // Rent for the final prepared size so tag 8 never needs more lamports.
+    let id = mldsa_vault_id(&pk_bytes);
+    // Rent for the FULL prepared size (primary + backup) so recovery can arm
+    // without a later top-up. Compact create still allocates only ML_OFF_PREPARED.
     let min = Rent::get()?
-        .try_minimum_balance(VAULT_LEN_MLDSA)
+        .try_minimum_balance(VAULT_LEN_MLDSA_FULL)
         .map_err(|_| ProgramError::InvalidArgument)?;
     if lamports < min {
         return Err(ProgramError::Custom(E_RENT));
     }
-    let (pda, bump) = find_vault_pda(program_id.as_array(), &ed).ok_or(ProgramError::Custom(E_PDA))?;
+    let (pda, bump) = find_vault_pda(program_id.as_array(), &id).ok_or(ProgramError::Custom(E_PDA))?;
     let [payer, vault, system] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
@@ -525,7 +583,7 @@ fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
     let bump_seed = [bump];
     let seeds = [
         Seed::from(b"vault".as_slice()),
-        Seed::from(ed.as_slice()),
+        Seed::from(id.as_slice()),
         Seed::from(bump_seed.as_slice()),
     ];
     let signer = Signer::from(&seeds);
@@ -545,8 +603,8 @@ fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
         body[OFF_VERSION] = 1;
         body[OFF_SCHEME] = SCHEME_ML_DSA_44;
         body[OFF_BUMP] = bump;
-        body[OFF_ID..OFF_ID + 32].copy_from_slice(&ed);
-        body[OFF_ED..OFF_ED + 32].copy_from_slice(&ed);
+        body[OFF_ID..OFF_ID + 32].copy_from_slice(&id);
+        // OFF_ED left zero: pure ML-DSA has no vault Ed25519 key.
         body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN].copy_from_slice(&pk_bytes);
         body[ML_OFF_DELAY..ML_OFF_DELAY + 8].copy_from_slice(&delay.to_le_bytes());
         body[ML_OFF_RENT_PAYER..ML_OFF_RENT_PAYER + 32].copy_from_slice(&payer_key);
@@ -555,8 +613,9 @@ fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
     Ok(())
 }
 
-/// Tag 8. Anyone may call. Grows the ML-DSA vault by at most 10,240 bytes, then
-/// when the account is full size writes the prepared key and sets ready.
+/// Tag 8. Anyone may call. Grows and prepares the primary ML-DSA key, then (after
+/// set_recovery) grows to [`VAULT_LEN_MLDSA_FULL`] and prepares the backup key.
+/// Also grows member `mprep` PDAs created by [`multisig_mldsa::accept_invite_mldsa`].
 #[inline(never)]
 fn expand_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     if data != [8] {
@@ -566,32 +625,69 @@ fn expand_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8])
     if !vault.is_writable() || !vault.owned_by(program_id) {
         return Err(ProgramError::InvalidAccountData);
     }
+    let is_vault = {
+        let body = vault.try_borrow()?;
+        body.len() >= 8 && &body[..8] == DISC
+    };
+    if !is_vault {
+        return multisig_mldsa::expand_mprep(program_id, accounts);
+    }
     {
         let body = vault.try_borrow()?;
-        expect_disc(&body)?;
         if body[OFF_SCHEME] != SCHEME_ML_DSA_44 {
             return Err(ProgramError::Custom(E_SCHEME));
         }
-        if body[ML_OFF_PREPARED_READY] == 1 && body.len() >= VAULT_LEN_MLDSA {
-            return Ok(());
-        }
     }
+
+    // Phase 1: grow to primary size and prepare the owner key.
     let len = vault.try_borrow()?.len();
     if len < VAULT_LEN_MLDSA {
         let next = (len + MAX_PERMITTED_DATA_INCREASE).min(VAULT_LEN_MLDSA);
         vault.resize(next)?;
+        let len = vault.try_borrow()?.len();
+        if len < VAULT_LEN_MLDSA {
+            return Ok(());
+        }
+        let mut body = vault.try_borrow_mut()?;
+        if body[ML_OFF_PREPARED_READY] != 1 {
+            let pk_bytes: [u8; MLDSA_PK_LEN] = body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN].try_into().unwrap();
+            prepare_mldsa_into(&pk_bytes, &mut body[ML_OFF_PREPARED..ML_OFF_PREPARED + MLDSA_PREPARED_LEN])?;
+            body[ML_OFF_PREPARED_READY] = 1;
+        }
+        return Ok(());
+    }
+
+    // Primary ready. Phase 2: if a backup compact pk is set, grow and prepare it.
+    let need_backup = {
+        let body = vault.try_borrow()?;
+        let backup_pk = &body[ML_OFF_BACKUP_PK..ML_OFF_BACKUP_PK + MLDSA_PK_LEN];
+        let has_backup = backup_pk.iter().any(|b| *b != 0);
+        let ready = body.len() >= VAULT_LEN_MLDSA_FULL && body[ML_OFF_BACKUP_PREPARED_READY] == 1;
+        has_backup && !ready
+    };
+    if !need_backup {
+        return Ok(());
     }
     let len = vault.try_borrow()?.len();
-    if len < VAULT_LEN_MLDSA {
-        return Ok(());
+    if len < VAULT_LEN_MLDSA_FULL {
+        let next = (len + MAX_PERMITTED_DATA_INCREASE).min(VAULT_LEN_MLDSA_FULL);
+        vault.resize(next)?;
+        if vault.try_borrow()?.len() < VAULT_LEN_MLDSA_FULL {
+            return Ok(());
+        }
     }
     let mut body = vault.try_borrow_mut()?;
-    if body[ML_OFF_PREPARED_READY] == 1 {
+    if body[ML_OFF_BACKUP_PREPARED_READY] == 1 {
         return Ok(());
     }
-    let pk_bytes: [u8; MLDSA_PK_LEN] = body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN].try_into().unwrap();
-    prepare_mldsa_into(&pk_bytes, &mut body[ML_OFF_PREPARED..ML_OFF_PREPARED + MLDSA_PREPARED_LEN])?;
-    body[ML_OFF_PREPARED_READY] = 1;
+    let pk_bytes: [u8; MLDSA_PK_LEN] = body[ML_OFF_BACKUP_PK..ML_OFF_BACKUP_PK + MLDSA_PK_LEN]
+        .try_into()
+        .unwrap();
+    prepare_mldsa_into(
+        &pk_bytes,
+        &mut body[ML_OFF_BACKUP_PREPARED..ML_OFF_BACKUP_PREPARED + MLDSA_PREPARED_LEN],
+    )?;
+    body[ML_OFF_BACKUP_PREPARED_READY] = 1;
     Ok(())
 }
 
@@ -639,18 +735,25 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
         body[OFF_SCHEME]
     };
     let sig_len = pq_sig_len(scheme).ok_or(ProgramError::Custom(E_SCHEME))?;
-    let header = 1 + 8 + 8 + 64 + sig_len;
+    // Pure ML-DSA: no Ed25519 vault signature in the header.
+    // LEGACY Falcon: tag | nonce | expiry | ed_sig[64] | falcon_sig | action.
+    let pure = scheme == SCHEME_ML_DSA_44;
+    let header = if pure {
+        1 + 8 + 8 + sig_len
+    } else {
+        1 + 8 + 8 + 64 + sig_len
+    };
     if data.len() < header {
         return Err(ProgramError::InvalidInstructionData);
     }
     let nonce = u64::from_le_bytes(data[1..9].try_into().unwrap());
     let expiry = u64::from_le_bytes(data[9..17].try_into().unwrap());
-    let ed_sig: [u8; 64] = data[17..81].try_into().unwrap();
-    let pq_sig = &data[81..81 + sig_len];
-    let action = &data[header..];
-    if (tag == 2 || tag == 3) && scheme != SCHEME_FALCON_512 {
-        return Err(ProgramError::Custom(E_SCHEME));
-    }
+    let (ed_sig, pq_sig, action) = if pure {
+        (None, &data[17..17 + sig_len], &data[header..])
+    } else {
+        let ed: [u8; 64] = data[17..81].try_into().unwrap();
+        (Some(ed), &data[81..81 + sig_len], &data[header..])
+    };
 
     let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
     if tag == 1 || tag == 6 {
@@ -691,13 +794,6 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
     let backup = tag == 2 || tag == 3;
     let version = {
         let body = vault.try_borrow()?;
-        let ed = if backup { &body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32] } else { &body[OFF_ED..OFF_ED + 32] };
-        let mut ed_key = [0u8; 32];
-        ed_key.copy_from_slice(ed);
-        if ed_key == [0u8; 32] {
-            return Err(ProgramError::Custom(E_RECOVERY));
-        }
-        // v2 first. A matching Ed25519 signature is not tried again as v1.
         let digest_v2 = spend_digest_v2(
             program_id.as_array(),
             &CLUSTER_ID,
@@ -709,15 +805,33 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
         );
         let mut msg = [0u8; 64];
         let n2 = bind_message(SIGN_DOMAIN_V2, &digest_v2, &mut msg);
-        if verify_ed25519(&ed_key, &ed_sig, &msg[..n2]).is_ok() {
+        if pure {
+            // Pure ML-DSA: only the prepared key authorizes. v2 only; real expiry required.
             verify_pq_key(scheme, &body, backup, pq_sig, &msg[..n2])?;
             2u8
         } else {
-            let digest_v1 = spend_digest(vault.address().as_array(), tag, nonce, expiry, action);
-            let n1 = bind_message(SIGN_DOMAIN, &digest_v1, &mut msg);
-            verify_ed25519(&ed_key, &ed_sig, &msg[..n1])?;
-            verify_pq_key(scheme, &body, backup, pq_sig, &msg[..n1])?;
-            1u8
+            // LEGACY Falcon hybrid: Ed25519 AND Falcon over the same message.
+            let ed = if backup {
+                &body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32]
+            } else {
+                &body[OFF_ED..OFF_ED + 32]
+            };
+            let mut ed_key = [0u8; 32];
+            ed_key.copy_from_slice(ed);
+            if ed_key == [0u8; 32] {
+                return Err(ProgramError::Custom(E_RECOVERY));
+            }
+            let ed_sig = ed_sig.ok_or(ProgramError::InvalidInstructionData)?;
+            if verify_ed25519(&ed_key, &ed_sig, &msg[..n2]).is_ok() {
+                verify_pq_key(scheme, &body, backup, pq_sig, &msg[..n2])?;
+                2u8
+            } else {
+                let digest_v1 = spend_digest(vault.address().as_array(), tag, nonce, expiry, action);
+                let n1 = bind_message(SIGN_DOMAIN, &digest_v1, &mut msg);
+                verify_ed25519(&ed_key, &ed_sig, &msg[..n1])?;
+                verify_pq_key(scheme, &body, backup, pq_sig, &msg[..n1])?;
+                1u8
+            }
         }
     };
     if version == 2 && (expiry == 0 || expiry - slot > MAX_EXPIRY_SLOTS) {
@@ -1230,9 +1344,16 @@ fn hash_accounts(program: &[u8; 32], accounts: &[AccountView], idxs: &[usize], f
 
 fn verify_pq_key(scheme: u8, body: &[u8], backup: bool, sig: &[u8], message: &[u8]) -> ProgramResult {
     if scheme == SCHEME_ML_DSA_44 {
-        // Backup / recovery stay Falcon-only today. Spends use the current prepared key.
         if backup {
-            return Err(ProgramError::Custom(E_SCHEME));
+            if body.len() < VAULT_LEN_MLDSA_FULL || body[ML_OFF_BACKUP_PREPARED_READY] != 1 {
+                return Err(ProgramError::Custom(E_MLDSA));
+            }
+            return verify_pq(
+                scheme,
+                &body[ML_OFF_BACKUP_PREPARED..ML_OFF_BACKUP_PREPARED + MLDSA_PREPARED_LEN],
+                sig,
+                message,
+            );
         }
         if body[ML_OFF_PREPARED_READY] != 1 {
             return Err(ProgramError::Custom(E_MLDSA));
@@ -1244,19 +1365,68 @@ fn verify_pq_key(scheme: u8, body: &[u8], backup: bool, sig: &[u8], message: &[u
             message,
         )
     } else {
+        // LEGACY Falcon prepared key.
         let off = if backup { OFF_BACKUP_FALCON } else { OFF_FALCON };
         verify_pq(scheme, &body[off..off + 1024], sig, message)
     }
 }
 
-/// Tag 5. Current Ed25519 signs the new key into the pending slots. Falcon signs later, on the hash.
-/// Also open on shared vaults: there only a threshold proposal can commit the staged
-/// key, and only as the backup key. See the `multisig` module docs.
+/// Tag 5. Stages a new key into the pending slots.
+/// LEGACY Falcon: Ed25519 signs; Falcon commits later over [`pending_hash`].
+/// Pure ML-DSA: current prepared key signs `new_pk`; hash is [`mldsa_pending_hash`].
 #[inline(never)]
 fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
-    if let Some(vault) = accounts.first() {
-        require_falcon(vault)?;
+    let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    if !vault.is_writable() || !vault.owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountData);
     }
+    let scheme = {
+        let body = vault.try_borrow()?;
+        expect_disc(&body)?;
+        body[OFF_SCHEME]
+    };
+    if scheme == SCHEME_ML_DSA_44 {
+        const NEED: usize = 1 + MLDSA_PK_LEN + MLDSA_SIG_LEN;
+        if data.len() != NEED {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        let new_pk: [u8; MLDSA_PK_LEN] = data[1..1 + MLDSA_PK_LEN].try_into().unwrap();
+        let sig = &data[1 + MLDSA_PK_LEN..NEED];
+        if mldsa_forgeable(&new_pk) {
+            return Err(ProgramError::Custom(E_MLDSA));
+        }
+        let _ = VerifyingKey::<false>::ref_from_bytes(&new_pk).map_err(|_| ProgramError::Custom(E_MLDSA))?;
+        let vault_key = *vault.address().as_array();
+        let (current_pk, prepared_ok) = {
+            let body = vault.try_borrow()?;
+            let mut pk = [0u8; MLDSA_PK_LEN];
+            pk.copy_from_slice(&body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN]);
+            (pk, body[ML_OFF_PREPARED_READY] == 1)
+        };
+        if !prepared_ok || current_pk == [0u8; MLDSA_PK_LEN] {
+            return Err(ProgramError::Custom(E_MLDSA));
+        }
+        let digest = stage_digest_mldsa(&vault_key, &current_pk, &new_pk);
+        let mut msg = [0u8; 64];
+        let n = bind_message(STAGE_DOMAIN, &digest, &mut msg);
+        {
+            let body = vault.try_borrow()?;
+            verify_pq(
+                SCHEME_ML_DSA_44,
+                &body[ML_OFF_PREPARED..ML_OFF_PREPARED + MLDSA_PREPARED_LEN],
+                sig,
+                &msg[..n],
+            )?;
+        }
+        let mut body = vault.try_borrow_mut()?;
+        body[ML_OFF_PENDING_PK..ML_OFF_PENDING_PK + MLDSA_PK_LEN].copy_from_slice(&new_pk);
+        let hash = mldsa_pending_hash(&new_pk);
+        body[ML_OFF_PENDING_HASH..ML_OFF_PENDING_HASH + 32].copy_from_slice(&hash);
+        return Ok(());
+    }
+
+    // LEGACY Falcon stage.
+    require_falcon(vault)?;
     if data.len() != 1 + 32 + FALCON_512_PUBKEY_LEN + 64 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -1267,10 +1437,6 @@ fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Pro
         return Err(ProgramError::Custom(E_RECOVERY));
     }
     let _ = Falcon512Pubkey::<false>::try_from(wire)?;
-    let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
-    if !vault.is_writable() || !vault.owned_by(program_id) {
-        return Err(ProgramError::InvalidAccountData);
-    }
     let vault_key = *vault.address().as_array();
     let current_ed = {
         let body = vault.try_borrow()?;
@@ -1293,10 +1459,29 @@ fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Pro
 
 #[inline(never)]
 fn rotate(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    require_falcon(&accounts[0])?;
     if auth.action.len() != 1 + 32 || auth.action[0] != 3 {
         return Err(ProgramError::InvalidInstructionData);
     }
+    let scheme = {
+        let body = accounts[0].try_borrow()?;
+        expect_disc(&body)?;
+        body[OFF_SCHEME]
+    };
+    if scheme == SCHEME_ML_DSA_44 {
+        let mut body = accounts[0].try_borrow_mut()?;
+        require_pending_mldsa(&body, &auth.action[1..33])?;
+        copy_bytes(&mut body, ML_OFF_PENDING_PK, ML_OFF_PK, MLDSA_PK_LEN);
+        body[ML_OFF_PREPARED_READY] = 0;
+        if body.len() > ML_OFF_BACKUP_PREPARED_READY {
+            // Primary prepared bytes are stale after rotate; re-run tag 8.
+            body[ML_OFF_PREPARED..ML_OFF_PREPARED + MLDSA_PREPARED_LEN].fill(0);
+        }
+        body[ML_OFF_PENDING_HASH..ML_OFF_PENDING_HASH + 32].fill(0);
+        body[ML_OFF_PENDING_PK..ML_OFF_PENDING_PK + MLDSA_PK_LEN].fill(0);
+        body[ML_OFF_READY..ML_OFF_READY + 8].fill(0);
+        return Ok(());
+    }
+    require_falcon(&accounts[0])?;
     let mut body = accounts[0].try_borrow_mut()?;
     require_pending(&body, &auth.action[1..33])?;
     copy_bytes(&mut body, OFF_PENDING_ED, OFF_ED, 32);
@@ -1308,7 +1493,6 @@ fn rotate(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 
 #[inline(never)]
 fn set_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    require_falcon(&accounts[0])?;
     if auth.action.len() != 1 + 8 + 32 || auth.action[0] != 4 {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -1318,6 +1502,33 @@ fn set_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 
 /// Staged key becomes the backup key. Clears the staged hash and any pending recovery.
 pub(crate) fn commit_backup(vault: &mut AccountView, delay: u64, hash: &[u8]) -> ProgramResult {
+    let scheme = {
+        let body = vault.try_borrow()?;
+        expect_disc(&body)?;
+        body[OFF_SCHEME]
+    };
+    if scheme == SCHEME_ML_DSA_44 {
+        let mut body = vault.try_borrow_mut()?;
+        require_pending_mldsa(&body, hash)?;
+        let pending = {
+            let mut pk = [0u8; MLDSA_PK_LEN];
+            pk.copy_from_slice(&body[ML_OFF_PENDING_PK..ML_OFF_PENDING_PK + MLDSA_PK_LEN]);
+            pk
+        };
+        if pending == [0u8; MLDSA_PK_LEN] {
+            return Err(ProgramError::Custom(E_RECOVERY));
+        }
+        body[ML_OFF_BACKUP_PK..ML_OFF_BACKUP_PK + MLDSA_PK_LEN].copy_from_slice(&pending);
+        body[ML_OFF_DELAY..ML_OFF_DELAY + 8].copy_from_slice(&delay.to_le_bytes());
+        body[ML_OFF_READY..ML_OFF_READY + 8].fill(0);
+        body[ML_OFF_PENDING_HASH..ML_OFF_PENDING_HASH + 32].fill(0);
+        body[ML_OFF_PENDING_PK..ML_OFF_PENDING_PK + MLDSA_PK_LEN].fill(0);
+        if body.len() > ML_OFF_BACKUP_PREPARED_READY {
+            body[ML_OFF_BACKUP_PREPARED_READY] = 0;
+        }
+        return Ok(());
+    }
+    // LEGACY Falcon.
     let mut body = vault.try_borrow_mut()?;
     require_pending(&body, hash)?;
     let pending_ed = {
@@ -1337,22 +1548,32 @@ pub(crate) fn commit_backup(vault: &mut AccountView, delay: u64, hash: &[u8]) ->
 }
 
 fn cancel_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    require_falcon(&accounts[0])?;
     if auth.action != [5] {
         return Err(ProgramError::InvalidInstructionData);
     }
     let mut body = accounts[0].try_borrow_mut()?;
-    body[OFF_READY..OFF_READY + 8].fill(0);
+    expect_disc(&body)?;
+    if body[OFF_SCHEME] == SCHEME_ML_DSA_44 {
+        body[ML_OFF_READY..ML_OFF_READY + 8].fill(0);
+    } else {
+        body[OFF_READY..OFF_READY + 8].fill(0);
+    }
     Ok(())
 }
 
 fn start_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    require_falcon(&accounts[0])?;
     if auth.action != START_ACTION {
         return Err(ProgramError::InvalidInstructionData);
     }
     let slot = Clock::get()?.slot;
     let mut body = accounts[0].try_borrow_mut()?;
+    expect_disc(&body)?;
+    if body[OFF_SCHEME] == SCHEME_ML_DSA_44 {
+        let delay = u64::from_le_bytes(body[ML_OFF_DELAY..ML_OFF_DELAY + 8].try_into().unwrap());
+        let ready = slot.checked_add(delay).ok_or(ProgramError::ArithmeticOverflow)?;
+        body[ML_OFF_READY..ML_OFF_READY + 8].copy_from_slice(&ready.to_le_bytes());
+        return Ok(());
+    }
     let delay = u64::from_le_bytes(body[OFF_DELAY..OFF_DELAY + 8].try_into().unwrap());
     let ready = slot.checked_add(delay).ok_or(ProgramError::ArithmeticOverflow)?;
     body[OFF_READY..OFF_READY + 8].copy_from_slice(&ready.to_le_bytes());
@@ -1361,34 +1582,77 @@ fn start_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 
 #[inline(never)]
 fn finish_recovery(program_id: &Address, accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
-    require_falcon(&accounts[0])?;
     if auth.action != [7] {
         return Err(ProgramError::InvalidInstructionData);
     }
     let slot = Clock::get()?.slot;
-    let mode = {
+    let (mode, scheme) = {
         let body = accounts[0].try_borrow()?;
-        body[OFF_MODE]
+        expect_disc(&body)?;
+        (body[OFF_MODE], body[OFF_SCHEME])
     };
+    let mut shrink_mldsa = false;
     {
         let mut body = accounts[0].try_borrow_mut()?;
-        let ready = u64::from_le_bytes(body[OFF_READY..OFF_READY + 8].try_into().unwrap());
-        // ready == 0 means recovery was never started. A delay that lands on slot 0
-        // (genesis, delay 0) is therefore indistinguishable from "not armed".
-        if ready == 0 || slot < ready {
-            return Err(ProgramError::Custom(E_RECOVERY));
+        if scheme == SCHEME_ML_DSA_44 {
+            let ready = u64::from_le_bytes(body[ML_OFF_READY..ML_OFF_READY + 8].try_into().unwrap());
+            if ready == 0 || slot < ready {
+                return Err(ProgramError::Custom(E_RECOVERY));
+            }
+            let backup = {
+                let mut pk = [0u8; MLDSA_PK_LEN];
+                pk.copy_from_slice(&body[ML_OFF_BACKUP_PK..ML_OFF_BACKUP_PK + MLDSA_PK_LEN]);
+                pk
+            };
+            if backup == [0u8; MLDSA_PK_LEN] {
+                return Err(ProgramError::Custom(E_RECOVERY));
+            }
+            body[ML_OFF_PK..ML_OFF_PK + MLDSA_PK_LEN].copy_from_slice(&backup);
+            if body.len() >= VAULT_LEN_MLDSA_FULL && body[ML_OFF_BACKUP_PREPARED_READY] == 1 {
+                copy_bytes(
+                    &mut body,
+                    ML_OFF_BACKUP_PREPARED,
+                    ML_OFF_PREPARED,
+                    MLDSA_PREPARED_LEN,
+                );
+                body[ML_OFF_PREPARED_READY] = 1;
+                body[ML_OFF_BACKUP_PREPARED_READY] = 0;
+                body[ML_OFF_BACKUP_PREPARED..ML_OFF_BACKUP_PREPARED + MLDSA_PREPARED_LEN].fill(0);
+            } else {
+                body[ML_OFF_PREPARED_READY] = 0;
+            }
+            body[ML_OFF_BACKUP_PK..ML_OFF_BACKUP_PK + MLDSA_PK_LEN].fill(0);
+            body[ML_OFF_READY..ML_OFF_READY + 8].fill(0);
+            // Drop the backup prepared region so later spends stay near ~287k CU
+            // (a 45,260-byte account measured ~305k). Excess lamports stay on the
+            // vault until the next spend sweeps them to the purse.
+            if body.len() > VAULT_LEN_MLDSA {
+                body[VAULT_LEN_MLDSA..].fill(0);
+                shrink_mldsa = true;
+            }
+        } else if scheme == SCHEME_FALCON_512 {
+            // LEGACY Falcon hybrid finish.
+            let ready = u64::from_le_bytes(body[OFF_READY..OFF_READY + 8].try_into().unwrap());
+            if ready == 0 || slot < ready {
+                return Err(ProgramError::Custom(E_RECOVERY));
+            }
+            let backup_ed = {
+                let mut ed = [0u8; 32];
+                ed.copy_from_slice(&body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32]);
+                ed
+            };
+            if backup_ed == [0u8; 32] {
+                return Err(ProgramError::Custom(E_RECOVERY));
+            }
+            copy_bytes(&mut body, OFF_BACKUP_ED, OFF_ED, 32);
+            copy_bytes(&mut body, OFF_BACKUP_FALCON, OFF_FALCON, 1024);
+            body[OFF_READY..OFF_READY + 8].fill(0);
+        } else {
+            return Err(ProgramError::Custom(E_SCHEME));
         }
-        let backup_ed = {
-            let mut ed = [0u8; 32];
-            ed.copy_from_slice(&body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32]);
-            ed
-        };
-        if backup_ed == [0u8; 32] {
-            return Err(ProgramError::Custom(E_RECOVERY));
-        }
-        copy_bytes(&mut body, OFF_BACKUP_ED, OFF_ED, 32);
-        copy_bytes(&mut body, OFF_BACKUP_FALCON, OFF_FALCON, 1024);
-        body[OFF_READY..OFF_READY + 8].fill(0);
+    }
+    if shrink_mldsa {
+        accounts[0].resize(VAULT_LEN_MLDSA)?;
     }
     if mode == MODE_MULTISIG {
         if accounts.len() < 3 {
@@ -1404,6 +1668,14 @@ fn finish_recovery(program_id: &Address, accounts: &mut [AccountView], auth: &Au
 
 fn require_pending(body: &[u8], hash: &[u8]) -> ProgramResult {
     if hash == [0u8; 32] || &body[OFF_PENDING_HASH..OFF_PENDING_HASH + 32] != hash {
+        Err(ProgramError::Custom(E_RECOVERY))
+    } else {
+        Ok(())
+    }
+}
+
+fn require_pending_mldsa(body: &[u8], hash: &[u8]) -> ProgramResult {
+    if hash == [0u8; 32] || &body[ML_OFF_PENDING_HASH..ML_OFF_PENDING_HASH + 32] != hash {
         Err(ProgramError::Custom(E_RECOVERY))
     } else {
         Ok(())
@@ -1461,7 +1733,7 @@ fn verify_mldsa_prepared(prepared: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResu
 
 /// Writes the prepared key into account memory. Own frame for the expansion work.
 #[inline(never)]
-fn prepare_mldsa_into(pk: &[u8; MLDSA_PK_LEN], dest: &mut [u8]) -> ProgramResult {
+pub(crate) fn prepare_mldsa_into(pk: &[u8; MLDSA_PK_LEN], dest: &mut [u8]) -> ProgramResult {
     let key = VerifyingKey::<false>::ref_from_bytes(pk).map_err(|_| ProgramError::Custom(E_MLDSA))?;
     let prepared =
         PreparedVerifyingKey::<false>::mut_from_bytes(dest).map_err(|_| ProgramError::Custom(E_MLDSA))?;
@@ -1470,7 +1742,7 @@ fn prepare_mldsa_into(pk: &[u8; MLDSA_PK_LEN], dest: &mut [u8]) -> ProgramResult
 }
 
 /// Refuse a public key anyone can forge with `z = 0` and no hints (FIPS 204 Table 1).
-fn mldsa_forgeable(public_key: &[u8; MLDSA_PK_LEN]) -> bool {
+pub(crate) fn mldsa_forgeable(public_key: &[u8; MLDSA_PK_LEN]) -> bool {
     const Q: u32 = 8_380_417;
     const GAMMA2: u32 = (Q - 1) / 88;
     const TAU: usize = 39;

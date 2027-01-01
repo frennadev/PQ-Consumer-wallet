@@ -13,7 +13,7 @@ import { holdingUsdLabel, isZeroRaw, totalCaption, type ChainPhase, type Portfol
 import { PortfolioHero } from "./portfolio-view.js";
 import { useHomePortfolio } from "./use-portfolio.js";
 import { RecentActivity } from "./activity.js";
-import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, mldsaHybridCreateAllowed, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
+import { SOLANA_CLUSTERS, WSOL, clusterEntersMainnetUsd, mldsaCreateAllowed, solanaClusterOf, type SolanaCluster } from "../shared/solana-net.js";
 import { EdgenetHome } from "./edgenet.js";
 import { VectorHome } from "./vector.js";
 import { nothingToMove } from "../shared/solana-protect.js";
@@ -98,6 +98,7 @@ interface SolanaOverview {
   clusterLabel: string;
   address: string;
   exists: boolean;
+  scheme?: "falcon" | "mldsa";
   sol: string;
   tokens: { mint: string; amount: string; decimals: number; symbol: string }[];
   error?: string;
@@ -727,11 +728,12 @@ function SolanaVaultHome({
   }, [activity, selected?.id]);
 
   const cluster = overview?.clusterLabel ?? "Mainnet";
-  const extraStrong = mldsaHybridCreateAllowed(state.settings.mldsaHybridVaults, state.settings.solanaCluster);
-  const create = async (scheme: "falcon" | "mldsa" = "falcon") => {
+  const onTestNetwork = mldsaCreateAllowed(state.settings.mldsaHybridVaults, state.settings.solanaCluster);
+  // Devnet: pure ML-DSA by default. No new Falcon creates.
+  const create = async () => {
     setCreating(true);
     setErr(null);
-    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme })); }
+    try { setPreview(await rpc("solanaCreate", { index, accountId: selected?.id ?? "", scheme: "mldsa" })); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   };
@@ -797,7 +799,7 @@ function SolanaVaultHome({
           {missing && !vaultSent ? (
             <>
               <h2 class="result__title">First, your vault</h2>
-              <p class="lede">Your funds move into a vault that needs an Ed25519 and a Falcon-512 signature. Create it once, then bring in your Phantom or Solflare wallet. The relayer pays the rent.</p>
+              <p class="lede">Your funds move into a vault that needs the extra-strong signature. Create it once, then bring in your Phantom or Solflare wallet. You pay the vault rent; the relayer only pays the network fee.</p>
               <Err msg={err} />
               <Btn disabled={creating} onClick={create}>Create vault</Btn>
             </>
@@ -898,7 +900,7 @@ function SolanaVaultHome({
   const vaultChip = imported ? (
     <span class="chip chip--none" title={NOT_POST_QUANTUM}><LightBars lights="none" />{NOT_POST_QUANTUM}</span>
   ) : overview && !overview.unreadable ? (
-    <span class={`chip chip--${vaultReady ? "two" : "none"}`} title={vaultReady ? "Ed25519 + Falcon-512 vault" : "No vault yet"}><LightBars lights={vaultReady ? "two" : "none"} />{vaultReady ? "Quantum-safe" : "Not protected"}</span>
+    <span class={`chip chip--${vaultReady ? "two" : "none"}`} title={vaultReady ? "Extra-strong vault" : "No vault yet"}><LightBars lights={vaultReady ? "two" : "none"} />{vaultReady ? "Quantum-safe" : "Not protected"}</span>
   ) : null;
   const starknetCanMove = !!selected && selected.status !== "undeployed" && !selected.emergency && !selected.cannotSign;
   const starknetTileCount = selected
@@ -1038,15 +1040,16 @@ function SolanaVaultHome({
           <div class="setup__head">
             <div>
               <strong>Turn on quantum protection</strong>
-              <p>Your Solana money goes into a vault that needs both your keys to move. Set it up once; you see the cost before you confirm.</p>
+              <p>Your Solana money goes into a vault that needs the extra-strong signature to move. Set it up once; you see the cost before you confirm.</p>
             </div>
             <DiscPair lights="two" class="setup__art" />
           </div>
-          <Btn disabled={creating} onClick={() => create("falcon")}>Create vault</Btn>
-          {extraStrong && <Btn kind="ghost" disabled={creating} onClick={() => create("mldsa")}>Extra-strong signatures (test network)</Btn>}
+          <Btn disabled={creating || !onTestNetwork} onClick={() => create()}>Create vault</Btn>
           <More summary="How does this work?">
-            <p class="small muted">Creating the vault asks the relayer to pay the rent. Both keys (Ed25519 and Falcon-512) are required before anything can leave it.</p>
-            <p class="small muted">{extraStrong ? "New vaults use Falcon-512. On this test network you can also choose extra-strong signatures." : "New vaults use Falcon-512."}</p>
+            <p class="small muted">{onTestNetwork
+              ? "On the test network, new vaults use the extra-strong signature only. You pay the network rent up front (enough for a backup key later); it comes back if you close the vault. The relayer only pays the network fee."
+              : "Creating a vault here is not available yet. Switch to the test network to set one up."}</p>
+            <p class="small muted">Older vaults that already exist can still move and close. New vaults do not use the older signature style.</p>
           </More>
         </section>
       )}
@@ -1223,11 +1226,11 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
   const to = preview.lines.find((line) => line.label === "To");
   const rest = preview.lines.filter((line) => !HIDDEN_LINES.has(line.label));
   const swap = preview.lines.some((line) => line.label === "You receive");
-  const creating = preview.lines.some((line) => line.value === "Create the hybrid vault");
+  const creating = preview.lines.some((line) => /Create the vault/i.test(line.value));
   const actionLine = preview.lines.find((line) => line.label === "Action")?.value;
   const imported = !!preview.imported;
   const unsigned = preview.signatures.length === 0;
-  const summary = creating ? "Create the hybrid vault" : swap ? (imported ? "Swap from this account" : "Swap through the vault") : (actionLine || (imported ? "Send from this account" : "Send SOL from the vault"));
+  const summary = creating ? (actionLine || "Create the vault") : swap ? (imported ? "Swap from this account" : "Swap through the vault") : (actionLine || (imported ? "Send from this account" : "Send SOL from the vault"));
   useEffect(() => {
     if (!done) { setStatus(null); return; }
     let live = true;
@@ -1516,7 +1519,7 @@ export function SolanaSend({ index, accountId = "", onBack, onRefresh, initialMi
   return (
     <main>
       <Header title={sendingSol ? "Send SOL" : `Send ${selected.symbol}`} onBack={onBack} />
-      {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Your money leaves only when both of your keys sign, so a stolen everyday key alone cannot move it."}</p>}
+      {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : overview.scheme === "mldsa" ? "Your money leaves only when this vault signs, so a stolen everyday key alone cannot move it." : "Your money leaves only when both of your keys sign, so a stolen everyday key alone cannot move it."}</p>}
       {missing && <p class="notice" role="status"><Icon name="info" size={16} /><span>This vault is not on chain yet. Create it first.</span></p>}
       {!overview ? (
         <div class="sol-picks" aria-hidden="true">
@@ -1894,7 +1897,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
     return () => clearTimeout(timer);
   }, [quote?.at, short, raw]);
   if (preview) {
-    return <TxPreview preview={preview} confirmLabel={preview.lines.some((line) => line.value === "Create the hybrid vault") ? "Create vault" : "Confirm"} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onRefresh={onRefresh} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
+    return <TxPreview preview={preview} confirmLabel={preview.lines.some((line) => /Create the vault/i.test(line.value)) ? "Create vault" : "Confirm"} onBack={() => setPreview(null)} onDone={() => { onRefresh?.(); onBack(); }} onRefresh={onRefresh} onSend={() => rpc("solanaSend", { holdId: preview.holdId })} />;
   }
   const missing = overview?.exists === false && !overview.error;
   const create = async () => {
@@ -2075,7 +2078,7 @@ export function SolanaSwap({ index, accountId = "", onBack, onRefresh, initialPa
               }
             }} />
             {customSlipErr && <p class="field-error" role="alert"><Icon name="alert" size={14} /><span>{customSlipErr}</span></p>}
-            {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Both of your keys (Ed25519 and Falcon-512) sign. A route with more than 8 instructions or 32 accounts in one instruction does not fit."}</p>}
+            {overview && <p class="muted small">{overview.imported ? `${NOT_POST_QUANTUM} This account pays its own network fee.` : "Your vault signature signs this swap. A route with more than 8 instructions or 32 accounts in one instruction does not fit."}</p>}
           </div>
         </More>
       </div>

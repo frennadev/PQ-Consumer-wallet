@@ -314,7 +314,7 @@ function People({ view, active, busy, onPropose, onError }: { view: SharedVaultV
         </View>
       ))}
       {view.members.length < 5 ? (open === "invite" ? <View style={card}>
-        <CodeField label="Their member code" placeholder="pq-shared-member:1:…" value={code} onChange={(next) => { setCode(next); onError(""); }} />
+        <CodeField label="Their member code" placeholder={view.scheme === "mldsa" ? "pq-shared-member:2:…" : "pq-shared-member:1:…"} value={code} onChange={(next) => { setCode(next); onError(""); }} />
         <Button label={COPY.review} disabled={busy || !code.trim()} onPress={() => {
           try { void onPropose({ kind: "inviteMember", ...parseMemberCode(code) }, () => { setCode(""); setOpen(null); }); } catch (err) { haptic.reject(); onError(saidBy(err)); }
         }} />

@@ -11,7 +11,7 @@ import {
 } from "./solana-net.js";
 import { ED25519_VERIFIER_ID, MLDSA44_VERIFIER_ID, VECTOR_PROGRAM_ID } from "./vector-mode.js";
 import {
-  FALCON_SIG, FALCON_WIRE, MLDSA_PK_LEN, MLDSA_SIG_LEN, MSIG_HEADER, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL,
+  FALCON_SIG, FALCON_WIRE, MLDSA_PK_LEN, MLDSA_SIG_LEN, MSIG_HEADER, MSIG_HEADER_MLDSA, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL,
   TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
   b58encode, describeAction,
 } from "./solana-vault.js";
@@ -295,8 +295,9 @@ function decodeVaultAction(action: Uint8Array): { title: string; detail: string;
     return { title: "Shared vault remove member", detail: `Remove member ${short(b58encode(action.subarray(1, 33)))}.`, complete: true };
   }
   if (kind === 12) {
-    if (action.length !== 65) {
-      return { title: "Shared vault invite", detail: "This shared vault invite does not match the known layout.", complete: false, issue: exactOrTrailing(action, 65) ?? "trailing" };
+    // Falcon invite is 12 || ed[32] || hash[32]. Pure ML-DSA invite is 12 || hash[32].
+    if (action.length !== 65 && action.length !== 33) {
+      return { title: "Shared vault invite", detail: "This shared vault invite does not match the known layout.", complete: false, issue: exactOrTrailing(action, action.length < 33 ? 33 : 65) ?? "trailing" };
     }
     return { title: "Shared vault invite", detail: `Invite ${short(b58encode(action.subarray(1, 33)))} to the shared vault.`, complete: true };
   }
@@ -354,24 +355,34 @@ function decodeVaultCpi(action: Uint8Array): { title: string; detail: string; co
   };
 }
 
-const FALCON_SPEND_HEADER = 1 + 8 + 8 + 64 + FALCON_SIG; // 747
-const MLDSA_SPEND_HEADER = 1 + 8 + 8 + 64 + MLDSA_SIG_LEN; // 2501
+const FALCON_SPEND_HEADER = 1 + 8 + 8 + 64 + FALCON_SIG; // 747 — LEGACY hybrid
+const MLDSA_SPEND_HEADER = 1 + 8 + 8 + MLDSA_SIG_LEN; // 2437 — pure ML-DSA (no Ed25519 vault sig)
+const MLDSA_STAGE_HEADER = 1 + MLDSA_PK_LEN + MLDSA_SIG_LEN; // 2733
+const FALCON_STAGE_HEADER = 1 + 32 + FALCON_WIRE + 64; // 994 — LEGACY
 
 function vaultHeaderLen(tag: number, data: Uint8Array): number | null {
-  // Falcon execute-family header: tag + nonce + expiry + ed sig + falcon sig
-  // ML-DSA execute-family header: tag + nonce + expiry + ed sig + mldsa sig
+  // LEGACY Falcon execute-family: tag + nonce + expiry + ed sig + falcon sig
+  // Pure ML-DSA execute-family: tag + nonce + expiry + mldsa sig
   // Init Falcon (tag 0): 1 + 32 + 897 + 8 + 8 + 64 = 1010
-  // Init ML-DSA (tag 7): 1 + 32 + 1312 + 8 + 8 + 64 = 1425
+  // Init pure ML-DSA (tag 7): 1 + 1312 + 8 + 8 = 1329
   // Expand ML-DSA (tag 8): exactly [8]
-  // Stage (tag 5): 1 + 32 + 897 + 64 = 994
-  // Shared vault (tags 9–12, 14): tag + signer index + id + expiry + ed + falcon = 748
+  // Stage Falcon (tag 5): 1 + 32 + 897 + 64 = 994
+  // Stage ML-DSA (tag 5): 1 + 1312 + 2420 = 2733
+  // Shared vault (tags 9–12, 14): tag + signer index + id + expiry + ed + falcon = 748 (Falcon legacy)
   if (tag === 0) return 1 + 32 + FALCON_WIRE + 8 + 8 + 64;
-  if (tag === 5) return 1 + 32 + FALCON_WIRE + 64;
-  if (tag === 7) return 1 + 32 + MLDSA_PK_LEN + 8 + 8 + 64;
+  if (tag === 5) {
+    if (data.length >= MLDSA_STAGE_HEADER) return MLDSA_STAGE_HEADER;
+    return FALCON_STAGE_HEADER;
+  }
+  if (tag === 7) return 1 + MLDSA_PK_LEN + 8 + 8;
   if (tag === 8) return 1;
   if (tag === 1 || tag === 2 || tag === 3 || tag === 4 || tag === 6) {
+    if (data.length >= MLDSA_SPEND_HEADER && data.length !== FALCON_SPEND_HEADER) {
+      // Prefer pure ML-DSA when the payload is large enough; Falcon hybrid stays 747 + action.
+      if (data.length >= FALCON_SPEND_HEADER && data.length < MLDSA_SPEND_HEADER) return FALCON_SPEND_HEADER;
+      return MLDSA_SPEND_HEADER;
+    }
     if (data.length >= FALCON_SPEND_HEADER && data.length < MLDSA_SPEND_HEADER) return FALCON_SPEND_HEADER;
-    if (data.length >= MLDSA_SPEND_HEADER) return MLDSA_SPEND_HEADER;
     return FALCON_SPEND_HEADER;
   }
   if (
@@ -381,6 +392,7 @@ function vaultHeaderLen(tag: number, data: Uint8Array): number | null {
     || tag === TAG_APPROVE_PROPOSAL
     || tag === TAG_CANCEL_PROPOSAL
   ) {
+    if (data.length >= MSIG_HEADER_MLDSA) return MSIG_HEADER_MLDSA;
     return MSIG_HEADER;
   }
   if (tag === TAG_EXECUTE_PROPOSAL) return 1 + 8;
@@ -412,8 +424,9 @@ function decodeSharedVault(ix: ParsedIx, tag: number): DecodedInstruction[] {
     }
     const threshold = body[0] ?? 0;
     const invites = body[1] ?? 0;
-    if (body.length !== 2 + invites * 64 || invites < 1 || invites > 4 || threshold < 1) {
-      return [bad(program, "Turn on shared vault", "This shared vault setup does not match the known layout.", body.length < 2 + invites * 64 ? "partial" : "trailing")];
+    const stride = header === MSIG_HEADER_MLDSA ? 32 : 64;
+    if (body.length !== 2 + invites * stride || invites < 1 || invites > 4 || threshold < 1) {
+      return [bad(program, "Turn on shared vault", "This shared vault setup does not match the known layout.", body.length < 2 + invites * stride ? "partial" : "trailing")];
     }
     return [ok(
       program,
@@ -422,7 +435,8 @@ function decodeSharedVault(ix: ParsedIx, tag: number): DecodedInstruction[] {
     )];
   }
   if (tag === TAG_ACCEPT_INVITE) {
-    const issue = exactOrTrailing(ix.data, header + FALCON_WIRE);
+    const need = header + (header === MSIG_HEADER_MLDSA ? MLDSA_PK_LEN : FALCON_WIRE);
+    const issue = exactOrTrailing(ix.data, need);
     if (issue) return [bad(program, "Join shared vault", "This shared vault invite accept does not match the known layout.", issue)];
     return [ok(program, "Join shared vault", `Member ${signerIndex} joins this shared vault.`)];
   }
@@ -469,7 +483,7 @@ function decodeVault(ix: ParsedIx): DecodedInstruction[] {
     const need = vaultHeaderLen(7, ix.data)!;
     const issue = exactOrTrailing(ix.data, need);
     if (issue) return [bad(program, "Open vault", "This vault open call does not match the known layout.", issue)];
-    const rent = solAmount(u64(ix.data, 1 + 32 + MLDSA_PK_LEN + 8));
+    const rent = solAmount(u64(ix.data, 1 + MLDSA_PK_LEN + 8));
     return [ok(
       program,
       "Open vault",

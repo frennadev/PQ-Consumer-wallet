@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SOLANA_PROGRAM_ID } from "../../extension/src/shared/solana-net";
-import { FALCON_SIG, MSIG_HEADER, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, VAULT_LEN, b58encode, bytesToHex, solTransferAction } from "../../extension/src/shared/solana-vault";
+import { FALCON_SIG, MSIG_HEADER, MSIG_HEADER_MLDSA, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, VAULT_LEN, b58encode, bytesToHex, mldsaPendingHash, solTransferAction } from "../../extension/src/shared/solana-vault";
 import type { SharedMembership } from "../../extension/src/shared/shared-vault";
-import { FEE_PAYER, chain, instructionOf, person, putProposal, putShared, putWallet, type Chain, type Person } from "../../extension/test/shared-vault-chain";
+import { FEE_PAYER, chain, instructionOf, person, putProposal, putShared, putSharedMldsa, putWallet, type Chain, type Person } from "../../extension/test/shared-vault-chain";
 import { shownText } from "../../extension/test/shown-text";
 import { setCluster } from "../src/chain/config";
 import {
@@ -78,9 +78,31 @@ describe("codes", () => {
     expect(laterKeys.signPublic).not.toEqual(laterKeys.edPublic);
     expect(myMemberCode(laterKeys).ed).toBe(b58encode(laterKeys.signPublic));
   });
+
+  it("makes an extra-strong member code from a pure ML-DSA wallet", () => {
+    const keys = vaultKeysFromSeed(seedFromMnemonic(MEMBER_WORDS), 0, 0, "mldsa");
+    const mine = myMemberCode(keys);
+    expect(mine.code).toBe(`pq-shared-member:2:${bytesToHex(mldsaPendingHash(keys.mldsaPublic))}`);
+    expect(parseMemberCode(mine.code).scheme).toBe("mldsa");
+  });
 });
 
 describe("member slot", () => {
+  it("joins a pure ML-DSA vault in park, prepare, and confirm packets", async () => {
+    const ownerMl = vaultKeysFromSeed(seedFromMnemonic(OWNER_WORDS), 0, 0, "mldsa");
+    const memberMl = vaultKeysFromSeed(seedFromMnemonic(MEMBER_WORDS), 0, 0, "mldsa");
+    const ownerPerson = { vault: ownerMl.vault, mldsa: ownerMl.mldsaPublic };
+    putSharedMldsa(net, ownerPerson, [{ who: ownerPerson }, { who: { mldsa: memberMl.mldsaPublic }, invited: true }]);
+    const code = myMemberCode(memberMl);
+    const line = encodeSharedInvite({ vault: ownerMl.address, memberIndex: 1, ed: code.ed, falconHash: code.falconHash });
+    const prepared = await prepareSharedProposalStep(walletOf(memberMl, MEMBER_WORDS), acceptOf(line));
+    expect(await prepared.send()).toBe("sent");
+    expect(relayed).toHaveLength(3);
+    const park = instructionOf(relayed[0]!);
+    expect([park.accounts[0], park.data[0], park.data[1], park.data.length]).toEqual([ownerMl.address, TAG_ACCEPT_INVITE, 1, MSIG_HEADER_MLDSA + 1312]);
+    expect(instructionOf(relayed[2]!).data[0]).toBe(TAG_ACCEPT_INVITE);
+  });
+
   it("joins the vault in the invite, in the slot it names, and returns what to keep", async () => {
     putShared(net, owner, [{ who: owner }, { who: ann }, { who: member, invited: true }]);
     const prepared = await prepareSharedProposalStep(walletOf(memberKeys, MEMBER_WORDS), acceptOf(invite(2)));
@@ -109,6 +131,31 @@ describe("member slot", () => {
     putProposal(net, owner, 0, solTransferAction(dest, 1_000n), { mask: 2 });
     const ix = await sent(await prepareSharedProposalStep(walletOf(ownerKeys, OWNER_WORDS), { kind: "approve", proposalId: "0" }));
     expect([ix.accounts[0], ix.data[1]]).toEqual([vault, 0]);
+  });
+
+  it("lets the pure ML-DSA owner approve a member proposal without a prepared-key account", async () => {
+    const ownerMl = vaultKeysFromSeed(seedFromMnemonic(OWNER_WORDS), 0, 0, "mldsa");
+    const memberMl = vaultKeysFromSeed(seedFromMnemonic(MEMBER_WORDS), 0, 0, "mldsa");
+    const extraMl = vaultKeysFromSeed(seedFromMnemonic(MEMBER_WORDS), 1, 0, "mldsa");
+    const ownerPerson = { vault: ownerMl.vault, mldsa: ownerMl.mldsaPublic };
+    putWallet(net, dest);
+    putSharedMldsa(net, ownerPerson, [
+      { who: ownerPerson },
+      { who: { mldsa: memberMl.mldsaPublic } },
+      { who: { mldsa: extraMl.mldsaPublic } },
+    ], { next: 1 });
+    putProposal(net, ownerPerson, 0, solTransferAction(dest, 1_000n), { mask: 2 });
+    const ix = await sent(await prepareSharedProposalStep(walletOf(ownerMl, OWNER_WORDS), { kind: "approve", proposalId: "0" }));
+    expect([ix.accounts[0], ix.data[0], ix.data[1], ix.accounts.length]).toEqual([ownerMl.address, TAG_APPROVE_PROPOSAL, 0, 3]);
+    const inviteHash = mldsaPendingHash(new Uint8Array(1312).fill(91));
+    const inviteIx = await sent(await prepareSharedProposalStep(walletOf(ownerMl, OWNER_WORDS), {
+      kind: "inviteMember", ed: b58encode(inviteHash), falconHash: bytesToHex(inviteHash),
+    }));
+    expect(inviteIx.data.slice(MSIG_HEADER_MLDSA)).toEqual(Uint8Array.of(12, ...inviteHash));
+    const removeIx = await sent(await prepareSharedProposalStep(walletOf(ownerMl, OWNER_WORDS), {
+      kind: "removeMember", ed: b58encode(mldsaPendingHash(memberMl.mldsaPublic)),
+    }));
+    expect(removeIx.data.slice(MSIG_HEADER_MLDSA)).toEqual(Uint8Array.of(11, ...mldsaPendingHash(memberMl.mldsaPublic)));
   });
 
   it("keeps working in a joined vault after the member changed the keys of their own", async () => {

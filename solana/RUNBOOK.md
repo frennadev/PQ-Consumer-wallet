@@ -167,7 +167,7 @@ Version 0.3.0 changes the vault program and the relayer. Existing Falcon vaults 
 
 What changed on chain:
 
-- ML-DSA-44 hybrid vaults (scheme byte 2) are available again via prepared-key verify (`solana-ml-dsa` 0.2.0). Tag 7 creates a compact account; tag 8 grows it (+10,240 bytes per call) and writes the 20,544-byte prepared key. A Mollusk SOL move measured about **293,802 CU** (prepared verify alone about **258,629 CU**), under the 400k target and the 1,400,000 limit. The old in-program compact verify that measured 3,061,188 CU is gone.
+- Pure ML-DSA-44 vaults (scheme byte 2) use prepared-key verify (`solana-ml-dsa` 0.2.0). Tag 7 creates a compact account from the ML-DSA public key only (PDA = `sha256("aetherbase-vault-mldsa-id-v1"||pk)`); tag 8 grows it (+10,240 bytes per call) and writes the 20,544-byte prepared key. There is no vault Ed25519 key on scheme 2. Falcon+Ed25519 hybrids (scheme 1) remain **LEGACY** for existing mainnet vaults. A Mollusk pure ML-DSA SOL move measured about **287,256 CU** (prepared verify alone about **258,630 CU**), under the 400k target.
 - Falcon init (tag 0) is unchanged. Falcon account layout (3300 bytes), the PDA, and the upgrade authority are unchanged. Do not pass `--final`.
 - Falcon spends signed with `aetherbase-vault-v1` still verify, including an expiry of 0. An extension built before this change can still send SOL and SPL tokens after the upgrade.
 - Rebuild and measure the ELF before upgrading. This tree also ships `solana/mldsa44-verifier` (`9VaKDmdDbTSQNwEPhEUoP5X1RE6q1GHx7K1TDUvQZqw8`), a standalone prepared-key verifier for measurement and a future CPI path. The vault verifies in-process with the same crate today.
@@ -178,11 +178,16 @@ New extension builds sign `aetherbase-vault-v2`. The message is that domain plus
 
 `program id || cluster genesis || vault || tag || nonce || expiry || action`
 
-`CLUSTER_ID` in `solana/vault/src/lib.rs` is the mainnet-beta genesis (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`). A signature for any other genesis does not verify. A devnet binary has to replace that constant with the devnet genesis before it is compiled:
+`CLUSTER_ID` in `solana/vault/src/lib.rs` is the mainnet-beta genesis (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`) unless the crate is built with the `devnet` feature. A signature for any other genesis does not verify. A devnet binary uses the Cargo feature instead of editing the constant:
 
-`EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG` as bytes `206, 89, 219, 80, 128, 252, 44, 109, 59, 207, 124, 169, 7, 18, 211, 194, 229, 230, 194, 143, 39, 240, 223, 187, 153, 83, 189, 176, 137, 76, 3, 171`.
+```bash
+# From solana/. Default (no feature) stays mainnet.
+cargo-build-sbf --manifest-path vault/Cargo.toml --features devnet
+```
 
-The wallet reads `getGenesisHash` from the RPC it is using, so the signed cluster has to be the one this binary was built for.
+Devnet genesis is `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG` as bytes `206, 89, 219, 80, 128, 252, 44, 109, 59, 207, 124, 169, 7, 18, 211, 194, 229, 230, 194, 143, 39, 240, 223, 187, 153, 83, 189, 176, 137, 76, 3, 171`.
+
+The wallet reads `getGenesisHash` from the RPC it is using, so the signed cluster has to be the one this binary was built for. Tag 7 (`init_mldsa`) refuses a create whose lamports are below rent for the full 45,260-byte account (`VAULT_LEN_MLDSA_FULL`), even though the account is created compact.
 
 Expiry is a slot. The wallet sets `getSlot + 300` (about two minutes). v2 rejects expiry 0, a slot already in the past, and a deadline more than 300 slots ahead. The nonce check is unchanged and still moves before any CPI.
 
@@ -192,7 +197,7 @@ This build's sends, swaps, and dApp requests all use v2. They do not succeed on 
 
 ### Relayer create budget
 
-`/v1/relay` refuses an init that is not a real Aetherbase create: tag 0 must be 1010 bytes, tag 7 must be 1425 bytes, the vault account must be the PDA of the Ed25519 identity, and that key must have signed the init message. It also refuses when a limit is spent. Defaults, all overridable:
+`/v1/relay` refuses an init that is not a real Aetherbase create: tag 0 (LEGACY Falcon) must be 1010 bytes with an Ed25519 init signature and PDA of the Ed25519 identity; tag 7 (pure ML-DSA) must be 1329 bytes with PDA of `sha256("aetherbase-vault-mldsa-id-v1"||pk)`. It also refuses when a limit is spent. Defaults, all overridable:
 
 | Variable | Default | What it stops |
 |---|---|---|
@@ -286,7 +291,7 @@ Do not run those replays against mainnet. Sends from this extension use v2, so t
 
 ### ML-DSA account layout (no mainnet migration)
 
-No mainnet ML-DSA vaults exist (tag 7 was refused). New accounts are 24,712 bytes: the historical 4,164-byte compact fields, a ready flag, then a 20,544-byte prepared key at offset 4,168. Falcon vaults stay 3,300 bytes and cannot switch scheme in place. Rotation/recovery/stage remain Falcon-only for now.
+No mainnet ML-DSA vaults exist (tag 7 was refused on mainnet). Pure ML-DSA accounts are 24,712 bytes primary (plus optional backup prepared region to 45,260). Falcon vaults stay 3,300 bytes and cannot switch scheme in place. Scheme-2 stage/rotate/recovery are supported on-chain; shared-vault / multisig for scheme 2 is not (enable refuses with `E_SCHEME`).
 
 ## Relayer
 
@@ -392,6 +397,29 @@ Rotate, recovery, and close are in Settings, under Solana vault. Stage the new k
 3. Each user then closes the vault from Settings → Solana vault → Close vault. Both signatures are required. The instruction refuses while the vault holds SOL above rent, or while a passed token account still has a balance. Empty token accounts included in the instruction are closed in the same step. The vault rent, and the rent of those token accounts, goes back to the account that paid at creation. When the relayer paid, that account is the relayer.
 4. After the window, stop creating vaults. Sponsor closes until the remaining vaults are gone.
 5. The upgrade authority then closes the program to the chosen recipient, as above. Do not close the program while vaults still hold funds.
+
+## Devnet pure ML-DSA deploy and e2e
+
+Deploy a Devnet program (about **1.2 SOL** for program-data rent and fees):
+
+```bash
+DEVNET_RPC_URL=https://api.devnet.solana.com \
+PAYER_KEYPAIR=$HOME/.config/solana/id.json \
+./scripts/devnet-deploy-pure-mldsa.sh
+```
+
+That builds with `--features devnet` so `CLUSTER_ID` matches Devnet genesis, deploys, and prints the program id. It does not request an airdrop.
+
+Then run the e2e (vault / config / member rents and fees when `PROGRAM_ID` is set — the script prints the exact lamport budget):
+
+```bash
+DEVNET_RPC_URL=https://api.devnet.solana.com \
+PAYER_KEYPAIR=$HOME/.config/solana/id.json \
+PROGRAM_ID=D4LxXhFwRtM8F8FtcpzzkYbg5Vt7AaYuRBavfZwGWrT3 \
+npx tsx scripts/devnet-e2e-pure-mldsa.ts
+```
+
+Throwaway signers are fresh random keypairs each run (saved under `/tmp/devnet-e2e-pure-mldsa-run-*.json`). The script refuses to fund a non-system or data-carrying account, simulates before sending, and refunds leftover SOL on throwaways to the payer. If `PROGRAM_ID` is unset it also deploys (budget the extra ~1.2 SOL).
 
 ## What this repository does not do
 

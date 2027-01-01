@@ -134,12 +134,18 @@ describe("copy", () => {
     }
   });
 
-  it("keeps welcome and unlock copy aligned with the extension", () => {
+  it("keeps welcome and unlock copy aligned with the extension", async () => {
     expect(COPY.welcomeTitle).toBe("Safe from tomorrow.");
     expect(COPY.unlockPrompt).toMatch(/put it back together/);
     expect(COPY.connectVault).toMatch(/never move money without both of your keys/);
-    expect(COPY.vaultMissing).toBe("Hybrid vault");
-    expect(COPY.vaultReady).toBe("Hybrid vault ready");
+    // Explore connect sheet keeps its own main wording (not COPY.connectVault).
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    expect(readFileSync(join(__dirname, "../src/screens/Explore.tsx"), "utf8")).toContain(
+      "It can see your address and ask you to sign. It can never move money on its own.",
+    );
+    expect(COPY.vaultMissing).toBe("Vault");
+    expect(COPY.vaultReady).toBe("Vault ready");
   });
 });
 
@@ -307,18 +313,39 @@ describe("wallet crypto", () => {
     expect(pair.secretKey.length).toBe(1281);
   });
 
-  it("derives an ML-DSA key beside Falcon and keeps extra-strong creates off by default", async () => {
-    const { mldsaHybridCreateAllowed } = await import("../../extension/src/shared/solana-net");
+  it("derives an ML-DSA key and creates by default on the test network", async () => {
+    const { mldsaCreateAllowed } = await import("../../extension/src/shared/solana-net");
     const keys = vaultKeysFromSeed(seedFromMnemonic(WORDS), 0);
     try {
       expect(keys.mldsaPublic.length).toBe(1312);
       expect(keys.mldsaSecret.length).toBeGreaterThan(1312);
-      expect(mldsaHybridCreateAllowed(false, "devnet")).toBe(false);
-      expect(mldsaHybridCreateAllowed(true, "mainnet-beta")).toBe(false);
-      expect(mldsaHybridCreateAllowed(true, "devnet")).toBe(true);
+      expect(mldsaCreateAllowed(false, "devnet")).toBe(true);
+      expect(mldsaCreateAllowed(true, "mainnet-beta")).toBe(false);
+      expect(mldsaCreateAllowed(false, "mainnet-beta")).toBe(false);
     } finally {
       wipeKeys(keys);
     }
+  });
+
+  it("Protect rematerializes the pure ML-DSA vault address, not the Falcon PDA", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const seed = seedFromMnemonic(WORDS);
+    const falcon = vaultKeysFromSeed(seed, 0, 0, "falcon");
+    const mldsa = vaultKeysFromSeed(seed, 0, 0, "mldsa");
+    try {
+      expect(mldsa.address).not.toBe(falcon.address);
+      expect(mldsa.vault).not.toEqual(falcon.vault);
+    } finally {
+      wipeKeys(falcon);
+      wipeKeys(mldsa);
+    }
+    const protect = readFileSync(join(__dirname, "../src/screens/Protect.tsx"), "utf8");
+    expect(protect).toContain("resolveVaultScheme");
+    expect(protect).toContain("falconKeys");
+    expect(protect).toContain("mldsaKeys");
+    expect(protect).toContain("updateVaultRecord");
+    expect(protect).toContain("const dest = keys.address");
   });
 });
 

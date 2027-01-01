@@ -1280,6 +1280,7 @@ const NO_VAULT = "Create the vault on the home screen before rotating keys, sett
 function SolanaVaultKeys({ accountId, index, sharedAllowed, onRefresh }: { accountId: string; index: number; sharedAllowed: boolean; onRefresh: () => void }) {
   const [keys, setKeys] = useState<{ signingIndex: number; recoveryIndex: number | null; pending: { role: string; index: number } | null; nextIndex: number; address: string } | null>(null);
   const [onChain, setOnChain] = useState<boolean | null>(null);
+  const [scheme, setScheme] = useState<"falcon" | "mldsa" | undefined>(undefined);
   const [ownShared, setOwnShared] = useState(false);
   const [open, setOpen] = useState<"rotate" | "recover" | "close" | "shared" | null>(null);
   const [delay, setDelay] = useState("150");
@@ -1290,7 +1291,7 @@ function SolanaVaultKeys({ accountId, index, sharedAllowed, onRefresh }: { accou
   useEffect(() => { load(); }, [accountId, index]);
   useEffect(() => {
     let live = true;
-    rpc<{ exists: boolean }>("solanaOverview", { accountId, index }).then((o) => { if (live) setOnChain(o.exists); }).catch(() => { if (live) setOnChain(false); });
+    rpc<{ exists: boolean; scheme?: "falcon" | "mldsa" }>("solanaOverview", { accountId, index }).then((o) => { if (live) { setOnChain(o.exists); setScheme(o.scheme); } }).catch(() => { if (live) setOnChain(false); });
     if (sharedAllowed) rpc<{ shared: boolean }>("solanaSharedState", { accountId, index }).then((s) => { if (live) setOwnShared(s.shared); }).catch(() => undefined);
     return () => { live = false; };
   }, [accountId, index]);
@@ -1335,14 +1336,14 @@ function SolanaVaultKeys({ accountId, index, sharedAllowed, onRefresh }: { accou
       {ownShared && <p class="notice small"><Icon name="info" size={14} /><span>This vault is shared. Its members decide together, so its keys cannot be changed here and it cannot be closed.</span></p>}
       <div class="set-list">
         {onChain === true && <>
-        <SetRow icon="rotate" title="Rotate keys" sub={keys ? `key ${keys.signingIndex} → ${keys.nextIndex}` : "Ed25519 + Falcon"} open={open === "rotate"} onClick={() => setOpen(open === "rotate" ? null : "rotate")} />
+        <SetRow icon="rotate" title="Rotate keys" sub={keys ? `key ${keys.signingIndex} → ${keys.nextIndex}` : scheme === "mldsa" ? "ML-DSA-44" : "Ed25519 + Falcon"} open={open === "rotate"} onClick={() => setOpen(open === "rotate" ? null : "rotate")} />
         {open === "rotate" && (
           <div class="set-panel">
-            <p class="muted small">The new Falcon key is staged first. Both signatures then install it. The vault address does not change.</p>
+            <p class="muted small">{scheme === "mldsa" ? "The new vault key is staged first. This vault then installs it. The vault address does not change." : "The new Falcon key is staged first. Both signatures then install it. The vault address does not change."}</p>
             <Err msg={err} />
             {note && <div class="set-note" role="status"><Icon name="check" size={14} /><span>{note}</span></div>}
             <Btn disabled={ownShared} onClick={() => stage("rotate", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage new keys</Btn>
-            <Btn kind="ghost" disabled={ownShared || !keys?.pending || keys.pending.role !== "rotate"} onClick={() => commit({ kind: "rotate" }, "Sign with Ed25519 + Falcon", { kind: "rotate" }).catch((e) => setErr(errMsg(e)))}>Rotate now</Btn>
+            <Btn kind="ghost" disabled={ownShared || !keys?.pending || keys.pending.role !== "rotate"} onClick={() => commit({ kind: "rotate" }, scheme === "mldsa" ? "Sign with this vault" : "Sign with Ed25519 + Falcon", { kind: "rotate" }).catch((e) => setErr(errMsg(e)))}>Rotate now</Btn>
           </div>
         )}
         <SetRow icon="shield" title="Recovery" sub={keys?.recoveryIndex != null ? `backup key ${keys.recoveryIndex}` : "A backup key, after a delay"} open={open === "recover"} onClick={() => setOpen(open === "recover" ? null : "recover")} />
@@ -1353,10 +1354,10 @@ function SolanaVaultKeys({ accountId, index, sharedAllowed, onRefresh }: { accou
             <input id="sol-delay" class="field" inputMode="numeric" value={delay} onInput={(e) => setDelay((e.target as HTMLInputElement).value)} />
             <Err msg={err} />
             <Btn disabled={ownShared} onClick={() => stage("recover", keys?.nextIndex ?? index + 1).catch((e) => setErr(errMsg(e)))}>Stage recovery key</Btn>
-            <Btn kind="ghost" disabled={ownShared || !keys?.pending || keys.pending.role !== "recover"} onClick={() => commit({ kind: "setRecovery", delaySlots: Number(delay) || 0 }, "Sign with Ed25519 + Falcon", { kind: "setRecovery" }).catch((e) => setErr(errMsg(e)))}>Arm recovery</Btn>
-            <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "startRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Start recovery</Btn>
-            <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "finishRecovery" }, "Sign with Ed25519 + Falcon", { kind: "finish" }).catch((e) => setErr(errMsg(e)))}>Finish recovery</Btn>
-            <Btn kind="ghost" disabled={ownShared} onClick={() => commit({ kind: "cancelRecovery" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Cancel recovery</Btn>
+            <Btn kind="ghost" disabled={ownShared || !keys?.pending || keys.pending.role !== "recover"} onClick={() => commit({ kind: "setRecovery", delaySlots: Number(delay) || 0 }, scheme === "mldsa" ? "Sign with this vault" : "Sign with Ed25519 + Falcon", { kind: "setRecovery" }).catch((e) => setErr(errMsg(e)))}>Arm recovery</Btn>
+            <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "startRecovery" }, scheme === "mldsa" ? "Sign with this vault" : "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Start recovery</Btn>
+            <Btn kind="ghost" disabled={keys?.recoveryIndex == null} onClick={() => commit({ kind: "finishRecovery" }, scheme === "mldsa" ? "Sign with this vault" : "Sign with Ed25519 + Falcon", { kind: "finish" }).catch((e) => setErr(errMsg(e)))}>Finish recovery</Btn>
+            <Btn kind="ghost" disabled={ownShared} onClick={() => commit({ kind: "cancelRecovery" }, scheme === "mldsa" ? "Sign with this vault" : "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Cancel recovery</Btn>
           </div>
         )}
         </>}
@@ -1370,7 +1371,7 @@ function SolanaVaultKeys({ accountId, index, sharedAllowed, onRefresh }: { accou
           <div class="set-panel">
             <p class="muted small">Withdraw every token and the SOL above rent first. Closing then returns the vault rent to the account that paid it.</p>
             <Err msg={err} />
-            <Btn kind="danger" disabled={ownShared} onClick={() => commit({ kind: "close" }, "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Close vault</Btn>
+            <Btn kind="danger" disabled={ownShared} onClick={() => commit({ kind: "close" }, scheme === "mldsa" ? "Sign with this vault" : "Sign with Ed25519 + Falcon").catch((e) => setErr(errMsg(e)))}>Close vault</Btn>
           </div>
         )}
         </>}
@@ -1530,17 +1531,10 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
                 <option value="devnet">Devnet</option>
                 <option value="vector">Vector · Prototype (Devnet)</option>
               </select>
-              {solanaCluster === "devnet" && (
-                <label class="set-inline">
-                  <input type="checkbox" checked={mldsaHybridVaults} onChange={async (e) => {
-                    const on = (e.target as HTMLInputElement).checked;
-                    if (await save({ mldsaHybridVaults: on }, on ? "Extra-strong signatures are on for the test network." : "Extra-strong signatures are off.")) setMldsaHybridVaults(on);
-                  }} />
-                  <span>Extra-strong signatures (test network)</span>
-                </label>
-              )}
-              {solanaCluster !== "devnet" && mldsaHybridVaults && (
-                <p class="small muted">Extra-strong signatures stay off on this network. Switch to the test network to use them.</p>
+              {solanaCluster === "devnet" ? (
+                <p class="small muted">On the test network, new vaults use the extra-strong signature by default.</p>
+              ) : (
+                <p class="small muted">Creating a vault on this network is not available yet. Switch to the test network to set one up.</p>
               )}
               <label class="label" for="set-relayer">Relayer</label>
               <input id="set-relayer" class="field" spellcheck={false} placeholder={configuredRelayerUrl() || "https://…"} value={relayerUrl} onInput={(e) => setRelayerUrl((e.target as HTMLInputElement).value)} />
