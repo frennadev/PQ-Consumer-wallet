@@ -29,9 +29,15 @@
 //!
 //! Tags: 0 init, 1 execute, 2 start recovery, 3 finish recovery, 4 pq-only
 //! measure (no fund movement), 5 stage a key (Ed25519 only, Falcon vaults),
-//! 6 close the vault (both signatures), 7 init ML-DSA-44. Close returns the
-//! rent to the account that paid it at init. Recovery / rotate / stage stay
-//! Falcon-only for now.
+//! 6 close the vault (both signatures), 7 init ML-DSA-44, 8 grow and prepare
+//! ML-DSA-44. Close returns the rent to the account that paid it at init.
+//! Recovery / rotate / stage stay Falcon-only for now.
+//!
+//! M-of-N multisig (Falcon vaults): 9 enable, 10 accept invite, 11 create proposal,
+//! 12 approve, 13 execute proposal, 14 cancel. Tags 7–8 stay ML-DSA. Byte 11 was
+//! unused on every existing 3300-byte vault (always zero); it is now
+//! [`multisig::OFF_MODE`] (`MODE_SINGLE` = 0, `MODE_MULTISIG` = 1). Single-signer
+//! vaults are unchanged.
 //!
 //! A Falcon signature is 666 bytes and a Falcon public key is 897. They do not
 //! fit in one 1232-byte packet, so rotation and recovery stage the new key first
@@ -67,6 +73,18 @@ use solana_falcon512::{
 };
 use solana_ml_dsa::ml_dsa_44::{PreparedVerifyingKey, Signature as MlDsaSignature, VerifyingKey};
 use solana_nostd_sha256::hashv;
+
+mod multisig;
+
+pub use multisig::{
+    accept_invite, approve_proposal, cancel_proposal, close_msig_for_recovery, clear_mode,
+    create_proposal, enable_multisig, execute_proposal, find_msig_pda, find_proposal_pda,
+    msig_digest, refuse_direct_spend_if_multisig, ACTION_ADD_SIGNER, ACTION_REMOVE_SIGNER,
+    ACTION_SET_INVITE, ACTION_SET_THRESHOLD, E_APPROVED, E_MULTISIG, E_PROPOSAL, E_SIGNER,
+    E_THRESHOLD, MAX_INVITES, MAX_PROP_ACTION, MAX_SIGNERS, MODE_MULTISIG, MODE_SINGLE,
+    MSIG_DISC, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN, OFF_MODE, PROP_DISC, PROP_LEN, PROP_ACTIVE,
+    PROP_CANCELLED, PROP_EXECUTED, SLOT_ACTIVE, SLOT_EMPTY, SLOT_INVITED,
+};
 
 #[cfg(target_os = "solana")]
 pinocchio::program_entrypoint!(process_instruction);
@@ -358,6 +376,12 @@ pub fn process_instruction(
         5 => stage(program_id, accounts, data),
         7 => init_mldsa(program_id, accounts, data),
         8 => expand_mldsa(program_id, accounts, data),
+        9 => enable_multisig(program_id, accounts, data),
+        10 => accept_invite(program_id, accounts, data),
+        11 => create_proposal(program_id, accounts, data),
+        12 => approve_proposal(program_id, accounts, data),
+        13 => execute_proposal(program_id, accounts, data),
+        14 => cancel_proposal(program_id, accounts, data),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -435,7 +459,7 @@ fn init(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Prog
 /// Prepares a Falcon wire key into `dest` (1024 bytes). Own frame: the prepared
 /// key is too large to share a stack frame with the caller.
 #[inline(never)]
-fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
+pub(crate) fn prepare_into(wire: &[u8], dest: &mut [u8]) -> ProgramResult {
     let prepared = Falcon512Pubkey::<false>::try_from(wire)?.try_prepare_pubkey()?;
     dest.copy_from_slice(prepared.as_bytes());
     Ok(())
@@ -590,7 +614,7 @@ fn measure(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     }
 }
 
-struct Auth<'a> {
+pub(crate) struct Auth<'a> {
     id: [u8; 32],
     bump: u8,
     action: &'a [u8],
@@ -619,6 +643,9 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
     }
 
     let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    if tag == 1 || tag == 6 {
+        refuse_direct_spend_if_multisig(vault)?;
+    }
     if !vault.is_writable() || !vault.owned_by(program_id) {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -700,14 +727,14 @@ fn spend(program_id: &Address, accounts: &mut [AccountView], data: &[u8], tag: u
     match tag {
         1 => execute(accounts, &auth),
         2 => start_recovery(accounts, &auth),
-        3 => finish_recovery(accounts, &auth),
+        3 => finish_recovery(program_id, accounts, &auth),
         6 => close_vault(accounts, &auth),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
 #[inline(never)]
-fn execute(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+pub(crate) fn execute(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     let kind = *auth.action.first().ok_or(ProgramError::InvalidInstructionData)?;
     match kind {
         0 => transfer_sol(accounts, auth),
@@ -1229,6 +1256,7 @@ fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Pro
     }
     let _ = Falcon512Pubkey::<false>::try_from(wire)?;
     let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    refuse_direct_spend_if_multisig(vault)?;
     if !vault.is_writable() || !vault.owned_by(program_id) {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -1316,30 +1344,45 @@ fn start_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
 }
 
 #[inline(never)]
-fn finish_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
+fn finish_recovery(program_id: &Address, accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
     require_falcon(&accounts[0])?;
     if auth.action != [7] {
         return Err(ProgramError::InvalidInstructionData);
     }
     let slot = Clock::get()?.slot;
-    let mut body = accounts[0].try_borrow_mut()?;
-    let ready = u64::from_le_bytes(body[OFF_READY..OFF_READY + 8].try_into().unwrap());
-    // ready == 0 means recovery was never started. A delay that lands on slot 0
-    // (genesis, delay 0) is therefore indistinguishable from "not armed".
-    if ready == 0 || slot < ready {
-        return Err(ProgramError::Custom(E_RECOVERY));
-    }
-    let backup_ed = {
-        let mut ed = [0u8; 32];
-        ed.copy_from_slice(&body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32]);
-        ed
+    let mode = {
+        let body = accounts[0].try_borrow()?;
+        body[OFF_MODE]
     };
-    if backup_ed == [0u8; 32] {
-        return Err(ProgramError::Custom(E_RECOVERY));
+    {
+        let mut body = accounts[0].try_borrow_mut()?;
+        let ready = u64::from_le_bytes(body[OFF_READY..OFF_READY + 8].try_into().unwrap());
+        // ready == 0 means recovery was never started. A delay that lands on slot 0
+        // (genesis, delay 0) is therefore indistinguishable from "not armed".
+        if ready == 0 || slot < ready {
+            return Err(ProgramError::Custom(E_RECOVERY));
+        }
+        let backup_ed = {
+            let mut ed = [0u8; 32];
+            ed.copy_from_slice(&body[OFF_BACKUP_ED..OFF_BACKUP_ED + 32]);
+            ed
+        };
+        if backup_ed == [0u8; 32] {
+            return Err(ProgramError::Custom(E_RECOVERY));
+        }
+        copy_bytes(&mut body, OFF_BACKUP_ED, OFF_ED, 32);
+        copy_bytes(&mut body, OFF_BACKUP_FALCON, OFF_FALCON, 1024);
+        body[OFF_READY..OFF_READY + 8].fill(0);
     }
-    copy_bytes(&mut body, OFF_BACKUP_ED, OFF_ED, 32);
-    copy_bytes(&mut body, OFF_BACKUP_FALCON, OFF_FALCON, 1024);
-    body[OFF_READY..OFF_READY + 8].fill(0);
+    if mode == MODE_MULTISIG {
+        if accounts.len() < 3 {
+            return Err(ProgramError::NotEnoughAccountKeys);
+        }
+        let (head, tail) = accounts.split_at_mut(1);
+        let (msig, rent_to) = tail.split_at_mut(1);
+        close_msig_for_recovery(program_id, &head[0], &mut msig[0], &mut rent_to[0])?;
+        clear_mode(&mut head[0])?;
+    }
     Ok(())
 }
 
@@ -1367,7 +1410,7 @@ fn copy_bytes(body: &mut [u8], src: usize, dst: usize, len: usize) {
 }
 
 #[inline(never)]
-fn verify_pq(scheme: u8, prepared: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResult {
+pub(crate) fn verify_pq(scheme: u8, prepared: &[u8], sig: &[u8], msg: &[u8]) -> ProgramResult {
     match scheme {
         SCHEME_FALCON_512 => {
             if sig.len() != FALCON_512_SIGNATURE_LEN {
@@ -1445,7 +1488,7 @@ fn mldsa_forgeable(public_key: &[u8; MLDSA_PK_LEN]) -> bool {
 }
 
 #[inline(never)]
-fn verify_ed25519(pubkey: &[u8; 32], sig: &[u8; 64], message: &[u8]) -> ProgramResult {
+pub(crate) fn verify_ed25519(pubkey: &[u8; 32], sig: &[u8; 64], message: &[u8]) -> ProgramResult {
     let address = Address::new_from_array(*pubkey);
     brine_ed25519::verify_strict(&address, sig, &[message]).map_err(|_| ProgramError::Custom(E_ED25519))
 }
@@ -1557,7 +1600,7 @@ fn ensure_unchanged(vault: &AccountView, before: &[u8; 32]) -> ProgramResult {
     }
 }
 
-fn expect_disc(body: &[u8]) -> ProgramResult {
+pub(crate) fn expect_disc(body: &[u8]) -> ProgramResult {
     if body.len() < 12 || &body[..8] != DISC {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -1581,7 +1624,7 @@ fn expect_disc(body: &[u8]) -> ProgramResult {
     }
 }
 
-fn require_falcon(vault: &AccountView) -> ProgramResult {
+pub(crate) fn require_falcon(vault: &AccountView) -> ProgramResult {
     let body = vault.try_borrow()?;
     expect_disc(&body)?;
     if body[OFF_SCHEME] != SCHEME_FALCON_512 {

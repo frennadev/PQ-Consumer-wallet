@@ -1,0 +1,1017 @@
+//! M-of-N hybrid multisig for Falcon vaults.
+//!
+//! Single-signer vaults stay on the existing 3300-byte layout with mode byte 0
+//! (the byte at offset 11 was unused and is zero on every mainnet vault). A
+//! shared vault sets that byte to [`MODE_MULTISIG`] and owns a MultisigConfig
+//! PDA. Spends go through propose → approve → execute. The delayed recovery key
+//! still works: finishing recovery clears the shared config and returns the
+//! vault to a single signer.
+//!
+//! Each member is still Ed25519 + Falcon-512. ML-DSA-44 members are not part of
+//! this layout; that lands separately.
+
+use pinocchio::{
+    cpi::{Seed, Signer},
+    error::ProgramError,
+    sysvars::{clock::Clock, rent::Rent, Sysvar},
+    AccountView, Address, ProgramResult,
+};
+use solana_falcon512::{Falcon512Pubkey, FALCON_512_PUBKEY_LEN, FALCON_512_SIGNATURE_LEN};
+use solana_nostd_sha256::hashv;
+
+use crate::{
+    bind_message, execute, expect_disc, pending_hash, prepare_into, require_falcon, verify_ed25519,
+    verify_pq, Auth, CLUSTER_ID, MAX_EXPIRY_SLOTS, OFF_BUMP, OFF_ED, OFF_FALCON, OFF_ID, OFF_NONCE,
+    SCHEME_FALCON_512, VAULT_LEN,
+};
+
+/// Unused on every existing vault (still zero). Now the authority mode.
+pub const OFF_MODE: usize = 11;
+pub const MODE_SINGLE: u8 = 0;
+pub const MODE_MULTISIG: u8 = 1;
+
+pub const MAX_SIGNERS: usize = 5;
+pub const MAX_INVITES: usize = 4;
+
+pub const E_MULTISIG: u32 = 14;
+pub const E_PROPOSAL: u32 = 15;
+pub const E_THRESHOLD: u32 = 16;
+pub const E_SIGNER: u32 = 17;
+pub const E_APPROVED: u32 = 18;
+
+pub const MSIG_DOMAIN: &[u8] = b"aetherbase-vault-msig-v1";
+pub const MSIG_DISC: &[u8; 8] = b"AETHRMS1";
+pub const PROP_DISC: &[u8; 8] = b"AETHRPR1";
+
+pub const SLOT_EMPTY: u8 = 0;
+pub const SLOT_INVITED: u8 = 1;
+pub const SLOT_ACTIVE: u8 = 2;
+
+pub const PROP_ACTIVE: u8 = 0;
+pub const PROP_EXECUTED: u8 = 1;
+pub const PROP_CANCELLED: u8 = 2;
+
+/// Propose / approve / cancel use this header: tag, signer index, nonce-or-id,
+/// expiry, ed25519 sig, falcon sig, then the body.
+pub const MSIG_HEADER: usize = 1 + 1 + 8 + 8 + 64 + FALCON_512_SIGNATURE_LEN;
+
+const SLOT_LEN: usize = 32 + 1 + 7 + 1024;
+const MSIG_HEAD: usize = 56;
+pub const MSIG_LEN: usize = MSIG_HEAD + MAX_SIGNERS * SLOT_LEN;
+
+const PROP_HEAD: usize = 66;
+pub const MAX_PROP_ACTION: usize = 1200;
+pub const PROP_LEN: usize = PROP_HEAD + MAX_PROP_ACTION;
+
+const OFF_MSIG_VERSION: usize = 8;
+const OFF_MSIG_BUMP: usize = 9;
+const OFF_MSIG_THRESHOLD: usize = 10;
+const OFF_MSIG_ACTIVE: usize = 11;
+const OFF_MSIG_INVITES: usize = 12;
+const OFF_MSIG_VAULT: usize = 16;
+const OFF_MSIG_NEXT: usize = 48;
+const OFF_MSIG_SLOTS: usize = 56;
+
+const OFF_PROP_VERSION: usize = 8;
+const OFF_PROP_BUMP: usize = 9;
+const OFF_PROP_STATUS: usize = 10;
+const OFF_PROP_THRESHOLD: usize = 11;
+const OFF_PROP_MASK: usize = 12;
+const OFF_PROP_PROPOSER: usize = 13;
+const OFF_PROP_ID: usize = 16;
+const OFF_PROP_EXPIRY: usize = 24;
+const OFF_PROP_HASH: usize = 32;
+const OFF_PROP_ACTION_LEN: usize = 64;
+const OFF_PROP_ACTION: usize = 66;
+
+/// Execute-action kinds that only exist on the proposal path.
+pub const ACTION_SET_THRESHOLD: u8 = 9;
+pub const ACTION_ADD_SIGNER: u8 = 10;
+pub const ACTION_REMOVE_SIGNER: u8 = 11;
+pub const ACTION_SET_INVITE: u8 = 12;
+
+pub fn find_msig_pda(program_id: &[u8; 32], vault: &[u8; 32]) -> Option<([u8; 32], u8)> {
+    find_bump_pda(&[b"msig", vault], program_id)
+}
+
+pub fn find_proposal_pda(
+    program_id: &[u8; 32],
+    vault: &[u8; 32],
+    proposal_id: u64,
+) -> Option<([u8; 32], u8)> {
+    let id = proposal_id.to_le_bytes();
+    find_bump_pda(&[b"proposal", vault, &id], program_id)
+}
+
+fn find_bump_pda(seeds: &[&[u8]], program_id: &[u8; 32]) -> Option<([u8; 32], u8)> {
+    let mut bump = 255u8;
+    loop {
+        let bump_seed = [bump];
+        let mut bufs: [&[u8]; 8] = [&[]; 8];
+        let mut n = 0;
+        for seed in seeds {
+            bufs[n] = *seed;
+            n += 1;
+        }
+        bufs[n] = &bump_seed;
+        n += 1;
+        bufs[n] = program_id;
+        n += 1;
+        bufs[n] = b"ProgramDerivedAddress";
+        n += 1;
+        let hash = hashv(&bufs[..n]);
+        if !Address::new_from_array(hash).is_on_curve() {
+            return Some((hash, bump));
+        }
+        bump = bump.checked_sub(1)?;
+    }
+}
+
+pub fn msig_digest(
+    program_id: &[u8; 32],
+    cluster: &[u8; 32],
+    vault: &[u8; 32],
+    tag: u8,
+    signer_index: u8,
+    id: u64,
+    expiry: u64,
+    body_hash: &[u8; 32],
+) -> [u8; 32] {
+    hashv(&[
+        program_id,
+        cluster,
+        vault,
+        &[tag],
+        &[signer_index],
+        &id.to_le_bytes(),
+        &expiry.to_le_bytes(),
+        body_hash,
+    ])
+}
+
+fn slot_off(i: usize) -> usize {
+    OFF_MSIG_SLOTS + i * SLOT_LEN
+}
+
+fn read_mode(vault: &AccountView) -> Result<u8, ProgramError> {
+    let body = vault.try_borrow()?;
+    expect_disc(&body)?;
+    if body.len() < VAULT_LEN {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    Ok(body[OFF_MODE])
+}
+
+fn require_mode(vault: &AccountView, mode: u8) -> ProgramResult {
+    if read_mode(vault)? != mode {
+        Err(ProgramError::Custom(E_MULTISIG))
+    } else {
+        Ok(())
+    }
+}
+
+/// Tag 9. Current hybrid owner turns the vault into a shared vault.
+/// Body: threshold u8 | n_invites u8 | (ed[32] || hash[32]) * n_invites.
+/// Accounts: vault, msig PDA, payer (rent), system.
+#[inline(never)]
+pub fn enable_multisig(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() < MSIG_HEADER + 2 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let signer_index = data[1];
+    if signer_index != 0 {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    let nonce = u64::from_le_bytes(data[2..10].try_into().unwrap());
+    let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
+    let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
+    let pq_sig = &data[82..82 + FALCON_512_SIGNATURE_LEN];
+    let body = &data[MSIG_HEADER..];
+    let threshold = body[0];
+    let n_invites = body[1] as usize;
+    if n_invites > MAX_INVITES || body.len() != 2 + n_invites * 64 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    if threshold < 1 || threshold as usize > 1 + n_invites {
+        return Err(ProgramError::Custom(E_THRESHOLD));
+    }
+
+    if accounts.len() < 4 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let vault_key = *accounts[0].address().as_array();
+    require_falcon(&accounts[0])?;
+    require_mode(&accounts[0], MODE_SINGLE)?;
+    if !accounts[0].is_writable() || !accounts[0].owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    let (id, bump, stored_nonce) = {
+        let v = accounts[0].try_borrow()?;
+        let mut id = [0u8; 32];
+        id.copy_from_slice(&v[OFF_ID..OFF_ID + 32]);
+        (
+            id,
+            v[OFF_BUMP],
+            u64::from_le_bytes(v[OFF_NONCE..OFF_NONCE + 8].try_into().unwrap()),
+        )
+    };
+    if stored_nonce != nonce {
+        return Err(ProgramError::Custom(crate::E_NONCE));
+    }
+    let slot = Clock::get()?.slot;
+    if expiry == 0 || slot > expiry || expiry.saturating_sub(slot) > MAX_EXPIRY_SLOTS {
+        return Err(ProgramError::Custom(crate::E_EXPIRED));
+    }
+
+    let body_hash = hashv(&[body]);
+    let digest = msig_digest(
+        program_id.as_array(),
+        &CLUSTER_ID,
+        &vault_key,
+        9,
+        0,
+        nonce,
+        expiry,
+        &body_hash,
+    );
+    let mut msg = [0u8; 64];
+    let n = bind_message(MSIG_DOMAIN, &digest, &mut msg);
+    {
+        let v = accounts[0].try_borrow()?;
+        let mut ed = [0u8; 32];
+        ed.copy_from_slice(&v[OFF_ED..OFF_ED + 32]);
+        verify_ed25519(&ed, &ed_sig, &msg[..n])?;
+        verify_pq(SCHEME_FALCON_512, &v[OFF_FALCON..OFF_FALCON + 1024], pq_sig, &msg[..n])?;
+    }
+
+    let (msig_pda, msig_bump) =
+        find_msig_pda(program_id.as_array(), &vault_key).ok_or(ProgramError::Custom(crate::E_PDA))?;
+    if accounts[1].address().as_array() != &msig_pda {
+        return Err(ProgramError::Custom(crate::E_PDA));
+    }
+    if accounts[1].owned_by(program_id) {
+        return Err(ProgramError::AccountAlreadyInitialized);
+    }
+    if !accounts[2].is_signer() || !accounts[2].is_writable() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let system = Address::new_from_array([0u8; 32]);
+    if accounts[3].address() != &system {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+
+    let rent = Rent::get()?.try_minimum_balance(MSIG_LEN).map_err(|_| ProgramError::InvalidArgument)?;
+    let bump_seed = [msig_bump];
+    let seeds = [
+        Seed::from(b"msig".as_slice()),
+        Seed::from(vault_key.as_slice()),
+        Seed::from(bump_seed.as_slice()),
+    ];
+    let signer = Signer::from(&seeds);
+    pinocchio_system::instructions::CreateAccount {
+        from: &accounts[2],
+        to: &accounts[1],
+        lamports: rent,
+        space: MSIG_LEN as u64,
+        owner: program_id,
+    }
+    .invoke_signed(&[signer])?;
+
+    let (signer0_ed, signer0_falcon) = {
+        let v = accounts[0].try_borrow()?;
+        let mut ed = [0u8; 32];
+        ed.copy_from_slice(&v[OFF_ED..OFF_ED + 32]);
+        let mut falcon = [0u8; 1024];
+        falcon.copy_from_slice(&v[OFF_FALCON..OFF_FALCON + 1024]);
+        (ed, falcon)
+    };
+    {
+        let mut cfg = accounts[1].try_borrow_mut()?;
+        cfg[..8].copy_from_slice(MSIG_DISC);
+        cfg[OFF_MSIG_VERSION] = 1;
+        cfg[OFF_MSIG_BUMP] = msig_bump;
+        cfg[OFF_MSIG_THRESHOLD] = threshold;
+        cfg[OFF_MSIG_ACTIVE] = 1;
+        cfg[OFF_MSIG_INVITES] = n_invites as u8;
+        cfg[OFF_MSIG_VAULT..OFF_MSIG_VAULT + 32].copy_from_slice(&vault_key);
+        cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].copy_from_slice(&0u64.to_le_bytes());
+
+        let slot0 = slot_off(0);
+        cfg[slot0..slot0 + 32].copy_from_slice(&signer0_ed);
+        cfg[slot0 + 32] = SLOT_ACTIVE;
+        cfg[slot0 + 40..slot0 + 40 + 1024].copy_from_slice(&signer0_falcon);
+
+        for i in 0..n_invites {
+            let src = 2 + i * 64;
+            let ed: [u8; 32] = body[src..src + 32].try_into().unwrap();
+            let hash: [u8; 32] = body[src + 32..src + 64].try_into().unwrap();
+            if ed == [0u8; 32] || hash == [0u8; 32] {
+                return Err(ProgramError::Custom(E_SIGNER));
+            }
+            for j in 0..i + 1 {
+                let prev = slot_off(j);
+                if cfg[prev..prev + 32] == ed {
+                    return Err(ProgramError::Custom(E_SIGNER));
+                }
+            }
+            let at = slot_off(i + 1);
+            cfg[at..at + 32].copy_from_slice(&ed);
+            cfg[at + 32] = SLOT_INVITED;
+            cfg[at + 40..at + 72].copy_from_slice(&hash);
+        }
+    }
+
+    {
+        let mut v = accounts[0].try_borrow_mut()?;
+        v[OFF_MODE] = MODE_MULTISIG;
+        let next = nonce.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?;
+        v[OFF_NONCE..OFF_NONCE + 8].copy_from_slice(&next.to_le_bytes());
+    }
+    let _ = (id, bump);
+    Ok(())
+}
+
+/// Tag 10. An invited key proves both signatures and joins.
+/// Body: falcon wire [897].
+/// Accounts: vault, msig.
+#[inline(never)]
+pub fn accept_invite(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
+    if data.len() != MSIG_HEADER + FALCON_512_PUBKEY_LEN {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let signer_index = data[1] as usize;
+    let id = u64::from_le_bytes(data[2..10].try_into().unwrap());
+    let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
+    let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
+    let pq_sig = &data[82..82 + FALCON_512_SIGNATURE_LEN];
+    let wire = &data[MSIG_HEADER..];
+    if signer_index == 0 || signer_index >= MAX_SIGNERS {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    if accounts.len() < 2 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    require_falcon(&accounts[0])?;
+    require_mode(&accounts[0], MODE_MULTISIG)?;
+    let vault_key = *accounts[0].address().as_array();
+    check_msig_account(program_id, &accounts[1], &vault_key)?;
+
+    let slot = Clock::get()?.slot;
+    if expiry == 0 || slot > expiry || expiry.saturating_sub(slot) > MAX_EXPIRY_SLOTS {
+        return Err(ProgramError::Custom(crate::E_EXPIRED));
+    }
+
+    let body_hash = hashv(&[wire]);
+    let digest = msig_digest(
+        program_id.as_array(),
+        &CLUSTER_ID,
+        &vault_key,
+        10,
+        signer_index as u8,
+        id,
+        expiry,
+        &body_hash,
+    );
+    let mut msg = [0u8; 64];
+    let n = bind_message(MSIG_DOMAIN, &digest, &mut msg);
+
+    {
+        let mut cfg = accounts[1].try_borrow_mut()?;
+        let at = slot_off(signer_index);
+        if cfg[at + 32] != SLOT_INVITED {
+            return Err(ProgramError::Custom(E_SIGNER));
+        }
+        let mut ed = [0u8; 32];
+        ed.copy_from_slice(&cfg[at..at + 32]);
+        let mut expect = [0u8; 32];
+        expect.copy_from_slice(&cfg[at + 40..at + 72]);
+        if pending_hash(&ed, wire) != expect {
+            return Err(ProgramError::Custom(E_SIGNER));
+        }
+        // Temporary prepare into a stack buffer via account pending area of vault? Use prepare_into on slot.
+        let _ = Falcon512Pubkey::<false>::try_from(wire)?;
+        verify_ed25519(&ed, &ed_sig, &msg[..n])?;
+        // Verify against the wire by preparing into the slot, then verify.
+        prepare_into(wire, &mut cfg[at + 40..at + 40 + 1024])?;
+        verify_pq(
+            SCHEME_FALCON_512,
+            &cfg[at + 40..at + 40 + 1024],
+            pq_sig,
+            &msg[..n],
+        )?;
+        cfg[at + 32] = SLOT_ACTIVE;
+        let active = cfg[OFF_MSIG_ACTIVE].saturating_add(1);
+        let invites = cfg[OFF_MSIG_INVITES].saturating_sub(1);
+        cfg[OFF_MSIG_ACTIVE] = active;
+        cfg[OFF_MSIG_INVITES] = invites;
+    }
+    let _ = id;
+    Ok(())
+}
+
+/// Tag 11. An active member opens a proposal. Auto-approves the proposer.
+/// Body: action bytes (stored on the proposal account).
+/// Accounts: vault, msig, proposal PDA, payer, system.
+#[inline(never)]
+pub fn create_proposal(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() < MSIG_HEADER + 1 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let signer_index = data[1];
+    let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
+    let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
+    let pq_sig = &data[82..82 + FALCON_512_SIGNATURE_LEN];
+    let action = &data[MSIG_HEADER..];
+    if action.is_empty() || action.len() > MAX_PROP_ACTION {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    if accounts.len() < 5 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    require_falcon(&accounts[0])?;
+    require_mode(&accounts[0], MODE_MULTISIG)?;
+    let vault_key = *accounts[0].address().as_array();
+    check_msig_account(program_id, &accounts[1], &vault_key)?;
+    if !accounts[1].is_writable() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    let slot = Clock::get()?.slot;
+    if expiry == 0 || slot > expiry || expiry.saturating_sub(slot) > MAX_EXPIRY_SLOTS {
+        return Err(ProgramError::Custom(crate::E_EXPIRED));
+    }
+
+    let (proposal_id, threshold, msig_bump) = {
+        let cfg = accounts[1].try_borrow()?;
+        verify_active_signer(&cfg, signer_index, &ed_sig, pq_sig, |ed, ed_sig, pq, prepared| {
+            let action_hash = hashv(&[action]);
+            // id in the signed message is the next proposal id
+            let next = u64::from_le_bytes(cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].try_into().unwrap());
+            let digest = msig_digest(
+                program_id.as_array(),
+                &CLUSTER_ID,
+                &vault_key,
+                11,
+                signer_index,
+                next,
+                expiry,
+                &action_hash,
+            );
+            let mut msg = [0u8; 64];
+            let n = bind_message(MSIG_DOMAIN, &digest, &mut msg);
+            verify_ed25519(ed, ed_sig, &msg[..n])?;
+            verify_pq(SCHEME_FALCON_512, prepared, pq, &msg[..n])?;
+            Ok(())
+        })?;
+        let next = u64::from_le_bytes(cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].try_into().unwrap());
+        (next, cfg[OFF_MSIG_THRESHOLD], cfg[OFF_MSIG_BUMP])
+    };
+
+    let (prop_pda, prop_bump) = find_proposal_pda(program_id.as_array(), &vault_key, proposal_id)
+        .ok_or(ProgramError::Custom(crate::E_PDA))?;
+    if accounts[2].address().as_array() != &prop_pda {
+        return Err(ProgramError::Custom(crate::E_PDA));
+    }
+    if accounts[2].owned_by(program_id) {
+        return Err(ProgramError::AccountAlreadyInitialized);
+    }
+    if !accounts[3].is_signer() || !accounts[3].is_writable() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let system = Address::new_from_array([0u8; 32]);
+    if accounts[4].address() != &system {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+
+    let rent = Rent::get()?.try_minimum_balance(PROP_LEN).map_err(|_| ProgramError::InvalidArgument)?;
+    let id_bytes = proposal_id.to_le_bytes();
+    let bump_seed = [prop_bump];
+    let seeds = [
+        Seed::from(b"proposal".as_slice()),
+        Seed::from(vault_key.as_slice()),
+        Seed::from(id_bytes.as_slice()),
+        Seed::from(bump_seed.as_slice()),
+    ];
+    let signer = Signer::from(&seeds);
+    pinocchio_system::instructions::CreateAccount {
+        from: &accounts[3],
+        to: &accounts[2],
+        lamports: rent,
+        space: PROP_LEN as u64,
+        owner: program_id,
+    }
+    .invoke_signed(&[signer])?;
+
+    {
+        let mut prop = accounts[2].try_borrow_mut()?;
+        prop[..8].copy_from_slice(PROP_DISC);
+        prop[OFF_PROP_VERSION] = 1;
+        prop[OFF_PROP_BUMP] = prop_bump;
+        prop[OFF_PROP_STATUS] = PROP_ACTIVE;
+        prop[OFF_PROP_THRESHOLD] = threshold;
+        prop[OFF_PROP_MASK] = 1u8 << signer_index;
+        prop[OFF_PROP_PROPOSER] = signer_index;
+        prop[OFF_PROP_ID..OFF_PROP_ID + 8].copy_from_slice(&proposal_id.to_le_bytes());
+        prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].copy_from_slice(&expiry.to_le_bytes());
+        let action_hash = hashv(&[action]);
+        prop[OFF_PROP_HASH..OFF_PROP_HASH + 32].copy_from_slice(&action_hash);
+        prop[OFF_PROP_ACTION_LEN..OFF_PROP_ACTION_LEN + 2]
+            .copy_from_slice(&(action.len() as u16).to_le_bytes());
+        prop[OFF_PROP_ACTION..OFF_PROP_ACTION + action.len()].copy_from_slice(action);
+    }
+    {
+        let mut cfg = accounts[1].try_borrow_mut()?;
+        let next = proposal_id
+            .checked_add(1)
+            .ok_or(ProgramError::ArithmeticOverflow)?;
+        cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].copy_from_slice(&next.to_le_bytes());
+    }
+    let _ = msig_bump;
+    Ok(())
+}
+
+/// Tag 12. Another active member approves. Body empty.
+/// Accounts: vault, msig, proposal.
+#[inline(never)]
+pub fn approve_proposal(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != MSIG_HEADER {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let signer_index = data[1];
+    let proposal_id = u64::from_le_bytes(data[2..10].try_into().unwrap());
+    let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
+    let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
+    let pq_sig = &data[82..82 + FALCON_512_SIGNATURE_LEN];
+    if accounts.len() < 3 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    require_falcon(&accounts[0])?;
+    require_mode(&accounts[0], MODE_MULTISIG)?;
+    let vault_key = *accounts[0].address().as_array();
+    check_msig_account(program_id, &accounts[1], &vault_key)?;
+    check_proposal_account(program_id, &accounts[2], &vault_key, proposal_id)?;
+    if !accounts[2].is_writable() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    let slot = Clock::get()?.slot;
+    if expiry == 0 || slot > expiry || expiry.saturating_sub(slot) > MAX_EXPIRY_SLOTS {
+        return Err(ProgramError::Custom(crate::E_EXPIRED));
+    }
+
+    let action_hash = {
+        let prop = accounts[2].try_borrow()?;
+        if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
+            return Err(ProgramError::Custom(E_PROPOSAL));
+        }
+        let prop_expiry = u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap());
+        if slot > prop_expiry {
+            return Err(ProgramError::Custom(crate::E_EXPIRED));
+        }
+        let bit = 1u8 << signer_index;
+        if prop[OFF_PROP_MASK] & bit != 0 {
+            return Err(ProgramError::Custom(E_APPROVED));
+        }
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&prop[OFF_PROP_HASH..OFF_PROP_HASH + 32]);
+        hash
+    };
+
+    {
+        let cfg = accounts[1].try_borrow()?;
+        verify_active_signer(&cfg, signer_index, &ed_sig, pq_sig, |ed, ed_sig, pq, prepared| {
+            let digest = msig_digest(
+                program_id.as_array(),
+                &CLUSTER_ID,
+                &vault_key,
+                12,
+                signer_index,
+                proposal_id,
+                expiry,
+                &action_hash,
+            );
+            let mut msg = [0u8; 64];
+            let n = bind_message(MSIG_DOMAIN, &digest, &mut msg);
+            verify_ed25519(ed, ed_sig, &msg[..n])?;
+            verify_pq(SCHEME_FALCON_512, prepared, pq, &msg[..n])?;
+            Ok(())
+        })?;
+    }
+
+    {
+        let mut prop = accounts[2].try_borrow_mut()?;
+        prop[OFF_PROP_MASK] |= 1u8 << signer_index;
+    }
+    Ok(())
+}
+
+/// Tag 13. Anyone may submit once approvals meet the snapshotted threshold.
+/// Accounts: vault, then the same accounts a normal execute needs, then msig and proposal.
+#[inline(never)]
+pub fn execute_proposal(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() < 1 + 8 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let proposal_id = u64::from_le_bytes(data[1..9].try_into().unwrap());
+    if accounts.len() < 3 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    let n_acc = accounts.len();
+    let msig = &accounts[n_acc - 2];
+    let proposal = &accounts[n_acc - 1];
+
+    require_falcon(&accounts[0])?;
+    require_mode(&accounts[0], MODE_MULTISIG)?;
+    let vault_key = *accounts[0].address().as_array();
+    check_msig_account(program_id, msig, &vault_key)?;
+    check_proposal_account(program_id, proposal, &vault_key, proposal_id)?;
+    if !accounts[0].is_writable() || !msig.is_writable() || !proposal.is_writable() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    let slot = Clock::get()?.slot;
+    let (action_buf, action_len, id, bump) = {
+        let prop = proposal.try_borrow()?;
+        if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
+            return Err(ProgramError::Custom(E_PROPOSAL));
+        }
+        let prop_expiry =
+            u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap());
+        if slot > prop_expiry {
+            return Err(ProgramError::Custom(crate::E_EXPIRED));
+        }
+        let threshold = prop[OFF_PROP_THRESHOLD];
+        let mask = prop[OFF_PROP_MASK];
+        if mask.count_ones() < threshold as u32 {
+            return Err(ProgramError::Custom(E_THRESHOLD));
+        }
+        let action_len = u16::from_le_bytes(prop[OFF_PROP_ACTION_LEN..OFF_PROP_ACTION_LEN + 2].try_into().unwrap())
+            as usize;
+        if action_len == 0 || action_len > MAX_PROP_ACTION {
+            return Err(ProgramError::Custom(E_PROPOSAL));
+        }
+        let mut action = [0u8; MAX_PROP_ACTION];
+        action[..action_len].copy_from_slice(&prop[OFF_PROP_ACTION..OFF_PROP_ACTION + action_len]);
+        let v = accounts[0].try_borrow()?;
+        let mut id = [0u8; 32];
+        id.copy_from_slice(&v[OFF_ID..OFF_ID + 32]);
+        (action, action_len, id, v[OFF_BUMP])
+    };
+    let action = &action_buf[..action_len];
+
+    // Mark executed before side effects so a re-enter cannot replay.
+    {
+        let mut prop = accounts[n_acc - 1].try_borrow_mut()?;
+        prop[OFF_PROP_STATUS] = PROP_EXECUTED;
+    }
+    {
+        let mut v = accounts[0].try_borrow_mut()?;
+        let nonce = u64::from_le_bytes(v[OFF_NONCE..OFF_NONCE + 8].try_into().unwrap());
+        let next = nonce.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?;
+        v[OFF_NONCE..OFF_NONCE + 8].copy_from_slice(&next.to_le_bytes());
+    }
+
+    let auth = Auth { id, bump, action };
+    match *action.first().unwrap_or(&0xff) {
+        ACTION_SET_THRESHOLD => set_threshold(accounts, action)?,
+        ACTION_ADD_SIGNER => add_signer(accounts, action)?,
+        ACTION_REMOVE_SIGNER => remove_signer(accounts, action)?,
+        ACTION_SET_INVITE => set_invite(accounts, action)?,
+        _ => execute(&mut accounts[..n_acc - 2], &auth)?,
+    }
+    Ok(())
+}
+
+/// Tag 14. Active member cancels, or anyone cancels after expiry.
+/// Accounts: vault, msig, proposal.
+#[inline(never)]
+pub fn cancel_proposal(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() < 1 + 8 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let proposal_id = u64::from_le_bytes(data[1..9].try_into().unwrap());
+    if accounts.len() < 3 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    require_falcon(&accounts[0])?;
+    require_mode(&accounts[0], MODE_MULTISIG)?;
+    let vault_key = *accounts[0].address().as_array();
+    check_msig_account(program_id, &accounts[1], &vault_key)?;
+    check_proposal_account(program_id, &accounts[2], &vault_key, proposal_id)?;
+    if !accounts[2].is_writable() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+
+    let slot = Clock::get()?.slot;
+    let prop_expiry = {
+        let prop = accounts[2].try_borrow()?;
+        if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
+            return Err(ProgramError::Custom(E_PROPOSAL));
+        }
+        u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap())
+    };
+
+    if slot <= prop_expiry {
+        // Still live: require an active member hybrid signature (full header).
+        if data.len() != MSIG_HEADER {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+        let signer_index = data[1];
+        let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
+        let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
+        let pq_sig = &data[82..82 + FALCON_512_SIGNATURE_LEN];
+        if expiry == 0 || slot > expiry || expiry.saturating_sub(slot) > MAX_EXPIRY_SLOTS {
+            return Err(ProgramError::Custom(crate::E_EXPIRED));
+        }
+        let action_hash = {
+            let prop = accounts[2].try_borrow()?;
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(&prop[OFF_PROP_HASH..OFF_PROP_HASH + 32]);
+            hash
+        };
+        let cfg = accounts[1].try_borrow()?;
+        verify_active_signer(&cfg, signer_index, &ed_sig, pq_sig, |ed, ed_sig, pq, prepared| {
+            let digest = msig_digest(
+                program_id.as_array(),
+                &CLUSTER_ID,
+                &vault_key,
+                14,
+                signer_index,
+                proposal_id,
+                expiry,
+                &action_hash,
+            );
+            let mut msg = [0u8; 64];
+            let n = bind_message(MSIG_DOMAIN, &digest, &mut msg);
+            verify_ed25519(ed, ed_sig, &msg[..n])?;
+            verify_pq(SCHEME_FALCON_512, prepared, pq, &msg[..n])?;
+            Ok(())
+        })?;
+    }
+
+    let mut prop = accounts[2].try_borrow_mut()?;
+    prop[OFF_PROP_STATUS] = PROP_CANCELLED;
+    Ok(())
+}
+
+fn msig_mut(accounts: &mut [AccountView]) -> Result<usize, ProgramError> {
+    if accounts.len() < 3 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    Ok(accounts.len() - 2)
+}
+
+fn set_threshold(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
+    if action.len() != 2 || action[0] != ACTION_SET_THRESHOLD {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let threshold = action[1];
+    let at = msig_mut(accounts)?;
+    let mut cfg = accounts[at].try_borrow_mut()?;
+    let active = cfg[OFF_MSIG_ACTIVE];
+    if threshold < 1 || threshold > active {
+        return Err(ProgramError::Custom(E_THRESHOLD));
+    }
+    cfg[OFF_MSIG_THRESHOLD] = threshold;
+    Ok(())
+}
+
+fn add_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
+    // action: 10 || ed[32] || wire[897]
+    if action.len() != 1 + 32 + FALCON_512_PUBKEY_LEN || action[0] != ACTION_ADD_SIGNER {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let ed: [u8; 32] = action[1..33].try_into().unwrap();
+    let wire = &action[33..];
+    if ed == [0u8; 32] {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    let _ = Falcon512Pubkey::<false>::try_from(wire)?;
+    let msig_at = msig_mut(accounts)?;
+    let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    let active = cfg[OFF_MSIG_ACTIVE] as usize;
+    let invites = cfg[OFF_MSIG_INVITES] as usize;
+    if active + invites >= MAX_SIGNERS {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    for i in 0..MAX_SIGNERS {
+        let slot_at = slot_off(i);
+        if cfg[slot_at + 32] != SLOT_EMPTY && cfg[slot_at..slot_at + 32] == ed {
+            return Err(ProgramError::Custom(E_SIGNER));
+        }
+    }
+    let mut slot = None;
+    for i in 0..MAX_SIGNERS {
+        if cfg[slot_off(i) + 32] == SLOT_EMPTY {
+            slot = Some(i);
+            break;
+        }
+    }
+    let i = slot.ok_or(ProgramError::Custom(E_SIGNER))?;
+    let slot_at = slot_off(i);
+    cfg[slot_at..slot_at + 32].copy_from_slice(&ed);
+    cfg[slot_at + 32] = SLOT_ACTIVE;
+    prepare_into(wire, &mut cfg[slot_at + 40..slot_at + 40 + 1024])?;
+    cfg[OFF_MSIG_ACTIVE] = (active as u8).saturating_add(1);
+    Ok(())
+}
+
+fn remove_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
+    if action.len() != 1 + 32 || action[0] != ACTION_REMOVE_SIGNER {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let ed: [u8; 32] = action[1..33].try_into().unwrap();
+    let msig_at = msig_mut(accounts)?;
+    let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    let mut found = None;
+    for i in 0..MAX_SIGNERS {
+        let at = slot_off(i);
+        if cfg[at + 32] == SLOT_ACTIVE && cfg[at..at + 32] == ed {
+            found = Some(i);
+            break;
+        }
+    }
+    let i = found.ok_or(ProgramError::Custom(E_SIGNER))?;
+    let active = cfg[OFF_MSIG_ACTIVE];
+    let threshold = cfg[OFF_MSIG_THRESHOLD];
+    if active <= 1 || active - 1 < threshold {
+        return Err(ProgramError::Custom(E_THRESHOLD));
+    }
+    let at = slot_off(i);
+    cfg[at..at + SLOT_LEN].fill(0);
+    cfg[OFF_MSIG_ACTIVE] = active - 1;
+    Ok(())
+}
+
+fn set_invite(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
+    // action: 12 || ed[32] || hash[32]
+    if action.len() != 1 + 64 || action[0] != ACTION_SET_INVITE {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let ed: [u8; 32] = action[1..33].try_into().unwrap();
+    let hash: [u8; 32] = action[33..65].try_into().unwrap();
+    if ed == [0u8; 32] || hash == [0u8; 32] {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    let msig_at = msig_mut(accounts)?;
+    let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    let active = cfg[OFF_MSIG_ACTIVE] as usize;
+    let invites = cfg[OFF_MSIG_INVITES] as usize;
+    if active + invites >= MAX_SIGNERS {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    for i in 0..MAX_SIGNERS {
+        let at = slot_off(i);
+        if cfg[at + 32] != SLOT_EMPTY && cfg[at..at + 32] == ed {
+            return Err(ProgramError::Custom(E_SIGNER));
+        }
+    }
+    let mut slot = None;
+    for i in 0..MAX_SIGNERS {
+        if cfg[slot_off(i) + 32] == SLOT_EMPTY {
+            slot = Some(i);
+            break;
+        }
+    }
+    let i = slot.ok_or(ProgramError::Custom(E_SIGNER))?;
+    let at = slot_off(i);
+    cfg[at..at + 32].copy_from_slice(&ed);
+    cfg[at + 32] = SLOT_INVITED;
+    cfg[at + 40..at + 72].copy_from_slice(&hash);
+    cfg[OFF_MSIG_INVITES] = (invites as u8).saturating_add(1);
+    Ok(())
+}
+
+fn check_msig_account(
+    program_id: &Address,
+    msig: &AccountView,
+    vault: &[u8; 32],
+) -> ProgramResult {
+    if !msig.owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let (pda, _) = find_msig_pda(program_id.as_array(), vault).ok_or(ProgramError::Custom(crate::E_PDA))?;
+    if msig.address().as_array() != &pda {
+        return Err(ProgramError::Custom(crate::E_PDA));
+    }
+    let body = msig.try_borrow()?;
+    if body.len() < MSIG_LEN || &body[..8] != MSIG_DISC {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    if &body[OFF_MSIG_VAULT..OFF_MSIG_VAULT + 32] != vault {
+        return Err(ProgramError::Custom(crate::E_PDA));
+    }
+    Ok(())
+}
+
+fn check_proposal_account(
+    program_id: &Address,
+    prop: &AccountView,
+    vault: &[u8; 32],
+    proposal_id: u64,
+) -> ProgramResult {
+    if !prop.owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let (pda, _) = find_proposal_pda(program_id.as_array(), vault, proposal_id)
+        .ok_or(ProgramError::Custom(crate::E_PDA))?;
+    if prop.address().as_array() != &pda {
+        return Err(ProgramError::Custom(crate::E_PDA));
+    }
+    let body = prop.try_borrow()?;
+    if body.len() < PROP_HEAD || &body[..8] != PROP_DISC {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let stored = u64::from_le_bytes(body[OFF_PROP_ID..OFF_PROP_ID + 8].try_into().unwrap());
+    if stored != proposal_id {
+        return Err(ProgramError::Custom(E_PROPOSAL));
+    }
+    Ok(())
+}
+
+fn verify_active_signer(
+    cfg: &[u8],
+    signer_index: u8,
+    ed_sig: &[u8; 64],
+    pq_sig: &[u8],
+    check: impl FnOnce(&[u8; 32], &[u8; 64], &[u8], &[u8]) -> ProgramResult,
+) -> ProgramResult {
+    let i = signer_index as usize;
+    if i >= MAX_SIGNERS {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    let at = slot_off(i);
+    if cfg[at + 32] != SLOT_ACTIVE {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    let mut ed = [0u8; 32];
+    ed.copy_from_slice(&cfg[at..at + 32]);
+    check(&ed, ed_sig, pq_sig, &cfg[at + 40..at + 40 + 1024])
+}
+
+/// Close the MultisigConfig and return its rent to `to`. Used by finish recovery.
+pub fn close_msig_for_recovery(
+    program_id: &Address,
+    vault: &AccountView,
+    msig: &mut AccountView,
+    to: &mut AccountView,
+) -> ProgramResult {
+    let mode = {
+        let body = vault.try_borrow()?;
+        body[OFF_MODE]
+    };
+    if mode != MODE_MULTISIG {
+        return Ok(());
+    }
+    let vault_key = *vault.address().as_array();
+    check_msig_account(program_id, msig, &vault_key)?;
+    if !msig.is_writable() || !to.is_writable() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let lamports = msig.lamports();
+    let next = to
+        .lamports()
+        .checked_add(lamports)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
+    to.set_lamports(next);
+    msig.set_lamports(0);
+    msig.close()?;
+    Ok(())
+}
+
+pub fn clear_mode(vault: &mut AccountView) -> ProgramResult {
+    let mut body = vault.try_borrow_mut()?;
+    body[OFF_MODE] = MODE_SINGLE;
+    Ok(())
+}
+
+/// Direct hybrid spends are refused while the vault is shared.
+pub fn refuse_direct_spend_if_multisig(vault: &AccountView) -> ProgramResult {
+    if read_mode(vault)? == MODE_MULTISIG {
+        Err(ProgramError::Custom(E_MULTISIG))
+    } else {
+        Ok(())
+    }
+}
+
