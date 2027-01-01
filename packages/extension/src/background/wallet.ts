@@ -2235,8 +2235,8 @@ async function deployAccount(accountId: string) {
 async function paymasterEndpoint(): Promise<string> {
   const saved = ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
   if (!saved) throw new Error("No relayer is set, so a sponsored transaction is not available.");
-  const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean };
-  if (!info.paymaster) throw new Error("Sponsored transactions are not available right now. You can still pay with STRK.");
+  const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean; starknetSponsor?: boolean };
+  if (!info.paymaster && !info.starknetSponsor) throw new Error("Sponsored transactions are not available right now. You can still pay with STRK.");
   return saved;
 }
 
@@ -2245,18 +2245,26 @@ export async function paymasterAvailable(): Promise<boolean> {
   try {
     const saved = ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
     if (!saved) return false;
-    const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean };
-    return info.paymaster === true;
+    const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean; starknetSponsor?: boolean };
+    return info.paymaster === true || info.starknetSponsor === true;
   } catch {
     return false;
   }
 }
 
 async function paymasterRpc(url: string, method: string, params: unknown): Promise<any> {
+  // Dynamic import avoids a cycle: holder.ts reads session keys from this module.
+  const { cachedHolderProof } = await import("./holder.js");
+  const holder = await cachedHolderProof(null).catch(() => null);
   const res = await fetch(`${url}/v1/paymaster`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ method, params, network: IS_MAINNET ? "mainnet" : "sepolia" }),
+    body: JSON.stringify({
+      method,
+      params,
+      network: IS_MAINNET ? "mainnet" : "sepolia",
+      ...(holder ? { holder } : {}),
+    }),
   });
   const body = await res.json() as { result?: any; error?: { message?: string } | string };
   if (!res.ok || body.error) {

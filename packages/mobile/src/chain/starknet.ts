@@ -205,7 +205,9 @@ export async function strkRoom(walletId: string, swapInto?: string, slippageBps 
   return BigInt((await engine.maxSendable(walletId, "STRK")).max);
 }
 
-export type StarknetStep = { kind: "add"; need: bigint; have: bigint } | { kind: "on" | "protect"; fee: string; most: string; go: () => Promise<void> };
+export type StarknetStep =
+  | { kind: "add"; need: bigint; have: bigint; sponsoredGo?: () => Promise<void> }
+  | { kind: "on" | "protect"; fee: string; most: string; go: () => Promise<void>; sponsored?: boolean };
 
 /** The next thing to do with a Starknet wallet that is not fully protected yet, priced before it is offered. */
 export async function nextStarknetStep(walletId: string): Promise<StarknetStep | null> {
@@ -213,14 +215,42 @@ export async function nextStarknetStep(walletId: string): Promise<StarknetStep |
   const { stage } = await look(walletId);
   if (stage === "safe") return null;
   if (stage === "blocked") throw new Error("These keys cannot sign for this Starknet wallet.");
+  const sponsoredOk = await engine.paymasterAvailable().catch(() => false);
   if (stage === "off") {
     const quote = await engine.estimateDeploy(walletId);
     const [need, have] = [BigInt(quote.max), BigInt(quote.balance)];
-    if (have < need) return { kind: "add", need, have };
     stillOpen(at);
+    if (sponsoredOk) {
+      return {
+        kind: "on",
+        fee: "Sponsored",
+        most: "0 STRK",
+        sponsored: true,
+        go: async () => {
+          stillOpen(at);
+          const hash = await engine.activateSponsored(walletId);
+          if (hash) await store.addTxNote({ hash, accountId: walletId, label: "Sponsored deploy", at: Date.now() });
+        },
+      };
+    }
+    if (have < need) return { kind: "add", need, have };
     return {
       kind: "on", fee: feeText(BigInt(quote.likely), "STRK"), most: feeText(need, "STRK"),
       go: async () => { stillOpen(at); await engine.activateNewAccount(walletId); },
+    };
+  }
+  if (sponsoredOk) {
+    stillOpen(at);
+    return {
+      kind: "protect",
+      fee: "Sponsored",
+      most: "0 STRK",
+      sponsored: true,
+      go: async () => {
+        stillOpen(at);
+        const hash = await engine.upgradeSponsored(walletId);
+        if (hash) await store.addTxNote({ hash, accountId: walletId, label: "Sponsored upgrade", at: Date.now() });
+      },
     };
   }
   try {
