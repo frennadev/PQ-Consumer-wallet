@@ -5,8 +5,7 @@ import { armRecovery, closeVault, nextKeyIndex, recoveryStep, rotateVaultKeys, s
 import { NETWORKS, infoOf, listOut } from "../chain/networks";
 import { COPY } from "../copy";
 import { LOCK_CHOICES, minutesLabel } from "../lock";
-import { seekerMwaStatusLabel, seekerSeedVaultStatusLabel } from "../seeker";
-import { captureAndroidBuild } from "../seeker/runtime";
+import { usePreventScreenCapture as useNoScreenshots } from "expo-screen-capture";
 import { useSession } from "../state/session";
 import { revokeSite } from "../storage/prefs";
 import { secureStore } from "../storage/secure";
@@ -22,10 +21,10 @@ import { T } from "../ui/text";
 import { useCopySecret, useToast } from "../ui/toast";
 import { AddressBook } from "./AddressBook";
 
-type Panel = "words" | "key" | "finger" | "rename" | "remove" | "lock" | "vault" | "sites" | "book" | "network" | "mwa" | "seed";
+type Panel = "words" | "key" | "finger" | "rename" | "remove" | "lock" | "vault" | "sites" | "book" | "network";
 const TITLES: Record<Panel, string> = {
   words: COPY.exportWords, key: COPY.exportKey, finger: "Fingerprint unlock", rename: "Rename wallet", remove: "Remove wallet", lock: COPY.autoLock,
-  vault: "Vault keys", sites: COPY.connectedSites, book: COPY.addressBook, network: "Network", mwa: COPY.seekerMwa, seed: COPY.seekerSeed,
+  vault: "Vault keys", sites: COPY.connectedSites, book: COPY.addressBook, network: "Network",
 };
 const boxed = { backgroundColor: colors.raised, borderRadius: radius.lg, paddingHorizontal: 16 } as const;
 
@@ -65,10 +64,8 @@ export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStark
           <Row icon="plug" title={COPY.connectedSites} sub={session.sites.length ? `${session.sites.length} connected` : undefined} onPress={() => setPanel("sites")} />
           <Row icon="filter" title="Hide spam coins" right={<Toggle on={hideSpam} />} onPress={() => void session.setHideSpamTokens(!hideSpam)} last />
         </View></Section></Rise>
-        <Rise index={2}><Section title="Phone and network"><View style={boxed}>
-          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? listOut(session.networks.map((id) => infoOf(id).label)) : "Solana test network"} onPress={() => setPanel("network")} />
-          <Row icon="phone" title={COPY.seekerMwa} sub={seekerMwaStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("mwa"); }} />
-          <Row icon="shield" title={COPY.seekerSeed} sub={seekerSeedVaultStatusLabel()} onPress={() => { captureAndroidBuild(); setPanel("seed"); }} last />
+        <Rise index={2}><Section title="Network"><View style={boxed}>
+          <Row icon="globe" title="Network" sub={meta.cluster === "mainnet-beta" ? listOut(session.networks.map((id) => infoOf(id).label)) : "Solana test network"} onPress={() => setPanel("network")} last />
         </View></Section></Rise>
         <Rise index={3} style={{ gap: 10 }}>
           <Button kind="secondary" icon="lock" label="Lock now" onPress={() => session.lock()} />
@@ -87,7 +84,6 @@ export function Settings({ onSetup, onStarknet }: { onSetup: () => void; onStark
         {panel === "lock" ? LOCK_CHOICES.map((minutes, i) => <Row key={minutes} title={minutesLabel(minutes)} last={i === LOCK_CHOICES.length - 1} right={meta.autoLockMinutes === minutes ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { void session.setAutoLockMinutes(minutes); close(); }} />) : null}
         {panel === "network" ? <View>{([["mainnet-beta", "Real networks", vault ? listOut(NETWORKS.map((row) => row.label)) : "Solana"], ["devnet", "Solana test network", "Practice coins with no value"]] as const).map(([id, title, sub], i) => <Row key={id} title={title} sub={sub} last={i === 1} right={meta.cluster === id ? <Icon name="check" size={20} weight={2.6} color={colors.text} /> : <View />} onPress={() => { if (meta.cluster !== id) void session.changeCluster(id); close(); }} />)}<T v="small" style={{ marginTop: 14 }}>{COPY.relayerReady}</T></View> : null}
         {panel === "sites" ? (session.sites.length ? session.sites.map((site, i) => <Row key={site.origin} lead={<SiteMark url={site.origin} name={site.origin.replace(/^https?:\/\//, "")} size={44} />} title={site.origin.replace(/^https?:\/\//, "")} last={i === session.sites.length - 1} right={<Chip label={COPY.disconnect} onPress={() => void revokeSite(secureStore, site.origin).then(session.reloadPrefs)} />} />) : <T v="body" center style={{ paddingVertical: 26 }}>{COPY.noSites}</T>) : null}
-        {panel === "mwa" || panel === "seed" ? <View style={{ gap: 12 }}><Notice tone="quiet">{panel === "mwa" ? seekerMwaStatusLabel() : seekerSeedVaultStatusLabel()}</Notice><T v="body">{panel === "mwa" ? COPY.seekerMwaLede : COPY.seekerSeedLede}</T></View> : null}
       </Sheet>
     </View>
   );
@@ -113,6 +109,7 @@ function Ask({ label, lede, danger, run, onDone }: { label: string; lede?: strin
 }
 
 function Secret({ kind }: { kind: "words" | "key" }) {
+  useNoScreenshots(`secret-${kind}`);
   const session = useSession();
   const copy = useCopySecret();
   const [shown, setShown] = useState("");

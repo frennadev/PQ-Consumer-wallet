@@ -41,6 +41,7 @@ import {
   type WalletMeta,
   type WalletRecord,
 } from "../storage/vault";
+import { eraseEverything } from "../storage/erase";
 
 interface SessionValue {
   ready: boolean;
@@ -83,6 +84,8 @@ interface SessionValue {
   selectWallet: (id: string) => Promise<void>;
   renameWallet: (id: string, name: string) => Promise<void>;
   removeWallet: (id: string, password: string) => Promise<void>;
+  /** Forgot the password: remove every wallet and all app data from this phone. */
+  eraseAll: () => Promise<void>;
   refresh: () => Promise<void>;
   setHideBalance: (hide: boolean) => Promise<void>;
   setHideSpamTokens: (hide: boolean) => Promise<void>;
@@ -552,6 +555,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         } else if (wallet?.id === id && password) {
           await materialize(wallets[0]!, password);
         }
+      },
+      eraseAll: async () => {
+        const ids = meta.wallets.map((row) => row.id);
+        await Promise.all(ids.map((id) => forgetSide(id).catch(() => undefined)));
+        await eraseEverything(secureStore, ids);
+        lock();
+        setPendingBackup(null);
+        setRecents([]);
+        setBook([]);
+        setCustomTokens([]);
+        setSites([]);
+        setMeta(await readMeta(secureStore));
       },
       refresh,
       setHideBalance: async (hide) => persist({ ...meta, hideBalance: hide }),

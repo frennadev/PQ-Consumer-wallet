@@ -8,7 +8,7 @@ import { shortAddress } from "../amount";
 import { prepareImportedDapp, prepareVaultDapp, signDappMessage, submitDappHold } from "../chain/dapp";
 import { bytesToBase64 } from "../chain/rpc";
 import { COPY } from "../copy";
-import { DAPP_CATEGORIES, dappForUrl, domainOf, filterDapps, isHttps, normalizeDappUrl, normalizeOrigin, originOf, shortPlaceTitle, type CuratedDapp, type DappFilter } from "../dapp/catalog";
+import { DAPP_CATEGORIES, browserMayLoad, dappForUrl, domainOf, filterDapps, isHttps, normalizeDappUrl, normalizeOrigin, originOf, shortPlaceTitle, type CuratedDapp, type DappFilter } from "../dapp/catalog";
 import { injectedProvider } from "../dapp/inject";
 import { useSession } from "../state/session";
 import { listBookmarks, listHistory, rememberVisit, toggleBookmark, type BrowserPlace } from "../storage/browser";
@@ -147,7 +147,7 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
   };
 
   const openUrl = (raw: string, title?: string) => {
-    const next = normalizeDappUrl(raw) ?? (raw.startsWith("http") ? raw : null);
+    const next = normalizeDappUrl(raw);
     if (!next) return;
     const label = shortPlaceTitle(title || dappForUrl(next)?.name || domainOf(next), next);
     setHubQuery("");
@@ -354,6 +354,12 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
             </Press>
           </View>
           <View style={{ height: 2, backgroundColor: colors.line }}>{active.loading ? <Animated.View style={[{ height: 2, backgroundColor: colors.focus }, loadBar]} /> : null}</View>
+          {!urlFocused && !dappForUrl(active.url) ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: gutter, paddingVertical: 8, backgroundColor: colors.surface }}>
+              <Icon name="alert" size={15} color={colors.warning} />
+              <T v="small" style={{ flex: 1 }}>{"This site isn\u2019t on Aetherbase\u2019s list. Connect and sign only if you trust it."}</T>
+            </View>
+          ) : null}
         </View>
       ) : (
         <View style={{ paddingHorizontal: gutter, gap: 14, paddingBottom: 14 }}>
@@ -427,6 +433,10 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
               void rememberVisit(secureStore, { url: nav.url, title }).then(setHistory);
             }}
             setSupportMultipleWindows={false}
+            originWhitelist={["https://*"]}
+            onShouldStartLoadWithRequest={(request) => browserMayLoad(request.url, request.isTopFrame !== false)}
+            mixedContentMode="never"
+            allowFileAccess={false}
           />
         </View>
       ))}

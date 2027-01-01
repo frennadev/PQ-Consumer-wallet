@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Linking, View } from "react-native";
+import { View } from "react-native";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -31,17 +31,13 @@ import { Bridge } from "./src/screens/Bridge";
 import { usdPriceFor } from "./src/price";
 import { TokenDetail } from "./src/screens/TokenDetail";
 import { Wallets } from "./src/screens/Wallets";
-import { approveMwaRequest, handleMwaDeepLink, peekMwaRequest, rejectMwaRequest, subscribeMwa } from "./src/seeker";
 import { captureAndroidBuild } from "./src/seeker/runtime";
 import { SessionProvider, useSession } from "./src/state/session";
 import { colors } from "./src/theme";
 import { Dock, OrbMenu, type DockTab } from "./src/ui/Dock";
-import { Art } from "./src/ui/glass";
 import { OverlayRoot, Reveal, Sheet, useBack } from "./src/ui/overlay";
 import { Pager } from "./src/ui/Pager";
-import { Button } from "./src/ui/primitives";
 import { Scanner } from "./src/ui/Scanner";
-import { T } from "./src/ui/text";
 import { ToastRoot } from "./src/ui/toast";
 import { VaultSetup } from "./src/ui/VaultSetup";
 
@@ -166,27 +162,7 @@ function Main() {
       <Sheet visible={!!on.addToken} onClose={() => shut("addToken")} title={COPY.addToken}><AddToken onClose={() => shut("addToken")} /></Sheet>
       <Sheet visible={!!on.activity} onClose={() => shut("activity")} title="">{on.activity ? <ActivityDetail row={on.activity} /> : null}</Sheet>
       <Scanner visible={!!on.scan} onClose={() => shut("scan")} onCode={(to) => { shut("scan"); send({ to }); }} />
-      <Connect />
     </Animated.View>
-  );
-}
-
-/** Another app on the phone asking to connect. */
-function Connect() {
-  const session = useSession();
-  const [visible, setVisible] = useState(() => !!peekMwaRequest());
-  useEffect(() => subscribeMwa(() => setVisible(!!peekMwaRequest())), []);
-  const reject = () => { rejectMwaRequest(); setVisible(false); };
-  return (
-    <Sheet visible={visible} onClose={reject} title="">
-      <View style={{ gap: 14 }}>
-        <Art name="connect" size={150} />
-        <T v="display" center>Connect to this app?</T>
-        <T v="body" center>It can see your address and ask you to sign. It can never move money on its own.</T>
-        <Button label={COPY.mwaApprove} onPress={() => { if (session.wallet) approveMwaRequest([session.wallet.address]); setVisible(false); }} />
-        <Button kind="ghost" label={COPY.reject} onPress={reject} />
-      </View>
-    </Sheet>
   );
 }
 
@@ -194,9 +170,6 @@ function Shell() {
   const session = useSession();
   useEffect(() => {
     captureAndroidBuild();
-    const sub = Linking.addEventListener("url", ({ url }) => { handleMwaDeepLink(url); });
-    void Linking.getInitialURL().then((url) => { if (url) handleMwaDeepLink(url); });
-    return () => sub.remove();
   }, []);
   useEffect(() => { if (session.ready) void SplashScreen.hideAsync().catch(() => undefined); }, [session.ready]);
   if (!session.ready) return <View style={{ flex: 1, backgroundColor: colors.ground }} />;

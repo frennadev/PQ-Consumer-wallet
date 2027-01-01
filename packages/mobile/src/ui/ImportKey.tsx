@@ -1,3 +1,4 @@
+import { usePreventScreenCapture } from "expo-screen-capture";
 import { useEffect, useState } from "react";
 import { Platform, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -14,6 +15,7 @@ export const NO_IMPORT: ImportPick = { text: "", derivation: "phantom", index: 0
 
 /** Recovery words or a private key. With words, it lists the accounts they open so the right one can be tapped. */
 export function ImportKey({ value, onChange, autoFocus }: { value: ImportPick; onChange: (next: ImportPick) => void; autoFocus?: boolean }) {
+  usePreventScreenCapture("import-secret");
   const [choices, setChoices] = useState<ReturnType<typeof addressesFromMnemonic>>([]);
   const [bad, setBad] = useState(false);
   const [all, setAll] = useState(false);

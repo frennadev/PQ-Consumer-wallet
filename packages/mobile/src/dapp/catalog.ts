@@ -61,12 +61,15 @@ export function isHttps(url: string): boolean {
 }
 
 /** Turn a typed query into a URL, or return null when it should filter the hub. */
+/** Where the browser may go. Plain http is upgraded; other schemes (intent:, file:, javascript:) never load. */
 export function normalizeDappUrl(input: string): string | null {
   const text = input.trim();
   if (!text) return null;
   if (/^https?:\/\//i.test(text)) {
     try {
-      return new URL(text).toString();
+      const url = new URL(text);
+      url.protocol = "https:";
+      return url.toString();
     } catch {
       return null;
     }
@@ -77,6 +80,16 @@ export function normalizeDappUrl(input: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A page may load only over https. Frames inside it may also be about:blank, data: or blob:,
+ * which wallets' sign-in widgets use. Nothing may open another app or read local files.
+ */
+export function browserMayLoad(url: string, topFrame: boolean): boolean {
+  if (isHttps(url)) return true;
+  if (topFrame) return url === "about:blank";
+  return /^(about:blank|about:srcdoc|data:|blob:https:)/i.test(url);
 }
 
 export function dappForUrl(url: string): CuratedDapp | undefined {

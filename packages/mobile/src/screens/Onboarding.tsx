@@ -12,9 +12,10 @@ import { Icon } from "../ui/icons";
 import { ImportKey, NO_IMPORT } from "../ui/ImportKey";
 import { Lattice, Signatures } from "../ui/Lattice";
 import { Press, Rise, Shy, useKeyboard, moves } from "../ui/motion";
-import { useBack } from "../ui/overlay";
-import { Button, Notice, PasswordField, Steps } from "../ui/primitives";
+import { Sheet, useBack } from "../ui/overlay";
+import { Button, Field, Notice, PasswordField, Steps } from "../ui/primitives";
 import { T } from "../ui/text";
+import { NoScreenshots } from "../ui/NoScreenshots";
 import { useCopySecret } from "../ui/toast";
 
 type Step = "welcome" | "import" | "password" | "words" | "quiz" | "finger";
@@ -147,6 +148,7 @@ function Setup() {
     const half = Math.ceil(words.length / 2);
     return (
       <Page at={2} foot={<Button label="I wrote them down" onPress={startQuiz} />}>
+        <NoScreenshots tag="backup-words" />
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <T v="display" style={{ flex: 1 }} accessibilityRole="header">{COPY.backupTitle}</T>
           <Art name="words" size={92} />
@@ -178,6 +180,7 @@ function Setup() {
     const ask = asks[asked];
     return (
       <Page onBack={back} at={3} foot={<Button kind="ghost" label="See the words again" onPress={() => to("words")} />}>
+        <NoScreenshots tag="backup-quiz" />
         <View style={{ flex: 1, justifyContent: "center", gap: 22 }}>
           {ask ? (
             <Rise key={asked} style={{ gap: 26 }}>
@@ -216,6 +219,7 @@ function Unlock() {
   const [shatter, setShatter] = useState(0);
   const prompted = useRef(false);
   const finger = session.meta.biometric;
+  const [forgot, setForgot] = useState(false);
 
   const open = async (how: () => Promise<void>, quiet = false) => {
     setBusy(true);
@@ -253,6 +257,49 @@ function Unlock() {
       <T v="body" center>{session.idleLocked ? "It locked itself to keep you safe." : COPY.unlockPrompt}</T>
       <PasswordField value={password} onChangeText={(text) => { setPassword(text); setError(""); }} placeholder="Password" returnKeyType="go" editable={!busy} onSubmitEditing={() => { if (password) void open(() => session.unlock(password)); }} />
       <Notice>{error}</Notice>
+      <Button kind="ghost" label="Forgot password?" disabled={busy} onPress={() => setForgot(true)} />
+      <Forgot visible={forgot} count={session.meta.wallets.length} onClose={() => setForgot(false)} onErase={session.eraseAll} />
     </Page>
+  );
+}
+
+const ERASE_WORD = "ERASE";
+
+/**
+ * The password cannot be recovered. What can be done is to take every wallet off this
+ * phone and bring it back from its recovery words. This is also how someone deletes all
+ * of their data from the app.
+ */
+function Forgot({ visible, count, onClose, onErase }: { visible: boolean; count: number; onClose: () => void; onErase: () => Promise<void> }) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const close = () => { if (busy) return; setTyped(""); setError(""); onClose(); };
+  const erase = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await onErase();
+      haptic.confirm();
+      setTyped("");
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet visible={visible} onClose={close} title="Forgot password">
+      <View style={{ gap: 14 }}>
+        <T v="body">Nobody can reset it, Aetherbase included. You can erase {count === 1 ? "this wallet" : `all ${count} wallets`} from this phone and then restore {count === 1 ? "it" : "each one"} with its recovery words.</T>
+        <Notice tone="warning">Your money stays where it is. Without the recovery words or private key, a wallet you erase is gone for good.</Notice>
+        <T v="small">This also removes your address book, history and settings from this phone.</T>
+        <Field label={`Type ${ERASE_WORD} to confirm`} value={typed} onChangeText={setTyped} autoCapitalize="characters" autoCorrect={false} editable={!busy} />
+        <Notice>{error}</Notice>
+        <Button kind="danger" icon="trash" busy={busy} disabled={typed.trim().toUpperCase() !== ERASE_WORD} label="Erase this phone's wallets" onPress={() => void erase()} />
+        <Button kind="ghost" label="Keep them" disabled={busy} onPress={close} />
+      </View>
+    </Sheet>
   );
 }

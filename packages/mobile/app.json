@@ -21,27 +21,22 @@
         "USE_BIOMETRIC",
         "USE_FINGERPRINT"
       ],
-      "intentFilters": [
-        {
-          "action": "VIEW",
-          "autoVerify": false,
-          "data": [
-            {
-              "scheme": "solana-wallet"
-            }
-          ],
-          "category": [
-            "BROWSABLE",
-            "DEFAULT"
-          ]
-        }
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES"
       ]
     },
     "plugins": [
       [
         "expo-camera",
         {
-          "cameraPermission": "Aetherbase uses the camera to scan an address."
+          "cameraPermission": "Aetherbase uses the camera to scan an address.",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
         }
       ],
       "expo-secure-store",
@@ -59,7 +54,8 @@
           "imageWidth": 152,
           "backgroundColor": "#0b0c0e"
         }
-      ]
+      ],
+      "./plugins/release-signing"
     ],
     "icon": "./assets/brand/app-icon.png"
   }

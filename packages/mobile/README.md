@@ -10,7 +10,10 @@ Android-first React Native wallet for Solana, three EVM networks (Ethereum, Base
 - Solana vault spends are Ed25519 + Falcon-512 and go through the relayer.
 - Imported Phantom/Solflare keys stay Ed25519 and pay their own network fee.
 - Swap fees follow the live extension: under 0.1% of `$AETHER` supply is 0.8% with 20 sponsored vault transactions a day; 0.1%+ is 0.5% and unlimited; 0.5%+ is free and unlimited. Fees are charged only in SOL, USDC, USDT, PYUSD, CASH, JupUSD, or USDG. A fee-bearing swap between two other tokens hops through SOL in one transaction.
-- Mobile Wallet Adapter 2.0 (`solana-wallet://`) and Seed Vault detection live in `src/seeker`. Seeker and Saga report ready; emulators and standard Android degrade cleanly.
+- `src/seeker` only detects Seeker and Saga hardware. Mobile Wallet Adapter and Seed Vault are not wired up yet: the app does not register for `solana-wallet://` links, and Settings does not offer either. Sites connect through the in-app browser (Explore).
+- Recovery words, private keys and the import field block screenshots and screen recording (`src/ui/NoScreenshots.tsx`). Android backups are off.
+- "Forgot password?" on the unlock screen erases every wallet and all app data from the phone (`src/storage/erase.ts`). It is also how someone deletes their data, which the dApp Store policy asks for.
+- The browser loads only https pages, never other apps' links or local files, and marks sites that are not on the curated list.
 
 ## Networks
 
@@ -41,6 +44,20 @@ npm run typecheck -w packages/mobile
 npm run lint -w packages/mobile
 npm run bundle -w packages/mobile
 ```
+
+## Release APK (Solana dApp Store)
+
+The store refuses debug builds and debug-signed APKs. Release builds use the Aetherbase upload key when `~/.gradle/gradle.properties` on the build machine names it (see `plugins/release-signing.js`). Without it they fall back to the debug key, which is fine for sideloading only.
+
+```sh
+cd packages/mobile
+npx expo prebuild --platform android
+cd android
+./gradlew app:assembleRelease
+apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+```
+
+Raise `versionCode` in `app.json` for every store update, and sign every update with the same key. The listing kit is in `store/seeker/`.
 
 ## Debug APK
 
