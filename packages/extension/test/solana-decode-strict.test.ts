@@ -268,8 +268,10 @@ describe("fuzz: malformed instruction data never claims a full known decode", ()
       }]);
       for (const row of rows) {
         if (row.complete) {
-          // Tag 8 prepare is exactly one byte; every other complete vault layout is long.
+          // Tag 8 prepare is exactly one byte. Execute proposal and expired cancel are 9 bytes.
+          // Every other complete vault layout is long.
           if (data.length === 1) expect(data[0]).toBe(8);
+          else if (data.length === 9) expect([13, 14]).toContain(data[0]);
           else expect(data.length).toBeGreaterThan(100);
         } else expect(row.issue).toBeTruthy();
       }
