@@ -869,9 +869,28 @@ pub fn execute_proposal(
     let auth = Auth { id, bump, action };
     match *action.first().unwrap_or(&0xff) {
         ACTION_SET_THRESHOLD => set_threshold(accounts, action)?,
-        ACTION_ADD_SIGNER => add_signer(accounts, action)?,
-        ACTION_REMOVE_SIGNER => remove_signer(accounts, action)?,
-        ACTION_SET_INVITE => set_invite(accounts, action)?,
+        ACTION_ADD_SIGNER => {
+            if mldsa {
+                // ML-DSA pk is 1312 bytes, larger than MAX_PROP_ACTION. Members join
+                // via set_invite, then accept park / expand / confirm.
+                return Err(ProgramError::Custom(E_MULTISIG));
+            }
+            add_signer(accounts, action)?;
+        }
+        ACTION_REMOVE_SIGNER => {
+            if mldsa {
+                crate::multisig_mldsa::remove_signer_ml(accounts, action)?;
+            } else {
+                remove_signer(accounts, action)?;
+            }
+        }
+        ACTION_SET_INVITE => {
+            if mldsa {
+                crate::multisig_mldsa::set_invite_ml(accounts, action)?;
+            } else {
+                set_invite(accounts, action)?;
+            }
+        }
         ACTION_SET_BACKUP => set_backup(accounts, action)?,
         ACTION_ROTATE => return Err(ProgramError::Custom(E_MULTISIG)),
         _ => execute(&mut accounts[..msig_i], &auth)?,
@@ -887,6 +906,8 @@ pub fn execute_proposal(
 /// The short form works after recovery returned the vault to one signer, and after
 /// the vault itself was closed. The config account is not read in those cases.
 /// Accounts: vault, msig, proposal, rent_payer (stored on the proposal).
+/// ML-DSA signed cancel: owner uses those four accounts and the vault prepared
+/// key. Other members pass `mprep` as a fifth account.
 #[inline(never)]
 pub fn cancel_proposal(
     program_id: &Address,
@@ -953,11 +974,17 @@ pub fn cancel_proposal(
             hash
         };
         if mldsa {
-            if accounts.len() < 5 {
-                return Err(ProgramError::NotEnoughAccountKeys);
-            }
+            let mprep = if signer_index == 0 {
+                None
+            } else {
+                if accounts.len() < 5 {
+                    return Err(ProgramError::NotEnoughAccountKeys);
+                }
+                Some(&accounts[4])
+            };
             crate::multisig_mldsa::verify_cancel_mldsa(
                 program_id,
+                &accounts[0],
                 &vault_key,
                 signer_index,
                 proposal_id,
@@ -965,7 +992,7 @@ pub fn cancel_proposal(
                 &action_hash,
                 &data[18..18 + crate::MLDSA_SIG_LEN],
                 &accounts[1],
-                &accounts[4],
+                mprep,
             )?;
         } else {
             let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
@@ -1081,6 +1108,14 @@ fn set_threshold(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     Ok(())
 }
 
+fn refuse_mldsa_config(cfg: &[u8]) -> ProgramResult {
+    if cfg.get(OFF_MSIG_VERSION) == Some(&crate::MSIG_VERSION_MLDSA) {
+        Err(ProgramError::Custom(E_MULTISIG))
+    } else {
+        Ok(())
+    }
+}
+
 fn add_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     // action: 10 || ed[32] || wire[897]
     if action.len() != 1 + 32 + FALCON_512_PUBKEY_LEN || action[0] != ACTION_ADD_SIGNER {
@@ -1094,6 +1129,7 @@ fn add_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     let _ = Falcon512Pubkey::<false>::try_from(wire)?;
     let msig_at = msig_mut(accounts)?;
     let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    refuse_mldsa_config(&cfg)?;
     let active = cfg[OFF_MSIG_ACTIVE] as usize;
     let invites = cfg[OFF_MSIG_INVITES] as usize;
     if active + invites >= MAX_SIGNERS {
@@ -1128,6 +1164,7 @@ fn remove_signer(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     let ed: [u8; 32] = action[1..33].try_into().unwrap();
     let msig_at = msig_mut(accounts)?;
     let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    refuse_mldsa_config(&cfg)?;
     let mut found = None;
     for i in 0..MAX_SIGNERS {
         let at = slot_off(i);
@@ -1172,6 +1209,7 @@ fn set_invite(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
     }
     let msig_at = msig_mut(accounts)?;
     let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    refuse_mldsa_config(&cfg)?;
     let active = cfg[OFF_MSIG_ACTIVE] as usize;
     let invites = cfg[OFF_MSIG_INVITES] as usize;
     if active + invites >= MAX_SIGNERS {

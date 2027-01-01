@@ -178,11 +178,16 @@ New extension builds sign `aetherbase-vault-v2`. The message is that domain plus
 
 `program id || cluster genesis || vault || tag || nonce || expiry || action`
 
-`CLUSTER_ID` in `solana/vault/src/lib.rs` is the mainnet-beta genesis (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`). A signature for any other genesis does not verify. A devnet binary has to replace that constant with the devnet genesis before it is compiled:
+`CLUSTER_ID` in `solana/vault/src/lib.rs` is the mainnet-beta genesis (`5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`) unless the crate is built with the `devnet` feature. A signature for any other genesis does not verify. A devnet binary uses the Cargo feature instead of editing the constant:
 
-`EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG` as bytes `206, 89, 219, 80, 128, 252, 44, 109, 59, 207, 124, 169, 7, 18, 211, 194, 229, 230, 194, 143, 39, 240, 223, 187, 153, 83, 189, 176, 137, 76, 3, 171`.
+```bash
+# From solana/. Default (no feature) stays mainnet.
+cargo-build-sbf --manifest-path vault/Cargo.toml --features devnet
+```
 
-The wallet reads `getGenesisHash` from the RPC it is using, so the signed cluster has to be the one this binary was built for.
+Devnet genesis is `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG` as bytes `206, 89, 219, 80, 128, 252, 44, 109, 59, 207, 124, 169, 7, 18, 211, 194, 229, 230, 194, 143, 39, 240, 223, 187, 153, 83, 189, 176, 137, 76, 3, 171`.
+
+The wallet reads `getGenesisHash` from the RPC it is using, so the signed cluster has to be the one this binary was built for. Tag 7 (`init_mldsa`) refuses a create whose lamports are below rent for the full 45,260-byte account (`VAULT_LEN_MLDSA_FULL`), even though the account is created compact.
 
 Expiry is a slot. The wallet sets `getSlot + 300` (about two minutes). v2 rejects expiry 0, a slot already in the past, and a deadline more than 300 slots ahead. The nonce check is unchanged and still moves before any CPI.
 

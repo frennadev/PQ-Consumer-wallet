@@ -16,13 +16,14 @@ use solana_nostd_sha256::hashv;
 
 use crate::multisig::{
     find_msig_pda, find_proposal_pda, msig_digest, proposal_action_hash, read_u64, require_mode,
-    write_u16, write_u64, E_APPROVED, E_PROPOSAL, E_SIGNER, E_THRESHOLD, MAX_INVITES, MAX_PROP_ACTION,
-    MAX_SIGNERS, MODE_MULTISIG, MODE_SINGLE, MSIG_DISC, MSIG_DOMAIN, OFF_MSIG_ACTIVE, OFF_MSIG_BUMP,
-    OFF_MSIG_INVITES, OFF_MSIG_NEXT, OFF_MSIG_RENT_PAYER, OFF_MSIG_THRESHOLD, OFF_MSIG_VAULT,
-    OFF_MSIG_VERSION, OFF_PROP_ACTION, OFF_PROP_ACTION_LEN, OFF_PROP_EPOCH, OFF_PROP_EXPIRY,
-    OFF_PROP_GENERATION, OFF_PROP_ID, OFF_PROP_MASK, OFF_PROP_PROPOSER, OFF_PROP_RENT_PAYER,
-    OFF_PROP_STATUS, OFF_PROP_THRESHOLD, PROP_ACTIVE, PROP_DISC, PROP_LEN, SLOT_ACTIVE, SLOT_INVITED,
-    TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
+    write_u16, write_u64, ACTION_REMOVE_SIGNER, ACTION_SET_INVITE, E_APPROVED, E_MULTISIG, E_PROPOSAL,
+    E_SIGNER, E_THRESHOLD, MAX_INVITES, MAX_PROP_ACTION, MAX_SIGNERS, MODE_MULTISIG, MODE_SINGLE,
+    MSIG_DISC, MSIG_DOMAIN, OFF_MSIG_ACTIVE, OFF_MSIG_BUMP, OFF_MSIG_INVITES, OFF_MSIG_NEXT,
+    OFF_MSIG_RENT_PAYER, OFF_MSIG_THRESHOLD, OFF_MSIG_VAULT, OFF_MSIG_VERSION, OFF_PROP_ACTION,
+    OFF_PROP_ACTION_LEN, OFF_PROP_EPOCH, OFF_PROP_EXPIRY, OFF_PROP_GENERATION, OFF_PROP_ID,
+    OFF_PROP_MASK, OFF_PROP_PROPOSER, OFF_PROP_RENT_PAYER, OFF_PROP_STATUS, OFF_PROP_THRESHOLD,
+    PROP_ACTIVE, PROP_DISC, PROP_LEN, SLOT_ACTIVE, SLOT_EMPTY, SLOT_INVITED, TAG_ACCEPT_INVITE,
+    TAG_APPROVE_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
 };
 use crate::{
     bind_message, expect_disc, mldsa_pending_hash, prepare_mldsa_into, verify_pq, CLUSTER_ID,
@@ -597,7 +598,9 @@ pub fn create_proposal_mldsa(
     Ok(())
 }
 
-/// Tag 12 for scheme 2. Accounts: vault, msig, proposal, mprep.
+/// Tag 12 for scheme 2. Signer 0 (owner) verifies against the vault prepared
+/// key — accounts `[vault, msig, proposal]`. Other members pass `mprep` as the
+/// 4th account, same as create.
 #[inline(never)]
 pub fn approve_proposal_mldsa(
     program_id: &Address,
@@ -608,14 +611,20 @@ pub fn approve_proposal_mldsa(
     if !body.is_empty() {
         return Err(ProgramError::InvalidInstructionData);
     }
-    if accounts.len() < 4 {
+    if signer_index as usize >= MAX_SIGNERS {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    let need = if signer_index == 0 { 3 } else { 4 };
+    if accounts.len() < need {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     require_mldsa_vault(&accounts[0])?;
     require_mode(&accounts[0], MODE_MULTISIG)?;
     let vault_key = *accounts[0].address().as_array();
     check_msig_ml(program_id, &accounts[1], &vault_key)?;
-    check_mprep(program_id, &accounts[3], &vault_key, signer_index)?;
+    if signer_index != 0 {
+        check_mprep(program_id, &accounts[3], &vault_key, signer_index)?;
+    }
     check_expiry(expiry)?;
 
     let (generation, epoch, action_hash) = {
@@ -639,18 +648,33 @@ pub fn approve_proposal_mldsa(
         if cfg[slot_off_ml(signer_index as usize)] != SLOT_ACTIVE {
             return Err(ProgramError::Custom(E_SIGNER));
         }
-        let prep = accounts[3].try_borrow()?;
-        verify_member_sig(
-            program_id,
-            &vault_key,
-            TAG_APPROVE_PROPOSAL,
-            signer_index,
-            proposal_id,
-            expiry,
-            &action_hash,
-            sig,
-            &prep[MPREP_PREPARED_OFF..MPREP_LEN],
-        )?;
+        if signer_index == 0 {
+            let v = accounts[0].try_borrow()?;
+            verify_member_sig(
+                program_id,
+                &vault_key,
+                TAG_APPROVE_PROPOSAL,
+                signer_index,
+                proposal_id,
+                expiry,
+                &action_hash,
+                sig,
+                &v[ML_OFF_PREPARED..ML_OFF_PREPARED + MLDSA_PREPARED_LEN],
+            )?;
+        } else {
+            let prep = accounts[3].try_borrow()?;
+            verify_member_sig(
+                program_id,
+                &vault_key,
+                TAG_APPROVE_PROPOSAL,
+                signer_index,
+                proposal_id,
+                expiry,
+                &action_hash,
+                sig,
+                &prep[MPREP_PREPARED_OFF..MPREP_LEN],
+            )?;
+        }
     }
     // PDA check
     let (pda, _) = find_proposal_pda(program_id.as_array(), &vault_key, generation, proposal_id)
@@ -669,9 +693,12 @@ pub fn approve_proposal_mldsa(
     Ok(())
 }
 
-/// Signed cancel for scheme-2 shared vaults. Accounts: msig + mprep.
+/// Signed cancel for scheme-2 shared vaults.
+/// Signer 0 verifies the vault prepared key (`mprep` is unused). Other members
+/// must pass their prepared-key PDA.
 pub(crate) fn verify_cancel_mldsa(
     program_id: &Address,
+    vault: &AccountView,
     vault_key: &[u8; 32],
     signer_index: u8,
     proposal_id: u64,
@@ -679,24 +706,151 @@ pub(crate) fn verify_cancel_mldsa(
     action_hash: &[u8; 32],
     sig: &[u8],
     msig: &AccountView,
-    mprep: &AccountView,
+    mprep: Option<&AccountView>,
 ) -> ProgramResult {
+    if signer_index as usize >= MAX_SIGNERS {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
     check_msig_ml(program_id, msig, vault_key)?;
-    check_mprep(program_id, mprep, vault_key, signer_index)?;
     let cfg = msig.try_borrow()?;
     if cfg[slot_off_ml(signer_index as usize)] != SLOT_ACTIVE {
         return Err(ProgramError::Custom(E_SIGNER));
     }
-    let prep = mprep.try_borrow()?;
-    verify_member_sig(
-        program_id,
-        vault_key,
-        crate::multisig::TAG_CANCEL_PROPOSAL,
-        signer_index,
-        proposal_id,
-        expiry,
-        action_hash,
-        sig,
-        &prep[MPREP_PREPARED_OFF..MPREP_LEN],
-    )
+    drop(cfg);
+    if signer_index == 0 {
+        require_mldsa_vault(vault)?;
+        let v = vault.try_borrow()?;
+        verify_member_sig(
+            program_id,
+            vault_key,
+            crate::multisig::TAG_CANCEL_PROPOSAL,
+            signer_index,
+            proposal_id,
+            expiry,
+            action_hash,
+            sig,
+            &v[ML_OFF_PREPARED..ML_OFF_PREPARED + MLDSA_PREPARED_LEN],
+        )
+    } else {
+        let mprep = mprep.ok_or(ProgramError::NotEnoughAccountKeys)?;
+        check_mprep(program_id, mprep, vault_key, signer_index)?;
+        let prep = mprep.try_borrow()?;
+        verify_member_sig(
+            program_id,
+            vault_key,
+            crate::multisig::TAG_CANCEL_PROPOSAL,
+            signer_index,
+            proposal_id,
+            expiry,
+            action_hash,
+            sig,
+            &prep[MPREP_PREPARED_OFF..MPREP_LEN],
+        )
+    }
+}
+
+fn msig_mut_ml(accounts: &mut [AccountView]) -> Result<usize, ProgramError> {
+    if accounts.len() < 4 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    Ok(accounts.len() - 3)
+}
+
+fn ml_slot_id(cfg: &[u8], i: usize) -> Option<[u8; 32]> {
+    let at = slot_off_ml(i);
+    match cfg[at] {
+        SLOT_ACTIVE => {
+            let pk = &cfg[at + 8..at + 8 + MLDSA_PK_LEN];
+            Some(mldsa_pending_hash(pk))
+        }
+        SLOT_INVITED => {
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(&cfg[at + 8..at + 40]);
+            Some(hash)
+        }
+        _ => None,
+    }
+}
+
+/// ML execute: `12 || invite_hash[32]`. Hash is `sha256(pk)`.
+pub(crate) fn set_invite_ml(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
+    if action.len() != 1 + 32 || action[0] != ACTION_SET_INVITE {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let hash: [u8; 32] = action[1..33].try_into().unwrap();
+    if hash == [0u8; 32] {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    let msig_at = msig_mut_ml(accounts)?;
+    let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    if cfg.get(OFF_MSIG_VERSION) != Some(&MSIG_VERSION_MLDSA) {
+        return Err(ProgramError::Custom(E_MULTISIG));
+    }
+    let active = cfg[OFF_MSIG_ACTIVE] as usize;
+    let invites = cfg[OFF_MSIG_INVITES] as usize;
+    if active + invites >= MAX_SIGNERS {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    for i in 0..MAX_SIGNERS {
+        if ml_slot_id(&cfg, i) == Some(hash) {
+            return Err(ProgramError::Custom(E_SIGNER));
+        }
+    }
+    let mut slot = None;
+    for i in 0..MAX_SIGNERS {
+        if cfg[slot_off_ml(i)] == SLOT_EMPTY {
+            slot = Some(i);
+            break;
+        }
+    }
+    let i = slot.ok_or(ProgramError::Custom(E_SIGNER))?;
+    let at = slot_off_ml(i);
+    cfg[at..at + SLOT_LEN_ML].fill(0);
+    cfg[at] = SLOT_INVITED;
+    cfg[at + 8..at + 40].copy_from_slice(&hash);
+    cfg[OFF_MSIG_INVITES] = (invites as u8).saturating_add(1);
+    Ok(())
+}
+
+/// ML execute: `11 || id[32]` where `id` is `sha256(active pk)` or the invite hash.
+/// Bumps [`OFF_MSIG_EPOCH_ML`] so open proposals cannot reuse a recycled slot.
+pub(crate) fn remove_signer_ml(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
+    if action.len() != 1 + 32 || action[0] != ACTION_REMOVE_SIGNER {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let id: [u8; 32] = action[1..33].try_into().unwrap();
+    let msig_at = msig_mut_ml(accounts)?;
+    let mut cfg = accounts[msig_at].try_borrow_mut()?;
+    if cfg.get(OFF_MSIG_VERSION) != Some(&MSIG_VERSION_MLDSA) {
+        return Err(ProgramError::Custom(E_MULTISIG));
+    }
+    let mut found = None;
+    for i in 0..MAX_SIGNERS {
+        if ml_slot_id(&cfg, i) == Some(id) {
+            found = Some(i);
+            break;
+        }
+    }
+    let i = found.ok_or(ProgramError::Custom(E_SIGNER))?;
+    let at = slot_off_ml(i);
+    let was_active = cfg[at] == SLOT_ACTIVE;
+    let was_invited = cfg[at] == SLOT_INVITED;
+    if was_active {
+        let active = cfg[OFF_MSIG_ACTIVE];
+        let threshold = cfg[OFF_MSIG_THRESHOLD];
+        if active <= 1 || active - 1 < threshold {
+            return Err(ProgramError::Custom(E_THRESHOLD));
+        }
+        cfg[OFF_MSIG_ACTIVE] = active - 1;
+    } else if was_invited {
+        cfg[OFF_MSIG_INVITES] = cfg[OFF_MSIG_INVITES].saturating_sub(1);
+    } else {
+        return Err(ProgramError::Custom(E_SIGNER));
+    }
+    cfg[at..at + SLOT_LEN_ML].fill(0);
+    let epoch = read_u64(&cfg, OFF_MSIG_EPOCH_ML)
+        .checked_add(1)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
+    cfg[OFF_MSIG_EPOCH_ML..OFF_MSIG_EPOCH_ML + 8].copy_from_slice(&epoch.to_le_bytes());
+    Ok(())
 }

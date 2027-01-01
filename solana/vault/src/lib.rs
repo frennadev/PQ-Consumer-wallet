@@ -107,7 +107,7 @@ pub use multisig::{
 };
 pub use multisig_mldsa::{
     find_mprep_pda, MSIG_HEADER_MLDSA, MSIG_LEN_ML, MSIG_VERSION_MLDSA, MPREP_COMPACT_LEN, MPREP_LEN,
-    MPREP_PREPARED_OFF, SLOT_LEN_ML,
+    MPREP_PREPARED_OFF, OFF_MSIG_EPOCH_ML, OFF_MSIG_GENERATION_ML, SLOT_LEN_ML,
 };
 
 #[cfg(target_os = "solana")]
@@ -163,12 +163,20 @@ pub const STAGE_DOMAIN: &[u8] = b"aetherbase-vault-stage-v1";
 pub const MLDSA_ID_DOMAIN: &[u8] = b"aetherbase-vault-mldsa-id-v1";
 /// About two minutes. Solana slots are ~400 ms.
 pub const MAX_EXPIRY_SLOTS: u64 = 300;
-/// Mainnet-beta genesis `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`.
-/// A devnet build replaces this constant before it is compiled. A signature
-/// for any other genesis does not verify.
+/// Cluster genesis bound into spend and multisig messages. Default is
+/// mainnet-beta `5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d`. Build with
+/// `--features devnet` for `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`.
+/// A signature for any other genesis does not verify.
+#[cfg(not(feature = "devnet"))]
 pub const CLUSTER_ID: [u8; 32] = [
     69, 41, 105, 152, 166, 248, 226, 167, 132, 219, 93, 159, 149, 225, 143, 194, 63, 112, 68, 26,
     16, 57, 68, 104, 1, 8, 152, 121, 176, 140, 126, 240,
+];
+/// Devnet genesis `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`.
+#[cfg(feature = "devnet")]
+pub const CLUSTER_ID: [u8; 32] = [
+    206, 89, 219, 80, 128, 252, 44, 109, 59, 207, 124, 169, 7, 18, 211, 194, 229, 230, 194, 143,
+    39, 240, 223, 187, 153, 83, 189, 176, 137, 76, 3, 171,
 ];
 pub const START_ACTION: &[u8] = &[6];
 
@@ -549,9 +557,10 @@ fn init_mldsa(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -
     let _ = VerifyingKey::<false>::ref_from_bytes(&pk_bytes).map_err(|_| ProgramError::Custom(E_MLDSA))?;
 
     let id = mldsa_vault_id(&pk_bytes);
-    // Rent for the final prepared size so tag 8 never needs more lamports.
+    // Rent for the FULL prepared size (primary + backup) so recovery can arm
+    // without a later top-up. Compact create still allocates only ML_OFF_PREPARED.
     let min = Rent::get()?
-        .try_minimum_balance(VAULT_LEN_MLDSA)
+        .try_minimum_balance(VAULT_LEN_MLDSA_FULL)
         .map_err(|_| ProgramError::InvalidArgument)?;
     if lamports < min {
         return Err(ProgramError::Custom(E_RENT));
