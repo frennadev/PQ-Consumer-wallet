@@ -398,17 +398,28 @@ Rotate, recovery, and close are in Settings, under Solana vault. Stage the new k
 4. After the window, stop creating vaults. Sponsor closes until the remaining vaults are gone.
 5. The upgrade authority then closes the program to the chosen recipient, as above. Do not close the program while vaults still hold funds.
 
-## Devnet pure ML-DSA e2e
+## Devnet pure ML-DSA deploy and e2e
 
-`scripts/devnet-e2e-pure-mldsa.ts` runs create+prepare, a SOL move, an SPL token move, recovery start/finish with shrink, and a shared 2-of-3 where a member proposes and the owner approves. It prints every signature as JSON.
+Deploy a Devnet program (about **1.2 SOL** for program-data rent and fees):
 
 ```bash
 DEVNET_RPC_URL=https://api.devnet.solana.com \
 PAYER_KEYPAIR=$HOME/.config/solana/id.json \
+./scripts/devnet-deploy-pure-mldsa.sh
+```
+
+That builds with `--features devnet` so `CLUSTER_ID` matches Devnet genesis, deploys, and prints the program id. It does not request an airdrop.
+
+Then run the e2e (vault / config / member rents and fees only — about **0.5–0.7 SOL** when `PROGRAM_ID` is set):
+
+```bash
+DEVNET_RPC_URL=https://api.devnet.solana.com \
+PAYER_KEYPAIR=$HOME/.config/solana/id.json \
+PROGRAM_ID=<from deploy> \
 npx tsx scripts/devnet-e2e-pure-mldsa.ts
 ```
 
-Set `PROGRAM_ID` to skip deploy. If it is unset, the script builds with `cargo-build-sbf --manifest-path solana/vault/Cargo.toml --features devnet` and deploys a fresh program. It does not request an airdrop. It exits if the payer is underfunded.
+The e2e runs create+prepare, a SOL move, an SPL token move, recovery start/finish with shrink, and a shared 2-of-3 where a member proposes and the owner approves. It prints every signature as JSON. If `PROGRAM_ID` is unset it also deploys (budget the extra ~1.2 SOL).
 
 ## What this repository does not do
 

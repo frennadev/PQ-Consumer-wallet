@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { COPY } from "../copy";
-import { seedFromMnemonic, vaultKeysFromSeed } from "../crypto/keys";
+import { seedFromMnemonic, vaultKeysFromSeed, wipeKeys } from "../crypto/keys";
 import { ensureVaultReady, moveText, reviewProtectMove, stepProtectMove, type ProtectReview } from "../chain/protect";
 import { vaultOverview } from "../chain/overview";
 import { resolveVaultScheme } from "../chain/scheme";
@@ -41,15 +41,24 @@ export function Protect({ onClose, onCreate }: { onClose: () => void; onCreate: 
     try {
       const words = await session.mnemonicFor(vault.id).catch(() => null);
       if (!words) throw new Error("Unlock the vault wallet to receive these funds.");
-      const overview = await vaultOverview(vault.address);
-      const info = await rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [
-        vault.address,
-        { encoding: "base64" },
+      const seed = seedFromMnemonic(words);
+      // Older records may still store the Falcon PDA. When scheme is missing, check
+      // both the Falcon vault and the pure ML-DSA vault on chain before choosing.
+      const falconKeys = vaultKeysFromSeed(seed, vault.identityIndex, vault.signingIndex, "falcon");
+      const mldsaKeys = vaultKeysFromSeed(seed, vault.identityIndex, vault.signingIndex, "mldsa");
+      const [falconInfo, mldsaInfo] = await Promise.all([
+        rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [falconKeys.address, { encoding: "base64" }]),
+        rpc<{ value: { data?: [string, string] } | null }>("getAccountInfo", [mldsaKeys.address, { encoding: "base64" }]),
       ]);
-      const accountData = info.value?.data?.[0] ? base64ToBytes(info.value.data[0]) : null;
-      if (overview.error && !accountData) throw new Error("Could not read the vault from the network. Try again.");
-      const scheme = resolveVaultScheme(vault.scheme, accountData);
-      const keys = vaultKeysFromSeed(seedFromMnemonic(words), vault.identityIndex, vault.signingIndex, scheme);
+      const falconData = falconInfo.value?.data?.[0] ? base64ToBytes(falconInfo.value.data[0]) : null;
+      const mldsaData = mldsaInfo.value?.data?.[0] ? base64ToBytes(mldsaInfo.value.data[0]) : null;
+      if (!falconData && !mldsaData) {
+        const overview = await vaultOverview(vault.address);
+        if (overview.error) throw new Error("Could not read the vault from the network. Try again.");
+      }
+      const scheme = resolveVaultScheme(vault.scheme, falconData, mldsaData);
+      const keys = scheme === "mldsa" ? mldsaKeys : falconKeys;
+      wipeKeys(scheme === "mldsa" ? falconKeys : mldsaKeys);
       try {
         if (scheme === "mldsa") {
           await ensureVaultReady(keys, true);
@@ -60,7 +69,7 @@ export function Protect({ onClose, onCreate }: { onClose: () => void; onCreate: 
         }
         const secret = session.importedSecret();
         if (!secret) throw new Error("Unlock the wallet first.");
-        const dest = scheme === "mldsa" ? keys.address : vault.address;
+        const dest = keys.address;
         let finished = false;
         for (let i = 0; i < 12 && !finished; i++) finished = (await stepProtectMove(secret, from.address, dest)).done;
         if (!finished) throw new Error("Some coins are still here. Slide again to move the rest.");

@@ -31,7 +31,7 @@ Fee payer / relayer Ed25519 remains a Solana transaction signature. It is not va
 | `packages/extension/.../solana-decode.ts` | Strict review decode | Pure sizes; ML invite is 33 bytes |
 | `packages/extension/.../shared-vault.ts` | Shared vault txs | Owner approve/cancel: `[vault, msig, proposal]` (cancel adds rent payer). Non-owner adds `mprep` |
 | `packages/mobile/.../vault.ts` + `keys.ts` | Seeker create/sign; PDA from ML-DSA id | Wired; scheme persisted on wallet record |
-| `packages/mobile/.../Protect.tsx` + `chain/scheme.ts` | Resolve scheme from the wallet record or the chain account (scheme byte, then size) before rematerializing keys | Missing record never assumes ML-DSA |
+| `packages/mobile/.../Protect.tsx` + `chain/scheme.ts` | Resolve scheme from the wallet record, else check both Falcon and pure ML-DSA vault PDAs on chain (scheme byte, then size) | Missing record never assumes ML-DSA |
 | `packages/mobile/.../vault-admin.ts` | Recovery/rotate for both schemes | Wired |
 | `packages/relayer/.../policy.ts` | Refuses Falcon create; user pays FULL ML-DSA rent; ML shared headers (2438); owner approve/cancel without `mprep` | Pure create accepted on Devnet |
 | Shared-vault UI | Falcon and pure ML-DSA member codes (v2), invites, later invite/remove | Devnet |
@@ -49,7 +49,7 @@ Clients fund **FULL** rent at create (`VAULT_LEN_MLDSA_FULL` = 45,260 bytes, abo
 | Cluster | Program |
 |---|---|
 | Mainnet (**do not upgrade in this work**) | `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK` |
-| Devnet | Build with `--features devnet` so `CLUSTER_ID` matches Devnet genesis, then deploy. `scripts/devnet-e2e-pure-mldsa.ts` does this when `PROGRAM_ID` is unset. |
+| Devnet | Build with `--features devnet` so `CLUSTER_ID` matches Devnet genesis, then deploy via `scripts/devnet-deploy-pure-mldsa.sh` (~1.2 SOL). Pass that id to `scripts/devnet-e2e-pure-mldsa.ts`. |
 
 ## LEGACY that must keep working
 

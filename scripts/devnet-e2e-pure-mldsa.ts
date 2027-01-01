@@ -7,12 +7,13 @@
  *   PAYER_KEYPAIR=$HOME/.config/solana/id.json \
  *   npx tsx scripts/devnet-e2e-pure-mldsa.ts
  *
- * Optional: PROGRAM_ID=<already deployed program>. If PROGRAM_ID is unset, this
- * builds the vault with `--features devnet` so CLUSTER_ID matches Devnet genesis,
- * then deploys a fresh program paid by PAYER_KEYPAIR.
+ * Prefer PROGRAM_ID=<already deployed Devnet program>. Deploy that program with
+ * `scripts/devnet-deploy-pure-mldsa.sh` (~1.2 SOL). When PROGRAM_ID is set, this
+ * script only needs vault / shared-config / member rents plus fees (~0.5–0.7 SOL).
+ * If PROGRAM_ID is unset, it builds with `--features devnet` and deploys, so the
+ * payer must also cover program rent (~1.2 SOL more).
  *
- * Does not request an airdrop. Exits if the payer cannot cover vault rent, member
- * key rent, token accounts, fees, and (when deploying) program rent.
+ * Does not request an airdrop. Exits if the payer is underfunded.
  *
  * Flow: create+prepare, SOL move, SPL token move, recovery start/finish+shrink,
  * shared 2-of-3 where a member proposes and the owner approves.
@@ -28,7 +29,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mldsaFromSeed, mldsaSign } from "../packages/extension/src/shared/mldsa.ts";
 import {
-  FINISH_RECOVERY, MLDSA_SIG_LEN, MPREP_LEN, MPREP_RENT, MSIG_RENT_ML, START_RECOVERY,
+  FINISH_RECOVERY, MLDSA_SIG_LEN, MPREP_LEN, MPREP_RENT, MSIG_RENT_ML, PROP_RENT, START_RECOVERY,
   TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
   VAULT_LEN_MLDSA, VAULT_LEN_MLDSA_FULL, VAULT_RENT_MLDSA_FULL,
   associatedTokenAddress, b58decode, b58encode, enableMultisigBodyMldsa, executeProposalData, expiryFor,
@@ -170,11 +171,18 @@ async function main() {
   const feeSeed = payer.secretKey.slice(0, 32);
 
   const deploy = !process.env.PROGRAM_ID;
-  const rentNeed = BigInt(VAULT_RENT_MLDSA_FULL)
+  // Vault FULL rent + MultisigConfig + two prepared member keys + one proposal
+  // account + ATA / fee headroom. Deploy rent is separate (~1.2 SOL); use
+  // scripts/devnet-deploy-pure-mldsa.sh when PROGRAM_ID is unset.
+  const opsNeed = BigInt(VAULT_RENT_MLDSA_FULL)
     + BigInt(MSIG_RENT_ML)
     + 2n * BigInt(MPREP_RENT)
-    + 80_000_000n
-    + (deploy ? 8_000_000_000n : 0n);
+    + BigInt(PROP_RENT)
+    + 25_000_000n;
+  const deployNeed = 1_200_000_000n;
+  const rentNeed = opsNeed + (deploy ? deployNeed : 0n);
+  report.opsNeedLamports = opsNeed.toString();
+  if (deploy) report.deployNeedLamports = deployNeed.toString();
   await fundCheck(payer.publicKey, rentNeed);
 
   const PROGRAM_ID = process.env.PROGRAM_ID || await deployFresh(PAYER_PATH!);

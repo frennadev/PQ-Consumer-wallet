@@ -164,7 +164,7 @@ export const COPY = {
   connectedSites: "Connected sites",
   noSites: "Sites you connect to appear here",
   connectSite: "Connect",
-  connectVault: "It will see your vault address and can ask you to approve things. It can never move money without you.",
+  connectVault: "It will see your address and can ask you to approve things. It can never move money without both of your keys.",
   connectImported: "It will see your address and can ask you to approve things. It can never move money without you.",
   signMessage: "This site wants a signature on a message. It is not a transaction and it cannot move funds.",
   addressBook: "Address book",

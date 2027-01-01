@@ -94,8 +94,10 @@ fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = dir.join("../..");
     let script = dir.join("scripts/sign-falcon.mts");
-    let bundle = std::env::temp_dir().join("aether-sign-falcon.mjs");
-    let req_path = std::env::temp_dir().join("aether-sign-req.txt");
+    // Unique paths: parallel cargo test workers must not share one /tmp bundle.
+    let tag = format!("{}-{}", std::process::id(), unique_temp_tag());
+    let bundle = std::env::temp_dir().join(format!("aether-sign-falcon-{tag}.mjs"));
+    let req_path = std::env::temp_dir().join(format!("aether-sign-req-{tag}.txt"));
     std::fs::write(&req_path, &req).unwrap();
     let status = Command::new(root.join("node_modules/.bin/esbuild"))
         .arg(&script)
@@ -105,6 +107,8 @@ fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
         .expect("esbuild");
     assert!(status.success(), "esbuild failed");
     let output = Command::new("node").arg(&bundle).arg(&req_path).output().expect("node");
+    let _ = std::fs::remove_file(&bundle);
+    let _ = std::fs::remove_file(&req_path);
     assert!(output.status.success(), "falcon signer failed: {}", String::from_utf8_lossy(&output.stderr));
     let mut falcon = Falcon { pubs: HashMap::new(), sigs: HashMap::new() };
     for line in String::from_utf8(output.stdout).unwrap().lines() {
@@ -120,6 +124,16 @@ fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
         }
     }
     falcon
+}
+
+fn unique_temp_tag() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    NEXT.fetch_add(1, Ordering::Relaxed).wrapping_mul(1_000_003).wrapping_add(nanos)
 }
 
 fn sig_of(falcon: &Falcon, id: &str) -> [u8; 666] {
@@ -955,7 +969,9 @@ fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = dir.join("../..");
     let script = dir.join("scripts/sign-mldsa.mts");
-    let bundle = std::env::temp_dir().join("aether-sign-mldsa.mjs");
+    // Unique path so parallel `cargo test` workers do not clobber one shared bundle.
+    let tag = format!("{}-{}", std::process::id(), unique_temp_tag());
+    let bundle = std::env::temp_dir().join(format!("aether-sign-mldsa-{tag}.mjs"));
     let status = Command::new(root.join("node_modules/.bin/esbuild"))
         .arg(&script)
         .args(["--bundle", "--platform=node", "--format=esm"])
@@ -969,6 +985,7 @@ fn mldsa_sign(seed: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
         .arg(hex(message))
         .output()
         .expect("node");
+    let _ = std::fs::remove_file(&bundle);
     assert!(output.status.success(), "mldsa signer failed: {}", String::from_utf8_lossy(&output.stderr));
     let text = String::from_utf8(output.stdout).unwrap();
     let mut pk = Vec::new();

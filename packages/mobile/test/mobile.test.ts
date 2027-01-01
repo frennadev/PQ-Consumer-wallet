@@ -137,7 +137,7 @@ describe("copy", () => {
   it("keeps welcome and unlock copy aligned with the extension", () => {
     expect(COPY.welcomeTitle).toBe("Safe from tomorrow.");
     expect(COPY.unlockPrompt).toMatch(/put it back together/);
-    expect(COPY.connectVault).toMatch(/never move money without you/);
+    expect(COPY.connectVault).toMatch(/never move money without both of your keys/);
     expect(COPY.vaultMissing).toBe("Vault");
     expect(COPY.vaultReady).toBe("Vault ready");
   });
@@ -336,10 +336,10 @@ describe("wallet crypto", () => {
     }
     const protect = readFileSync(join(__dirname, "../src/screens/Protect.tsx"), "utf8");
     expect(protect).toContain("resolveVaultScheme");
-    expect(protect).toContain("vaultOverview");
+    expect(protect).toContain("falconKeys");
+    expect(protect).toContain("mldsaKeys");
     expect(protect).toContain("updateVaultRecord");
-    expect(protect).toContain("keys.address");
-    expect(protect).toMatch(/dest = scheme === "mldsa" \? keys\.address : vault\.address/);
+    expect(protect).toContain("const dest = keys.address");
   });
 });
 
