@@ -46,8 +46,9 @@ export function mldsaInitAllowed(cluster: string | undefined): boolean {
  * shared vault uses 9–14. Headers store rent_payer so execute/cancel/expiry
  * can return the fee payer's rent.
  */
-export const MSIG_LEN = 88 + 5 * (32 + 1 + 7 + 1024);
-export const PROP_LEN = 98 + 1200;
+/** Both end with generation u64 and epoch u64. */
+export const MSIG_LEN = 88 + 5 * (32 + 1 + 7 + 1024) + 16;
+export const PROP_LEN = 98 + 1200 + 16;
 export const MSIG_RENT = (128 + MSIG_LEN) * 6960;
 export const PROP_RENT = (128 + PROP_LEN) * 6960;
 export const MAX_MSIG_CREATE_LAMPORTS = MSIG_RENT + PROP_RENT + INIT_LAMPORT_CUSHION;

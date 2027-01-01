@@ -3,14 +3,14 @@
 // nothing may assume the wallet's own vault. Keys stay with the caller, which passes `sign`.
 import { SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./solana-net.js";
 import {
-  ACTION_REMOVE_SIGNER, ACTION_SET_INVITE, ACTION_SET_THRESHOLD, ACTION_ADD_SIGNER, CANCEL_RECOVERY, MAX_EXPIRY_SLOTS, MAX_MSIG_MEMBERS, MODE_MULTISIG,
+  ACTION_REMOVE_SIGNER, ACTION_SET_BACKUP, ACTION_SET_INVITE, ACTION_SET_THRESHOLD, ACTION_ADD_SIGNER, CANCEL_RECOVERY, MAX_EXPIRY_SLOTS, MAX_MSIG_MEMBERS, MODE_MULTISIG,
   PROP_ACTIVE, SLOT_ACTIVE, SLOT_INVITED,
   TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
-  associatedTokenAddress, b58decode, b58encode, bytesToHex, cancelProposalData, describeAction, enableMultisigBody, encodeSharedInvite, executeProposalData,
-  expiryFor, findMsigPda, findProposalPda, findPursePda, hexTo32, msigMessage, multisigInstruction, parseMemberCode, pendingHash, proposalActionHash,
-  readMode, readMsigMembers, readMsigNextProposal, readMsigThreshold, readNonce, readProposal, readRecoveryReady, removeSignerAction, schemeOfVault,
+  approvalsNeeded, associatedTokenAddress, b58decode, b58encode, bytesToHex, cancelProposalData, describeAction, enableMultisigBody, encodeSharedInvite, executeProposalData,
+  expiryFor, findMsigPda, findProposalPda, findPursePda, hexTo32, msigMessage, multisigInstruction, parseMemberCode, pendingHash, proposalActionHash, proposalIsCurrent,
+  readMode, readMsigMembers, readMsigState, readNonce, readProposal, readRecoveryReady, removeSignerAction, schemeOfVault,
   setInviteAction, setThresholdAction, solTransferAction, splTransferAction,
-  type MemberCode, type MsigMemberView, type PreviewLine, type ProposalView,
+  type MemberCode, type MsigMemberView, type MsigState, type PreviewLine, type ProposalView,
 } from "./solana-vault.js";
 import { accountKind, formatToken, parseDecimal } from "./solana-ux.js";
 import { V1_COMPUTE_UNITS, V1_LOADED_DATA, compileV1 } from "./solana-v1.js";
@@ -59,6 +59,8 @@ export interface SharedProposalView {
   approvedBy: string[];
   youApproved: boolean;
   expired: boolean;
+  /** A member was removed after it was opened, so it can never run. Anyone may clear it. */
+  stale: boolean;
   slotsLeft: number;
   /** Enough members approved and it can still run. */
   ready: boolean;
@@ -84,6 +86,8 @@ export interface SharedVaultView {
   tokens: SharedToken[];
 }
 
+const TIME_UP = "Time is up for this proposal. Start it again.";
+const STALE = "A member was removed after this was proposed, so it cannot run. Propose it again.";
 const SLOT_SECONDS = 0.4;
 /**
  * A proposal dies with the deadline its author signed, so this asks for most of the
@@ -125,12 +129,6 @@ async function readAccounts(rpc: SharedRpc, keys: Uint8Array[]): Promise<(Accoun
   return out;
 }
 
-/**
- * TODO: the vault program is about to bind proposals to the config's generation. When that
- * lands, pass the generation here and to proposalActionHash, and sign that hash when creating.
- */
-const proposalAddress = (vault: Uint8Array, id: bigint) => findProposalPda(vault, id).address;
-
 const readSlot = async (rpc: SharedRpc) => BigInt(await rpc<number>("getSlot", [{ commitment: "confirmed" }]));
 
 function vaultKey(address: string): Uint8Array {
@@ -140,7 +138,7 @@ function vaultKey(address: string): Uint8Array {
   return key;
 }
 
-interface SharedAccounts { vault: Uint8Array; vaultAccount: Account; msig: Uint8Array; config: Uint8Array; members: MsigMemberView[]; threshold: number }
+interface SharedAccounts { vault: Uint8Array; vaultAccount: Account; msig: Uint8Array; members: MsigMemberView[]; config: MsigState }
 
 async function readShared(rpc: SharedRpc, address: string): Promise<SharedAccounts> {
   const vault = vaultKey(address);
@@ -148,7 +146,7 @@ async function readShared(rpc: SharedRpc, address: string): Promise<SharedAccoun
   const [vaultAccount, config] = await readAccounts(rpc, [vault, msig]);
   if (!vaultAccount || vaultAccount.owner !== SOLANA_PROGRAM_ID) throw new Error("There is no vault at that address on this network.");
   if (readMode(vaultAccount.data) !== MODE_MULTISIG || !config || config.owner !== SOLANA_PROGRAM_ID) throw new Error("That vault is not shared yet.");
-  return { vault, vaultAccount, msig, config: config.data, members: readMsigMembers(config.data), threshold: readMsigThreshold(config.data) };
+  return { vault, vaultAccount, msig, members: readMsigMembers(config.data), config: readMsigState(config.data) };
 }
 
 /** Where these keys sit in the member list. The chain decides; a stored number can be out of date. */
@@ -235,7 +233,8 @@ export async function readSharedVault(rpc: SharedRpc, address: string, me: Uint8
   if (readMode(vaultAccount.data) !== MODE_MULTISIG || !config || config.owner !== SOLANA_PROGRAM_ID) return view;
 
   view.shared = true;
-  view.threshold = readMsigThreshold(config.data);
+  const current = readMsigState(config.data);
+  view.threshold = current.threshold;
   const members = readMsigMembers(config.data);
   view.members = members.map((member) => ({
     index: member.index,
@@ -256,9 +255,9 @@ export async function readSharedVault(rpc: SharedRpc, address: string, me: Uint8
   view.tokens = tokens.filter((token) => token.amount !== "0");
 
   // A finished proposal's account is closed, so only the open ones are still there.
-  const next = readMsigNextProposal(config.data);
+  const next = current.nextProposal;
   const ids = Array.from({ length: Number(next > 100n ? 100n : next) }, (_, i) => next - 1n - BigInt(i));
-  const accounts = ids.length ? await readAccounts(rpc, ids.map((id) => proposalAddress(vault, id))) : [];
+  const accounts = ids.length ? await readAccounts(rpc, ids.map((id) => findProposalPda(vault, current.generation, id).address)) : [];
   const open = accounts.flatMap((account) => {
     if (!account || account.owner !== SOLANA_PROGRAM_ID) return [];
     const prop = readProposal(account.data);
@@ -268,17 +267,20 @@ export async function readSharedVault(rpc: SharedRpc, address: string, me: Uint8
   view.proposals = open.map((prop, i) => {
     const approved = activeApprovals(prop, members);
     const expired = slot > prop.expiry;
+    const stale = !proposalIsCurrent(prop, current);
+    const needed = approvalsNeeded(prop, current);
     return {
       id: prop.id.toString(),
       title: lines[i]!.find((line) => line.label === "Action")?.value ?? "Vault instruction",
       lines: lines[i]!.filter((line) => line.label !== "Action"),
-      threshold: prop.threshold,
+      threshold: needed,
       approvals: approved.length,
       approvedBy: approved.map((member) => memberName({ index: member.index, you: sameBytes(member.ed, me) })),
       youApproved: approved.some((member) => sameBytes(member.ed, me)),
       expired,
+      stale,
       slotsLeft: expired ? 0 : Number(prop.expiry - slot),
-      ready: !expired && approved.length >= prop.threshold,
+      ready: !expired && !stale && approved.length >= needed,
     };
   });
   return view;
@@ -315,17 +317,18 @@ function compileShared(feePayer: Uint8Array, blockhash: string, accounts: Uint8A
 const freshBlockhash = async (rpc: SharedRpc) => (await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash;
 
 /**
- * Signs one member instruction. `hashed` is for approve and cancel: the signature covers the
- * action's hash, but the instruction itself must end after its header.
+ * Signs one member instruction. Opening, approving and cancelling a proposal sign `signedHash`
+ * in place of the body's own hash. That hash is never part of the instruction.
  */
 async function signedData(rpc: SharedRpc, sign: SharedSign, args: {
-  vault: Uint8Array; tag: number; signerIndex: number; id: bigint; body: Uint8Array; hashed?: boolean; slots?: bigint;
+  vault: Uint8Array; tag: number; signerIndex: number; id: bigint; body?: Uint8Array; signedHash?: Uint8Array; slots?: bigint;
 }): Promise<Uint8Array> {
   const [genesis, slot] = await Promise.all([rpc<string>("getGenesisHash", []), readSlot(rpc)]);
+  const body = args.body ?? new Uint8Array();
   const expiry = args.slots && args.slots <= MAX_EXPIRY_SLOTS ? slot + args.slots : expiryFor(slot);
-  const message = msigMessage(b58decode(SOLANA_PROGRAM_ID), b58decode(genesis), args.vault, args.tag, args.signerIndex, args.id, expiry, args.body, !!args.hashed);
+  const message = msigMessage(b58decode(SOLANA_PROGRAM_ID), b58decode(genesis), args.vault, args.tag, args.signerIndex, args.id, expiry, args.signedHash ?? body, !!args.signedHash);
   const signed = await sign(message);
-  return multisigInstruction(args.tag, args.signerIndex, args.id, expiry, signed.edSig, signed.falcon, args.hashed ? new Uint8Array() : args.body);
+  return multisigInstruction(args.tag, args.signerIndex, args.id, expiry, signed.edSig, signed.falcon, body);
 }
 
 /** Accounts for running a proposal, in the order the program reads them. */
@@ -341,6 +344,7 @@ export function executeAccounts(action: Uint8Array, args: { vault: Uint8Array; m
     case ACTION_ADD_SIGNER:
     case ACTION_REMOVE_SIGNER:
     case ACTION_SET_INVITE:
+    case ACTION_SET_BACKUP:
       return [args.vault, ...tail];
     default:
       throw new Error("This app cannot run that kind of proposal.");
@@ -397,7 +401,7 @@ async function createAction(rpc: SharedRpc, step: SharedStep, state: SharedAccou
   }
   if (step.kind === "setThreshold") {
     if (!Number.isInteger(step.threshold) || step.threshold < 1 || step.threshold > active) throw new Error(`Pick a number from 1 to ${active}. Only members who joined count.`);
-    if (step.threshold === state.threshold) throw new Error("That is already the number of approvals needed.");
+    if (step.threshold === state.config.threshold) throw new Error("That is already the number of approvals needed.");
     return described(setThresholdAction(step.threshold));
   }
   if (step.kind === "inviteMember") {
@@ -411,7 +415,7 @@ async function createAction(rpc: SharedRpc, step: SharedStep, state: SharedAccou
     const target = state.members.find((member) => sameBytes(member.ed, ed));
     if (!target) throw new Error("That person is not in this vault.");
     if (target.state !== SLOT_ACTIVE) throw new Error("An open invite cannot be withdrawn. It can be removed after the person joins.");
-    if (active - 1 < state.threshold) throw new Error("Lower the number of approvals needed first. Otherwise nobody could move money.");
+    if (active - 1 < state.config.threshold) throw new Error("Lower the number of approvals needed first. Otherwise nobody could move money.");
     return described(removeSignerAction(ed));
   }
   if (step.kind === "cancelRecovery") {
@@ -444,7 +448,7 @@ export async function prepareSharedStep(rpc: SharedRpc, me: SharedMe, step: Shar
       lines: [
         { label: "Action", value: "Join a shared vault" },
         { label: "You will be", value: `Member ${slot.index}` },
-        { label: "Approvals needed", value: `${state.threshold} of ${members.length} members` },
+        { label: "Approvals needed", value: `${state.config.threshold} of ${members.length} members` },
       ],
       build: async (sign) => finish([vault, msig], await signedData(rpc, sign, { vault, tag: TAG_ACCEPT_INVITE, signerIndex: slot.index, id: 0n, body: me.falcon })),
     };
@@ -453,11 +457,13 @@ export async function prepareSharedStep(rpc: SharedRpc, me: SharedMe, step: Shar
   if (step.kind === "approve" || step.kind === "cancel" || step.kind === "execute") {
     if (!/^\d{1,19}$/.test(step.proposalId)) throw new Error("That proposal is not open any more.");
     const id = BigInt(step.proposalId);
-    const proposal = proposalAddress(vault, id);
+    const proposal = findProposalPda(vault, state.config.generation, id).address;
     const [[account], slot] = await Promise.all([readAccounts(rpc, [proposal]), readSlot(rpc)]);
     const prop = account?.owner === SOLANA_PROGRAM_ID ? readProposal(account.data) : null;
     if (!prop || prop.status !== PROP_ACTIVE) throw new Error("That proposal is not open any more.");
     const expired = slot > prop.expiry;
+    const stale = !proposalIsCurrent(prop, state.config);
+    const needed = approvalsNeeded(prop, state.config);
     const approved = activeApprovals(prop, members);
     const rentPayer = prop.rentPayer.slice();
     if (step.kind !== "approve" && !sameBytes(rentPayer, feePayer)) throw new Error("This proposal was paid for by another relayer. Use that relayer to finish it.");
@@ -465,32 +471,35 @@ export async function prepareSharedStep(rpc: SharedRpc, me: SharedMe, step: Shar
     const what = (await proposalLines(rpc, [prop.action], tokens))[0]!;
     const title = what.find((line) => line.label === "Action")?.value ?? "Vault instruction";
     const rest = what.filter((line) => line.label !== "Action");
-    const hash = proposalActionHash(prop.action);
+    const signedHash = proposalActionHash(prop.generation, prop.action);
 
     if (step.kind === "approve") {
       const signerIndex = signerIndexOf(members, me.ed);
-      if (expired) throw new Error("Time is up for this proposal. Start it again.");
+      if (expired) throw new Error(TIME_UP);
+      if (stale) throw new Error(STALE);
       if (approved.some((member) => member.index === signerIndex)) throw new Error("You already approved this.");
       return {
         vault: address, signed: true,
-        lines: [{ label: "Action", value: `Approve: ${title}` }, ...rest, { label: "Approvals after this", value: `${approved.length + 1} of ${prop.threshold}` }],
-        build: async (sign) => finish([vault, msig, proposal], await signedData(rpc, sign, { vault, tag: TAG_APPROVE_PROPOSAL, signerIndex, id, body: hash, hashed: true })),
+        lines: [{ label: "Action", value: `Approve: ${title}` }, ...rest, { label: "Approvals after this", value: `${approved.length + 1} of ${needed}` }],
+        build: async (sign) => finish([vault, msig, proposal], await signedData(rpc, sign, { vault, tag: TAG_APPROVE_PROPOSAL, signerIndex, id, signedHash })),
       };
     }
     if (step.kind === "cancel") {
-      const signerIndex = expired ? 0 : signerIndexOf(members, me.ed);
-      // Anyone may clear a proposal whose time is up, and the program then refuses a signature.
-      const over = async () => (await readSlot(rpc)) > prop.expiry;
+      // Anyone may clear a proposal that can no longer run. Once time is up the program refuses a signature.
+      const open = !expired && !stale;
+      const signerIndex = open ? signerIndexOf(members, me.ed) : 0;
+      const over = async () => stale || (await readSlot(rpc)) > prop.expiry;
       return {
-        vault: address, signed: !expired,
-        lines: [{ label: "Action", value: `${expired ? "Clear" : "Cancel"}: ${title}` }, { label: "Proposal", value: `#${id}` }],
+        vault: address, signed: open,
+        lines: [{ label: "Action", value: `${open ? "Cancel" : "Clear"}: ${title}` }, { label: "Proposal", value: `#${id}` }],
         build: async (sign) => finish([vault, msig, proposal, rentPayer], await over()
           ? cancelProposalData(id)
-          : await signedData(rpc, sign, { vault, tag: TAG_CANCEL_PROPOSAL, signerIndex, id, body: hash, hashed: true })),
+          : await signedData(rpc, sign, { vault, tag: TAG_CANCEL_PROPOSAL, signerIndex, id, signedHash })),
       };
     }
-    if (expired) throw new Error("Time is up for this proposal. Start it again.");
-    if (approved.length < prop.threshold) throw new Error(`This still needs ${prop.threshold - approved.length} more approval${prop.threshold - approved.length === 1 ? "" : "s"}.`);
+    if (expired) throw new Error(TIME_UP);
+    if (stale) throw new Error(STALE);
+    if (approved.length < needed) throw new Error(`This still needs ${needed - approved.length} more approval${needed - approved.length === 1 ? "" : "s"}.`);
     let purse: Uint8Array | undefined;
     if (prop.action[0] === 0) {
       const pools = await readPools(rpc, vault, state.vaultAccount);
@@ -510,14 +519,14 @@ export async function prepareSharedStep(rpc: SharedRpc, me: SharedMe, step: Shar
     lines: [
       { label: "Action", value: `Propose: ${title}` },
       ...lines.filter((line) => line.label !== "Action"),
-      { label: "Approvals", value: `1 of ${state.threshold} with yours` },
+      { label: "Approvals", value: `1 of ${state.config.threshold} with yours` },
       { label: "Time to approve", value: `About ${Math.round(Number(PROPOSAL_SLOTS) * SLOT_SECONDS)} seconds` },
     ],
     build: async (sign) => {
       // Another member may have opened a proposal since the review, so the number is read again.
-      const id = readMsigNextProposal((await readShared(rpc, address)).config);
-      const data = await signedData(rpc, sign, { vault, tag: TAG_CREATE_PROPOSAL, signerIndex, id, body: action, slots: PROPOSAL_SLOTS });
-      return finish([vault, msig, proposalAddress(vault, id), feePayer, b58decode(SYSTEM_PROGRAM)], data);
+      const { nextProposal: id, generation } = (await readShared(rpc, address)).config;
+      const data = await signedData(rpc, sign, { vault, tag: TAG_CREATE_PROPOSAL, signerIndex, id, body: action, signedHash: proposalActionHash(generation, action), slots: PROPOSAL_SLOTS });
+      return finish([vault, msig, findProposalPda(vault, generation, id).address, feePayer, b58decode(SYSTEM_PROGRAM)], data);
     },
   };
 }
@@ -532,6 +541,7 @@ export async function prepareEnableShared(rpc: SharedRpc, me: SharedMe, address:
     if (!account || account.owner !== SOLANA_PROGRAM_ID) throw new Error("Create your vault first. Then you can share it.");
     if (schemeOfVault(account.data) !== "falcon") throw new Error("Extra-strong vaults cannot be shared yet.");
     if (readMode(account.data) === MODE_MULTISIG) throw new Error("This vault is already shared.");
+    if (readRecoveryReady(account.data) !== 0n) throw new Error("A recovery is in progress. Cancel it or finish it before you share this vault.");
     return account.data;
   };
   await read();

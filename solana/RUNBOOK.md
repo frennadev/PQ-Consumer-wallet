@@ -218,7 +218,7 @@ This build's sends, swaps, and dApp requests all use v2. They do not succeed on 
 Existing single-signer vaults stay on the 3300-byte layout. Byte 11 was unused and
 is zero on every mainnet vault; after upgrade it is the authority mode
 (`0` single, `1` shared). Shared vaults add a MultisigConfig PDA (`msig` || vault)
-and Proposal PDAs (`proposal` || vault || id). Enabling shared control is opt-in.
+and Proposal PDAs (`proposal` || vault || generation || id). Enabling shared control is opt-in.
 Direct spend and close are refused while mode is shared.
 
 Instruction tags **7–8 are reserved for ML-DSA** create/expand. Shared-vault tags
@@ -231,7 +231,26 @@ funded it. Relayer proposal caps are per vault, per signer, per IP, and global.
 (tag 2). During the delay, members cancel with a threshold proposal whose action
 is cancel-recovery (action byte 5). Finish recovery (tag 3) runs only after the
 delay with no successful cancel; it then closes MultisigConfig and returns the
-vault to a single signer. Wallets warn members while recovery is pending.
+vault to a single signer. Wallets warn members while recovery is pending. Enabling
+shared control is refused while recovery is pending.
+
+**Stale proposals:** the generation is the slot at which shared control was
+enabled, and the epoch counts member removals. Both are stored on MultisigConfig
+(offsets 5408 and 5416) and copied onto each proposal (1298 and 1306). A removal or
+a finished recovery makes every open proposal stale. A stale proposal cannot be
+approved or executed. Anyone can close it with the 9-byte form of tag 14, and the
+rent goes to its stored `rent_payer`, including after the vault left shared mode or
+was closed. Members must propose again after a removal.
+Open, approve and cancel sign `sha256(generation u64 || action)`, so a signature made
+before a recovery does not work after shared control is enabled again.
+
+**Threshold:** execute needs the larger of the proposal's threshold and the vault's
+current one.
+
+**Backup key on a shared vault:** stage the key with tag 5 (signed by the vault's
+Ed25519 key), then pass a proposal with action 13 (`13 || delay u64 || staged hash`).
+Rotate (action 3) is refused in proposals.
+
 ML-DSA-44 shared members are not in this upgrade.
 
 Do not deploy this ELF to mainnet from this branch without a separate, explicit

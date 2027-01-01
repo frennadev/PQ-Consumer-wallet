@@ -4,6 +4,7 @@ import {
   TAG_APPROVE_PROPOSAL,
   TAG_CANCEL_PROPOSAL,
   TAG_ENABLE_MULTISIG,
+  approvalsNeeded,
   approvedMemberLabels,
   b58decode,
   b58encode,
@@ -17,9 +18,10 @@ import {
   msigMessage,
   pendingHash,
   proposalActionHash,
+  proposalIsCurrent,
   readMode,
   readMsigMembers,
-  readMsigNextProposal,
+  readMsigState,
   readNonce,
   readProposal,
   readRecoveryReady,
@@ -68,7 +70,7 @@ async function accountBytes(address: Uint8Array): Promise<Uint8Array | null> {
 
 async function compileMsigInstruction(
   keys: VaultKeys,
-  args: { tag: number; signerIndex: number; id: bigint; body: Uint8Array; bodyIsHash?: boolean },
+  args: { tag: number; signerIndex: number; id: bigint; body: Uint8Array; signedHash?: Uint8Array },
 ): Promise<Uint8Array> {
   const [genesis, slot] = await Promise.all([
     rpc<string>("getGenesisHash", []),
@@ -77,7 +79,7 @@ async function compileMsigInstruction(
   const expiry = expiryFor(BigInt(slot));
   const program = b58decode(SOLANA_PROGRAM_ID);
   const clusterId = b58decode(genesis);
-  const message = msigMessage(program, clusterId, keys.vault, args.tag, args.signerIndex, args.id, expiry, args.body, !!args.bodyIsHash);
+  const message = msigMessage(program, clusterId, keys.vault, args.tag, args.signerIndex, args.id, expiry, args.signedHash ?? args.body, !!args.signedHash);
   const signed = signVaultMessage(keys, message);
   return multisigInstruction(args.tag, args.signerIndex, args.id, expiry, signed.edSig, signed.falcon, args.body);
 }
@@ -102,22 +104,23 @@ export async function listSharedProposals(keys: VaultKeys): Promise<SharedVaultS
   const msigRaw = await accountBytes(msig);
   if (!msigRaw) return { shared: true, proposals: [], ...recovery };
   const members = readMsigMembers(msigRaw);
-  const next = readMsigNextProposal(msigRaw);
+  const state = readMsigState(msigRaw);
   const proposals: SharedProposalView[] = [];
-  for (let id = 0n; id < next; id++) {
-    const addr = findProposalPda(vault, id).address;
+  for (let id = 0n; id < state.nextProposal; id++) {
+    const addr = findProposalPda(vault, state.generation, id).address;
     const propRaw = await accountBytes(addr);
     if (!propRaw) continue;
     const view = readProposal(propRaw);
-    if (view.status !== PROP_ACTIVE) continue;
+    if (view.status !== PROP_ACTIVE || !proposalIsCurrent(view, state)) continue;
+    const threshold = approvalsNeeded(view, state);
     const approvedBy = approvedMemberLabels(view.approvalMask, members);
     proposals.push({
       id: id.toString(),
-      threshold: view.threshold,
+      threshold,
       approvedBy,
       lines: [
         { label: "Proposal", value: `#${id}` },
-        { label: "Approvals", value: `${approvedBy.length} of ${view.threshold}` },
+        { label: "Approvals", value: `${approvedBy.length} of ${threshold}` },
         { label: "Approved by", value: approvedBy.length ? approvedBy.join(", ") : "Nobody yet" },
         ...describeAction(view.action),
       ],
@@ -143,7 +146,7 @@ export async function enableSharedVault(
     threshold,
     invites.map((row) => ({ ed: b58decode(row.ed), falconHash: hexTo32(row.falconHash) })),
   );
-  const data = await compileMsigInstruction({
+  const data = await compileMsigInstruction(keys, {
     tag: TAG_ENABLE_MULTISIG,
     signerIndex: 0,
     id: nonce,
@@ -183,18 +186,20 @@ export async function prepareSharedProposalStep(
   const proposalId = BigInt(step.proposalId);
   const vault = keys.vault;
   const msig = findMsigPda(vault).address;
-  const proposal = findProposalPda(vault, proposalId).address;
+  const msigRaw = await accountBytes(msig);
+  if (!msigRaw) throw new Error("This vault is not shared.");
+  const proposal = findProposalPda(vault, readMsigState(msigRaw).generation, proposalId).address;
   const propRaw = await accountBytes(proposal);
   if (!propRaw) throw new Error("Proposal not found.");
   const prop = readProposal(propRaw);
   const tag = step.kind === "approve" ? TAG_APPROVE_PROPOSAL : TAG_CANCEL_PROPOSAL;
   const program = b58decode(SOLANA_PROGRAM_ID);
-  const data = await compileMsigInstruction({
+  const data = await compileMsigInstruction(keys, {
     tag,
     signerIndex: 0,
     id: proposalId,
-    body: proposalActionHash(prop.action),
-    bodyIsHash: true,
+    body: new Uint8Array(),
+    signedHash: proposalActionHash(prop.generation, prop.action),
   });
   const info = await relayerInfo();
   const blockhash = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);

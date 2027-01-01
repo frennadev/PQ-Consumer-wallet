@@ -6,22 +6,22 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { inspect } from "../../relayer/src/policy.js";
 import { PublicKey } from "@solana/web3.js";
-import { SYSTEM_PROGRAM, TOKEN_PROGRAM, sharedVaultUiAllowed } from "../src/shared/solana-net.js";
+import { SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_PROGRAM, sharedVaultUiAllowed } from "../src/shared/solana-net.js";
 import {
-  CANCEL_RECOVERY, MSIG_DOMAIN, MSIG_HEADER, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
-  associatedTokenAddress, b58encode, bytesToHex, encodeMemberCode, encodeSharedInvite, findMsigPda, findProposalPda, findPursePda, parseMemberCode, parseSharedInvite, pendingHash,
-  removeSignerAction, setInviteAction, setThresholdAction, solTransferAction, splTransferAction,
+  CANCEL_RECOVERY, MSIG_DOMAIN, MSIG_HEADER, OFF_READY, TAG_ACCEPT_INVITE, TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG, TAG_EXECUTE_PROPOSAL,
+  associatedTokenAddress, b58decode, b58encode, bytesToHex, encodeMemberCode, encodeSharedInvite, findMsigPda, findProposalPda, findPursePda, msigMessage, parseMemberCode, parseSharedInvite, pendingHash, proposalActionHash,
+  removeSignerAction, setBackupAction, setInviteAction, setThresholdAction, solTransferAction, splTransferAction,
 } from "../src/shared/solana-vault.js";
 import {
   SHARED_BLOCKS_DIRECT, SHARED_SETUP, prepareEnableShared, prepareSharedStep, readSharedVault, refuseDirectWhenShared, setupInvites, sharedErrorText, sharedSetup, timeLeftText,
   type SharedSetup, type SharedStepKind,
 } from "../src/shared/shared-vault.js";
-import { FEE_PAYER, chain, instructionOf, person, putProposal, putShared, putWallet, tokenAccount, type Chain, type Person } from "./shared-vault-chain.js";
+import { FEE_PAYER, GENERATION, GENESIS, chain, instructionOf, person, putProposal, putShared, putWallet, tokenAccount, type Chain, type Person } from "./shared-vault-chain.js";
 
 const [owner, ann, bob, cat] = [11, 12, 13, 14].map(person) as [Person, Person, Person, Person];
 const vault = b58encode(owner.vault);
 const msig = b58encode(findMsigPda(owner.vault).address);
-const proposalAt = (id: number) => b58encode(findProposalPda(owner.vault, BigInt(id)).address);
+const proposalAt = (id: number) => b58encode(findProposalPda(owner.vault, GENERATION, BigInt(id)).address);
 const payer = b58encode(FEE_PAYER);
 const code = (who: Person) => encodeMemberCode({ ed: who.address, falconHash: who.falconHash });
 const invite = (who: Person, memberIndex: number) => encodeSharedInvite({ vault, memberIndex, ed: who.address, falconHash: who.falconHash });
@@ -202,6 +202,36 @@ describe("proposals", () => {
     expect(ix.accounts).toEqual([vault, b58encode(dest), SYSTEM_PROGRAM, msig, proposalAt(0), payer]);
   });
 
+  it("signs the proposal hash with the vault's generation when opening and approving", async () => {
+    const c = ready();
+    const action = solTransferAction(dest, 500_000_000n);
+    const signedBy = (tag: number, slot: number, id: bigint, expiry: bigint) =>
+      bytesToHex(msigMessage(b58decode(SOLANA_PROGRAM_ID), b58decode(GENESIS), owner.vault, tag, slot, id, expiry, proposalActionHash(GENERATION, action), true));
+    await run(c, bob, { kind: "createSol", to: b58encode(dest), amount: "0.5" });
+    expect(bytesToHex(bob.messages.at(-1)!)).toBe(signedBy(TAG_CREATE_PROPOSAL, 3, 1n, 1240n));
+    putProposal(c, owner, 0, action);
+    await run(c, ann, { kind: "approve", proposalId: "0" });
+    expect(bytesToHex(ann.messages.at(-1)!)).toBe(signedBy(TAG_APPROVE_PROPOSAL, 1, 0n, 1150n));
+  });
+
+  it("retires what was open before a member was removed, and lets anyone clear it", async () => {
+    const c = ready({ epoch: 1 });
+    putProposal(c, owner, 0, solTransferAction(dest, 1_000n), { mask: 3, epoch: 0 });
+    expect((await readSharedVault(c.rpc, vault, ann.ed)).proposals[0]).toMatchObject({ stale: true, expired: false, ready: false });
+    await expect(run(c, ann, { kind: "approve", proposalId: "0" })).rejects.toThrow(/Propose it again/);
+    await expect(run(c, ann, { kind: "execute", proposalId: "0" })).rejects.toThrow(/Propose it again/);
+    const clear = await run(c, cat, { kind: "cancel", proposalId: "0" });
+    expect(clear.prepared.signed).toBe(false);
+    expect(clear.ix.data).toHaveLength(9);
+  });
+
+  it("asks for the stricter of the proposal's number and today's", async () => {
+    const c = ready({ threshold: 3 });
+    putProposal(c, owner, 0, solTransferAction(dest, 1_000n), { mask: 3, threshold: 2 });
+    expect((await readSharedVault(c.rpc, vault, ann.ed)).proposals[0]).toMatchObject({ threshold: 3, ready: false });
+    await expect(run(c, ann, { kind: "execute", proposalId: "0" })).rejects.toThrow("This still needs 1 more approval.");
+  });
+
   it("pays SOL from the second address when the vault account is short", async () => {
     const purse = findPursePda(owner.vault).address;
     const c = ready({ lamports: 30_000_000 });
@@ -237,7 +267,7 @@ describe("proposals", () => {
     expect(await body({ kind: "removeMember", ed: bob.address })).toBe(bytesToHex(removeSignerAction(bob.ed)));
     expect(await body({ kind: "cancelRecovery" })).toBe(bytesToHex(CANCEL_RECOVERY));
     expect(await readSharedVault(c.rpc, vault, ann.ed)).toMatchObject({ recoveryPending: true, recoverySlotsLeft: 4000 });
-    for (const action of [setThresholdAction(3), removeSignerAction(bob.ed), setInviteAction(cat.ed, new Uint8Array(32)), CANCEL_RECOVERY]) {
+    for (const action of [setThresholdAction(3), removeSignerAction(bob.ed), setInviteAction(cat.ed, new Uint8Array(32)), CANCEL_RECOVERY, setBackupAction(5n, new Uint8Array(32))]) {
       putProposal(c, owner, 0, action, { mask: 3 });
       expect((await run(c, ann, { kind: "execute", proposalId: "0" })).ix.accounts).toEqual([vault, msig, proposalAt(0), payer]);
     }
@@ -282,7 +312,11 @@ describe("sharing and its limits", () => {
     const c = chain();
     putShared(c, owner, []);
     await expect(prepareEnableShared(c.rpc, owner, vault, 2, [parseMemberCode(code(ann))], FEE_PAYER)).rejects.toThrow("This vault is already shared.");
-    c.accounts.get(vault)!.data[11] = 0;
+    const body = c.accounts.get(vault)!.data;
+    body[11] = 0;
+    body[OFF_READY] = 9;
+    await expect(prepareEnableShared(c.rpc, owner, vault, 2, [parseMemberCode(code(ann))], FEE_PAYER)).rejects.toThrow(/recovery is in progress/);
+    body[OFF_READY] = 0;
     const prepared = await prepareEnableShared(c.rpc, owner, vault, 2, [parseMemberCode(code(ann))], FEE_PAYER);
     const ix = instructionOf(await prepared.build(owner.sign));
     expect([ix.data[0], ix.data[1]]).toEqual([TAG_ENABLE_MULTISIG, 0]);

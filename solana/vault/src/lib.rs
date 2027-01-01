@@ -42,7 +42,8 @@
 //! On shared vaults the backup key may still start recovery (tag 2). Members veto
 //! during the delay with a threshold proposal whose action is cancel-recovery (5).
 //! Finish recovery (tag 3) only after the delay closes multisig and is break-glass
-//! if no cancel proposal succeeded; it does not skip the delay.
+//! if no cancel proposal succeeded; it does not skip the delay. The backup key of a
+//! shared vault is changed by staging it (tag 5) and a threshold proposal (action 13).
 //!
 //! A Falcon signature is 666 bytes and a Falcon public key is 897. They do not
 //! fit in one 1232-byte packet, so rotation and recovery stage the new key first
@@ -84,10 +85,11 @@ mod multisig;
 pub use multisig::{
     accept_invite, approve_proposal, cancel_proposal, close_msig_for_recovery, clear_mode,
     create_proposal, enable_multisig, execute_proposal, find_msig_pda, find_proposal_pda,
-    msig_digest, refuse_direct_spend_if_multisig, ACTION_ADD_SIGNER, ACTION_REMOVE_SIGNER,
-    ACTION_SET_INVITE, ACTION_SET_THRESHOLD, E_APPROVED, E_MULTISIG, E_PROPOSAL, E_SIGNER,
+    msig_digest, proposal_action_hash, refuse_direct_spend_if_multisig, ACTION_ADD_SIGNER, ACTION_REMOVE_SIGNER,
+    ACTION_SET_BACKUP, ACTION_SET_INVITE, ACTION_SET_THRESHOLD, E_APPROVED, E_MULTISIG, E_PROPOSAL, E_SIGNER,
     E_THRESHOLD, MAX_INVITES, MAX_PROP_ACTION, MAX_SIGNERS, MODE_MULTISIG, MODE_SINGLE,
-    MSIG_DISC, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN, OFF_MODE, OFF_MSIG_RENT_PAYER,
+    MSIG_DISC, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN, OFF_MODE, OFF_MSIG_EPOCH,
+    OFF_MSIG_GENERATION, OFF_MSIG_RENT_PAYER, OFF_PROP_EPOCH, OFF_PROP_GENERATION,
     OFF_PROP_ACTION, OFF_PROP_ACTION_LEN, OFF_PROP_RENT_PAYER, PROP_DISC, PROP_LEN, PROP_ACTIVE,
     PROP_CANCELLED, PROP_EXECUTED, SLOT_ACTIVE, SLOT_EMPTY, SLOT_INVITED, TAG_ACCEPT_INVITE,
     TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
@@ -1248,6 +1250,8 @@ fn verify_pq_key(scheme: u8, body: &[u8], backup: bool, sig: &[u8], message: &[u
 }
 
 /// Tag 5. Current Ed25519 signs the new key into the pending slots. Falcon signs later, on the hash.
+/// Also open on shared vaults: there only a threshold proposal can commit the staged
+/// key, and only as the backup key. See the `multisig` module docs.
 #[inline(never)]
 fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     if let Some(vault) = accounts.first() {
@@ -1264,7 +1268,6 @@ fn stage(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> Pro
     }
     let _ = Falcon512Pubkey::<false>::try_from(wire)?;
     let vault = accounts.first_mut().ok_or(ProgramError::NotEnoughAccountKeys)?;
-    refuse_direct_spend_if_multisig(vault)?;
     if !vault.is_writable() || !vault.owned_by(program_id) {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -1310,8 +1313,13 @@ fn set_recovery(accounts: &mut [AccountView], auth: &Auth) -> ProgramResult {
         return Err(ProgramError::InvalidInstructionData);
     }
     let delay = u64::from_le_bytes(auth.action[1..9].try_into().unwrap());
-    let mut body = accounts[0].try_borrow_mut()?;
-    require_pending(&body, &auth.action[9..41])?;
+    commit_backup(&mut accounts[0], delay, &auth.action[9..41])
+}
+
+/// Staged key becomes the backup key. Clears the staged hash and any pending recovery.
+pub(crate) fn commit_backup(vault: &mut AccountView, delay: u64, hash: &[u8]) -> ProgramResult {
+    let mut body = vault.try_borrow_mut()?;
+    require_pending(&body, hash)?;
     let pending_ed = {
         let mut ed = [0u8; 32];
         ed.copy_from_slice(&body[OFF_PENDING_ED..OFF_PENDING_ED + 32]);

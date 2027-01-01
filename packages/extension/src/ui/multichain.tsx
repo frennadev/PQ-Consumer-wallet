@@ -1311,7 +1311,7 @@ export function TxPreview({ preview, onSend, onBack, onDone, onRefresh, confirmL
       {preview.actionsFree === false && preview.supplyKnown === false && (
         <p class="notice" role="status"><Icon name="info" size={16} /><span>{HOLDER_COPY.supplyFallback}</span></p>
       )}
-      {unsigned ? <p class="muted small">This needs no signature from you. The members already approved it, or its time is up.</p> : (
+      {unsigned ? <p class="muted small">This needs no signature from you. The members already approved it, or it can no longer run.</p> : (
         <div class="sign-stage">
           <Lattice class="lattice--sign" auto={false} hint={false} strike={strike}>
             <SigChips first="Your key" second={!imported && preview.signatures.length > 1 ? "Quantum key" : null} />

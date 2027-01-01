@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use aether_vault::{
     bind_message, find_msig_pda, find_proposal_pda, find_vault_pda, init_digest, msig_digest,
-    pending_hash, spend_digest_v2, stage_digest, ACTION_REMOVE_SIGNER, ACTION_SET_THRESHOLD, CLUSTER_ID,
+    pending_hash, proposal_action_hash, spend_digest_v2, stage_digest, ACTION_REMOVE_SIGNER, ACTION_SET_BACKUP, ACTION_SET_INVITE,
+    ACTION_SET_THRESHOLD, CLUSTER_ID,
     E_APPROVED, E_ED25519, E_EXPIRED, E_MULTISIG, E_PROPOSAL, E_RECOVERY, E_SIGNER, E_THRESHOLD,
     ID_BYTES, INIT_DOMAIN, MAX_EXPIRY_SLOTS, MODE_MULTISIG, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN,
-    OFF_MODE, OFF_RENT_PAYER, PROP_LEN, SIGN_DOMAIN_V2, STAGE_DOMAIN, TAG_ACCEPT_INVITE,
+    OFF_MODE, OFF_MSIG_EPOCH, OFF_MSIG_GENERATION, OFF_RENT_PAYER, PROP_LEN, SIGN_DOMAIN_V2, STAGE_DOMAIN, TAG_ACCEPT_INVITE,
     TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
     TAG_EXECUTE_PROPOSAL, VAULT_LEN,
 };
@@ -27,6 +28,8 @@ const OFF_NONCE: usize = 12;
 const FALCON_WIRE_LEN: usize = 897;
 const OFF_PROP_STATUS: usize = 10;
 const OFF_READY: usize = 1116;
+/// Mollusk's default slot. A vault enabled there has this generation.
+const FIRST_SLOT: u64 = 1;
 const OFF_BACKUP_ED: usize = 1124;
 
 fn rent(len: usize) -> u64 {
@@ -70,9 +73,7 @@ struct Falcon {
 
 fn falcon_sign(items: &[(&str, u8, &[u8])]) -> Falcon {
     let mut req = String::new();
-    let mut keys = vec![0u8, 1, 2];
-    keys.sort();
-    for k in keys {
+    for k in 0u8..4 {
         req.push_str(&format!("KEY {k}\n"));
     }
     for (id, key, msg) in items {
@@ -123,7 +124,7 @@ fn msig_message(
     expiry: u64,
     body: &[u8],
 ) -> Vec<u8> {
-    let body_hash = hashv(&[body]);
+    let body_hash = if tag == TAG_CREATE_PROPOSAL { proposal_action_hash(FIRST_SLOT, body) } else { hashv(&[body]) };
     msig_message_hash(vault, tag, signer_index, id, expiry, &body_hash)
 }
 
@@ -379,7 +380,7 @@ fn multisig_two_of_three_happy_path_and_guards() {
         a.extend_from_slice(&2_000u64.to_le_bytes());
         a
     };
-    let (prop_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 0).unwrap();
+    let (prop_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, FIRST_SLOT, 0).unwrap();
     let proposal = Pubkey::new_from_array(prop_bytes);
 
     let create_msg = msig_message(&vault_bytes, TAG_CREATE_PROPOSAL, 0, 0, expiry, &sol_action);
@@ -416,7 +417,7 @@ fn multisig_two_of_three_happy_path_and_guards() {
     payer_account = account(&created_prop, &payer).clone();
     let proposal_account = account(&created_prop, &proposal).clone();
 
-    let action_hash = hashv(&[sol_action.as_slice()]);
+    let action_hash = proposal_action_hash(FIRST_SLOT, &sol_action);
     let approve_msg = msig_message_hash(&vault_bytes, TAG_APPROVE_PROPOSAL, 1, 0, expiry, &action_hash);
     let approve_sigs = falcon_sign(&[("approve", 1, &approve_msg)]);
     let approve_ix = msig_ix(
@@ -536,7 +537,7 @@ fn multisig_two_of_three_happy_path_and_guards() {
     vault_account = account(&executed, &vault).clone();
 
     // Cancel and expiry on a fresh proposal.
-    let (prop3_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 1).unwrap();
+    let (prop3_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, FIRST_SLOT, 1).unwrap();
     let proposal3 = Pubkey::new_from_array(prop3_bytes);
     let small = {
         let mut a = vec![0u8];
@@ -644,10 +645,7 @@ fn approve_member(
     proposal_id: u64,
     expiry: u64,
 ) -> InstructionResult {
-    let action_hash = {
-        let len = u16::from_le_bytes(proposal_account.data[96..98].try_into().unwrap()) as usize;
-        hashv(&[&proposal_account.data[98..98 + len]])
-    };
+    let action_hash = proposal_account.data[32..64].try_into().unwrap();
     let msg = msig_message_hash(vault_bytes, TAG_APPROVE_PROPOSAL, signer_index, proposal_id, expiry, &action_hash);
     let fid = match signer_index {
         1 => "ap1",
@@ -680,7 +678,7 @@ fn approve_member(
 }
 
 #[test]
-fn multisig_threshold_snapshot_survives_raise() {
+fn multisig_raised_threshold_applies_to_open_proposals() {
     let owner_ed = [31u8; 32];
     let member1_ed = [32u8; 32];
     let member2_ed = [33u8; 32];
@@ -770,7 +768,7 @@ fn multisig_threshold_snapshot_survives_raise() {
         a.extend_from_slice(&500u64.to_le_bytes());
         a
     };
-    let (p0_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 0).unwrap();
+    let (p0_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, FIRST_SLOT, 0).unwrap();
     let prop0 = Pubkey::new_from_array(p0_bytes);
     let c0_msg = msig_message(&vault_bytes, TAG_CREATE_PROPOSAL, 0, 0, expiry, &transfer);
     let c0 = vm.process_instruction(
@@ -822,7 +820,7 @@ fn multisig_threshold_snapshot_survives_raise() {
     prop0_account = account(&a1, &prop0).clone();
 
     let raise = [ACTION_SET_THRESHOLD, 3u8];
-    let (p1_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 1).unwrap();
+    let (p1_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, FIRST_SLOT, 1).unwrap();
     let prop1 = Pubkey::new_from_array(p1_bytes);
     let c1_msg = msig_message(&vault_bytes, TAG_CREATE_PROPOSAL, 0, 1, expiry, &raise);
     let c1 = vm.process_instruction(
@@ -892,31 +890,40 @@ fn multisig_threshold_snapshot_survives_raise() {
     );
     assert_ok(&e1);
     msig_account = account(&e1, &msig).clone();
-    assert_eq!(prop0_account.data[11], 2, "pending proposal keeps snapshotted threshold");
+    assert_eq!(prop0_account.data[11], 2, "the stored threshold itself is unchanged");
 
-    let e0 = vm.process_instruction(
-        &Instruction {
-            program_id: program_id(),
-            accounts: vec![
-                AccountMeta::new(vault, false),
-                AccountMeta::new(dest, false),
-                AccountMeta::new_readonly(system, false),
-                AccountMeta::new(msig, false),
-                AccountMeta::new(prop0, false),
-                AccountMeta::new(payer, false),
-            ],
-            data: { let mut d = vec![TAG_EXECUTE_PROPOSAL]; d.extend_from_slice(&0u64.to_le_bytes()); d },
-        },
-        &[
-            (vault, vault_account),
-            (dest, empty_account(system, dest_rent)),
-            (system, system_account),
-            (msig, msig_account),
-            (prop0, prop0_account),
-            (payer, payer_account),
+    let run_ix = Instruction {
+        program_id: program_id(),
+        accounts: vec![
+            AccountMeta::new(vault, false),
+            AccountMeta::new(dest, false),
+            AccountMeta::new_readonly(system, false),
+            AccountMeta::new(msig, false),
+            AccountMeta::new(prop0, false),
+            AccountMeta::new(payer, false),
         ],
+        data: { let mut d = vec![TAG_EXECUTE_PROPOSAL]; d.extend_from_slice(&0u64.to_le_bytes()); d },
+    };
+    let run = |prop0_account: Account| {
+        vm.process_instruction(
+            &run_ix,
+            &[
+                (vault, vault_account.clone()),
+                (dest, empty_account(system, dest_rent)),
+                (system, system_account.clone()),
+                (msig, msig_account.clone()),
+                (prop0, prop0_account),
+                (payer, payer_account.clone()),
+            ],
+        )
+    };
+    assert_custom(&run(prop0_account.clone()), E_THRESHOLD);
+
+    let a2 = approve_member(
+        &vm, vault, &vault_bytes, &vault_account, msig, &msig_account, prop0, &prop0_account, 2, &member2_ed, 0, expiry,
     );
-    assert_ok(&e0);
+    assert_ok(&a2);
+    assert_ok(&run(account(&a2, &prop0).clone()));
     let _ = owner_pk;
 }
 
@@ -1011,7 +1018,7 @@ fn multisig_remove_signer_drops_stale_approvals() {
         a.extend_from_slice(&800u64.to_le_bytes());
         a
     };
-    let (p0_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 0).unwrap();
+    let (p0_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, FIRST_SLOT, 0).unwrap();
     let prop0 = Pubkey::new_from_array(p0_bytes);
     let c0_msg = msig_message(&vault_bytes, TAG_CREATE_PROPOSAL, 0, 0, expiry, &transfer_a);
     let c0_sigs = falcon_sign(&[("c0", 0, &c0_msg)]);
@@ -1065,7 +1072,7 @@ fn multisig_remove_signer_drops_stale_approvals() {
 
     let mut remove_m1 = vec![ACTION_REMOVE_SIGNER];
     remove_m1.extend_from_slice(&member1_pk);
-    let (p1_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 1).unwrap();
+    let (p1_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, FIRST_SLOT, 1).unwrap();
     let prop1 = Pubkey::new_from_array(p1_bytes);
     let c1_msg = msig_message(&vault_bytes, TAG_CREATE_PROPOSAL, 0, 1, expiry, &remove_m1);
     let c1_sigs = falcon_sign(&[("rm", 0, &c1_msg)]);
@@ -1160,7 +1167,7 @@ fn multisig_remove_signer_drops_stale_approvals() {
             (payer, payer_account),
         ],
     );
-    assert_custom(&fail_e0, E_THRESHOLD);
+    assert_custom(&fail_e0, E_PROPOSAL);
 }
 
 #[test]
@@ -1326,7 +1333,7 @@ fn multisig_recovery_cancel_via_proposal_action_five() {
     assert_eq!(ready, 12, "delay 2 from slot 10");
 
     let cancel_recovery_action = [5u8];
-    let (pr_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, 0).unwrap();
+    let (pr_bytes, _) = find_proposal_pda(&ID_BYTES, &vault_bytes, FIRST_SLOT, 0).unwrap();
     let prop = Pubkey::new_from_array(pr_bytes);
     let cp_msg = msig_message(&vault_bytes, TAG_CREATE_PROPOSAL, 0, 0, expiry, &cancel_recovery_action);
     let cp_sigs = falcon_sign(&[("cp", 0, &cp_msg)]);
@@ -1430,4 +1437,493 @@ fn multisig_recovery_cancel_via_proposal_action_five() {
         ],
     );
     assert_custom(&finish_fail, E_RECOVERY);
+}
+
+/// A shared vault with its accounts kept between instructions.
+struct Shared {
+    vm: Mollusk,
+    accounts: HashMap<Pubkey, Account>,
+    vault: Pubkey,
+    msig: Pubkey,
+    payer: Pubkey,
+    dest: Pubkey,
+    owner: [u8; 32],
+    slot: u64,
+}
+
+const MEMBER1: [u8; 32] = [52u8; 32];
+const MEMBER2: [u8; 32] = [53u8; 32];
+const NEWCOMER: [u8; 32] = [54u8; 32];
+const BACKUP: [u8; 32] = [55u8; 32];
+/// Falcon key index used for both the newcomer and the backup key.
+const SPARE: u8 = 3;
+
+fn falcon_wire(key: u8) -> Vec<u8> {
+    falcon_sign(&[]).pubs[&key].clone()
+}
+
+impl Shared {
+    /// A single-signer vault at slot 10. Falcon key 0 belongs to the owner.
+    fn single() -> Self {
+        let owner = [51u8; 32];
+        let payer = Pubkey::new_from_array([59u8; 32]);
+        let dest = Pubkey::new_from_array([58u8; 32]);
+        let mut vm = mollusk();
+        vm.warp_to_slot(10);
+        let (vault, vault_account, payer_account) =
+            init_vault(&vm, &payer, &owner, &falcon_wire(0), rent(VAULT_LEN) + 10_000_000);
+        let msig = Pubkey::new_from_array(find_msig_pda(&ID_BYTES, vault.as_array()).unwrap().0);
+        let (system, system_account) = mollusk_svm::program::keyed_account_for_system_program();
+        let accounts = HashMap::from([
+            (vault, vault_account),
+            (payer, payer_account),
+            (system, system_account),
+            (dest, empty_account(system, rent(0))),
+        ]);
+        Shared { vm, accounts, vault, msig, payer, dest, owner, slot: 10 }
+    }
+
+    /// 2-of-3: owner, MEMBER1, MEMBER2 on Falcon keys 0, 1, 2.
+    fn two_of_three() -> Self {
+        let mut s = Self::single();
+        assert_ok(&s.enable(&s.owner.clone(), 0));
+        s.accept_both();
+        s
+    }
+
+    fn get(&self, key: &Pubkey) -> Account {
+        self.accounts.get(key).cloned().unwrap_or_else(|| empty_account(system_id(), 0))
+    }
+
+    /// Runs one instruction and keeps the resulting accounts if it succeeded.
+    fn run(&mut self, ix: &Instruction) -> InstructionResult {
+        let mut input: Vec<(Pubkey, Account)> = Vec::new();
+        for meta in &ix.accounts {
+            if !input.iter().any(|(k, _)| *k == meta.pubkey) {
+                input.push((meta.pubkey, self.get(&meta.pubkey)));
+            }
+        }
+        let result = self.vm.process_instruction(ix, &input);
+        if result.program_result.is_ok() {
+            self.accounts.extend(result.resulting_accounts.iter().cloned());
+        }
+        result
+    }
+
+    fn warp(&mut self, slot: u64) {
+        self.slot = slot;
+        self.vm.warp_to_slot(slot);
+    }
+
+    fn cfg_u64(&self, at: usize) -> u64 {
+        u64::from_le_bytes(self.get(&self.msig).data[at..at + 8].try_into().unwrap())
+    }
+
+    fn ready(&self) -> u64 {
+        u64::from_le_bytes(self.get(&self.vault).data[OFF_READY..OFF_READY + 8].try_into().unwrap())
+    }
+
+    fn proposal(&self, id: u64) -> Pubkey {
+        let generation = self.cfg_u64(OFF_MSIG_GENERATION);
+        Pubkey::new_from_array(find_proposal_pda(&ID_BYTES, self.vault.as_array(), generation, id).unwrap().0)
+    }
+
+    fn signed(&mut self, tag: u8, index: u8, ed: &[u8; 32], falcon: u8, id: u64, hash: [u8; 32], body: &[u8], accounts: Vec<AccountMeta>) -> InstructionResult {
+        let expiry = self.slot + 250;
+        let msg = msig_message_hash(self.vault.as_array(), tag, index, id, expiry, &hash);
+        let sigs = falcon_sign(&[("s", falcon, &msg)]);
+        self.run(&msig_ix(tag, index, id, expiry, ed_sign(ed, &msg), sig_of(&sigs, "s"), body, accounts))
+    }
+
+    fn enable(&mut self, owner: &[u8; 32], falcon: u8) -> InstructionResult {
+        let mut body = vec![2u8, 2];
+        for (ed, key) in [(MEMBER1, 1), (MEMBER2, 2)] {
+            body.extend_from_slice(&ed_pub(&ed));
+            body.extend_from_slice(&pending_hash(&ed_pub(&ed), &falcon_wire(key)));
+        }
+        let nonce = nonce_of(&self.get(&self.vault).data);
+        let metas = vec![
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new(self.msig, false),
+            AccountMeta::new(self.payer, true),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        self.signed(TAG_ENABLE_MULTISIG, 0, owner, falcon, nonce, hashv(&[&body]), &body, metas)
+    }
+
+    fn accept(&mut self, index: u8, ed: &[u8; 32], falcon: u8) -> InstructionResult {
+        let wire = falcon_wire(falcon);
+        let metas = vec![AccountMeta::new(self.vault, false), AccountMeta::new(self.msig, false)];
+        self.signed(TAG_ACCEPT_INVITE, index, ed, falcon, 0, hashv(&[&wire]), &wire, metas)
+    }
+
+    fn accept_both(&mut self) {
+        assert_ok(&self.accept(1, &MEMBER1, 1));
+        assert_ok(&self.accept(2, &MEMBER2, 2));
+    }
+
+    /// The owner opens the next proposal. Returns its account.
+    fn propose_as(&mut self, ed: &[u8; 32], falcon: u8, id: u64, action: &[u8]) -> Pubkey {
+        let proposal = self.proposal(id);
+        let metas = vec![
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new(self.msig, false),
+            AccountMeta::new(proposal, false),
+            AccountMeta::new(self.payer, true),
+            AccountMeta::new_readonly(system_id(), false),
+        ];
+        let hash = proposal_action_hash(self.cfg_u64(OFF_MSIG_GENERATION), action);
+        assert_ok(&self.signed(TAG_CREATE_PROPOSAL, 0, ed, falcon, id, hash, action, metas));
+        proposal
+    }
+
+    fn propose(&mut self, id: u64, action: &[u8]) -> Pubkey {
+        self.propose_as(&self.owner.clone(), 0, id, action)
+    }
+
+    fn approve(&mut self, proposal: Pubkey, id: u64, index: u8, ed: &[u8; 32], falcon: u8) -> InstructionResult {
+        let hash = self.get(&proposal).data[32..64].try_into().unwrap();
+        let metas = vec![
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new(self.msig, false),
+            AccountMeta::new(proposal, false),
+        ];
+        self.signed(TAG_APPROVE_PROPOSAL, index, ed, falcon, id, hash, &[], metas)
+    }
+
+    /// `extra` holds the accounts the action itself needs.
+    fn execute(&mut self, proposal: Pubkey, id: u64, extra: &[AccountMeta]) -> InstructionResult {
+        let mut accounts = vec![AccountMeta::new(self.vault, false)];
+        accounts.extend_from_slice(extra);
+        accounts.extend([
+            AccountMeta::new(self.msig, false),
+            AccountMeta::new(proposal, false),
+            AccountMeta::new(self.payer, false),
+        ]);
+        let mut data = vec![TAG_EXECUTE_PROPOSAL];
+        data.extend_from_slice(&id.to_le_bytes());
+        self.run(&Instruction { program_id: program_id(), accounts, data })
+    }
+
+    fn execute_sol(&mut self, proposal: Pubkey, id: u64) -> InstructionResult {
+        let extra = [AccountMeta::new(self.dest, false), AccountMeta::new_readonly(system_id(), false)];
+        self.execute(proposal, id, &extra)
+    }
+
+    /// Owner proposes, MEMBER2 approves, anyone executes.
+    fn pass(&mut self, id: u64, action: &[u8]) -> InstructionResult {
+        let proposal = self.propose(id, action);
+        assert_ok(&self.approve(proposal, id, 2, &MEMBER2, 2));
+        self.execute(proposal, id, &[])
+    }
+
+    /// Short-form close: no signature at all.
+    fn reclaim(&mut self, proposal: Pubkey, id: u64, rent_to: Pubkey) -> InstructionResult {
+        let mut data = vec![TAG_CANCEL_PROPOSAL];
+        data.extend_from_slice(&id.to_le_bytes());
+        self.run(&Instruction {
+            program_id: program_id(),
+            accounts: vec![
+                AccountMeta::new(self.vault, false),
+                AccountMeta::new(self.msig, false),
+                AccountMeta::new(proposal, false),
+                AccountMeta::new(rent_to, false),
+            ],
+            data,
+        })
+    }
+
+    /// Reclaims and checks that the whole rent reached the payer.
+    fn assert_rent_returns(&mut self, proposal: Pubkey, id: u64) {
+        let held = self.get(&proposal).lamports;
+        assert_eq!(held, rent(PROP_LEN));
+        let before = self.get(&self.payer).lamports;
+        let thief = self.dest;
+        assert!(self.reclaim(proposal, id, thief).program_result.is_err(), "rent only goes to the stored payer");
+        assert_ok(&self.reclaim(proposal, id, self.payer));
+        assert_eq!(self.get(&self.payer).lamports, before + held);
+        assert_eq!(self.get(&proposal).lamports, 0);
+    }
+
+    fn stage(&mut self, signer: &[u8; 32], new_ed: &[u8; 32], falcon: u8) -> InstructionResult {
+        let wire = falcon_wire(falcon);
+        let current: [u8; 32] = self.get(&self.vault).data[52..84].try_into().unwrap();
+        let digest = stage_digest(self.vault.as_array(), &current, &ed_pub(new_ed), &wire);
+        let mut msg = [0u8; 64];
+        let n = bind_message(STAGE_DOMAIN, &digest, &mut msg);
+        let mut data = vec![5u8];
+        data.extend_from_slice(&ed_pub(new_ed));
+        data.extend_from_slice(&wire);
+        data.extend_from_slice(&ed_sign(signer, &msg[..n]));
+        self.run(&Instruction { program_id: program_id(), accounts: vec![AccountMeta::new(self.vault, false)], data })
+    }
+
+    /// Tags 1, 2, 3 and 6, signed with `ed` and Falcon key `falcon`.
+    fn spend(&mut self, tag: u8, ed: &[u8; 32], falcon: u8, action: &[u8], extra: &[AccountMeta]) -> InstructionResult {
+        let nonce = nonce_of(&self.get(&self.vault).data);
+        let expiry = self.slot + 250;
+        let msg = spend_msg_v2(self.vault.as_array(), tag, nonce, expiry, action);
+        let sigs = falcon_sign(&[("s", falcon, &msg)]);
+        let mut data = vec![tag];
+        data.extend_from_slice(&nonce.to_le_bytes());
+        data.extend_from_slice(&expiry.to_le_bytes());
+        data.extend_from_slice(&ed_sign(ed, &msg));
+        data.extend_from_slice(&sig_of(&sigs, "s"));
+        data.extend_from_slice(action);
+        let mut accounts = vec![AccountMeta::new(self.vault, false)];
+        accounts.extend_from_slice(extra);
+        self.run(&Instruction { program_id: program_id(), accounts, data })
+    }
+
+    /// Installs BACKUP while the vault still has one signer.
+    fn arm_backup(&mut self, delay: u64) {
+        let owner = self.owner;
+        assert_ok(&self.stage(&owner, &BACKUP, SPARE));
+        assert_ok(&self.spend(1, &owner, 0, &backup_action(4, delay, &BACKUP, SPARE), &[]));
+    }
+
+    fn start_recovery(&mut self) -> InstructionResult {
+        self.spend(2, &BACKUP, SPARE, &[6], &[])
+    }
+
+    fn finish_recovery(&mut self) -> InstructionResult {
+        let extra = [AccountMeta::new(self.msig, false), AccountMeta::new(self.payer, false)];
+        self.spend(3, &BACKUP, SPARE, &[7], &extra)
+    }
+
+    fn sol_action(&self, lamports: u64) -> Vec<u8> {
+        let mut a = vec![0u8];
+        a.extend_from_slice(self.dest.as_array());
+        a.extend_from_slice(&lamports.to_le_bytes());
+        a
+    }
+}
+
+fn backup_action(kind: u8, delay: u64, ed: &[u8; 32], falcon: u8) -> Vec<u8> {
+    let mut a = vec![kind];
+    a.extend_from_slice(&delay.to_le_bytes());
+    a.extend_from_slice(&pending_hash(&ed_pub(ed), &falcon_wire(falcon)));
+    a
+}
+
+fn remove_action(ed: &[u8; 32]) -> Vec<u8> {
+    let mut a = vec![ACTION_REMOVE_SIGNER];
+    a.extend_from_slice(&ed_pub(ed));
+    a
+}
+
+#[test]
+fn multisig_reused_slot_does_not_inherit_an_approval() {
+    let mut s = Shared::two_of_three();
+    let transfer = s.sol_action(700);
+    let old = s.propose(0, &transfer);
+    assert_ok(&s.approve(old, 0, 1, &MEMBER1, 1));
+    // Two valid approvals: without the removal below this would run.
+    assert!(s.reclaim(old, 0, s.payer).program_result.is_err(), "a live proposal needs a member to cancel");
+
+    assert_ok(&s.pass(1, &remove_action(&MEMBER1)));
+    assert_eq!(s.cfg_u64(OFF_MSIG_EPOCH), 1);
+
+    let mut invite = vec![ACTION_SET_INVITE];
+    invite.extend_from_slice(&ed_pub(&NEWCOMER));
+    invite.extend_from_slice(&pending_hash(&ed_pub(&NEWCOMER), &falcon_wire(SPARE)));
+    assert_ok(&s.pass(2, &invite));
+    assert_ok(&s.accept(1, &NEWCOMER, SPARE));
+    assert_eq!(s.get(&s.msig).data[88 + 1064..88 + 1064 + 32], ed_pub(&NEWCOMER), "the newcomer has slot 1");
+
+    assert_custom(&s.execute_sol(old, 0), E_PROPOSAL);
+    assert_custom(&s.approve(old, 0, 2, &MEMBER2, 2), E_PROPOSAL);
+    s.assert_rent_returns(old, 0);
+
+    // The newcomer's own approval counts on a proposal opened after the change.
+    let fresh = s.propose(3, &transfer);
+    assert_custom(&s.execute_sol(fresh, 3), E_THRESHOLD);
+    assert_ok(&s.approve(fresh, 3, 1, &NEWCOMER, SPARE));
+    assert_ok(&s.execute_sol(fresh, 3));
+}
+
+#[test]
+fn multisig_member_can_cancel_a_proposal_from_an_older_epoch() {
+    let mut s = Shared::two_of_three();
+    let old = s.propose(0, &s.sol_action(700));
+    assert_ok(&s.pass(1, &remove_action(&MEMBER1)));
+    let hash = s.get(&old).data[32..64].try_into().unwrap();
+    let metas = vec![
+        AccountMeta::new(s.vault, false),
+        AccountMeta::new(s.msig, false),
+        AccountMeta::new(old, false),
+        AccountMeta::new(s.payer, false),
+    ];
+    assert_ok(&s.signed(TAG_CANCEL_PROPOSAL, 2, &MEMBER2, 2, 0, hash, &[], metas));
+    assert_eq!(s.get(&old).lamports, 0);
+}
+
+#[test]
+fn multisig_old_proposals_stay_dead_after_recovery_and_reenable() {
+    let mut s = Shared::single();
+    s.arm_backup(5);
+    assert_ok(&s.enable(&s.owner.clone(), 0));
+    s.accept_both();
+    let transfer = s.sol_action(900);
+    let old: Vec<Pubkey> = (0..3).map(|id| s.propose(id, &transfer)).collect();
+    for (id, proposal) in old.iter().enumerate() {
+        assert_ok(&s.approve(*proposal, id as u64, 1, &MEMBER1, 1));
+    }
+
+    assert_ok(&s.start_recovery());
+    s.warp(s.ready());
+    let finished = s.finish_recovery();
+    assert_ok(&finished);
+    assert_eq!(s.get(&s.msig).lamports, 0, "config rent was returned");
+
+    // While the vault has one signer there is no config. The rent still comes back.
+    assert!(s.execute_sol(old[0], 0).program_result.is_err());
+    s.assert_rent_returns(old[0], 0);
+
+    assert_ok(&s.enable(&BACKUP, SPARE));
+    s.accept_both();
+    let fresh = s.proposal(0);
+    assert!(!old.contains(&fresh), "a new generation has its own addresses");
+
+    // The old ones are unexpired and fully approved, and still cannot run.
+    assert!(s.slot < u64::from_le_bytes(s.get(&old[1]).data[24..32].try_into().unwrap()));
+    assert_custom(&s.execute_sol(old[1], 1), E_PROPOSAL);
+    assert_custom(&s.approve(old[1], 1, 2, &MEMBER2, 2), E_PROPOSAL);
+    s.assert_rent_returns(old[1], 1);
+
+    // Id 2 was never closed. All three ids are usable again.
+    for id in 0..3 {
+        let proposal = s.propose_as(&BACKUP, SPARE, id, &transfer);
+        assert_ok(&s.approve(proposal, id, 1, &MEMBER1, 1));
+        assert_ok(&s.execute_sol(proposal, id));
+    }
+    s.assert_rent_returns(old[2], 2);
+}
+
+#[test]
+fn multisig_proposal_rent_returns_after_the_vault_is_closed() {
+    let mut s = Shared::single();
+    s.arm_backup(5);
+    assert_ok(&s.enable(&s.owner.clone(), 0));
+    let old = s.propose(0, &s.sol_action(900));
+    assert_ok(&s.start_recovery());
+    s.warp(s.ready());
+    assert_ok(&s.finish_recovery());
+
+    s.accounts.get_mut(&s.vault.clone()).unwrap().lamports = rent(VAULT_LEN);
+    assert_ok(&s.spend(6, &BACKUP, SPARE, &[8], &[AccountMeta::new(s.payer, false)]));
+    assert_eq!(s.get(&s.vault).lamports, 0);
+    s.accounts.insert(s.vault, empty_account(system_id(), 0));
+    s.assert_rent_returns(old, 0);
+}
+
+#[test]
+fn multisig_recovery_cannot_finish_in_the_enable_slot() {
+    let mut s = Shared::single();
+    s.arm_backup(0);
+    assert_ok(&s.enable(&s.owner.clone(), 0));
+    assert_ok(&s.start_recovery());
+    assert_eq!(s.ready(), s.slot);
+    assert_custom(&s.finish_recovery(), E_RECOVERY);
+    s.warp(s.slot + 1);
+    assert_ok(&s.finish_recovery());
+}
+
+#[test]
+fn multisig_enable_refuses_a_pending_recovery() {
+    let mut s = Shared::single();
+    s.arm_backup(5);
+    assert_ok(&s.start_recovery());
+    let owner = s.owner;
+    assert_custom(&s.enable(&owner, 0), E_RECOVERY);
+    s.warp(s.ready() + 1);
+    assert_custom(&s.enable(&owner, 0), E_RECOVERY);
+
+    assert_ok(&s.spend(1, &owner, 0, &[5], &[]));
+    assert_ok(&s.enable(&owner, 0));
+}
+
+#[test]
+fn multisig_shared_vault_changes_its_backup_key_by_proposal() {
+    let mut s = Shared::two_of_three();
+    assert_custom(&s.stage(&MEMBER1, &BACKUP, SPARE), E_ED25519);
+    let owner = s.owner;
+    let staged = s.stage(&owner, &BACKUP, SPARE);
+    assert_ok(&staged);
+    println!("CU stage on a shared vault {}", staged.compute_units_consumed);
+    assert_eq!(s.get(&s.vault).data[OFF_BACKUP_ED..OFF_BACKUP_ED + 32], [0u8; 32], "staging alone arms nothing");
+
+    // The owner cannot commit it alone, and the staged key cannot become the spending key.
+    assert_custom(&s.spend(1, &owner, 0, &backup_action(4, 5, &BACKUP, SPARE), &[]), E_MULTISIG);
+    let mut rotate = vec![3u8];
+    rotate.extend_from_slice(&pending_hash(&ed_pub(&BACKUP), &falcon_wire(SPARE)));
+    assert_custom(&s.pass(0, &rotate), E_MULTISIG);
+
+    let action = backup_action(ACTION_SET_BACKUP, 5, &BACKUP, SPARE);
+    let proposal = s.propose(1, &action);
+    assert_custom(&s.execute(proposal, 1, &[]), E_THRESHOLD);
+    assert_ok(&s.approve(proposal, 1, 1, &MEMBER1, 1));
+
+    // A different key staged after the approvals does not go in.
+    assert_ok(&s.stage(&owner, &NEWCOMER, SPARE));
+    assert_custom(&s.execute(proposal, 1, &[]), E_RECOVERY);
+    assert_ok(&s.stage(&owner, &BACKUP, SPARE));
+    let set = s.execute(proposal, 1, &[]);
+    assert_ok(&set);
+    println!("CU set backup via execute_proposal {}", set.compute_units_consumed);
+
+    let data = s.get(&s.vault).data;
+    assert_eq!(data[OFF_BACKUP_ED..OFF_BACKUP_ED + 32], ed_pub(&BACKUP));
+    assert_eq!(data[OFF_MODE], MODE_MULTISIG);
+    assert_eq!(data[52..84], ed_pub(&owner), "the vault key did not move");
+
+    // The new backup works end to end.
+    assert_ok(&s.start_recovery());
+    s.warp(s.ready());
+    assert_ok(&s.finish_recovery());
+}
+
+#[test]
+fn multisig_signatures_do_not_replay_after_reenable() {
+    let mut s = Shared::single();
+    s.arm_backup(5);
+    assert_ok(&s.enable(&s.owner.clone(), 0));
+    s.accept_both();
+
+    // The same members hold the same slots in both generations.
+    let action = s.sol_action(900);
+    let expiry = 250;
+    let hash = proposal_action_hash(s.cfg_u64(OFF_MSIG_GENERATION), &action);
+    let open_msg = msig_message_hash(s.vault.as_array(), TAG_CREATE_PROPOSAL, 1, 0, expiry, &hash);
+    let sigs = falcon_sign(&[("open", 1, &open_msg)]);
+    let open = |s: &Shared| {
+        msig_ix(
+            TAG_CREATE_PROPOSAL,
+            1,
+            0,
+            expiry,
+            ed_sign(&MEMBER1, &open_msg),
+            sig_of(&sigs, "open"),
+            &action,
+            vec![
+                AccountMeta::new(s.vault, false),
+                AccountMeta::new(s.msig, false),
+                AccountMeta::new(s.proposal(0), false),
+                AccountMeta::new(s.payer, true),
+                AccountMeta::new_readonly(system_id(), false),
+            ],
+        )
+    };
+    let first = open(&s);
+    assert_ok(&s.run(&first));
+
+    assert_ok(&s.start_recovery());
+    s.warp(s.ready());
+    assert_ok(&s.finish_recovery());
+    assert_ok(&s.enable(&BACKUP, SPARE));
+    s.accept_both();
+
+    assert!(s.slot < expiry);
+    let replay = open(&s);
+    assert_custom(&s.run(&replay), E_ED25519);
 }

@@ -3,7 +3,7 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { SOLANA_PROGRAM_ID, SYSTEM_PROGRAM, TOKEN_PROGRAM } from "../src/shared/solana-net.js";
 import {
-  FALCON_SIG, MSIG_DISC, MSIG_LEN, MSIG_SLOT_LEN, OFF_MODE, OFF_MSIG_SLOTS, OFF_PROP_ACTION, OFF_PROP_ACTION_LEN, OFF_PROP_ID, OFF_PROP_MASK,
+  FALCON_SIG, MSIG_DISC, MSIG_LEN, MSIG_SLOT_LEN, OFF_MODE, OFF_MSIG_EPOCH, OFF_MSIG_GENERATION, OFF_MSIG_SLOTS, OFF_PROP_ACTION, OFF_PROP_ACTION_LEN, OFF_PROP_EPOCH, OFF_PROP_GENERATION, OFF_PROP_ID, OFF_PROP_MASK,
   OFF_PROP_RENT_PAYER, OFF_PROP_THRESHOLD, OFF_READY, PROP_DISC, PROP_LEN, SLOT_ACTIVE, SLOT_INVITED, VAULT_LEN,
   b58decode, b58encode, bytesToHex, findMsigPda, findProposalPda, findVaultPda, pendingHash,
 } from "../src/shared/solana-vault.js";
@@ -11,6 +11,8 @@ import type { SharedRpc } from "../src/shared/shared-vault.js";
 
 const text = (value: string) => new TextEncoder().encode(value);
 export const FEE_PAYER = new Uint8Array(32).fill(201);
+/** Slot at which the test vaults were shared. */
+export const GENERATION = 900n;
 export const GENESIS = b58encode(new Uint8Array(32).fill(77));
 
 export function person(n: number) {
@@ -64,7 +66,7 @@ export function putWallet(c: Chain, address: Uint8Array, lamports = 1_000_000_00
 }
 
 /** `members` are slots 0..4; a null leaves a hole, as a removed member does. */
-export function putShared(c: Chain, owner: Person, members: ({ who: Person; invited?: boolean } | null)[], opts: { threshold?: number; next?: number; ready?: number; lamports?: number } = {}) {
+export function putShared(c: Chain, owner: Person, members: ({ who: Person; invited?: boolean } | null)[], opts: { threshold?: number; next?: number; ready?: number; lamports?: number; epoch?: number } = {}) {
   const vault = new Uint8Array(VAULT_LEN);
   vault.set(text("AETHRVT1"));
   vault[OFF_MODE] = 1;
@@ -75,6 +77,8 @@ export function putShared(c: Chain, owner: Person, members: ({ who: Person; invi
   msig[10] = opts.threshold ?? 2;
   msig[11] = members.filter((row) => row && !row.invited).length;
   new DataView(msig.buffer).setBigUint64(48, BigInt(opts.next ?? 0), true);
+  new DataView(msig.buffer).setBigUint64(OFF_MSIG_GENERATION, GENERATION, true);
+  new DataView(msig.buffer).setBigUint64(OFF_MSIG_EPOCH, BigInt(opts.epoch ?? 0), true);
   members.forEach((row, i) => {
     if (!row) return;
     const at = OFF_MSIG_SLOTS + i * MSIG_SLOT_LEN;
@@ -85,7 +89,7 @@ export function putShared(c: Chain, owner: Person, members: ({ who: Person; invi
   c.put(findMsigPda(owner.vault).address, msig);
 }
 
-export function putProposal(c: Chain, owner: Person, id: number, action: Uint8Array, opts: { mask?: number; threshold?: number; expiry?: number; rentPayer?: Uint8Array } = {}) {
+export function putProposal(c: Chain, owner: Person, id: number, action: Uint8Array, opts: { mask?: number; threshold?: number; expiry?: number; rentPayer?: Uint8Array; epoch?: number } = {}) {
   const data = new Uint8Array(PROP_LEN);
   const view = new DataView(data.buffer);
   data.set(text(PROP_DISC));
@@ -96,7 +100,9 @@ export function putProposal(c: Chain, owner: Person, id: number, action: Uint8Ar
   data.set(opts.rentPayer ?? FEE_PAYER, OFF_PROP_RENT_PAYER);
   view.setUint16(OFF_PROP_ACTION_LEN, action.length, true);
   data.set(action, OFF_PROP_ACTION);
-  c.put(findProposalPda(owner.vault, BigInt(id)).address, data);
+  view.setBigUint64(OFF_PROP_GENERATION, GENERATION, true);
+  view.setBigUint64(OFF_PROP_EPOCH, BigInt(opts.epoch ?? 0), true);
+  c.put(findProposalPda(owner.vault, GENERATION, BigInt(id)).address, data);
 }
 
 export function tokenAccount(mint: Uint8Array, owner: Uint8Array): Uint8Array {

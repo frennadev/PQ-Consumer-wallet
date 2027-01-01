@@ -243,18 +243,20 @@ function SharedVault({ view, onPrepare, onErr }: { view: SharedVaultView; onPrep
 }
 
 function Proposal({ row, onPrepare }: { row: SharedProposalView; onPrepare: Prepare }) {
+  const over = row.expired || row.stale;
   return (
     <article class="shared-code" aria-label={`Proposal ${row.id}`}>
-      <div class="shared-row"><strong>{row.title}</strong><span class={`badge${row.expired ? " badge--bad" : row.ready ? "" : " badge--pending"}`}>{timeLeftText(row.slotsLeft)}</span></div>
+      <div class="shared-row"><strong>{row.title}</strong><span class={`badge${over ? " badge--bad" : row.ready ? "" : " badge--pending"}`}>{row.stale ? "Cannot run" : timeLeftText(row.slotsLeft)}</span></div>
       <section class="preview">
         {row.lines.map((line) => <div class="preview__row" key={line.label}><span>{line.label}</span><b title={line.value}>{line.value.length > 30 && !line.value.includes(" ") ? shortAddr(line.value) : line.value}</b></div>)}
         <div class="preview__row"><span>Approved by</span><b>{row.approvedBy.join(", ") || "Nobody yet"}</b></div>
         <div class="preview__row"><span>Approvals</span><b class="num">{`${row.approvals} of ${row.threshold}`}</b></div>
       </section>
+      {row.stale && <p class="muted small">A member was removed after this was proposed. Propose it again.</p>}
       {row.ready && <Btn onClick={() => onPrepare({ kind: "execute", proposalId: row.id }, "Execute")}>Execute</Btn>}
-      {!row.expired && !row.ready && !row.youApproved && <Btn onClick={() => onPrepare({ kind: "approve", proposalId: row.id }, "Approve")}>Approve</Btn>}
-      {!row.expired && !row.ready && row.youApproved && <p class="muted small">You approved this. Waiting for the others.</p>}
-      <Btn kind="ghost" onClick={() => onPrepare({ kind: "cancel", proposalId: row.id }, row.expired ? "Clear" : "Cancel proposal")}>{row.expired ? "Clear this expired proposal" : "Cancel proposal"}</Btn>
+      {!over && !row.ready && !row.youApproved && <Btn onClick={() => onPrepare({ kind: "approve", proposalId: row.id }, "Approve")}>Approve</Btn>}
+      {!over && !row.ready && row.youApproved && <p class="muted small">You approved this. Waiting for the others.</p>}
+      <Btn kind="ghost" onClick={() => onPrepare({ kind: "cancel", proposalId: row.id }, over ? "Clear" : "Cancel proposal")}>{over ? "Clear this proposal" : "Cancel proposal"}</Btn>
     </article>
   );
 }
