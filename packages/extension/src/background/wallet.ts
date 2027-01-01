@@ -2,8 +2,8 @@
 import { Account, RpcProvider, Signer, hash, num, stark, uint256, type Call, type TypedData } from "starknet";
 import { allowancesInCalls, netChanges, tokensReceived, transfersInTrace } from "./changes.js";
 import {
-  CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isPinnedAccountClass,
-  migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls,
+  CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, HYBRID_V2_CLASS, MIGRATE_TO_V2, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isHybridV2Class, isPinnedAccountClass,
+  migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls, upgradeToV2Calls,
   same, verifyStoredKeys, readClassicSigner, classicRefusal, classicMessageRefusal, type AccountInfo, type EcdsaProfile, type PreparedKeys,
 } from "@pq-vault/kit";
 import { cleanTokenText, decodeCairoString, parseDecimals, visibleHeld } from "./tokens.js";
@@ -2422,6 +2422,55 @@ async function rotate(accountId: string, prepId: string, nextIndex: number) {
   await setPendingKeyChange(accountId, null);
   if (problems.length) throw new Error(`rotation landed but keys do not match: ${problems.join("; ")}`);
   await store.updateAccount(accountId, { keyIndex: nextIndex });
+  return txHash;
+}
+
+// ---------------------------------------------------------------- one-time account update (sponsored fees after)
+
+/**
+ * Whether Settings should offer the one-time account update. True when the migration flag is on
+ * or the new class is already declared, and this hybrid account has not updated yet.
+ */
+export async function upgradeToV2Available(accountId: string): Promise<boolean> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") return false;
+  const state = await withProvider((p) => readHybridState(p, acc.address)).catch(() => null);
+  if (!state || isHybridV2Class(state.classHash)) return false;
+  if (MIGRATE_TO_V2) return true;
+  return withProvider((p) => p.getClassByHash(HYBRID_V2_CLASS)).then(() => true, () => false);
+}
+
+/**
+ * User-paid one-time class update so future transfers can have network fees covered. Refuses until
+ * the new class is declared on-chain.
+ */
+export async function prepareUpgradeToV2(accountId: string): Promise<FeeQuote> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") throw new Error("Only an upgraded account can enable free transactions.");
+  await assertNoPendingKeyChange(accountId);
+  const declared = await withProvider((p) => p.getClassByHash(HYBRID_V2_CLASS)).then(() => true, () => false);
+  if (!declared) {
+    throw new Error(`This update is not available on ${NETWORK_LABEL} yet. Nothing was sent.`);
+  }
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const state = await readAgreed("account class and keys", (p) => readHybridState(p, acc.address));
+  if (isHybridV2Class(state.classHash)) throw new Error("This account is already updated.");
+  return prepareInvoke(accountId, upgradeToV2Calls(acc.address, state, keys), "hybrid");
+}
+
+/** Sends the update, then checks the class hash on chain. */
+export function runUpgradeToV2(accountId: string, prepId: string) {
+  return once(`upgrade-v2:${accountId}`, () => upgradeToV2(accountId, prepId));
+}
+
+async function upgradeToV2(accountId: string, prepId: string) {
+  const acc = await getAccount(accountId);
+  const txHash = await sendPrepared(prepId);
+  await waitTx(txHash);
+  const cls = await withProvider((p) => p.getClassHashAt(acc.address, "latest"));
+  if (!isHybridV2Class(num.toHex(cls))) {
+    throw new Error("The update landed but the account did not change as expected.");
+  }
   return txHash;
 }
 

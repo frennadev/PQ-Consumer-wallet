@@ -129,9 +129,49 @@ describe("migration calls (safety rules)", () => {
     expect(kit.migrationCalls(base({ currentEcdsaKey: demo.ecdsaPublicKey }), demo, { verifierClass })).toHaveLength(2);
   });
 
-  it("the kit exports no way to build upgrade without migrate (test gate 4)", () => {
-    const names = Object.keys(kit);
-    expect(names.filter((n) => /upgrade/i.test(n))).toEqual([]);
+  it("the kit exports no classical→hybrid upgrade without migrate (test gate 4); V2 upgrade is separate", () => {
+    const names = Object.keys(kit).filter((n) => /upgrade/i.test(n));
+    expect(names).toEqual(["upgradeToV2Calls"]);
+  });
+});
+
+describe("upgrade to V2 (SNIP-9)", () => {
+  const good = (): kit.HybridState => ({
+    classHash: kit.CLASSES.HybridMigratableAccount,
+    registered: true,
+    ecdsaPublicKey: demo.ecdsaPublicKey,
+    falconFelts: demo.falconFelts,
+    verifierClassHash: kit.VERIFIERS["shake-baseline"],
+  });
+
+  it("builds a single upgrade(HYBRID_V2_CLASS) when keys match", () => {
+    const calls = kit.upgradeToV2Calls("0x123", good(), demo);
+    expect(calls.map((c) => c.entrypoint)).toEqual(["upgrade"]);
+    expect(BigInt((calls[0].calldata as string[])[0])).toBe(BigInt(kit.HYBRID_V2_CLASS));
+  });
+
+  it("refuses already-v2, unpinned, or mismatched keys", () => {
+    expect(() => kit.upgradeToV2Calls("0x123", { ...good(), classHash: kit.HYBRID_V2_CLASS }, demo)).toThrow(/already runs/);
+    expect(() => kit.upgradeToV2Calls("0x123", { ...good(), classHash: "0xbad" }, demo)).toThrow(/unpinned/);
+    expect(() => kit.upgradeToV2Calls("0x123", { ...good(), ecdsaPublicKey: "0x1" }, demo)).toThrow(/cannot upgrade/);
+  });
+
+  it("MIGRATE_TO_V2 stays off until declare; migrationCalls still targets v1", () => {
+    expect(kit.MIGRATE_TO_V2).toBe(false);
+    expect(BigInt(kit.migratableClassTarget())).toBe(BigInt(kit.CLASSES.HybridMigratableAccount));
+  });
+
+  it("builds SNIP-9 V2 typed data and a 62-felt hybrid signature", () => {
+    const build = kit.outsideExecutionTypedData(
+      "SN_SEPOLIA",
+      { caller: "0x22", nonce: "0x1", execute_after: 1, execute_before: 9_999_999_999 },
+      [{ contractAddress: "0x33", entrypoint: "transfer", calldata: ["0x1", "0x0"] }],
+    );
+    expect(build.typedData.domain.name).toBe("Account.execute_from_outside");
+    expect(build.typedData.domain.version).toBe("2");
+    expect(build.typedData.domain.revision).toBe("1");
+    const sig = kit.signOutsideExecution("0x11", build, demo);
+    expect(sig).toHaveLength(62);
   });
 });
 
@@ -198,8 +238,18 @@ describe("pinned release", () => {
     const built = (n: string) => hash.computeContractClassHash(JSON.parse(readFileSync(resolve(BUILT, `pq_vault_contracts_${n}.contract_class.json`), "utf8")));
     for (const [name, h] of Object.entries(kit.CLASSES)) expect(BigInt(built(name))).toBe(BigInt(h));
     expect(BigInt(built("ClassicalRollback"))).toBe(BigInt(kit.ROLLBACK_CLASS));
+    expect(BigInt(built("HybridMigratableAccountV2"))).toBe(BigInt(kit.HYBRID_V2_CLASS));
     const guard = hash.calculateContractAddressFromHash("0x5051205661756c7420677561726420763120", kit.CLASSES.VerifierSwitchGuard, [], 0);
     expect(BigInt(guard)).toBe(BigInt(kit.GUARD_INSTANCE));
     expect(kit.LEGACY_ACCOUNT_CLASSES).toEqual([]);
+  });
+
+  it("HYBRID_V2_CLASS matches the Scarb 2.22 build when present (network-independent Sierra hash)", () => {
+    const path = resolve(UPSTREAM, "../contracts/target/dev/pq_vault_contracts_HybridMigratableAccountV2.contract_class.json");
+    if (!existsSync(path)) return;
+    const h = hash.computeContractClassHash(JSON.parse(readFileSync(path, "utf8")));
+    expect(BigInt(h)).toBe(BigInt(kit.HYBRID_V2_CLASS));
+    expect(kit.isPinnedAccountClass(kit.HYBRID_V2_CLASS)).toBe(true);
+    expect(kit.isHybridV2Class(kit.HYBRID_V2_CLASS)).toBe(true);
   });
 });

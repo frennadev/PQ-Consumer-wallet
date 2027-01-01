@@ -97,3 +97,26 @@ describe("untouched welcome and security copy", () => {
     expect(approve).toContain("can never move money without both of your keys signing here");
   });
 });
+
+describe("enable free transactions Settings row", () => {
+  it("keeps the row behind showEnableFreeTx while MIGRATE_TO_V2 is off", async () => {
+    const kit = await import("@pq-vault/kit");
+    expect(kit.MIGRATE_TO_V2).toBe(false);
+    expect(popup).toContain("showEnableFreeTx");
+    expect(popup).toContain("{showEnableFreeTx && (");
+    expect(popup).toContain("Enable free transactions");
+    expect(popup).toContain("One-time account update");
+    expect(popup).toContain("Updates your account so Aetherbase can cover network fees on future transfers");
+    expect(popup).toContain("Account updated");
+    expect(popup).not.toContain("Upgrade account (V2)");
+    expect(popup).not.toContain("SNIP-9");
+    expect(popup).not.toContain("outside execution");
+    // The offer is not rendered unconditionally next to Rotate keys.
+    const rotate = popup.indexOf("Rotate keys");
+    const freeTx = popup.indexOf("Enable free transactions");
+    const gate = popup.indexOf("{showEnableFreeTx && (");
+    expect(gate).toBeGreaterThan(-1);
+    expect(gate).toBeLessThan(freeTx);
+    expect(rotate).toBeGreaterThan(-1);
+  });
+});

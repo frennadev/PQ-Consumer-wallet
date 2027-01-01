@@ -84,6 +84,25 @@ export const ROLLBACK_CLASS = "0x5a4139df6b927db5a46cc915525b6e1f6b7e9d757ef9101
 export const ROLLBACK_TARGET_CLASS = OZ_ACCOUNT_CLASS;
 
 /**
+ * HybridMigratableAccount V2 = v1 + SNIP-9 V2 outside execution (contracts/src/migratable_v2.cairo),
+ * built with Scarb 2.22.0 (Sierra 1.10.0). Sierra class hash computed locally — NOT declared on
+ * any network yet. Do not declare or deploy without an audit and an explicit go.
+ *
+ * TODO(mainnet declare): after declare, keep this pin (hash is network-independent) and record the
+ * declare transaction in release/mainnet.json. Approx cost: a fraction of the ~253 STRK paid for
+ * the six current mainnet classes (one account class; dry-run with scripts/deploy-mainnet.mts).
+ *
+ * Sepolia: same hash once declared; pin is safe to use for local/hash checks now.
+ */
+export const HYBRID_V2_CLASS = "0x172c405161634d0acee7694eaddf1947f56064508afcdbaf14bd1c8f35ef468";
+
+/**
+ * When true, `migrationCalls` targets HYBRID_V2_CLASS instead of HybridMigratableAccount.
+ * Stays false until V2 is declared on the network the build targets.
+ */
+export const MIGRATE_TO_V2 = false;
+
+/**
  * Pinned verifiers later found to be flawed: class hash -> what is wrong (decision D10). A flaw in
  * a verifier can only make it accept forged Falcon signatures (the account is then as safe as a
  * classical one, the ECDSA check still holds) or reject valid ones. Accounts on a listed verifier
@@ -99,6 +118,11 @@ export function revokedVerifier(classHash: string): string | null {
 /** Hybrid account classes accounts may legitimately run (legacy builds still on Sepolia). */
 export const LEGACY_ACCOUNT_CLASSES: readonly string[] = R.legacy;
 
+/** Class hash new migrations install: V2 only when MIGRATE_TO_V2 is on and the class is declared. */
+export function migratableClassTarget(): string {
+  return MIGRATE_TO_V2 ? HYBRID_V2_CLASS : CLASSES.HybridMigratableAccount;
+}
+
 export const TOKENS = {
   STRK: { address: "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d", decimals: 18 },
   ETH: { address: "0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7", decimals: 18 },
@@ -112,5 +136,14 @@ export function verifierId(classHash: string): VerifierId | null {
 }
 
 export function isPinnedAccountClass(classHash: string): boolean {
-  return same(classHash, CLASSES.HybridMigratableAccount) || LEGACY_ACCOUNT_CLASSES.some((h) => same(h, classHash));
+  return (
+    same(classHash, CLASSES.HybridMigratableAccount) ||
+    same(classHash, HYBRID_V2_CLASS) ||
+    LEGACY_ACCOUNT_CLASSES.some((h) => same(h, classHash))
+  );
+}
+
+/** True when the account already runs the SNIP-9 V2 hybrid class. */
+export function isHybridV2Class(classHash: string): boolean {
+  return same(classHash, HYBRID_V2_CLASS);
 }

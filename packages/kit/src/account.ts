@@ -8,10 +8,35 @@
 //  - `inspectAccount` additionally reads the account's current ECDSA key where the class exposes
 //    it, so the UI can refuse a mnemonic/profile that does not control the account.
 //  - `readHybridState` + `verifyStoredKeys` implement "verify after" (spec section 5 step 5).
-import { Signer, ec, hash, num, shortString, type Call, type ProviderInterface, type Account } from "starknet";
+import {
+  Signer,
+  ec,
+  hash,
+  num,
+  outsideExecution,
+  typedData as starknetTypedData,
+  shortString,
+  type Call,
+  type ProviderInterface,
+  type Account,
+  type OutsideExecutionOptions,
+  type TypedData,
+} from "starknet";
 import { signatureFelts, signTxHash } from "./falcon.js";
 import type { PreparedKeys } from "./keys.js";
-import { CLASSES, VERIFIERS, GUARD_INSTANCE, ROLLBACK_CLASS, ROLLBACK_TARGET_CLASS, isPinnedAccountClass, same } from "./release.js";
+import {
+  CLASSES,
+  VERIFIERS,
+  GUARD_INSTANCE,
+  ROLLBACK_CLASS,
+  ROLLBACK_TARGET_CLASS,
+  HYBRID_V2_CLASS,
+  MIGRATE_TO_V2,
+  migratableClassTarget,
+  isHybridV2Class,
+  isPinnedAccountClass,
+  same,
+} from "./release.js";
 
 export const REGISTER_DOMAIN = "starknet-pq-register-v1";
 export const ROTATE_DOMAIN = "starknet-pq-rotate-v1";
@@ -99,15 +124,19 @@ export interface MigrationOptions {
  * The calls to sign with the account's CURRENT ECDSA key. Throws if inspectAccount said no, or if
  * the migration would remove protections (info.drops) and the caller has not passed
  * acceptDroppedProtections: true after showing them to the user. Always upgrade+migrate together.
+ *
+ * Targets V2 only when `MIGRATE_TO_V2` is on (class declared). Until then, installs v1.
  */
 export function migrationCalls(info: AccountInfo, keys: PreparedKeys, opts: MigrationOptions): Call[] {
-  const { migratableClass = CLASSES.HybridMigratableAccount, verifierClass, acceptDroppedProtections = false, allowedVerifiers = KNOWN_VERIFIERS, handover = false } = opts;
+  const target = migratableClassTarget();
+  const { migratableClass = target, verifierClass, acceptDroppedProtections = false, allowedVerifiers = KNOWN_VERIFIERS, handover = false } = opts;
   if (!info.migratable) throw new Error(`not migratable: ${info.reason}`);
   if (info.needs.length) throw new Error(`migration needs: ${info.needs.join("; ")}. This wallet cannot provide it.`);
   if (info.drops.length && !acceptDroppedProtections) {
     throw new Error(`migration removes: ${info.drops.join("; ")}. Show this to the user and pass acceptDroppedProtections: true to continue.`);
   }
-  if (!same(migratableClass, CLASSES.HybridMigratableAccount)) throw new Error("migratable class is not the pinned one");
+  if (!same(migratableClass, target)) throw new Error("migratable class is not the pinned one");
+  if (MIGRATE_TO_V2 && !same(migratableClass, HYBRID_V2_CLASS)) throw new Error("MIGRATE_TO_V2 requires HYBRID_V2_CLASS");
   assertAllowedVerifier(verifierClass, allowedVerifiers);
   if (!handover && info.currentEcdsaKey && !same(info.currentEcdsaKey, keys.ecdsaPublicKey)) {
     throw new Error("these words do not control this account (derived ECDSA key differs from the on-chain key)");
@@ -120,6 +149,66 @@ export function migrationCalls(info: AccountInfo, keys: PreparedKeys, opts: Migr
     { contractAddress: info.address, entrypoint: "upgrade", calldata: [hex(migratableClass)] },
     { contractAddress: info.address, entrypoint: "migrate", calldata: args },
   ];
+}
+
+/**
+ * One-time user-paid upgrade of an existing hybrid (v1) account to V2 (SNIP-9). Sign with the
+ * current hybrid keys. Refuses unless stored keys match `keys`. No-op shape if already on V2.
+ */
+export function upgradeToV2Calls(address: string, state: HybridState, keys: PreparedKeys): Call[] {
+  if (isHybridV2Class(state.classHash)) throw new Error("account already runs HybridMigratableAccount V2");
+  if (!isPinnedAccountClass(state.classHash)) throw new Error(`account runs an unpinned class ${state.classHash}`);
+  const problems = verifyStoredKeys(state, keys);
+  if (problems.length) throw new Error(`cannot upgrade to V2: ${problems.join("; ")}`);
+  return [{ contractAddress: address, entrypoint: "upgrade", calldata: [hex(HYBRID_V2_CLASS)] }];
+}
+
+export type OutsideExecutionBuild = {
+  typedData: TypedData;
+  outsideExecution: {
+    caller: string;
+    nonce: string;
+    execute_after: string;
+    execute_before: string;
+    calls: { to: string; selector: string; calldata: string[] }[];
+  };
+};
+
+/**
+ * SNIP-9 V2 OutsideExecution typed data for a hybrid account (revision 1, Poseidon). Sign with
+ * `hybridSignature` / HybridSigner (62 felts). Caller may be an address or the ANY_CALLER shortstring.
+ */
+export function outsideExecutionTypedData(
+  chainId: string,
+  options: OutsideExecutionOptions & { nonce: string | bigint },
+  calls: Call[],
+): OutsideExecutionBuild {
+  const { nonce, ...opts } = options;
+  const typed = outsideExecution.getTypedData(chainId, opts, nonce, calls, "2") as TypedData;
+  const compiled = calls.map((c) => outsideExecution.getOutsideCall(c));
+  return {
+    typedData: typed,
+    outsideExecution: {
+      caller: String(opts.caller),
+      nonce: hex(nonce),
+      execute_after: hex(opts.execute_after),
+      execute_before: hex(opts.execute_before),
+      calls: compiled.map((c) => ({
+        to: hex(c.to),
+        selector: hex(c.selector),
+        calldata: (c.calldata as (string | bigint | number)[]).map((x) => hex(x)),
+      })),
+    },
+  };
+}
+
+/** 62-felt hybrid signature over a SNIP-9 V2 OutsideExecution typed-data hash. */
+export function signOutsideExecution(
+  accountAddress: string,
+  build: OutsideExecutionBuild,
+  keys: SigningPair,
+): string[] {
+  return hybridSignature(starknetTypedData.getMessageHash(build.typedData, accountAddress), keys);
 }
 
 /**

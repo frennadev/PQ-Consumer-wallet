@@ -22,6 +22,9 @@ pub fn oz_class() -> ClassHash {
 pub fn rollback_class() -> ClassHash {
     class("ClassicalRollback")
 }
+pub fn hybrid_v2_class() -> ClassHash {
+    class("HybridMigratableAccountV2")
+}
 
 /// A classical OZ-like account holding ECDSA_A.
 pub fn deploy_oz(public_key: felt252, register_src6: bool) -> ContractAddress {
@@ -60,6 +63,14 @@ pub fn migrated_account() -> ContractAddress {
     IOzLikeDispatcher { contract_address: account }.upgrade(hybrid_class());
     IMigratableDispatcher { contract_address: account }
         .migrate(ECDSA_A, falcon_a(), shake_verifier(), reg_proof_a());
+    end_self(account);
+    account
+}
+
+/// V1 hybrid upgraded in place to V2 (keys and verifier unchanged).
+pub fn upgraded_to_v2(account: ContractAddress) -> ContractAddress {
+    as_self(account);
+    IMigratableDispatcher { contract_address: account }.upgrade(hybrid_v2_class());
     end_self(account);
     account
 }

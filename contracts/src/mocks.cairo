@@ -77,3 +77,47 @@ pub mod OzLikeAccount {
         }
     }
 }
+
+/// Test-only: a contract that calls back into `execute_from_outside_v2` on its target.
+#[starknet::contract]
+pub mod ReentrantOutsideCaller {
+    use starknet::ContractAddress;
+    use starknet::SyscallResultTrait;
+    use crate::outside_execution::OutsideExecution;
+
+    #[storage]
+    struct Storage {}
+
+    #[starknet::interface]
+    pub trait IReentrantOutsideCaller<TState> {
+        fn attack(
+            ref self: TState,
+            target: ContractAddress,
+            outside_execution: OutsideExecution,
+            signature: Span<felt252>,
+        );
+        fn ping(self: @TState) -> felt252;
+    }
+
+    #[abi(embed_v0)]
+    impl Impl of IReentrantOutsideCaller<ContractState> {
+        fn attack(
+            ref self: ContractState,
+            target: ContractAddress,
+            outside_execution: OutsideExecution,
+            signature: Span<felt252>,
+        ) {
+            let mut calldata = array![];
+            Serde::serialize(@outside_execution, ref calldata);
+            Serde::serialize(@signature, ref calldata);
+            starknet::syscalls::call_contract_syscall(
+                target, selector!("execute_from_outside_v2"), calldata.span(),
+            )
+                .unwrap_syscall();
+        }
+
+        fn ping(self: @ContractState) -> felt252 {
+            1
+        }
+    }
+}

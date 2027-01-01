@@ -1375,6 +1375,8 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
   const [confirmReset, setConfirmReset] = useState(false);
   const [connections, setConnections] = useState(state.connections);
   const [rolledBack, setRolledBack] = useState<{ label: string; tx: string } | null>(null);
+  const [accountUpdated, setAccountUpdated] = useState<{ label: string; tx: string } | null>(null);
+  const [showEnableFreeTx, setShowEnableFreeTx] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [solanaCluster, setSolanaCluster] = useState(state.settings.solanaCluster === "devnet" || state.settings.solanaCluster === "edgenet" || state.settings.solanaCluster === "vector" ? state.settings.solanaCluster : "mainnet-beta");
   const [relayerUrl, setRelayerUrl] = useState(state.settings.relayerUrl ?? "");
@@ -1384,6 +1386,14 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
   };
   const lockChoices = LOCK_CHOICES.includes(autoLock) ? LOCK_CHOICES : [...LOCK_CHOICES, autoLock].sort((x, y) => x - y);
   const hybrid = selected?.status === "hybrid" ? selected : null;
+  useEffect(() => {
+    if (!hybrid) { setShowEnableFreeTx(false); return; }
+    let live = true;
+    rpc<boolean>("upgradeToV2Available", { id: hybrid.id })
+      .then((ok) => { if (live) setShowEnableFreeTx(ok); })
+      .catch(() => { if (live) setShowEnableFreeTx(false); });
+    return () => { live = false; };
+  }, [hybrid?.id]);
 
   return (
     <main class="settings">
@@ -1392,6 +1402,11 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
         <section class="ok-box">
           <span>{rolledBack.label} is a classical account again (ECDSA only). <a href={EXPLORER_TX + rolledBack.tx} target="_blank" rel="noreferrer">View tx</a></span>
           <span>You can upgrade it again from the home screen.</span>
+        </section>
+      )}
+      {accountUpdated && (
+        <section class="ok-box">
+          <span>Account updated. <a href={EXPLORER_TX + accountUpdated.tx} target="_blank" rel="noreferrer">View tx</a></span>
         </section>
       )}
       {msg && <div class="set-note" role="status"><Icon name="check" size={14} /><span>{msg}</span></div>}
@@ -1451,6 +1466,9 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
                   </>
                 )}
               </div>
+            )}
+            {showEnableFreeTx && (
+              <EnableFreeTransactions account={hybrid} open={open === "freeTx"} onToggle={() => toggle("freeTx")} onDone={(tx) => { setAccountUpdated({ label: hybrid.label, tx }); setOpen(null); onReset(); }} />
             )}
             <ReturnToClassical account={hybrid} open={open === "classical"} onToggle={() => toggle("classical")} onDone={(tx) => { setRolledBack({ label: hybrid.label, tx }); setOpen(null); onReset(); }} />
           </div>
@@ -1554,6 +1572,40 @@ function Settings({ state, selected, onBack, onReset, onRefresh }: { state: Publ
         </div>
       </section>
     </main>
+  );
+}
+
+/** One-time paid update so Aetherbase can cover network fees on later transfers. Gated by showEnableFreeTx. */
+function EnableFreeTransactions({ account, open, onToggle, onDone }: { account: AccountView; open: boolean; onToggle: () => void; onDone: (txHash: string) => void }) {
+  const [quote, setQuote] = useState<FeeQuote | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <>
+      <SetRow icon="shield" title="Enable free transactions" sub="One-time account update" open={open} onClick={onToggle} />
+      {open && (
+        <div class="set-panel">
+          <p class="small muted">Updates your account so Aetherbase can cover network fees on future transfers. Same address and keys. You pay the network fee once for this update.</p>
+          {!quote && (
+            <Btn kind="ghost" onClick={async () => {
+              try { setErr(null); setQuote(await rpc("prepareUpgradeToV2", { id: account.id })); } catch (e) { setErr(errMsg(e)); }
+            }}>Review update</Btn>
+          )}
+          {quote && (
+            <>
+              <CallsList calls={quote.calls} />
+              <FeeBox quote={quote} />
+              <Btn disabled={busy} onClick={async () => {
+                setBusy(true);
+                try { onDone(await rpc<string>("runUpgradeToV2", { id: account.id, prepId: quote.prepId })); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
+              }}>{busy ? "Updating…" : "Update account now"}</Btn>
+              <Btn kind="ghost" onClick={() => { rpc("drop", { prepId: quote.prepId }); setQuote(null); }}>Cancel</Btn>
+            </>
+          )}
+          <Err msg={err} />
+        </div>
+      )}
+    </>
   );
 }
 

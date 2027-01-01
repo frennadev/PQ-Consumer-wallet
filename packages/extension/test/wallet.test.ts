@@ -753,6 +753,50 @@ describe("return to classical (gate 7, D10)", () => {
   });
 });
 
+describe("one-time account update (free transactions)", () => {
+  it("hides the Settings offer while the flag is off and the class is undeclared", async () => {
+    expect(kit.MIGRATE_TO_V2).toBe(false);
+    chain.declared.delete(kit.HYBRID_V2_CLASS);
+    expect(await wallet.upgradeToV2Available("a1")).toBe(false);
+  });
+
+  it("offers the update when the class is declared even if the flag is off", async () => {
+    expect(kit.MIGRATE_TO_V2).toBe(false);
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    expect(await wallet.upgradeToV2Available("a1")).toBe(true);
+  });
+
+  it("is refused while the class is not declared", async () => {
+    chain.declared.delete(kit.HYBRID_V2_CLASS);
+    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/not available/);
+  });
+
+  it("builds upgrade(HYBRID_V2_CLASS) when declared and keys match", async () => {
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    const q = await wallet.prepareUpgradeToV2("a1");
+    expect(q.calls.map((c) => [c.entrypoint, BigInt(c.calldata[0]!)])).toEqual([
+      ["upgrade", BigInt(kit.HYBRID_V2_CLASS)],
+    ]);
+  });
+
+  it("refuses when already updated", async () => {
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    chain.state = { ...chain.state, classHash: kit.HYBRID_V2_CLASS };
+    chain.classHash = kit.HYBRID_V2_CLASS;
+    expect(await wallet.upgradeToV2Available("a1")).toBe(false);
+    await expect(wallet.prepareUpgradeToV2("a1")).rejects.toThrow(/already updated/);
+  });
+
+  it("checks the class hash after send", async () => {
+    chain.declared.add(kit.HYBRID_V2_CLASS);
+    chain.state = goodState();
+    chain.classHash = kit.CLASSES.HybridMigratableAccount;
+    const q = await wallet.prepareUpgradeToV2("a1");
+    chain.onExecute = () => { chain.classHash = kit.HYBRID_V2_CLASS; };
+    expect(await wallet.runUpgradeToV2("a1", q.prepId)).toBe("0xfeed");
+  });
+});
+
 describe("revoked verifier (decision D10)", () => {
   it("a hybrid account on a revoked verifier is told so", async () => {
     const v = chain.state.verifierClassHash;
