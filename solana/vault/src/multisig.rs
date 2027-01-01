@@ -3,9 +3,20 @@
 //! Single-signer vaults stay on the existing 3300-byte layout with mode byte 0
 //! (the byte at offset 11 was unused and is zero on every mainnet vault). A
 //! shared vault sets that byte to [`MODE_MULTISIG`] and owns a MultisigConfig
-//! PDA. Spends go through propose → approve → execute. The delayed recovery key
-//! still works: finishing recovery clears the shared config and returns the
-//! vault to a single signer.
+//! PDA. Spends go through propose → approve → execute (instruction tags 9–14;
+//! tags 7–8 are ML-DSA create/expand on the sibling path).
+//!
+//! ## Recovery vs M-of-N (shared vaults)
+//!
+//! The backup key may still **start** recovery (vault tag 2), which only sets
+//! `ready` after the configured delay. Members are not bypassed silently: during
+//! the delay they can pass a threshold proposal whose action is cancel-recovery
+//! (execute action byte 5), which clears `ready`. **Finish** recovery (vault tag
+//! 3) runs only after the delay with the backup key, closes `MultisigConfig`, and
+//! returns the vault to single-signer mode. That path is intentional break-glass
+//! if the delay elapsed **without** a successful cancel proposal. Finish does not
+//! skip the delay (`ready` / slot checks unchanged). Wallets should warn members
+//! whenever `ready != 0`.
 //!
 //! Each member is still Ed25519 + Falcon-512. ML-DSA-44 members are not part of
 //! this layout; that lands separately.
@@ -51,17 +62,29 @@ pub const PROP_ACTIVE: u8 = 0;
 pub const PROP_EXECUTED: u8 = 1;
 pub const PROP_CANCELLED: u8 = 2;
 
+/// Instruction tags (7–8 reserved for ML-DSA).
+pub const TAG_ENABLE_MULTISIG: u8 = 9;
+pub const TAG_ACCEPT_INVITE: u8 = 10;
+pub const TAG_CREATE_PROPOSAL: u8 = 11;
+pub const TAG_APPROVE_PROPOSAL: u8 = 12;
+pub const TAG_EXECUTE_PROPOSAL: u8 = 13;
+pub const TAG_CANCEL_PROPOSAL: u8 = 14;
+
 /// Propose / approve / cancel use this header: tag, signer index, nonce-or-id,
 /// expiry, ed25519 sig, falcon sig, then the body.
 pub const MSIG_HEADER: usize = 1 + 1 + 8 + 8 + 64 + FALCON_512_SIGNATURE_LEN;
 
 const SLOT_LEN: usize = 32 + 1 + 7 + 1024;
-const MSIG_HEAD: usize = 56;
+const MSIG_HEAD: usize = 88;
 pub const MSIG_LEN: usize = MSIG_HEAD + MAX_SIGNERS * SLOT_LEN;
+pub const OFF_MSIG_RENT_PAYER: usize = 56;
 
-const PROP_HEAD: usize = 66;
+const PROP_HEAD: usize = 98;
 pub const MAX_PROP_ACTION: usize = 1200;
 pub const PROP_LEN: usize = PROP_HEAD + MAX_PROP_ACTION;
+pub const OFF_PROP_RENT_PAYER: usize = 64;
+pub const OFF_PROP_ACTION_LEN: usize = 96;
+pub const OFF_PROP_ACTION: usize = 98;
 
 const OFF_MSIG_VERSION: usize = 8;
 const OFF_MSIG_BUMP: usize = 9;
@@ -70,7 +93,7 @@ const OFF_MSIG_ACTIVE: usize = 11;
 const OFF_MSIG_INVITES: usize = 12;
 const OFF_MSIG_VAULT: usize = 16;
 const OFF_MSIG_NEXT: usize = 48;
-const OFF_MSIG_SLOTS: usize = 56;
+const OFF_MSIG_SLOTS: usize = 88;
 
 const OFF_PROP_VERSION: usize = 8;
 const OFF_PROP_BUMP: usize = 9;
@@ -81,8 +104,6 @@ const OFF_PROP_PROPOSER: usize = 13;
 const OFF_PROP_ID: usize = 16;
 const OFF_PROP_EXPIRY: usize = 24;
 const OFF_PROP_HASH: usize = 32;
-const OFF_PROP_ACTION_LEN: usize = 64;
-const OFF_PROP_ACTION: usize = 66;
 
 /// Execute-action kinds that only exist on the proposal path.
 pub const ACTION_SET_THRESHOLD: u8 = 9;
@@ -170,7 +191,7 @@ fn require_mode(vault: &AccountView, mode: u8) -> ProgramResult {
     }
 }
 
-/// Tag 9. Current hybrid owner turns the vault into a shared vault.
+/// Tag [`TAG_ENABLE_MULTISIG`]. Current hybrid owner turns the vault into a shared vault.
 /// Body: threshold u8 | n_invites u8 | (ed[32] || hash[32]) * n_invites.
 /// Accounts: vault, msig PDA, payer (rent), system.
 #[inline(never)]
@@ -233,7 +254,7 @@ pub fn enable_multisig(
         program_id.as_array(),
         &CLUSTER_ID,
         &vault_key,
-        9,
+        TAG_ENABLE_MULTISIG,
         0,
         nonce,
         expiry,
@@ -282,6 +303,7 @@ pub fn enable_multisig(
     }
     .invoke_signed(&[signer])?;
 
+    let rent_payer = *accounts[2].address().as_array();
     let (signer0_ed, signer0_falcon) = {
         let v = accounts[0].try_borrow()?;
         let mut ed = [0u8; 32];
@@ -300,6 +322,7 @@ pub fn enable_multisig(
         cfg[OFF_MSIG_INVITES] = n_invites as u8;
         cfg[OFF_MSIG_VAULT..OFF_MSIG_VAULT + 32].copy_from_slice(&vault_key);
         cfg[OFF_MSIG_NEXT..OFF_MSIG_NEXT + 8].copy_from_slice(&0u64.to_le_bytes());
+        cfg[OFF_MSIG_RENT_PAYER..OFF_MSIG_RENT_PAYER + 32].copy_from_slice(&rent_payer);
 
         let slot0 = slot_off(0);
         cfg[slot0..slot0 + 32].copy_from_slice(&signer0_ed);
@@ -336,7 +359,7 @@ pub fn enable_multisig(
     Ok(())
 }
 
-/// Tag 10. An invited key proves both signatures and joins.
+/// Tag [`TAG_ACCEPT_INVITE`]. An invited key proves both signatures and joins.
 /// Body: falcon wire [897].
 /// Accounts: vault, msig.
 #[inline(never)]
@@ -371,7 +394,7 @@ pub fn accept_invite(program_id: &Address, accounts: &mut [AccountView], data: &
         program_id.as_array(),
         &CLUSTER_ID,
         &vault_key,
-        10,
+        TAG_ACCEPT_INVITE,
         signer_index as u8,
         id,
         expiry,
@@ -414,7 +437,7 @@ pub fn accept_invite(program_id: &Address, accounts: &mut [AccountView], data: &
     Ok(())
 }
 
-/// Tag 11. An active member opens a proposal. Auto-approves the proposer.
+/// Tag [`TAG_CREATE_PROPOSAL`]. An active member opens a proposal. Auto-approves the proposer.
 /// Body: action bytes (stored on the proposal account).
 /// Accounts: vault, msig, proposal PDA, payer, system.
 #[inline(never)]
@@ -460,7 +483,7 @@ pub fn create_proposal(
                 program_id.as_array(),
                 &CLUSTER_ID,
                 &vault_key,
-                11,
+                TAG_CREATE_PROPOSAL,
                 signer_index,
                 next,
                 expiry,
@@ -511,6 +534,7 @@ pub fn create_proposal(
     }
     .invoke_signed(&[signer])?;
 
+    let prop_rent_payer = *accounts[3].address().as_array();
     {
         let mut prop = accounts[2].try_borrow_mut()?;
         prop[..8].copy_from_slice(PROP_DISC);
@@ -524,6 +548,7 @@ pub fn create_proposal(
         prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].copy_from_slice(&expiry.to_le_bytes());
         let action_hash = hashv(&[action]);
         prop[OFF_PROP_HASH..OFF_PROP_HASH + 32].copy_from_slice(&action_hash);
+        prop[OFF_PROP_RENT_PAYER..OFF_PROP_RENT_PAYER + 32].copy_from_slice(&prop_rent_payer);
         prop[OFF_PROP_ACTION_LEN..OFF_PROP_ACTION_LEN + 2]
             .copy_from_slice(&(action.len() as u16).to_le_bytes());
         prop[OFF_PROP_ACTION..OFF_PROP_ACTION + action.len()].copy_from_slice(action);
@@ -539,7 +564,7 @@ pub fn create_proposal(
     Ok(())
 }
 
-/// Tag 12. Another active member approves. Body empty.
+/// Tag [`TAG_APPROVE_PROPOSAL`]. Another active member approves. Body empty.
 /// Accounts: vault, msig, proposal.
 #[inline(never)]
 pub fn approve_proposal(
@@ -597,7 +622,7 @@ pub fn approve_proposal(
                 program_id.as_array(),
                 &CLUSTER_ID,
                 &vault_key,
-                12,
+                TAG_APPROVE_PROPOSAL,
                 signer_index,
                 proposal_id,
                 expiry,
@@ -618,8 +643,10 @@ pub fn approve_proposal(
     Ok(())
 }
 
-/// Tag 13. Anyone may submit once approvals meet the snapshotted threshold.
-/// Accounts: vault, then the same accounts a normal execute needs, then msig and proposal.
+/// Tag [`TAG_EXECUTE_PROPOSAL`]. Anyone may submit once active approvals meet the
+/// snapshotted threshold.
+/// Accounts: vault, then the same accounts a normal execute needs, then msig,
+/// proposal, and the proposal's stored rent_payer (receives the closed proposal rent).
 #[inline(never)]
 pub fn execute_proposal(
     program_id: &Address,
@@ -630,25 +657,31 @@ pub fn execute_proposal(
         return Err(ProgramError::InvalidInstructionData);
     }
     let proposal_id = u64::from_le_bytes(data[1..9].try_into().unwrap());
-    if accounts.len() < 3 {
+    if accounts.len() < 4 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     let n_acc = accounts.len();
-    let msig = &accounts[n_acc - 2];
-    let proposal = &accounts[n_acc - 1];
+    let msig_i = n_acc - 3;
+    let prop_i = n_acc - 2;
+    let rent_i = n_acc - 1;
 
     require_falcon(&accounts[0])?;
     require_mode(&accounts[0], MODE_MULTISIG)?;
     let vault_key = *accounts[0].address().as_array();
-    check_msig_account(program_id, msig, &vault_key)?;
-    check_proposal_account(program_id, proposal, &vault_key, proposal_id)?;
-    if !accounts[0].is_writable() || !msig.is_writable() || !proposal.is_writable() {
+    check_msig_account(program_id, &accounts[msig_i], &vault_key)?;
+    check_proposal_account(program_id, &accounts[prop_i], &vault_key, proposal_id)?;
+    if !accounts[0].is_writable()
+        || !accounts[msig_i].is_writable()
+        || !accounts[prop_i].is_writable()
+        || !accounts[rent_i].is_writable()
+    {
         return Err(ProgramError::InvalidAccountData);
     }
 
     let slot = Clock::get()?.slot;
-    let (action_buf, action_len, id, bump) = {
-        let prop = proposal.try_borrow()?;
+    let (action_buf, action_len, id, bump, stored_rent_payer) = {
+        let cfg = accounts[msig_i].try_borrow()?;
+        let prop = accounts[prop_i].try_borrow()?;
         if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
             return Err(ProgramError::Custom(E_PROPOSAL));
         }
@@ -659,7 +692,7 @@ pub fn execute_proposal(
         }
         let threshold = prop[OFF_PROP_THRESHOLD];
         let mask = prop[OFF_PROP_MASK];
-        if mask.count_ones() < threshold as u32 {
+        if count_active_approvals(&cfg, mask) < threshold as u32 {
             return Err(ProgramError::Custom(E_THRESHOLD));
         }
         let action_len = u16::from_le_bytes(prop[OFF_PROP_ACTION_LEN..OFF_PROP_ACTION_LEN + 2].try_into().unwrap())
@@ -669,16 +702,22 @@ pub fn execute_proposal(
         }
         let mut action = [0u8; MAX_PROP_ACTION];
         action[..action_len].copy_from_slice(&prop[OFF_PROP_ACTION..OFF_PROP_ACTION + action_len]);
+        let mut rent_payer = [0u8; 32];
+        rent_payer.copy_from_slice(&prop[OFF_PROP_RENT_PAYER..OFF_PROP_RENT_PAYER + 32]);
+        if accounts[rent_i].address().as_array() != &rent_payer {
+            return Err(ProgramError::InvalidAccountData);
+        }
         let v = accounts[0].try_borrow()?;
         let mut id = [0u8; 32];
         id.copy_from_slice(&v[OFF_ID..OFF_ID + 32]);
-        (action, action_len, id, v[OFF_BUMP])
+        (action, action_len, id, v[OFF_BUMP], rent_payer)
     };
     let action = &action_buf[..action_len];
+    let _ = stored_rent_payer;
 
     // Mark executed before side effects so a re-enter cannot replay.
     {
-        let mut prop = accounts[n_acc - 1].try_borrow_mut()?;
+        let mut prop = accounts[prop_i].try_borrow_mut()?;
         prop[OFF_PROP_STATUS] = PROP_EXECUTED;
     }
     {
@@ -694,49 +733,62 @@ pub fn execute_proposal(
         ACTION_ADD_SIGNER => add_signer(accounts, action)?,
         ACTION_REMOVE_SIGNER => remove_signer(accounts, action)?,
         ACTION_SET_INVITE => set_invite(accounts, action)?,
-        _ => execute(&mut accounts[..n_acc - 2], &auth)?,
+        _ => execute(&mut accounts[..msig_i], &auth)?,
     }
-    Ok(())
+    let (before_rent, rent_tail) = accounts.split_at_mut(rent_i);
+    refund_proposal_account(&mut before_rent[prop_i], &mut rent_tail[0])
 }
 
-/// Tag 14. Active member cancels, or anyone cancels after expiry.
-/// Accounts: vault, msig, proposal.
+/// Tag [`TAG_CANCEL_PROPOSAL`]. Active member cancels, or anyone cancels after expiry.
+/// Accounts: vault, msig, proposal, rent_payer (stored on the proposal).
 #[inline(never)]
 pub fn cancel_proposal(
     program_id: &Address,
     accounts: &mut [AccountView],
     data: &[u8],
 ) -> ProgramResult {
-    if data.len() < 1 + 8 {
-        return Err(ProgramError::InvalidInstructionData);
-    }
-    let proposal_id = u64::from_le_bytes(data[1..9].try_into().unwrap());
-    if accounts.len() < 3 {
+    if accounts.len() < 4 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     require_falcon(&accounts[0])?;
     require_mode(&accounts[0], MODE_MULTISIG)?;
     let vault_key = *accounts[0].address().as_array();
     check_msig_account(program_id, &accounts[1], &vault_key)?;
-    check_proposal_account(program_id, &accounts[2], &vault_key, proposal_id)?;
-    if !accounts[2].is_writable() {
+    if !accounts[2].is_writable() || !accounts[3].is_writable() {
         return Err(ProgramError::InvalidAccountData);
     }
 
     let slot = Clock::get()?.slot;
-    let prop_expiry = {
+    let (prop_expiry, stored_rent_payer) = {
         let prop = accounts[2].try_borrow()?;
         if prop[OFF_PROP_STATUS] != PROP_ACTIVE {
             return Err(ProgramError::Custom(E_PROPOSAL));
         }
-        u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap())
+        let mut rent_payer = [0u8; 32];
+        rent_payer.copy_from_slice(&prop[OFF_PROP_RENT_PAYER..OFF_PROP_RENT_PAYER + 32]);
+        (
+            u64::from_le_bytes(prop[OFF_PROP_EXPIRY..OFF_PROP_EXPIRY + 8].try_into().unwrap()),
+            rent_payer,
+        )
     };
+    if accounts[3].address().as_array() != &stored_rent_payer {
+        return Err(ProgramError::InvalidAccountData);
+    }
 
-    if slot <= prop_expiry {
-        // Still live: require an active member hybrid signature (full header).
+    let proposal_id = if slot <= prop_expiry {
         if data.len() != MSIG_HEADER {
             return Err(ProgramError::InvalidInstructionData);
         }
+        u64::from_le_bytes(data[2..10].try_into().unwrap())
+    } else if data.len() == 1 + 8 {
+        u64::from_le_bytes(data[1..9].try_into().unwrap())
+    } else {
+        return Err(ProgramError::InvalidInstructionData);
+    };
+    check_proposal_account(program_id, &accounts[2], &vault_key, proposal_id)?;
+
+    if slot <= prop_expiry {
+        // Still live: require an active member hybrid signature (full header).
         let signer_index = data[1];
         let expiry = u64::from_le_bytes(data[10..18].try_into().unwrap());
         let ed_sig: [u8; 64] = data[18..82].try_into().unwrap();
@@ -756,7 +808,7 @@ pub fn cancel_proposal(
                 program_id.as_array(),
                 &CLUSTER_ID,
                 &vault_key,
-                14,
+                TAG_CANCEL_PROPOSAL,
                 signer_index,
                 proposal_id,
                 expiry,
@@ -770,16 +822,44 @@ pub fn cancel_proposal(
         })?;
     }
 
-    let mut prop = accounts[2].try_borrow_mut()?;
-    prop[OFF_PROP_STATUS] = PROP_CANCELLED;
-    Ok(())
+    {
+        let mut prop = accounts[2].try_borrow_mut()?;
+        prop[OFF_PROP_STATUS] = PROP_CANCELLED;
+    }
+    let (left, right) = accounts.split_at_mut(3);
+    refund_proposal_account(&mut left[2], &mut right[0])
+}
+
+fn count_active_approvals(cfg: &[u8], mask: u8) -> u32 {
+    let mut count = 0u32;
+    for i in 0..MAX_SIGNERS {
+        let bit = 1u8 << i;
+        if mask & bit == 0 {
+            continue;
+        }
+        if cfg[slot_off(i) + 32] == SLOT_ACTIVE {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn refund_proposal_account(proposal: &mut AccountView, rent_payer: &mut AccountView) -> ProgramResult {
+    let lamports = proposal.lamports();
+    let next = rent_payer
+        .lamports()
+        .checked_add(lamports)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
+    rent_payer.set_lamports(next);
+    proposal.set_lamports(0);
+    proposal.close()
 }
 
 fn msig_mut(accounts: &mut [AccountView]) -> Result<usize, ProgramError> {
-    if accounts.len() < 3 {
+    if accounts.len() < 4 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
-    Ok(accounts.len() - 2)
+    Ok(accounts.len() - 3)
 }
 
 fn set_threshold(accounts: &mut [AccountView], action: &[u8]) -> ProgramResult {
@@ -987,6 +1067,15 @@ pub fn close_msig_for_recovery(
     let vault_key = *vault.address().as_array();
     check_msig_account(program_id, msig, &vault_key)?;
     if !msig.is_writable() || !to.is_writable() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let stored = {
+        let body = msig.try_borrow()?;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&body[OFF_MSIG_RENT_PAYER..OFF_MSIG_RENT_PAYER + 32]);
+        key
+    };
+    if to.address().as_array() != &stored {
         return Err(ProgramError::InvalidAccountData);
     }
     let lamports = msig.lamports();

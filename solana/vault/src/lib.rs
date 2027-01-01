@@ -34,10 +34,15 @@
 //! Recovery / rotate / stage stay Falcon-only for now.
 //!
 //! M-of-N multisig (Falcon vaults): 9 enable, 10 accept invite, 11 create proposal,
-//! 12 approve, 13 execute proposal, 14 cancel. Tags 7–8 stay ML-DSA. Byte 11 was
+//! 12 approve, 13 execute proposal, 14 cancel (tags 7–8 are ML-DSA). Byte 11 was
 //! unused on every existing 3300-byte vault (always zero); it is now
 //! [`multisig::OFF_MODE`] (`MODE_SINGLE` = 0, `MODE_MULTISIG` = 1). Single-signer
 //! vaults are unchanged.
+//!
+//! On shared vaults the backup key may still start recovery (tag 2). Members veto
+//! during the delay with a threshold proposal whose action is cancel-recovery (5).
+//! Finish recovery (tag 3) only after the delay closes multisig and is break-glass
+//! if no cancel proposal succeeded; it does not skip the delay.
 //!
 //! A Falcon signature is 666 bytes and a Falcon public key is 897. They do not
 //! fit in one 1232-byte packet, so rotation and recovery stage the new key first
@@ -82,8 +87,11 @@ pub use multisig::{
     msig_digest, refuse_direct_spend_if_multisig, ACTION_ADD_SIGNER, ACTION_REMOVE_SIGNER,
     ACTION_SET_INVITE, ACTION_SET_THRESHOLD, E_APPROVED, E_MULTISIG, E_PROPOSAL, E_SIGNER,
     E_THRESHOLD, MAX_INVITES, MAX_PROP_ACTION, MAX_SIGNERS, MODE_MULTISIG, MODE_SINGLE,
-    MSIG_DISC, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN, OFF_MODE, PROP_DISC, PROP_LEN, PROP_ACTIVE,
-    PROP_CANCELLED, PROP_EXECUTED, SLOT_ACTIVE, SLOT_EMPTY, SLOT_INVITED,
+    MSIG_DISC, MSIG_DOMAIN, MSIG_HEADER, MSIG_LEN, OFF_MODE, OFF_MSIG_RENT_PAYER,
+    OFF_PROP_ACTION, OFF_PROP_ACTION_LEN, OFF_PROP_RENT_PAYER, PROP_DISC, PROP_LEN, PROP_ACTIVE,
+    PROP_CANCELLED, PROP_EXECUTED, SLOT_ACTIVE, SLOT_EMPTY, SLOT_INVITED, TAG_ACCEPT_INVITE,
+    TAG_APPROVE_PROPOSAL, TAG_CANCEL_PROPOSAL, TAG_CREATE_PROPOSAL, TAG_ENABLE_MULTISIG,
+    TAG_EXECUTE_PROPOSAL,
 };
 
 #[cfg(target_os = "solana")]
