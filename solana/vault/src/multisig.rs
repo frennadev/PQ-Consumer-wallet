@@ -57,7 +57,7 @@
 use pinocchio::{
     cpi::{Seed, Signer},
     error::ProgramError,
-    sysvars::{clock::Clock, rent::Rent, Sysvar},
+    sysvars::{clock::Clock, Sysvar},
     AccountView, Address, ProgramResult,
 };
 use solana_falcon512::{Falcon512Pubkey, FALCON_512_PUBKEY_LEN, FALCON_512_SIGNATURE_LEN};
@@ -338,7 +338,6 @@ pub fn enable_multisig(
         return Err(ProgramError::InvalidInstructionData);
     }
 
-    let rent = Rent::get()?.try_minimum_balance(MSIG_LEN).map_err(|_| ProgramError::InvalidArgument)?;
     let bump_seed = [msig_bump];
     let seeds = [
         Seed::from(b"msig".as_slice()),
@@ -346,13 +345,15 @@ pub fn enable_multisig(
         Seed::from(bump_seed.as_slice()),
     ];
     let signer = Signer::from(&seeds);
-    pinocchio_system::instructions::CreateAccount {
-        from: &accounts[2],
-        to: &accounts[1],
-        lamports: rent,
-        space: MSIG_LEN as u64,
-        owner: program_id,
-    }
+    // Prefunded PDAs must still open: CreateAccount alone fails if anyone sent
+    // lamports to the address first. AllowPrefund tops up rent and assigns.
+    pinocchio_system::instructions::CreateAccountAllowPrefund::with_minimum_balance(
+        &accounts[2],
+        &accounts[1],
+        MSIG_LEN as u64,
+        program_id,
+        None,
+    )?
     .invoke_signed(&[signer])?;
 
     let rent_payer = *accounts[2].address().as_array();
@@ -573,7 +574,6 @@ pub fn create_proposal(
         return Err(ProgramError::InvalidInstructionData);
     }
 
-    let rent = Rent::get()?.try_minimum_balance(PROP_LEN).map_err(|_| ProgramError::InvalidArgument)?;
     let generation_bytes = generation.to_le_bytes();
     let id_bytes = proposal_id.to_le_bytes();
     let bump_seed = [prop_bump];
@@ -585,13 +585,15 @@ pub fn create_proposal(
         Seed::from(bump_seed.as_slice()),
     ];
     let signer = Signer::from(&seeds);
-    pinocchio_system::instructions::CreateAccount {
-        from: &accounts[3],
-        to: &accounts[2],
-        lamports: rent,
-        space: PROP_LEN as u64,
-        owner: program_id,
-    }
+    // Same as MultisigConfig: a dust transfer to the next proposal address must
+    // not permanently block create_proposal (shared spending would freeze).
+    pinocchio_system::instructions::CreateAccountAllowPrefund::with_minimum_balance(
+        &accounts[3],
+        &accounts[2],
+        PROP_LEN as u64,
+        program_id,
+        None,
+    )?
     .invoke_signed(&[signer])?;
 
     let prop_rent_payer = *accounts[3].address().as_array();

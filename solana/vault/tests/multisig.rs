@@ -1927,3 +1927,16 @@ fn multisig_signatures_do_not_replay_after_reenable() {
     let replay = open(&s);
     assert_custom(&s.run(&replay), E_ED25519);
 }
+
+#[test]
+fn multisig_create_proposal_survives_prefunded_pda() {
+    let mut s = Shared::two_of_three();
+    let next = s.proposal(0);
+    // Anyone can dust the next proposal address. CreateAccount alone would fail.
+    s.accounts.insert(next, empty_account(system_id(), 1));
+    let action = s.sol_action(42);
+    let proposal = s.propose(0, &action);
+    assert_eq!(proposal, next);
+    assert_eq!(s.get(&proposal).data.len(), PROP_LEN);
+    assert!(s.get(&proposal).lamports >= rent(PROP_LEN));
+}
