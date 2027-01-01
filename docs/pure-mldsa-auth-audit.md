@@ -49,7 +49,7 @@ Clients fund **FULL** rent at create (`VAULT_LEN_MLDSA_FULL` = 45,260 bytes, abo
 | Cluster | Program |
 |---|---|
 | Mainnet (**do not upgrade in this work**) | `FUJPkFbRd9q3S95c6YW5aPNbad7N3a3QaMGF619Bs3tK` |
-| Devnet | Build with `--features devnet` so `CLUSTER_ID` matches Devnet genesis, then deploy via `scripts/devnet-deploy-pure-mldsa.sh` (~1.2 SOL). Pass that id to `scripts/devnet-e2e-pure-mldsa.ts`. |
+| Devnet | Build with `--features devnet` so `CLUSTER_ID` matches Devnet genesis, then deploy via `scripts/devnet-deploy-pure-mldsa.sh` (~1.2 SOL). Pass that id to `scripts/devnet-e2e-pure-mldsa.ts` (fresh random throwaways; no fixed seeds). |
 
 ## LEGACY that must keep working
 

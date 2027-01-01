@@ -5,13 +5,19 @@
  *
  *   DEVNET_RPC_URL=https://api.devnet.solana.com \
  *   PAYER_KEYPAIR=$HOME/.config/solana/id.json \
+ *   PROGRAM_ID=D4LxXhFwRtM8F8FtcpzzkYbg5Vt7AaYuRBavfZwGWrT3 \
  *   npx tsx scripts/devnet-e2e-pure-mldsa.ts
  *
  * Prefer PROGRAM_ID=<already deployed Devnet program>. Deploy that program with
  * `scripts/devnet-deploy-pure-mldsa.sh` (~1.2 SOL). When PROGRAM_ID is set, this
- * script only needs vault / shared-config / member rents plus fees (~0.5–0.7 SOL).
+ * script only needs vault / shared-config / member rents plus fees.
  * If PROGRAM_ID is unset, it builds with `--features devnet` and deploys, so the
  * payer must also cover program rent (~1.2 SOL more).
+ *
+ * Throwaway ed25519 signers are fresh random keypairs each run (never fixed seeds).
+ * They are written to a local run file. Before funding, the destination must be
+ * absent or system-owned with zero data. Transfers are simulated first. Leftover
+ * SOL on throwaway signers is refunded to the payer at the end.
  *
  * Does not request an airdrop. Exits if the payer is underfunded.
  *
@@ -22,6 +28,7 @@
  * Not mainnet. Does not touch FUJP….
  */
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -47,6 +54,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RPC = process.env.DEVNET_RPC_URL;
 const PAYER_PATH = process.env.PAYER_KEYPAIR;
 const SOLANA_BIN = process.env.SOLANA_BIN || `${process.env.HOME}/.local/share/solana/install/active_release/bin`;
+const RUN_ID = new Date().toISOString().replace(/[:.]/g, "-");
+const RUN_FILE = `/tmp/devnet-e2e-pure-mldsa-run-${RUN_ID}.json`;
 
 if (!RPC) {
   console.error("Set DEVNET_RPC_URL to the Devnet RPC.");
@@ -57,11 +66,15 @@ if (!PAYER_PATH) {
   process.exit(1);
 }
 
-const report: Record<string, unknown> = { cluster: "devnet", steps: [] as unknown[] };
+const report: Record<string, unknown> = { cluster: "devnet", runFile: RUN_FILE, steps: [] as unknown[] };
 const signatures: Record<string, string> = {};
 const system = b58decode(SYSTEM_PROGRAM);
 const tokenProgram = b58decode(TOKEN_PROGRAM);
 const connection = new Connection(RPC, "confirmed");
+
+type EdThrowaway = { name: string; publicKey: Uint8Array; secretKey: Uint8Array; keypair: InstanceType<typeof Keypair> };
+const throwaways: EdThrowaway[] = [];
+const runSecrets: Record<string, unknown> = { runId: RUN_ID, createdAt: new Date().toISOString(), ed25519: {}, mldsaSeeds: {} };
 
 function note(step: string, extra: Record<string, unknown> = {}) {
   const row = { step, ...extra, at: new Date().toISOString() };
@@ -70,6 +83,33 @@ function note(step: string, extra: Record<string, unknown> = {}) {
 }
 
 function u8(n: number) { return Uint8Array.of(n); }
+
+function saveRunFile() {
+  writeFileSync(RUN_FILE, JSON.stringify(runSecrets, null, 2));
+}
+
+function freshEd(name: string): EdThrowaway {
+  const keypair = Keypair.generate();
+  const secretKey = keypair.secretKey.slice(0, 32);
+  const entry: EdThrowaway = { name, publicKey: keypair.publicKey.toBytes(), secretKey, keypair };
+  throwaways.push(entry);
+  (runSecrets.ed25519 as Record<string, unknown>)[name] = {
+    address: keypair.publicKey.toBase58(),
+    secretKey: Array.from(keypair.secretKey),
+  };
+  saveRunFile();
+  return entry;
+}
+
+function freshMldsa(name: string, index: number) {
+  const seed = randomBytes(32);
+  (runSecrets.mldsaSeeds as Record<string, unknown>)[name] = {
+    seed: Array.from(seed),
+    index,
+  };
+  saveRunFile();
+  return mldsaFromSeed(seed, index);
+}
 
 async function rpc<T>(method: string, params: unknown[] = []): Promise<T> {
   const res = await fetch(RPC!, {
@@ -82,16 +122,83 @@ async function rpc<T>(method: string, params: unknown[] = []): Promise<T> {
   return json.result as T;
 }
 
-async function accountData(addr: Uint8Array): Promise<Uint8Array | null> {
-  const info = await rpc<{ value: { data: [string, string] } | null }>("getAccountInfo", [
-    b58encode(addr),
+async function accountInfo(addr: Uint8Array | string) {
+  const key = typeof addr === "string" ? addr : b58encode(addr);
+  return rpc<{ value: { data: [string, string]; owner: string; lamports: number } | null }>("getAccountInfo", [
+    key,
     { encoding: "base64", commitment: "confirmed" },
   ]);
+}
+
+async function accountData(addr: Uint8Array): Promise<Uint8Array | null> {
+  const info = await accountInfo(addr);
   if (!info.value?.data?.[0]) return null;
   return Uint8Array.from(Buffer.from(info.value.data[0], "base64"));
 }
 
+/** Destination must not exist, or be system-owned with empty data (safe to fund). */
+async function assertFundable(addr: Uint8Array | InstanceType<typeof PublicKey>, label: string) {
+  const key = addr instanceof PublicKey ? addr : new PublicKey(addr);
+  const info = await accountInfo(key.toBase58());
+  if (!info.value) return;
+  const dataLen = Buffer.from(info.value.data[0] || "", "base64").length;
+  if (info.value.owner !== SYSTEM_PROGRAM || dataLen !== 0) {
+    throw new Error(
+      `${label} ${key.toBase58()} is not fundable: owner=${info.value.owner} dataLen=${dataLen}. ` +
+      "Refuse to transfer into a non-system or data-carrying account.",
+    );
+  }
+}
+
+async function simulateAndSend(tx: InstanceType<typeof Transaction>, signers: InstanceType<typeof Keypair>[], label: string) {
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+  tx.feePayer = signers[0]!.publicKey;
+  tx.recentBlockhash = blockhash;
+  tx.lastValidBlockHeight = lastValidBlockHeight;
+  const sim = await connection.simulateTransaction(tx, signers);
+  if (sim.value.err) {
+    throw new Error(`${label} simulation failed: ${JSON.stringify(sim.value.err)} logs=${JSON.stringify(sim.value.logs)}`);
+  }
+  const sig = await sendAndConfirmTransaction(connection, tx, signers, { commitment: "confirmed" });
+  signatures[label] = sig;
+  note(label, { signature: sig });
+  return sig;
+}
+
+async function transferLamports(
+  payer: InstanceType<typeof Keypair>,
+  to: Uint8Array | InstanceType<typeof PublicKey>,
+  lamports: number,
+  label: string,
+) {
+  const dest = to instanceof PublicKey ? to : new PublicKey(to);
+  const tx = new Transaction().add(SystemProgram.transfer({
+    fromPubkey: payer.publicKey,
+    toPubkey: dest,
+    lamports,
+  }));
+  return simulateAndSend(tx, [payer], label);
+}
+
+/** Fund a fresh ed25519 throwaway: must be absent or system-owned with empty data. */
+async function fundSystemAccount(
+  payer: InstanceType<typeof Keypair>,
+  to: Uint8Array | InstanceType<typeof PublicKey>,
+  lamports: number,
+  label: string,
+) {
+  await assertFundable(to, label);
+  return transferLamports(payer, to, lamports, label);
+}
+
 async function sendRaw(bytes: Uint8Array, label: string): Promise<string> {
+  const sim = await rpc<{ value: { err: unknown; logs: string[] | null } }>("simulateTransaction", [
+    Buffer.from(bytes).toString("base64"),
+    { encoding: "base64", commitment: "confirmed", sigVerify: false },
+  ]);
+  if (sim.value.err) {
+    throw new Error(`${label} simulation failed: ${JSON.stringify(sim.value.err)} logs=${JSON.stringify(sim.value.logs)}`);
+  }
   const sig = await rpc<string>("sendTransaction", [Buffer.from(bytes).toString("base64"), { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed" }]);
   for (let i = 0; i < 60; i++) {
     const st = await rpc<{ value: Array<{ confirmationStatus?: string; err: unknown }> }>("getSignatureStatuses", [[sig], { searchTransactionHistory: true }]);
@@ -107,11 +214,6 @@ async function sendRaw(bytes: Uint8Array, label: string): Promise<string> {
   throw new Error(`${label} not confirmed: ${sig}`);
 }
 
-function edFromSeed(byte: number) {
-  const seed = new Uint8Array(32).fill(byte);
-  return { seed, publicKey: ed25519.getPublicKey(seed), secretKey: seed };
-}
-
 function signTx(bytes: Uint8Array, ...secrets: Uint8Array[]) {
   const sigs = bytes[1]!;
   const messageLen = bytes.length - sigs * 64;
@@ -120,6 +222,36 @@ function signTx(bytes: Uint8Array, ...secrets: Uint8Array[]) {
     bytes.set(ed25519.sign(message, secrets[i]!), messageLen + i * 64);
   }
   return bytes;
+}
+
+async function refundThrowaways(payer: InstanceType<typeof Keypair>) {
+  const refunds: { name: string; address: string; lamports: number; signature?: string }[] = [];
+  for (const entry of throwaways) {
+    const info = await accountInfo(entry.publicKey);
+    if (!info.value) {
+      refunds.push({ name: entry.name, address: b58encode(entry.publicKey), lamports: 0 });
+      continue;
+    }
+    if (info.value.owner !== SYSTEM_PROGRAM) {
+      refunds.push({ name: entry.name, address: b58encode(entry.publicKey), lamports: info.value.lamports });
+      note("refund_skip_non_system", { name: entry.name, owner: info.value.owner, lamports: info.value.lamports });
+      continue;
+    }
+    const lamports = info.value.lamports;
+    if (lamports <= 0) {
+      refunds.push({ name: entry.name, address: b58encode(entry.publicKey), lamports: 0 });
+      continue;
+    }
+    // Payer covers the fee so the throwaway can return its full balance.
+    const tx = new Transaction().add(SystemProgram.transfer({
+      fromPubkey: entry.keypair.publicKey,
+      toPubkey: payer.publicKey,
+      lamports,
+    }));
+    const sig = await simulateAndSend(tx, [payer, entry.keypair], `refund_${entry.name}`);
+    refunds.push({ name: entry.name, address: b58encode(entry.publicKey), lamports, signature: sig });
+  }
+  report.refunds = refunds;
 }
 
 function which(name: string): string {
@@ -165,24 +297,42 @@ async function fundCheck(payer: InstanceType<typeof PublicKey>, need: bigint) {
 }
 
 async function main() {
+  note("run_file", { path: RUN_FILE });
   const payerSecret = Uint8Array.from(JSON.parse(readFileSync(PAYER_PATH!, "utf8")));
   const payer = Keypair.fromSecretKey(payerSecret);
   const feePayer = payer.publicKey.toBytes();
   const feeSeed = payer.secretKey.slice(0, 32);
 
   const deploy = !process.env.PROGRAM_ID;
-  // Vault FULL rent + MultisigConfig + two prepared member keys + one proposal
-  // account + ATA / fee headroom. Deploy rent is separate (~1.2 SOL); use
-  // scripts/devnet-deploy-pure-mldsa.sh when PROGRAM_ID is unset.
-  const opsNeed = BigInt(VAULT_RENT_MLDSA_FULL)
-    + BigInt(MSIG_RENT_ML)
-    + 2n * BigInt(MPREP_RENT)
-    + BigInt(PROP_RENT)
-    + 25_000_000n;
+  const mintRent = BigInt(await connection.getMinimumBalanceForRentExemption(82));
+  const ataRent = BigInt(await connection.getMinimumBalanceForRentExemption(165));
+  // Precise ops budget: vault FULL rent + MultisigConfig + two member keys +
+  // one proposal + token scratch (mint + 2 ATAs) + vault working SOL + tx fees.
+  const vaultWorkingSol = 5_000_000n;
+  const txFees = 8_000_000n;
+  const opsBudget = {
+    vaultFullRent: BigInt(VAULT_RENT_MLDSA_FULL),
+    msigConfig: BigInt(MSIG_RENT_ML),
+    memberKeys: 2n * BigInt(MPREP_RENT),
+    proposal: BigInt(PROP_RENT),
+    tokenMint: mintRent,
+    tokenAtas: 2n * ataRent,
+    vaultWorkingSol,
+    fees: txFees,
+  };
+  const opsNeed = Object.values(opsBudget).reduce((a, b) => a + b, 0n);
   const deployNeed = 1_200_000_000n;
   const rentNeed = opsNeed + (deploy ? deployNeed : 0n);
+  report.opsBudget = Object.fromEntries(Object.entries(opsBudget).map(([k, v]) => [k, v.toString()]));
   report.opsNeedLamports = opsNeed.toString();
+  report.opsNeedSol = Number(opsNeed) / 1e9;
   if (deploy) report.deployNeedLamports = deployNeed.toString();
+  note("ops_budget", {
+    ...Object.fromEntries(Object.entries(opsBudget).map(([k, v]) => [k, v.toString()])),
+    totalLamports: opsNeed.toString(),
+    totalSol: Number(opsNeed) / 1e9,
+    deployExtraLamports: deploy ? deployNeed.toString() : "0",
+  });
   await fundCheck(payer.publicKey, rentNeed);
 
   const PROGRAM_ID = process.env.PROGRAM_ID || await deployFresh(PAYER_PATH!);
@@ -198,23 +348,15 @@ async function main() {
     throw new Error(`RPC genesis is ${report.genesis}, not Devnet. This script only runs on Devnet.`);
   }
 
-  const walletSeed = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) walletSeed[i] = (Date.now() + i * 17) & 0xff;
-  const rentPayer = edFromSeed(7);
-  const owner = mldsaFromSeed(walletSeed, 0);
+  const rentPayer = freshEd("rent_payer");
+  const owner = freshMldsa("owner", 0);
   const vault = findVaultPda(mldsaVaultId(owner.publicKey), program).address;
   const rentLamports = BigInt(VAULT_RENT_MLDSA_FULL);
+  runSecrets.vaultAddress = b58encode(vault);
+  saveRunFile();
 
-  {
-    const tx = new Transaction().add(SystemProgram.transfer({
-      fromPubkey: payer.publicKey,
-      toPubkey: new PublicKey(rentPayer.publicKey),
-      lamports: Number(rentLamports) + 80_000_000,
-    }));
-    const sig = await sendAndConfirmTransaction(connection, tx, [payer]);
-    signatures.fund_rent_payer = sig;
-    note("fund_rent_payer", { signature: sig, address: b58encode(rentPayer.publicKey) });
-  }
+  await fundSystemAccount(payer, rentPayer.publicKey, Number(rentLamports), "fund_rent_payer");
+  note("fund_rent_payer_address", { address: b58encode(rentPayer.publicKey), lamports: Number(rentLamports) });
 
   {
     const data = initMldsaInstruction(owner.publicKey, 0n, rentLamports);
@@ -241,16 +383,8 @@ async function main() {
     note("vault_ready", { address: b58encode(vault), len: dataOnChain.length, scheme: dataOnChain[9] ?? null });
   }
 
-  {
-    const tx = new Transaction().add(SystemProgram.transfer({
-      fromPubkey: payer.publicKey,
-      toPubkey: new PublicKey(vault),
-      lamports: 20_000_000,
-    }));
-    const sig = await sendAndConfirmTransaction(connection, tx, [payer]);
-    signatures.fund_vault_sol = sig;
-    note("fund_vault_sol", { signature: sig });
-  }
+  // Vault is program-owned after create; system transfer only adds lamports.
+  await transferLamports(payer, vault, Number(vaultWorkingSol), "fund_vault_sol");
 
   const spend = async (signer: { secretKey: Uint8Array }, tag: number, action: Uint8Array, accounts: Uint8Array[], label: string, extraIx: { program: Uint8Array; accounts: Uint8Array[]; data: Uint8Array }[] = []) => {
     const vaultNow = await accountData(vault);
@@ -274,21 +408,21 @@ async function main() {
   };
 
   {
-    const dest = Keypair.generate().publicKey.toBytes();
-    await spend(owner, 1, solTransferAction(dest, 1_000_000n), [vault, dest, system], "sol_move");
+    const dest = freshEd("sol_move_dest");
+    await spend(owner, 1, solTransferAction(dest.publicKey, 1_000_000n), [vault, dest.publicKey, system], "sol_move");
   }
 
   {
-    const mint = Keypair.generate();
-    const destOwner = Keypair.generate().publicKey.toBytes();
+    const mint = freshEd("token_mint").keypair;
+    await assertFundable(mint.publicKey, "token_mint");
+    const destOwner = freshEd("token_dest_owner");
     const vaultAta = associatedTokenAddress(vault, mint.publicKey.toBytes(), tokenProgram);
-    const destAta = associatedTokenAddress(destOwner, mint.publicKey.toBytes(), tokenProgram);
-    const mintRent = await connection.getMinimumBalanceForRentExemption(82);
+    const destAta = associatedTokenAddress(destOwner.publicKey, mint.publicKey.toBytes(), tokenProgram);
     const createMint = new Transaction()
       .add(SystemProgram.createAccount({
         fromPubkey: payer.publicKey,
         newAccountPubkey: mint.publicKey,
-        lamports: mintRent,
+        lamports: Number(mintRent),
         space: 82,
         programId: new PublicKey(TOKEN_PROGRAM),
       }))
@@ -300,12 +434,12 @@ async function main() {
         programId: new PublicKey(TOKEN_PROGRAM),
         data: Buffer.concat([Buffer.from([0, 6]), payer.publicKey.toBuffer(), Buffer.from([0, 0, 0, 0])]),
       });
-    signatures.create_token = await sendAndConfirmTransaction(connection, createMint, [payer, mint]);
-    note("create_token", { signature: signatures.create_token, token: mint.publicKey.toBase58() });
+    await simulateAndSend(createMint, [payer, mint], "create_token");
+    note("create_token_mint", { token: mint.publicKey.toBase58() });
 
     const openAtas = new Transaction()
       .add(ataIx(payer.publicKey, vaultAta, vault, mint.publicKey.toBytes()))
-      .add(ataIx(payer.publicKey, destAta, destOwner, mint.publicKey.toBytes()))
+      .add(ataIx(payer.publicKey, destAta, destOwner.publicKey, mint.publicKey.toBytes()))
       .add({
         keys: [
           { pubkey: mint.publicKey, isSigner: false, isWritable: true },
@@ -315,15 +449,14 @@ async function main() {
         programId: new PublicKey(TOKEN_PROGRAM),
         data: mintToData(1_000_000n),
       });
-    signatures.open_token_accounts = await sendAndConfirmTransaction(connection, openAtas, [payer]);
-    note("open_token_accounts", { signature: signatures.open_token_accounts });
+    await simulateAndSend(openAtas, [payer], "open_token_accounts");
 
     const action = splTransferAction(tokenProgram, vaultAta, destAta, 250_000n);
     await spend(owner, 1, action, [vault, vaultAta, destAta, tokenProgram], "spl_move");
   }
 
   {
-    const backup = mldsaFromSeed(walletSeed, 1);
+    const backup = freshMldsa("backup", 0);
     const stageMsg = stageMessageMldsa(vault, owner.publicKey, backup.publicKey);
     const stageData = stageMldsaInstruction(backup.publicKey, mldsaSign(stageMsg, owner.secretKey));
     let blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
@@ -374,8 +507,8 @@ async function main() {
     note("recovery_size", { bytes: after?.length ?? null, shrunk: VAULT_LEN_MLDSA });
     if (after?.length !== VAULT_LEN_MLDSA) throw new Error(`finish_recovery should shrink to ${VAULT_LEN_MLDSA}, got ${after?.length}`);
 
-    const member1 = mldsaFromSeed(walletSeed, 2);
-    const member2 = mldsaFromSeed(walletSeed, 3);
+    const member1 = freshMldsa("member1", 0);
+    const member2 = freshMldsa("member2", 0);
     const active = backup;
     const msig = findMsigPda(vault, program).address;
     const enableBody = enableMultisigBodyMldsa(2, [mldsaPendingHash(member1.publicKey), mldsaPendingHash(member2.publicKey)]);
@@ -422,16 +555,7 @@ async function main() {
       });
       signTx(packet, feeSeed);
       await sendRaw(packet, `shared_accept_park_${index}`);
-      {
-        const tx = new Transaction().add(SystemProgram.transfer({
-          fromPubkey: payer.publicKey,
-          toPubkey: new PublicKey(mprep),
-          lamports: MPREP_RENT,
-        }));
-        const fundSig = await sendAndConfirmTransaction(connection, tx, [payer]);
-        signatures[`shared_mprep_fund_${index}`] = fundSig;
-        note(`shared_mprep_fund_${index}`, { signature: fundSig });
-      }
+      await transferLamports(payer, mprep, MPREP_RENT, `shared_mprep_fund_${index}`);
       hash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
       packet = compileV1({
         signers: [feePayer],
@@ -466,18 +590,8 @@ async function main() {
     const mprep1 = await acceptMember(1, member1);
     await acceptMember(2, member2);
 
-    const dest = Keypair.generate().publicKey.toBytes();
-    {
-      const tx = new Transaction().add(SystemProgram.transfer({
-        fromPubkey: payer.publicKey,
-        toPubkey: new PublicKey(dest),
-        lamports: 1_000_000,
-      }));
-      const sig = await sendAndConfirmTransaction(connection, tx, [payer]);
-      signatures.shared_fund_dest = sig;
-      note("shared_fund_dest", { signature: sig, dest: b58encode(dest) });
-    }
-    const action = solTransferAction(dest, 500_000n);
+    const dest = freshEd("shared_exec_dest");
+    const action = solTransferAction(dest.publicKey, 500_000n);
     const msigNow = await accountData(msig);
     if (!msigNow) throw new Error("msig missing before proposal");
     const { generation, nextProposal: proposalId } = readMsigState(msigNow);
@@ -524,24 +638,25 @@ async function main() {
     blockhash = b58decode((await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash);
     bytes = compileV1({
       signers: [feePayer],
-      writableUnsigned: [vault, dest, msig, proposal],
+      writableUnsigned: [vault, dest.publicKey, msig, proposal],
       readonlyUnsigned: [system, program],
       blockhash,
-      instructions: [{ program, accounts: [vault, dest, system, msig, proposal, feePayer], data: execData }],
+      instructions: [{ program, accounts: [vault, dest.publicKey, system, msig, proposal, feePayer], data: execData }],
       computeUnitLimit: V1_COMPUTE_UNITS,
       loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
     });
     signTx(bytes, feeSeed);
     await sendRaw(bytes, "shared_execute");
-    note("shared_2of3_complete", { dest: b58encode(dest) });
+    note("shared_2of3_complete", { dest: b58encode(dest.publicKey) });
     void TAG_EXECUTE_PROPOSAL;
   }
 
+  await refundThrowaways(payer);
   report.signatures = signatures;
   const out = "/tmp/devnet-e2e-pure-mldsa.json";
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(report, null, 2));
-  console.log(JSON.stringify({ ok: true, programId: PROGRAM_ID, signatures }, null, 2));
+  console.log(JSON.stringify({ ok: true, programId: PROGRAM_ID, runFile: RUN_FILE, opsNeedLamports: report.opsNeedLamports, opsNeedSol: report.opsNeedSol, signatures, refunds: report.refunds }, null, 2));
 }
 
 function accountsSame(a: Uint8Array, b: Uint8Array) {

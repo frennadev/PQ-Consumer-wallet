@@ -493,7 +493,7 @@ export function Explore({ visible, request, onBrowserChange }: { visible: boolea
           <View style={{ gap: 14 }}>
             <Art name="connect" size={150} />
             <T v="display" center>Connect to this app?</T>
-            <T v="body" center>{session.wallet?.kind === "vault" ? COPY.connectVault : COPY.connectImported}</T>
+            <T v="body" center>{session.wallet?.kind === "vault" ? "It can see your address and ask you to sign. It can never move money on its own." : COPY.connectImported}</T>
             <Notice>{error}</Notice>
             <Button label={COPY.connectSite} busy={busy} onPress={() => void approve()} />
             <Button kind="ghost" label={COPY.reject} disabled={busy} onPress={reject} />

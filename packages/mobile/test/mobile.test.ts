@@ -134,10 +134,16 @@ describe("copy", () => {
     }
   });
 
-  it("keeps welcome and unlock copy aligned with the extension", () => {
+  it("keeps welcome and unlock copy aligned with the extension", async () => {
     expect(COPY.welcomeTitle).toBe("Safe from tomorrow.");
     expect(COPY.unlockPrompt).toMatch(/put it back together/);
     expect(COPY.connectVault).toMatch(/never move money without both of your keys/);
+    // Explore connect sheet keeps its own main wording (not COPY.connectVault).
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    expect(readFileSync(join(__dirname, "../src/screens/Explore.tsx"), "utf8")).toContain(
+      "It can see your address and ask you to sign. It can never move money on its own.",
+    );
     expect(COPY.vaultMissing).toBe("Vault");
     expect(COPY.vaultReady).toBe("Vault ready");
   });

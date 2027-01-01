@@ -410,16 +410,16 @@ PAYER_KEYPAIR=$HOME/.config/solana/id.json \
 
 That builds with `--features devnet` so `CLUSTER_ID` matches Devnet genesis, deploys, and prints the program id. It does not request an airdrop.
 
-Then run the e2e (vault / config / member rents and fees only — about **0.5–0.7 SOL** when `PROGRAM_ID` is set):
+Then run the e2e (vault / config / member rents and fees when `PROGRAM_ID` is set — the script prints the exact lamport budget):
 
 ```bash
 DEVNET_RPC_URL=https://api.devnet.solana.com \
 PAYER_KEYPAIR=$HOME/.config/solana/id.json \
-PROGRAM_ID=<from deploy> \
+PROGRAM_ID=D4LxXhFwRtM8F8FtcpzzkYbg5Vt7AaYuRBavfZwGWrT3 \
 npx tsx scripts/devnet-e2e-pure-mldsa.ts
 ```
 
-The e2e runs create+prepare, a SOL move, an SPL token move, recovery start/finish with shrink, and a shared 2-of-3 where a member proposes and the owner approves. It prints every signature as JSON. If `PROGRAM_ID` is unset it also deploys (budget the extra ~1.2 SOL).
+Throwaway signers are fresh random keypairs each run (saved under `/tmp/devnet-e2e-pure-mldsa-run-*.json`). The script refuses to fund a non-system or data-carrying account, simulates before sending, and refunds leftover SOL on throwaways to the payer. If `PROGRAM_ID` is unset it also deploys (budget the extra ~1.2 SOL).
 
 ## What this repository does not do
 
