@@ -201,6 +201,30 @@ describe("strict instruction decoding", () => {
     }
     expect(decodeIntegrityWarnings(rows)).toEqual([]);
   });
+
+  it("fully decodes pure ML-DSA shared-vault instructions", () => {
+    const header = (tag: number, signerIndex: number, id: bigint, body = new Uint8Array()) => {
+      const data = new Uint8Array(2438 + body.length);
+      data[0] = tag;
+      data[1] = signerIndex;
+      new DataView(data.buffer).setBigUint64(2, id, true);
+      new DataView(data.buffer).setBigUint64(10, 99n, true);
+      data.set(body, 2438);
+      return data;
+    };
+    const enableBody = Uint8Array.of(2, 1, ...new Uint8Array(32).fill(3));
+    const rows = [
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(9, 0, 1n, enableBody) }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(10, 1, 0n, new Uint8Array(1312)) }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(12, 1, 0n) }),
+      decodeInstruction({ program: b58decode(SOLANA_PROGRAM_ID), accounts: [], data: header(14, 1, 0n) }),
+    ];
+    for (const row of rows) {
+      expect(row.complete).toBe(true);
+      expect(row.issue).toBeUndefined();
+    }
+    expect(decodeIntegrityWarnings(rows)).toEqual([]);
+  });
 });
 
 describe("fuzz: malformed instruction data never claims a full known decode", () => {
