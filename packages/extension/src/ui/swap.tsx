@@ -311,7 +311,7 @@ export function Swap({ account, onBack, onUpgrade, onRefresh }: { account: Accou
       const reserve = BigInt(m.reserve);
       if (room <= 0n) { setMaxNote(null); return setErr("Not enough STRK to cover the network fee."); }
       setAmountText(formatUnits(room, pay.decimals, pay.decimals).replace(/,/g, ""));
-      setMaxNote(`Leaves about ${formatUnits(reserve, 18, 4)} STRK for the fee limit.`);
+      setMaxNote(reserve > 0n ? `Leaves about ${formatUnits(reserve, 18, 4)} STRK for the fee limit.` : null);
     } catch (e) {
       if (alive.current) { setMaxNote(null); setErr(errMsg(e)); }
     } finally {

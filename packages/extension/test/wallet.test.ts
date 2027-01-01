@@ -1414,3 +1414,77 @@ describe("create another account from the same words", () => {
     expect(BigInt(found[0].address)).toBe(BigInt(OZ_ADDR(k1)));
   });
 });
+
+describe("everyday Starknet sponsoring", () => {
+  const RELAYER = "https://relayer.test";
+  const bounds = { l2_gas: { max_amount: "0x" + (1_000_000n).toString(16), max_price_per_unit: "0x" + (1_000_000_000n).toString(16) } };
+  const outside = kit.outsideExecutionTypedData(
+    CHAIN_ID,
+    { caller: "0x22", nonce: "0x1", execute_after: 1, execute_before: 9_999_999_999 },
+    [{ contractAddress: kit.TOKENS.STRK.address, entrypoint: "transfer", calldata: ["0x1234", "0x1", "0x0"] }],
+  ).typedData;
+
+  const asV2 = () => {
+    chain.classHash = kit.HYBRID_V2_CLASS;
+    chain.state = { ...goodState(), classHash: kit.HYBRID_V2_CLASS };
+    Object.assign(chain.fees, { bounds, balance: 10n ** 18n });
+    local.settings = { ...local.settings, relayerUrl: RELAYER };
+  };
+
+  it("falls back to a self-paid quote when txSponsorAvailable is false", async () => {
+    asV2();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${RELAYER}/v1/info`) return new Response(JSON.stringify({ starknetTxSponsor: false, paymaster: true }), { status: 200 });
+      throw new Error(`unexpected fetch`);
+    }) as typeof fetch;
+    try {
+      expect(await wallet.txSponsorAvailable()).toBe(false);
+      const q = await wallet.prepareTransfer("a1", "STRK", "0x1234", 10n ** 17n);
+      expect(q.sponsored).toBeUndefined();
+      expect(BigInt(q.maxFee)).toBeGreaterThan(0n);
+      expect(q.prepId).toBeTruthy();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("quotes a covered fee for a v2 transfer and sends the hybrid signature to the relayer", async () => {
+    asV2();
+    const realFetch = globalThis.fetch;
+    const seen: { path: string; body: any }[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `${RELAYER}/v1/info`) return new Response(JSON.stringify({ starknetTxSponsor: true }), { status: 200 });
+      if (url === `${RELAYER}/v1/starknet/sponsor/tx/build`) {
+        seen.push({ path: "build", body: JSON.parse(String(init?.body ?? "{}")) });
+        return new Response(JSON.stringify({ buildId: "b1", typed_data: outside, parameters: {} }), { status: 200 });
+      }
+      if (url === `${RELAYER}/v1/starknet/sponsor/tx/execute`) {
+        seen.push({ path: "execute", body: JSON.parse(String(init?.body ?? "{}")) });
+        return new Response(JSON.stringify({ transaction_hash: "0xabc" }), { status: 200 });
+      }
+      throw new Error("unexpected fetch");
+    }) as typeof fetch;
+    try {
+      const full = 10n ** 18n;
+      const q = await wallet.prepareTransfer("a1", "STRK", "0x1234", full);
+      expect(q.sponsored).toBe(true);
+      expect(q.overallFee).toBe("0");
+      expect(q.maxFee).toBe("0");
+      expect(seen[0]?.body.calls?.[0]?.entrypoint).toBe("transfer");
+      expect(seen[0]?.body.network).toBe(IS_MAINNET ? "mainnet" : "sepolia");
+      const hash = await wallet.sendPrepared(q.prepId);
+      expect(hash).toBe("0xabc");
+      expect(seen[1]?.body.buildId).toBe("b1");
+      expect(seen[1]?.body.signature).toHaveLength(62);
+      expect(chain.executed).toHaveLength(0);
+      const m = await wallet.maxSendable("a1", "STRK");
+      expect(m.feeReserve).toBe("0");
+      expect(m.max).toBe(full.toString());
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});

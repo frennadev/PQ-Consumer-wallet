@@ -1,8 +1,8 @@
 // Wallet operations. Signing happens only here, in the extension's own context (spec s5).
-import { Account, RpcProvider, Signer, hash, num, stark, uint256, type Call, type TypedData } from "starknet";
+import { Account, RpcProvider, Signer, hash, num, stark, typedData, uint256, type Call, type TypedData } from "starknet";
 import { allowancesInCalls, netChanges, tokensReceived, transfersInTrace } from "./changes.js";
 import {
-  CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, HYBRID_V2_CLASS, MIGRATE_TO_V2, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isHybridV2Class, isPinnedAccountClass,
+  CLASSES, DEFAULT_VERIFIER, GUARD_INSTANCE, HYBRID_V2_CLASS, MIGRATE_TO_V2, OZ_ACCOUNT_CLASS, ROLLBACK_CLASS, TOKENS, VERIFIERS, HybridSigner, hybridSignature, revokedVerifier, rollbackCalls, verifyRolledBack, deriveFromSeed, inspectAccount, isBootstrapExposed, isHybridV2Class, isPinnedAccountClass,
   migrationCalls, mnemonicToSeed, normalizeMnemonic, newMnemonic, isValidMnemonic, prepareKeys, readHybridState, rescueMigrationCalls, rotationCalls, upgradeToV2Calls,
   same, verifyStoredKeys, readClassicSigner, classicRefusal, classicMessageRefusal, type AccountInfo, type EcdsaProfile, type PreparedKeys,
 } from "@pq-vault/kit";
@@ -1109,17 +1109,17 @@ async function checkBeforeSigning(acc: StoredAccount, signer: SignerKind, calls:
 /** Transaction version of simulations: v3 with the query bit (starknet.js ETransactionVersion3.F3). */
 export const SIMULATION_VERSION = "0x100000000000000000000000000000003";
 
-interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number; purpose?: "upgrade" }
+interface Prepared { accountId: string; calls: Call[]; receives?: string[]; resourceBounds: any; tip: bigint; signer: SignerKind; classHash: string; expires: number; purpose?: "upgrade"; sponsored?: true; buildId?: string; typedData?: TypedData }
 const prepared = new Map<string, Prepared>();
 
 /**
  * Simulates WITH signature validation (spec s5: starknet.js skips it by default, which under-counts
  * the Falcon check) and keeps the resource bounds for the confirmed send.
  */
-async function simulate(account: Account, calls: Call[], t: bigint) {
+async function simulate(account: Account, calls: Call[], t: bigint, opts?: { skipFeeCharge?: boolean }) {
   // Query version (2^128 + 3): the signature made for the simulation covers a hash the network
   // never accepts as a real transaction, so the RPC providers that see it cannot submit it.
-  const { simulated_transactions: [sim] } = await account.simulateTransaction([{ type: "INVOKE", payload: calls } as any], { skipValidate: false, tip: t, version: SIMULATION_VERSION } as any);
+  const { simulated_transactions: [sim] } = await account.simulateTransaction([{ type: "INVOKE", payload: calls } as any], { skipValidate: false, skipFeeCharge: opts?.skipFeeCharge === true, tip: t, version: SIMULATION_VERSION } as any);
   const trace: any = sim.transaction_trace;
   const reason = trace.execute_invocation?.revert_reason ?? trace.validate_invocation?.revert_reason;
   if (reason) throw new Error(`transaction would fail: ${String(reason).slice(0, 400)}`);
@@ -1415,6 +1415,7 @@ const unconfirmed = new Set<string>();
 export const wasUnconfirmed = (txHash: string) => unconfirmed.has(normHash(txHash));
 
 async function signAndSend(p: Prepared, onSigned?: OnSigned, opts?: { ecdsaOnly?: boolean }): Promise<string> {
+  if (p.sponsored) return sendSponsoredPrepared(p, onSigned);
   const acc = await getAccount(p.accountId);
   // A quote made before the upgrade must never be signed with ECDSA after the account is hybrid.
   // purpose "upgrade" stays allowed: that is the upgrade itself, or the key-registration rescue
@@ -1737,8 +1738,13 @@ function reserveFrom(min: bigint, likely: bigint, last: bigint, short: boolean):
  * (`maxSwap`) and holds back that fee limit plus 10%.
  */
 export async function swapFeeReserve(accountId: string): Promise<SwapFeeReserve> {
-  const hit = feeReserveCache.get(accountId);
   const last = lastSwapFee.get(accountId) ?? 0n;
+  if (await everydayTxSponsorReady(accountId).catch(() => false)) {
+    const v = { reserve: "0", min: "0", likely: "0", lastLimit: last.toString(), short: false };
+    feeReserveCache.set(accountId, { at: Date.now(), v });
+    return v;
+  }
+  const hit = feeReserveCache.get(accountId);
   if (hit && Date.now() - hit.at < 120_000) return reserveFrom(BigInt(hit.v.min), BigInt(hit.v.likely), last, hit.v.short);
   const acc = await getAccount(accountId);
   let v: SwapFeeReserve;
@@ -1868,13 +1874,16 @@ export async function prepareSwap(accountId: string, quoteId: string, slippage: 
     minOut,
     account: acc.address,
   });
-  const fee = await prepareInvoke(accountId, built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata })));
+  const swapCalls = built.map((c) => ({ contractAddress: c.contractAddress, entrypoint: c.entrypoint, calldata: c.calldata }));
+  const sponsored = await prepareSponsoredTx(accountId, swapCalls).catch(() => null);
+  const fee = sponsored ?? await prepareInvoke(accountId, swapCalls);
   try {
     assertSwapFills(fee.changes, { sellToken: held.quote.sellToken, buyToken: held.quote.buyToken, sellAmount: held.quote.sellAmount, minOut });
     lastSwapFee.set(accountId, BigInt(fee.maxFee));
     // prepareInvoke compares the fee limit with the STRK balance before the swap. Selling STRK
     // spends from that same balance, so both must fit, or the swap reverts and still costs the fee.
-    if (same(held.quote.sellToken, TOKENS.STRK.address)) assertStrkLeftForFee(held.quote.sellAmount, BigInt(fee.maxFee), BigInt(fee.balance));
+    // A sponsored swap charges no STRK, so the sell can use the full balance.
+    if (!fee.sponsored && same(held.quote.sellToken, TOKENS.STRK.address)) assertStrkLeftForFee(held.quote.sellAmount, BigInt(fee.maxFee), BigInt(fee.balance));
   } catch (e) {
     dropPrepared(fee.prepId);
     throw e;
@@ -1935,6 +1944,9 @@ export async function maxSwap(accountId: string, buyToken: string, slippage: num
   const balance = BigInt(await withProvider((p) => balanceOf(p, TOKENS.STRK.address, acc.address)));
   const none = { max: "0", reserve: "0", feeLimit: "0" };
   if (balance <= 0n) return none;
+  if (await everydayTxSponsorReady(accountId).catch(() => false)) {
+    return { max: balance.toString(), reserve: "0", feeLimit: "0" };
+  }
 
   let sell = balance > 1n ? balance - 1n : balance;
   let fee = 0n;
@@ -2232,8 +2244,12 @@ async function deployAccount(accountId: string) {
   return null;
 }
 
+async function relayerBase(): Promise<string> {
+  return ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
+}
+
 async function paymasterEndpoint(): Promise<string> {
-  const saved = ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
+  const saved = await relayerBase();
   if (!saved) throw new Error("No relayer is set, so a sponsored transaction is not available.");
   const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean; starknetSponsor?: boolean };
   if (!info.paymaster && !info.starknetSponsor) throw new Error("Sponsored transactions are not available right now. You can still pay with STRK.");
@@ -2243,13 +2259,157 @@ async function paymasterEndpoint(): Promise<string> {
 /** Whether the relayer can sponsor a Starknet deploy. Never returns config names or keys. */
 export async function paymasterAvailable(): Promise<boolean> {
   try {
-    const saved = ((await store.getSettings()).relayerUrl || configuredRelayerUrl() || "").replace(/\/$/, "");
+    const saved = await relayerBase();
     if (!saved) return false;
     const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { paymaster?: boolean; starknetSponsor?: boolean };
     return info.paymaster === true || info.starknetSponsor === true;
   } catch {
     return false;
   }
+}
+
+/** Whether the relayer can sponsor everyday hybrid-v2 transactions. Never logs the relayer URL. */
+export async function txSponsorAvailable(): Promise<boolean> {
+  try {
+    const saved = await relayerBase();
+    if (!saved) return false;
+    const info = await fetch(`${saved}/v1/info`).then((r) => r.json()) as { starknetTxSponsor?: boolean };
+    return info.starknetTxSponsor === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Hybrid v2 account and a relayer that reports everyday Starknet sponsoring. */
+async function everydayTxSponsorReady(accountId: string): Promise<boolean> {
+  const acc = await getAccount(accountId);
+  if (acc.status !== "hybrid") return false;
+  if (!(await txSponsorAvailable())) return false;
+  const state = await withProvider((p) => readHybridState(p, acc.address));
+  return isHybridV2Class(state.classHash);
+}
+
+/** Call[] in the shape POST /v1/starknet/sponsor/tx/build accepts. */
+export function toSponsorCalls(calls: Call[]): { to: string; contractAddress: string; selector: string; entrypoint: string; calldata: string[] }[] {
+  return calls.map((c) => ({
+    to: num.toHex(c.contractAddress),
+    contractAddress: num.toHex(c.contractAddress),
+    selector: hash.getSelectorFromName(c.entrypoint),
+    entrypoint: c.entrypoint,
+    calldata: (Array.isArray(c.calldata) ? c.calldata : []).map((x) => num.toHex(x as string | bigint | number)),
+  }));
+}
+
+async function sponsorHolder(): Promise<unknown> {
+  const { cachedHolderProof } = await import("./holder.js");
+  return cachedHolderProof(null).catch(() => null);
+}
+
+async function sponsorPost(path: string, body: Record<string, unknown>): Promise<any> {
+  const saved = await relayerBase();
+  if (!saved) throw new Error("No relayer is set, so a sponsored transaction is not available.");
+  const holder = await sponsorHolder();
+  const res = await fetch(`${saved}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...body, ...(holder ? { holder } : {}) }),
+  });
+  const parsed = await res.json() as { error?: { message?: string } | string } & Record<string, unknown>;
+  if (!res.ok || parsed.error) {
+    const message = typeof parsed.error === "string" ? parsed.error : parsed.error?.message;
+    throw new Error(message || "The relayer did not accept this sponsored transaction.");
+  }
+  return parsed;
+}
+
+function isOutsideExecutionTypedData(data: unknown): data is TypedData {
+  if (!data || typeof data !== "object") return false;
+  const row = data as { primaryType?: unknown; types?: Record<string, unknown> };
+  const names = [String(row.primaryType ?? ""), ...Object.keys(row.types ?? {})];
+  return names.some((t) => /OutsideExecution/i.test(t));
+}
+
+/**
+ * Builds a sponsored everyday transaction when the account is hybrid v2 and the relayer
+ * reports starknetTxSponsor. Any failure returns null so the caller can pay with STRK.
+ */
+export async function prepareSponsoredTx(accountId: string, calls: Call[]): Promise<FeeQuote | null> {
+  try {
+    const stored = await getAccount(accountId);
+    if (stored.status !== "hybrid") return null;
+    const upgrade = await upgradeFlag(stored.id);
+    const acc = upgrade ? { ...stored, upgrade } : stored;
+    if (signerFor(acc) !== "hybrid") return null;
+    if (!(await txSponsorAvailable())) return null;
+    const classHash = await checkBeforeSigning(acc, "hybrid", calls);
+    if (!isHybridV2Class(classHash)) return null;
+    const built = await sponsorPost("/v1/starknet/sponsor/tx/build", {
+      address: num.toHex(acc.address),
+      calls: toSponsorCalls(calls),
+      network: IS_MAINNET ? "mainnet" : "sepolia",
+    });
+    const buildId = typeof built.buildId === "string" ? built.buildId : "";
+    const typed = built.typed_data;
+    if (!buildId || !isOutsideExecutionTypedData(typed)) return null;
+    const account = await hybridAccount(acc);
+    const t = await tip();
+    const sim = await timed(simulate(account, calls, t, { skipFeeCharge: true }), rpcTimeout.ms);
+    const have = BigInt(await withProvider((p) => balanceOf(p, TOKENS.STRK.address, acc.address)));
+    const prepId = newId();
+    prepared.set(prepId, {
+      accountId, calls, resourceBounds: {}, tip: 0n, signer: "hybrid", classHash,
+      expires: Date.now() + 5 * 60_000, sponsored: true, buildId, typedData: typed,
+    });
+    const [effects, tokens] = await Promise.all([
+      tokenEffects(acc.address, calls, sim).catch(() => null),
+      callTokens(calls).catch(() => ({})),
+    ]);
+    const prep = prepared.get(prepId);
+    if (prep && effects) prep.receives = effects.changes.filter((c) => BigInt(c.amount) > 0n).map((c) => c.token);
+    return {
+      changes: effects?.changes,
+      allowances: effects?.allowances,
+      effectsUnknown: effects ? undefined : true,
+      tokens,
+      prepId,
+      overallFee: "0",
+      maxFee: "0",
+      tipFee: "0",
+      balance: have.toString(),
+      unit: "FRI",
+      calls: toPlainCalls(calls),
+      sponsored: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Signs the relayer's OutsideExecution typed data and asks it to submit. No self-paid fallback. */
+async function sendSponsoredPrepared(p: Prepared, onSigned?: OnSigned): Promise<string> {
+  const acc = await getAccount(p.accountId);
+  if (acc.status !== "hybrid") throw new Error("this account is not hybrid yet: upgrade it first");
+  if (!p.buildId || !p.typedData) throw new Error("this quote expired: review the transaction again");
+  if (!isOutsideExecutionTypedData(p.typedData)) throw new Error("refusing to sign: the sponsored message is not an outside execution");
+  const classHash = await checkBeforeSigning(acc, "hybrid", p.calls);
+  if (!same(classHash, p.classHash)) throw new Error(`refusing to sign: the account class changed since the quote (${p.classHash} -> ${classHash})`);
+  if (!isHybridV2Class(classHash)) throw new Error("refusing to sign: sponsored sends need the updated hybrid account");
+  const keys = await keysFor(acc.profile, acc.keyIndex);
+  const messageHash = typedData.getMessageHash(p.typedData, acc.address);
+  const signature = hybridSignature(messageHash, keys);
+  if (signature.length !== 62) throw new Error("refusing to sign: hybrid signature is the wrong length");
+  await store.dropBalances(acc.id).catch(() => {});
+  const executed = await sponsorPost("/v1/starknet/sponsor/tx/execute", { buildId: p.buildId, signature });
+  const hashOut = String(executed?.transaction_hash ?? "");
+  if (!hashOut) throw new Error("The relayer did not return a transaction. Nothing was sent.");
+  await onSigned?.(hashOut).catch(() => {});
+  try {
+    await waitTx(hashOut);
+  } catch {
+    unconfirmed.add(normHash(hashOut));
+  }
+  if (p.receives?.length) await rememberTokens(acc, p.receives, 0).catch(() => {});
+  return hashOut;
 }
 
 async function paymasterRpc(url: string, method: string, params: unknown): Promise<any> {
@@ -2358,7 +2518,9 @@ export async function prepareRotation(accountId: string) {
   const nextIndex = await freeKeyIndex(acc.profile);
   const current = await keysFor(acc.profile, acc.keyIndex);
   const next = await keysFor(acc.profile, nextIndex);
-  const quote = await prepareInvoke(accountId, rotationCalls(acc.address, current, next), "hybrid");
+  const calls = rotationCalls(acc.address, current, next);
+  const sponsored = await prepareSponsoredTx(accountId, calls).catch(() => null);
+  const quote = sponsored ?? await prepareInvoke(accountId, calls, "hybrid");
   rotationPreps.set(quote.prepId, { accountId, nextIndex });
   return { ...quote, nextIndex };
 }
@@ -2917,10 +3079,15 @@ export async function prepareTransfer(accountId: string, token: string, to: stri
   if (same(raw, contract) || builtinInfo(raw)) throw new Error("That is a token contract, not a wallet. Tokens sent there are lost.");
   const acc = await getAccount(accountId);
   // The recipient check, the balance and the quote run together; their verdicts are taken in that order.
+  const calls = [transferCall(token, raw, amountWei)];
   const [recipient, balance, quote] = await Promise.allSettled([
     checkRecipient(accountId, raw),
     withProvider((p) => balanceOf(p, contract, acc.address)),
-    prepareInvoke(accountId, [transferCall(token, raw, amountWei)]),
+    (async () => {
+      const sponsored = await prepareSponsoredTx(accountId, calls).catch(() => null);
+      if (sponsored) return sponsored;
+      return prepareInvoke(accountId, calls);
+    })(),
   ]);
   const drop = () => { if (quote.status === "fulfilled") dropPrepared(quote.value.prepId); };
   if (recipient.status === "fulfilled" && recipient.value.kind === "token") {
@@ -2934,7 +3101,8 @@ export async function prepareTransfer(accountId: string, token: string, to: stri
   }
   if (quote.status === "rejected") throw quote.reason;
   const q = quote.value;
-  if (token === "STRK" && amountWei + BigInt(q.maxFee) > BigInt(q.balance)) {
+  // Sponsored sends charge no STRK, so the amount can use the full balance.
+  if (!q.sponsored && token === "STRK" && amountWei + BigInt(q.maxFee) > BigInt(q.balance)) {
     dropPrepared(q.prepId);
     const max = BigInt(q.balance) - BigInt(q.maxFee);
     throw new Error(max > 0n
@@ -2953,6 +3121,9 @@ export async function maxSendable(accountId: string, token: string): Promise<{ m
   const contract = token === "STRK" || token === "ETH" ? TOKENS[token].address : num.toHex(token);
   const balance = BigInt(await withProvider((p) => balanceOf(p, contract, acc.address)));
   if (token !== "STRK") return { max: balance.toString(), balance: balance.toString(), feeReserve: "0" };
+  if (await everydayTxSponsorReady(accountId).catch(() => false)) {
+    return { max: balance.toString(), balance: balance.toString(), feeReserve: "0" };
+  }
   // Quote a 1-fri transfer to itself (what any transfer costs, give or take a few calldata felts).
   const q = await prepareInvoke(accountId, [transferCall("STRK", acc.address, 1n)]);
   dropPrepared(q.prepId);

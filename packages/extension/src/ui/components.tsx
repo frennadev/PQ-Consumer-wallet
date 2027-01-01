@@ -269,6 +269,14 @@ export function FeeBox({ quote, strkUsd, actionsFree = false }: { quote: FeeQuot
     }).catch(() => {});
     return () => { live = false; };
   }, []);
+  if (quote.sponsored) {
+    return (
+      <div class="fee">
+        <div class="fee__head"><span>Network fee</span><span class="fee__amt"><strong class="num">covered</strong></span></div>
+        {note && <p class="fee__note">{note}</p>}
+      </div>
+    );
+  }
   return (
     <div class="fee">
       <div class="fee__head"><span>Network fee</span><span class="fee__amt"><strong class="num">about {formatUnits(quote.overallFee)} STRK</strong>{usd && <small class="num">≈ {usd}</small>}</span></div>

@@ -114,6 +114,8 @@ export interface FeeQuote {
   effectsUnknown?: boolean;
   /** Token details of the contracts the calls transfer or approve on (null = not an ERC-20). See shared/calls.ts. */
   tokens?: Record<string, { symbol: string; decimals: number } | null>;
+  /** True when the relayer will pay the network fee. The user is not charged STRK. */
+  sponsored?: boolean;
 }
 
 export interface TokenInfo { token: string; symbol: string; decimals: number; name?: string }
