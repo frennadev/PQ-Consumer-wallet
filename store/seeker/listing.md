@@ -48,10 +48,10 @@ First release of Aetherbase for Android: a two-key, quantum-safe Solana vault, p
 
 ## Open items before submitting
 
-1. **Release signing key.** The store refuses the debug key, and every later update must use the same key. Make it once, back it up (keystore file and both passwords) somewhere safe outside the repo, and point `~/.gradle/gradle.properties` at it (see `packages/mobile/plugins/release-signing.js`). Then rebuild with `./gradlew app:assembleRelease` and check with `apksigner verify --print-certs`.
-2. **Privacy policy.** https://www.aetherbase.xyz/privacy covers only the Chrome extension. Add the phone app: the camera is used only to scan QR codes, biometrics stay on the phone, secrets stay in Android secure storage, the app talks to the relayer, public RPC nodes and price services (Jupiter, CoinGecko, GeckoTerminal, AVNU, Layerswap, Hyperlane), and there is no analytics or tracking.
-3. **Terms of service.** https://www.aetherbase.xyz/terms returns 404. The portal checks every link, so this must be live first.
-4. **Screenshots.** Take 4 to 8 on a funded test wallet, for example Home, Send review, Swap, Receive and Activity. The recovery-words screen blocks screenshots on purpose, so it cannot be one of them. Use the emulator or a phone at 1080 x 2400 or similar; all must be the same size.
+1. **Release signing key.** Done. The keystore lives outside the repo (`~/.aetherbase-keys/`) and `~/.gradle/gradle.properties` points at it. Certificate SHA-256 starts `42:E8:B9:63`. Back up the keystore and its password: every later update must be signed with the same key.
+2. **Privacy policy.** Done. https://www.aetherbase.xyz/privacy now has a section on the Android app.
+3. **Terms of service.** Done. https://www.aetherbase.xyz/terms is live. It has no governing-law clause yet; get it read by a lawyer.
+4. **Screenshots.** Done: six in `screenshots/`, 1080 x 1920 (9:16), in upload order: Home, Swap, Receive, Explore, Vault keys, Unlock. The Receive shot shows the test wallet's address and QR code; retake it on a fresh wallet if that matters.
 5. **Publisher account.** Sign up on the portal, finish KYC/KYB, and connect a publisher wallet that holds a little SOL. Use a wallet made only for publishing and keep it safe: losing it blocks future updates. Saving the app details mints the App NFT; each release is recorded on chain.
 6. **versionCode.** `app.json` has versionCode 1. Raise it for every update.
 
