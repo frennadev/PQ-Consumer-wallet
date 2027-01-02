@@ -51,7 +51,7 @@ First release of Aetherbase for Android: a two-key, quantum-safe Solana vault, p
 1. **Release signing key.** Done. The keystore lives outside the repo (`~/.aetherbase-keys/`) and `~/.gradle/gradle.properties` points at it. Certificate SHA-256 starts `42:E8:B9:63`. Back up the keystore and its password: every later update must be signed with the same key.
 2. **Privacy policy.** Done. https://www.aetherbase.xyz/privacy now has a section on the Android app.
 3. **Terms of service.** Done. https://www.aetherbase.xyz/terms is live. It has no governing-law clause yet; get it read by a lawyer.
-4. **Screenshots.** Done: six in `screenshots/`, 1080 x 1920 (9:16), in upload order: Home, Swap, Receive, Explore, Vault keys, Unlock. The Receive shot shows the test wallet's address and QR code; retake it on a fresh wallet if that matters.
+4. **Screenshots.** Done: six captioned shots in `screenshots/`, 1080 x 1920 (9:16), in upload order: Home, Swap, Receive, Explore, Vault keys, Unlock. The plain captures are in `screenshots/raw/`; `tools/caption-screenshots.py raw .` (run from `screenshots/`) redraws the captions. The Receive shot shows the test wallet's address and QR code; retake it on a fresh wallet if that matters.
 5. **Publisher account.** Sign up on the portal, finish KYC/KYB, and connect a publisher wallet that holds a little SOL. Use a wallet made only for publishing and keep it safe: losing it blocks future updates. Saving the app details mints the App NFT; each release is recorded on chain.
 6. **versionCode.** `app.json` has versionCode 1. Raise it for every update.
 
