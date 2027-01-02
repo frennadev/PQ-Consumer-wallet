@@ -96,6 +96,8 @@
 .sky__chain { display: inline-flex; align-items: center; gap: var(--sp-2); }
 .sky__chain-note { font-size: var(--fs-small); font-weight: 600; color: var(--soft); }
 .sky__chain b { font-family: var(--font-mono); font-size: 11.5px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--subtle); }
+/* Light-mode warning text is dark brown. On the navy balance card that reads as dim type, so the testnet badge uses a solid amber pill. */
+.sky .badge--warn { color: #3a2200; background: #ffc98a; }
 
 /* ---------- 4. Solana home ---------- */
 /* Tiles: use the same .tile__icon / .tile__text markup as the Starknet home. */
@@ -144,6 +146,7 @@
   font-size: var(--fs-row);
   border-top: 1px solid var(--line);
 }
+.preview--plain > .preview__row:first-child { border-top: 0; }
 .preview__row > span { color: var(--muted); flex: none; }
 .preview__row b { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 0; }
 .preview__row b code, .preview__row code { font-size: var(--fs-small); }
